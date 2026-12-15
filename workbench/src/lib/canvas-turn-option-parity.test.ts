@@ -1,14 +1,13 @@
 /**
  * Cross-track per-turn send-option parity matrix (CODING_STANDARDS.md):
- * Verifies that per-turn options (`quickTaskId`, `workspaceSignals`) survive across:
+ * Verifies that per-turn options (`workspaceSignals`) survive across:
  *   1. Immediate Canvas DSH dispatch (`executeDraftSubmitWithGates` -> `submitInlineCanvasDraft`)
  *   2. Structured Canvas draft dispatch (`shouldUseStructuredDraftDispatch` -> `dispatchCanvasRequest`)
  *   3. Queued Canvas branch follow-up (`requestBranchSend` across store ticks -> auto-dispatch)
- *   4. Session Mode error-retry recovery (`restoreSessionDraftOnError` + `reconcilePendingQuickTask`)
+ *   4. Session Mode error-retry recovery (`restoreSessionDraftOnError`)
  */
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { emptyHistory } from './history.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { decodeGraph } from './model.ts';
@@ -29,18 +28,8 @@ import {
   submitInlineCanvasDraft,
 } from './canvas-turn/index.ts';
 import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
-import {
-  clearDomainExtensions,
-  registerDomainExtension,
-} from './domain-extensions.ts';
-import {
-  reconcilePendingQuickTask,
-  restoreSessionDraftOnError,
-} from './domain-mode-mounting.ts';
-import {
-  recoverComposerRedactionAfterError,
-  resolveComposerRedactionRequirement,
-} from './local-redaction-policy.ts';
+import { clearDomainExtensions } from './domain-extensions.ts';
+import { restoreSessionDraftOnError } from './domain-mode-mounting.ts';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 
 const database = new Map<IDBValidKey, unknown>();
@@ -153,18 +142,6 @@ after(() => {
   }
 });
 
-const SAMPLE_QUICK_TASKS: readonly DomainQuickTaskDef[] = [
-  {
-    id: 'qt-parity-1',
-    group: 'qc',
-    groupLabel: '质量核查',
-    title: '基线核查',
-    displayPrompt: '对当前数据执行基线核查并汇总结果。',
-    inputMode: 'data',
-    entrySkill: 'neutral-qc-skill',
-  },
-];
-
 async function waitFor(predicate: () => boolean, timeoutMs = 2500): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -178,18 +155,6 @@ beforeEach(() => {
   database.clear();
   local.clear();
   clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-parity-pack',
-    name: 'Neutral Parity Pack',
-    domainMode: {
-      presetId: 'neutral-parity-mode',
-      name: '中性校验模式',
-      description: '跨轨道发送选项一致性测试模式',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    quickTasks: SAMPLE_QUICK_TASKS,
-  });
   useWorkbench.setState({
     ready: true,
     readOnly: false,
@@ -208,7 +173,7 @@ beforeEach(() => {
     toasts: [],
     confirmRequest: null,
     deleteBoundaryConfirm: null,
-    agentPreset: 'neutral-parity-mode',
+    agentPreset: 'standard',
     phytoryWorkspaceId: 'ws-parity',
     phytorySnapshot: {
       schemaVersion: 1,
@@ -235,7 +200,7 @@ beforeEach(() => {
   });
 });
 
-test('cross-track send-option parity: immediate DSH and queued branch follow-up both thread quickTaskId and workspaceSignals to /dynamic-skills/mount', async () => {
+test('cross-track send-option parity: immediate DSH and queued branch follow-up both thread workspaceSignals to /domain-skills/mount under standard preset', async () => {
   const projectId = await createWorkbenchProject('跨轨道选项校验');
   const decoded = decodeGraph({
     nodes: [
@@ -257,7 +222,7 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
           kind: 'thought',
           question: '',
           response: '',
-          dshPreset: 'neutral-parity-mode',
+          dshPreset: 'standard',
         },
       },
     ],
@@ -274,7 +239,6 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
   useWorkbench.setState({ ...graph, ready: true, readOnly: false, switchingProject: false, projectRecovery: null });
 
   const immediateDraftId = openThoughtDraft({ initialText: '对当前数据执行基线核查并汇总结果。' });
-  useWorkbench.getState().updateNodeData(immediateDraftId, { dshPreset: 'neutral-parity-mode' }, false);
 
   const mountPayloads: Array<Record<string, unknown>> = [];
   let createdSessions = 0;
@@ -303,8 +267,7 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
       mountPayloads.push(body);
       return Response.json({
         phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        quickTaskId: body.quickTaskId,
+        routeKind: 'two_stage',
         decisionDurationMs: 12,
         mountedSkills: [{ id: 'neutral-qc-skill', subdomain: '质量核查' }],
       });
@@ -324,13 +287,12 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
   const immediateRes = await executeDraftSubmitWithGates({
     nodeId: immediateDraftId,
     text: '对当前数据执行基线核查并汇总结果。',
-    preset: 'neutral-parity-mode',
-    quickTaskId: 'qt-parity-1',
+    preset: 'standard',
     workspaceSignals: ['tabular_present', 'images_present'],
   });
   assert.equal(immediateRes.status, 'dispatched');
   assert.equal(mountPayloads.length, 1);
-  assert.equal(mountPayloads[0]?.quickTaskId, 'qt-parity-1');
+  assert.equal(mountPayloads[0]?.agentPreset, 'standard');
   assert.deepEqual(mountPayloads[0]?.workspaceSignals, ['tabular_present', 'images_present']);
 
   // Track 2: Queued Canvas follow-up while parent is running -> survives store ticks -> auto-dispatches with options
@@ -338,18 +300,15 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
   const queuedChildId = openBranchDraft('parent-running');
   saveBranchQuestionText(queuedChildId, '追问排队：对当前数据执行基线核查并汇总结果。');
   setDraftContextPassMode(queuedChildId, 'output-citation');
-  useWorkbench.getState().updateNodeData(queuedChildId, { dshPreset: 'neutral-parity-mode' }, false);
 
   const queueState = await requestBranchSend(queuedChildId, {
     dispatchMode: 'dsh',
-    preset: 'neutral-parity-mode',
-    quickTaskId: 'qt-parity-1',
+    preset: 'standard',
     workspaceSignals: ['tabular_present'],
   });
   assert.equal(queueState, 'waiting');
 
   const queuedDraft = useWorkbench.getState().nodes.find((n) => n.id === queuedChildId)?.data.questionDraft;
-  assert.equal(queuedDraft?.branchSendIntent?.dshOptions?.quickTaskId, 'qt-parity-1');
   assert.deepEqual(queuedDraft?.branchSendIntent?.dshOptions?.workspaceSignals, ['tabular_present']);
 
   // Trigger unrelated store tick before parent finishes to ensure intent options are never clobbered
@@ -369,7 +328,7 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
   }));
 
   await waitFor(() => mountPayloads.length >= 2);
-  assert.equal(mountPayloads[1]?.quickTaskId, 'qt-parity-1');
+  assert.equal(mountPayloads[1]?.agentPreset, 'standard');
   assert.deepEqual(mountPayloads[1]?.workspaceSignals, ['tabular_present']);
   await waitFor(
     () =>
@@ -406,7 +365,7 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
       id: nodeId,
       data: {
         question: structuredDraft.question,
-        dshPreset: 'neutral-parity-mode',
+        dshPreset: 'standard',
         questionDraft: structuredDraft,
       },
     }],
@@ -432,7 +391,6 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
   });
 
   const structRes = await submitInlineCanvasDraft(nodeId, {
-    quickTaskId: 'qt-parity-1',
     fetchVersion: async () => 'v1',
     ports: env.ports,
   });
@@ -443,55 +401,17 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
   await refreshCanvasExecution(projectId, nodeId);
   assert.equal(env.host.submittedPrompts.length, 1);
 
-  // Track 4: Session Mode error-retry recovery restores both draft and armed pendingQuickTaskId
+  // Track 4: Session Mode error-retry recovery restores draft without clobbering new typing
   const recovered = restoreSessionDraftOnError({
     currentDraft: '',
-    currentPendingQuickTaskId: null,
     submittedText: '对当前数据执行基线核查并汇总结果。',
-    submittedQuickTaskId: 'qt-parity-1',
   });
   assert.equal(recovered.draft, '对当前数据执行基线核查并汇总结果。');
-  assert.equal(recovered.pendingQuickTaskId, 'qt-parity-1');
-  assert.equal(
-    reconcilePendingQuickTask(
-      recovered.pendingQuickTaskId,
-      recovered.draft,
-      'neutral-parity-mode',
-      SAMPLE_QUICK_TASKS,
-    ),
-    'qt-parity-1',
-  );
 
   // If the user already typed a brand-new draft while the failed request settled, do not clobber it
   const preservedNewTyping = restoreSessionDraftOnError({
     currentDraft: '用户已重新输入的新问题',
-    currentPendingQuickTaskId: null,
     submittedText: '旧问题',
-    submittedQuickTaskId: 'qt-parity-1',
   });
   assert.equal(preservedNewTyping.draft, '用户已重新输入的新问题');
-  assert.equal(preservedNewTyping.pendingQuickTaskId, null);
-
-  // Track 5: Redaction-gated send-failure recovery keeps armed gate + draft + quickTaskId via unified policy
-  const gatedRecovery = recoverComposerRedactionAfterError({
-    currentDraft: '',
-    restoreDraftOnError: '对当前数据执行基线核查：姓名：张明',
-    currentPendingQuickTaskId: null,
-    submittedQuickTaskId: 'qt-parity-1',
-    currentManualRedactionGate: false,
-    redactionGateRequired: true,
-  });
-  assert.equal(gatedRecovery.draft, '对当前数据执行基线核查：姓名：张明');
-  assert.equal(gatedRecovery.pendingQuickTaskId, 'qt-parity-1');
-  assert.equal(gatedRecovery.manualRedactionGate, true);
-  assert.equal(
-    resolveComposerRedactionRequirement({
-      manualRedactionGate: gatedRecovery.manualRedactionGate,
-      pendingQuickTaskId: gatedRecovery.pendingQuickTaskId,
-      draftText: gatedRecovery.draft,
-      activePreset: 'neutral-parity-mode',
-      activeQuickTasks: SAMPLE_QUICK_TASKS,
-    }).redactionRequired,
-    true,
-  );
 });

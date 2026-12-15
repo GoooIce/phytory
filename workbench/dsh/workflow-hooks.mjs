@@ -1,11 +1,11 @@
 /**
- * Host runtime registry & read-only sandbox executor for Domain Pack `workflowHooks`
+ * Host runtime registry & read-only sandbox executor for workspace/extension `workflowHooks`
  * (`triageMatchers`, `brake1Validators`, `diagnosticProbes`)
- * (Spec #33, Ticket #44, ADR-0002 / ADR-0004).
+ * (Spec #33, Ticket #44, ADR-0002 / ADR-0004 / ADR-0034).
  *
  * Guarantees:
  *   - `triageMatchers` ONLY emit category hints and never override 5-state roles or out-of-scope memory.
- *   - `brake1Validators` run read-only in sandbox or managed sidecar, return `pass | fail | not_run` +
+ *   - `brake1Validators` run read-only (`declarative-check` or `command`), return `pass | fail | not_run` +
  *     evidence summary, and snapshot-guard `.phytory/work/`, `.phytory/out-of-scope/`, `.git/hooks/`,
  *     and ledger files before & after execution (blocking + rolling back any unauthorized write).
  *   - `diagnosticProbes` supply read-only Phase 1 repro templates and Phase 4 `[DEBUG-<tag>]` probes.
@@ -76,7 +76,6 @@ async function snapshotProtectedAreas(workspaceRoot) {
   await walk(join(workspaceRoot, '.phytory', 'out-of-scope'), 0)
   await walk(join(workspaceRoot, '.git', 'hooks'), 0)
 
-  // Also capture any root-level ledger sqlite files if present in workspace
   const topEntries = await readdir(workspaceRoot, { withFileTypes: true }).catch(() => [])
   for (const entry of topEntries) {
     if (!entry.isFile() || entry.isSymbolicLink()) continue
@@ -99,7 +98,6 @@ async function detectAndRollbackProtectedMutations(workspaceRoot, beforeSnap) {
   const afterSnap = await snapshotProtectedAreas(workspaceRoot)
   const modifiedPaths = []
 
-  // Detect modified or deleted files from beforeSnap
   for (const [rel, prev] of beforeSnap.entries()) {
     const next = afterSnap.get(rel)
     if (!next || next.sha256 !== prev.sha256) {
@@ -110,7 +108,6 @@ async function detectAndRollbackProtectedMutations(workspaceRoot, beforeSnap) {
     }
   }
 
-  // Detect newly created files inside protected areas
   for (const [rel, next] of afterSnap.entries()) {
     if (!beforeSnap.has(rel)) {
       modifiedPaths.push(rel)
@@ -123,10 +120,11 @@ async function detectAndRollbackProtectedMutations(workspaceRoot, beforeSnap) {
 
 async function executeDeclarativeCheck(validator, ctx) {
   const baseDir = ctx.sliceCwd || ctx.workspaceRoot
+  const sourceId = validator.sourceId || 'workspace'
   const meta = {
-    id: `${validator.packId}:${validator.id}`,
+    id: `${sourceId}:${validator.id}`,
     name: validator.name,
-    source: `pack:${validator.packId}`,
+    source: `hook:${sourceId}`,
   }
 
   if (validator.kind === 'file-no-pattern') {
@@ -199,10 +197,11 @@ async function executeDeclarativeCheck(validator, ctx) {
 }
 
 async function executeCommandValidator(validator, ctx, { execFileFn = execFileAsync } = {}) {
+  const sourceId = validator.sourceId || 'workspace'
   const meta = {
-    id: `${validator.packId}:${validator.id}`,
+    id: `${sourceId}:${validator.id}`,
     name: validator.name,
-    source: `pack:${validator.packId}`,
+    source: `hook:${sourceId}`,
   }
   const cwd = ctx.sliceCwd || ctx.workspaceRoot
   const timeoutMs = Number.isFinite(validator.timeoutMs) ? validator.timeoutMs : 15_000
@@ -214,14 +213,13 @@ async function executeCommandValidator(validator, ctx, { execFileFn = execFileAs
       maxBuffer: MAX_OUTPUT_BYTES,
       env: buildSanitizedPythonEnv({
         PHYTORY_BRAKE1_READONLY: '1',
-        PHYTORY_WORKFLOW_HOOK_PACK: validator.packId,
+        PHYTORY_WORKFLOW_HOOK_SOURCE: sourceId,
       }),
     })
     const combined = redactSensitiveText([stdout, stderr].filter(Boolean).join('\n'), {
       workspacePath: ctx.workspaceRoot,
     }).text.trim()
 
-    // Allow command validators to emit structured JSON `{ status, summary, evidence }`
     if (combined.startsWith('{') && combined.endsWith('}')) {
       try {
         const parsed = JSON.parse(combined)
@@ -254,131 +252,40 @@ async function executeCommandValidator(validator, ctx, { execFileFn = execFileAs
   }
 }
 
-async function executeSidecarValidator(validator, ctx, { sidecarEndpoints, getSidecarEndpoint, fetchFn }) {
-  const meta = {
-    id: `${validator.packId}:${validator.id}`,
-    name: validator.name,
-    source: `pack:${validator.packId}:sidecar`,
-  }
-  const ep = typeof getSidecarEndpoint === 'function'
-    ? getSidecarEndpoint(validator.packId)
-    : sidecarEndpoints?.get?.(validator.packId)
-  const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
-  if (!baseUrl || epStatus !== 'ready') {
-    const summaryByStatus = {
-      starting: `受管 sidecar（${validator.packId}）正在启动中，本次跳过只读校验`,
-      restarting: `受管 sidecar（${validator.packId}）正在退避重启中，本次跳过只读校验`,
-      degraded: `受管 sidecar（${validator.packId}）已降级/熔断，本次跳过只读校验`,
-      circuit_open: `受管 sidecar（${validator.packId}）已降级/熔断，本次跳过只读校验`,
-      stopped: `受管 sidecar（${validator.packId}）未启动或已停止，本次跳过只读校验`,
-    }
-    const evidenceByStatus = {
-      starting: 'sidecar_starting',
-      restarting: 'sidecar_restarting',
-      degraded: 'sidecar_degraded',
-      circuit_open: 'sidecar_degraded',
-      stopped: 'sidecar_not_ready',
-    }
-    return normalizeBrake1ValidatorOutput(
-      {
-        status: 'not_run',
-        summary: summaryByStatus[epStatus] || `受管 sidecar（${validator.packId}）未就绪，本次跳过只读校验`,
-        evidence: evidenceByStatus[epStatus] || 'sidecar_not_ready',
-      },
-      meta,
-    )
-  }
-
-  const targetUrl = `${baseUrl.replace(/\/+$/, '')}${validator.endpoint}`
-  const method = validator.method === 'GET' ? 'GET' : 'POST'
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), validator.timeoutMs ?? 15_000)
-
-  try {
-    const res = await fetchFn(targetUrl, {
-      method,
-      signal: controller.signal,
-      headers: {
-        'x-phytory-brake1-readonly': '1',
-        ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(method === 'POST'
-        ? {
-            body: JSON.stringify({
-              readOnly: true,
-              sliceCwd: ctx.sliceCwd,
-              workspaceRoot: ctx.workspaceRoot,
-              outputs: ctx.outputs ?? [],
-              slice: ctx.slice ? { id: ctx.slice.id, title: ctx.slice.title } : null,
-            }),
-          }
-        : {}),
-    })
-    const payload = await res.json().catch(() => null)
-    if (!res.ok) {
-      return normalizeBrake1ValidatorOutput(
-        {
-          status: 'fail',
-          summary: `${validator.name} sidecar 返回 HTTP ${res.status}`,
-          logs: payload?.error ? String(payload.error) : `HTTP ${res.status}`,
-        },
-        meta,
-      )
-    }
-    return normalizeBrake1ValidatorOutput(payload, meta)
-  } catch (error) {
-    const msg = redactSensitiveText(error instanceof Error ? error.message : String(error), {
-      workspacePath: ctx.workspaceRoot,
-    }).text
-    return normalizeBrake1ValidatorOutput(
-      {
-        status: 'fail',
-        summary: `${validator.name} sidecar 只读校验失败：${msg}`,
-        logs: msg,
-      },
-      meta,
-    )
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 /**
- * Create an isolated runtime registry for domain pack `workflowHooks`.
+ * Create an isolated runtime registry for declarative `workflowHooks`.
  */
-export function createWorkflowHooksRegistry(domainExtensions = [], options = {}) {
-  const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : globalThis.fetch
+export function createWorkflowHooksRegistry(entries = [], options = {}) {
   const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFileAsync
-  const sidecarEndpoints = options.sidecarEndpoints ?? null
-  const getSidecarEndpoint = typeof options.getSidecarEndpoint === 'function' ? options.getSidecarEndpoint : null
-  const byPack = new Map()
+  const bySource = new Map()
 
-  const registerValidatedHooks = (packId, packName, hooks) => {
-    if (typeof packId !== 'string' || !packId.trim() || !hooks) return
-    const cleanId = packId.trim()
-    byPack.set(cleanId, {
-      packId: cleanId,
-      packName: typeof packName === 'string' && packName.trim() ? packName.trim() : cleanId,
+  const registerValidatedHooks = (sourceId, sourceName, hooks) => {
+    if (typeof sourceId !== 'string' || !sourceId.trim() || !hooks) return
+    const cleanId = sourceId.trim()
+    bySource.set(cleanId, {
+      sourceId: cleanId,
+      sourceName: typeof sourceName === 'string' && sourceName.trim() ? sourceName.trim() : cleanId,
       hooks,
     })
   }
 
-  const ingestExtension = (ext) => {
-    if (!ext || typeof ext !== 'object' || typeof ext.id !== 'string' || !ext.id.trim()) return
-    const rawHooks = ext.workflowHooks
+  const ingestEntry = (entry) => {
+    if (!entry || typeof entry !== 'object') return
+    const rawId = typeof entry.sourceId === 'string' && entry.sourceId.trim()
+      ? entry.sourceId.trim()
+      : (typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : '')
+    if (!rawId) return
+    const rawHooks = entry.workflowHooks ?? (
+      (entry.triageMatchers || entry.brake1Validators || entry.diagnosticProbes) ? entry : null
+    )
     if (!rawHooks) return
-    const validated = validateWorkflowHooks(rawHooks, {
-      packId: ext.id.trim(),
-      hasSidecar: true,
-      requireDeclaredSidecar: false,
-    })
+    const validated = validateWorkflowHooks(rawHooks, { sourceId: rawId })
     if (!validated.ok) return
-    registerValidatedHooks(ext.id.trim(), ext.name, validated.hooks)
+    registerValidatedHooks(rawId, entry.sourceName ?? entry.name, validated.hooks)
   }
 
-  for (const ext of Array.isArray(domainExtensions) ? domainExtensions : []) {
-    ingestExtension(ext)
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    ingestEntry(entry)
   }
 
   return {
@@ -386,39 +293,36 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
 
     registerExtensions(extensions = []) {
       for (const ext of Array.isArray(extensions) ? extensions : []) {
-        ingestExtension(ext)
+        ingestEntry(ext)
       }
     },
 
     clear() {
-      byPack.clear()
+      bySource.clear()
     },
 
     summary() {
-      const packs = []
-      for (const entry of byPack.values()) {
-        packs.push({
-          packId: entry.packId,
-          packName: entry.packName,
+      const sources = []
+      for (const entry of bySource.values()) {
+        sources.push({
+          sourceId: entry.sourceId,
+          sourceName: entry.sourceName,
           triageMatchers: entry.hooks.triageMatchers.length,
           brake1Validators: entry.hooks.brake1Validators.length,
           diagnosticProbes: entry.hooks.diagnosticProbes.length,
         })
       }
-      return packs
+      return sources
     },
 
-    /**
-     * Collect all declarative `triageMatchers` (category hints ONLY; never overrides 5-state or out-of-scope).
-     */
     getTriageMatchers(extraMatchers = []) {
       const out = []
-      for (const entry of byPack.values()) {
+      for (const entry of bySource.values()) {
         for (const matcher of entry.hooks.triageMatchers) {
           out.push({
             id: matcher.id,
-            packId: entry.packId,
-            packName: entry.packName,
+            sourceId: entry.sourceId,
+            sourceName: entry.sourceName,
             category: matcher.category,
             keywords: [...matcher.keywords],
             ...(matcher.hint ? { hint: matcher.hint } : {}),
@@ -434,19 +338,16 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
       return out
     },
 
-    /**
-     * Compile all declarative `brake1Validators` into read-only sandbox runners compatible with `#41`.
-     * Enforces pre/post filesystem snapshot guards blocking & rolling back any truth/ledger/hook writes.
-     */
     buildBrake1Validators() {
       const runners = []
-      for (const entry of byPack.values()) {
+      for (const entry of bySource.values()) {
         for (const validator of entry.hooks.brake1Validators) {
-          const fullId = `${entry.packId}:${validator.id}`
+          const fullId = `${entry.sourceId}:${validator.id}`
+          const sourceTag = `hook:${entry.sourceId}`
           runners.push({
             id: fullId,
             name: validator.name,
-            source: `pack:${entry.packId}`,
+            source: sourceTag,
             async run(ctx) {
               const beforeSnap = await snapshotProtectedAreas(ctx.workspaceRoot)
               let result
@@ -454,16 +355,13 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
                 result = await executeDeclarativeCheck(validator, ctx)
               } else if (validator.mode === 'command') {
                 result = await executeCommandValidator(validator, ctx, { execFileFn })
-              } else if (validator.mode === 'sidecar') {
-                result = await executeSidecarValidator(validator, ctx, { sidecarEndpoints, getSidecarEndpoint, fetchFn })
               } else {
                 result = normalizeBrake1ValidatorOutput(
                   { status: 'not_run', summary: `未识别的校验模式：${validator.mode}` },
-                  { id: fullId, name: validator.name, source: `pack:${entry.packId}` },
+                  { id: fullId, name: validator.name, source: sourceTag },
                 )
               }
 
-              // Post-execution write guard: intercept & roll back any mutation to truth store, .git/hooks, or ledgers
               const modifiedPaths = await detectAndRollbackProtectedMutations(ctx.workspaceRoot, beforeSnap)
               if (modifiedPaths.length > 0) {
                 const check = detectForbiddenLedgerOrTruthWriteAttempt({ modifiedPaths })
@@ -474,7 +372,7 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
                     evidence: `已拦截并恢复：${modifiedPaths.join(', ')}`,
                     logs: `Blocked unauthorized write to: ${modifiedPaths.join(', ')}`,
                   },
-                  { id: fullId, name: validator.name, source: `pack:${entry.packId}` },
+                  { id: fullId, name: validator.name, source: sourceTag },
                 )
               }
 
@@ -486,18 +384,15 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
       return runners
     },
 
-    /**
-     * Collect declarative `diagnosticProbes` for Diagnostic Loop Phase 1 (repro templates) and Phase 4 (`[DEBUG-<tag>]`).
-     */
     getDiagnosticProbes({ phase = null } = {}) {
       const out = []
-      for (const entry of byPack.values()) {
+      for (const entry of bySource.values()) {
         for (const probe of entry.hooks.diagnosticProbes) {
           if (phase !== null && phase !== undefined && probe.phase !== Number(phase)) continue
           out.push({
             ...probe,
-            packId: entry.packId,
-            packName: entry.packName,
+            sourceId: entry.sourceId,
+            sourceName: entry.sourceName,
           })
         }
       }

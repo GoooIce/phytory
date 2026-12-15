@@ -4,47 +4,22 @@
  */
 import {
   canonicalizeReportFilters,
-  normalizeReportStageCard,
-  type DomainReportPresetDef,
   type ReportFilterDef,
   type ReportFilterValue,
   type ReportStageCard,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import { getDomainReportPresets } from '../domain-extensions.ts';
 import type { HydratedStageViewDef } from '../workspace-reports-client.ts';
 import {
+  MAX_ACTION_LOG,
+  MAX_STAGE_VIEW_REVISIONS,
   asRecord,
+  computeStageViewContentFingerprint,
+  type StageActionLogEntry,
   type StageCategory,
   type StageRefreshChange,
+  type StageViewHistoryEntry,
   type WorkspaceStageSlice,
 } from './types.ts';
-
-/** Convert a registered `DomainReportPresetDef` into a normalized placeholder card for instant/SSR rendering. */
-export function synthesizeCardFromDomainPreset(
-  preset: DomainReportPresetDef & { packId?: string },
-): ReportStageCard | null {
-  return normalizeReportStageCard({
-    id: preset.id,
-    kind: 'preset',
-    title: preset.title,
-    ...(preset.description ? { description: preset.description } : {}),
-    badge: preset.badge || (preset.packId ? `预设报表 · ${preset.packId}` : '预设报表'),
-    source: 'domain_pack',
-    ...(preset.packId ? { packId: preset.packId } : {}),
-    ...(preset.span ? { span: preset.span } : {}),
-    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-    status: 'ready',
-    stale: false,
-    filters: preset.filters,
-    ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-    provenance: {
-      mode: preset.mode,
-      ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-      ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-    },
-  });
-}
 
 export function isIsolatedPanelCard(card: ReportStageCard): boolean {
   if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim() !== '') {
@@ -55,7 +30,7 @@ export function isIsolatedPanelCard(card: ReportStageCard): boolean {
 }
 
 export function isQueryablePresetCard(card: ReportStageCard): boolean {
-  return card.kind === 'preset' && !isIsolatedPanelCard(card);
+  return card.kind === 'preset' && card.source !== 'workspace_view' && !isIsolatedPanelCard(card);
 }
 
 export function hasRenderedPayload(card: ReportStageCard): boolean {
@@ -70,14 +45,10 @@ export function hasRenderedPayload(card: ReportStageCard): boolean {
 export function cardMatchesStageCategory(card: ReportStageCard, category: StageCategory): boolean {
   if (category === 'overview') return true;
   if (category === 'presets') {
-    return card.kind === 'preset' || card.kind === 'db_probe' || card.kind === 'workspace_progress';
+    return card.kind === 'preset' || card.source === 'workspace_view' || card.kind === 'db_probe' || card.kind === 'workspace_progress';
   }
   if (category === 'artifacts') {
     return card.kind === 'artifact';
-  }
-  if (category.startsWith('pack:')) {
-    const packId = category.slice(5);
-    return card.packId === packId;
   }
   return true;
 }
@@ -258,6 +229,102 @@ export function sanitizeSharedFilterPatchValue(val: unknown): ReportFilterValue 
   return null;
 }
 
+export function applyViewRevisionToSlice(
+  prev: WorkspaceStageSlice,
+  incomingCard: ReportStageCard,
+  options: {
+    focusOnNew?: boolean;
+    forceFocus?: boolean;
+    pin?: boolean;
+    eventId?: string;
+    logEntry?: StageActionLogEntry;
+  } = {},
+): WorkspaceStageSlice {
+  const viewId = incomingCard.viewId?.trim();
+  const fp = incomingCard.fingerprint ?? computeStageViewContentFingerprint(incomingCard);
+  const existingIdx = viewId
+    ? prev.cards.findIndex((c) => c.viewId === viewId || c.id === incomingCard.id)
+    : prev.cards.findIndex((c) => c.id === incomingCard.id);
+  const existingCard = existingIdx >= 0 ? prev.cards[existingIdx] : undefined;
+  const existingPinned = prev.pinnedReportIds.includes(incomingCard.id) || existingCard?.pinned === true;
+  const shouldPin = options.pin === true || existingPinned;
+
+  const finalCard: ReportStageCard = {
+    ...incomingCard,
+    ...(existingCard?.source === 'workspace_view' ? { source: 'workspace_view' } : {}),
+    fingerprint: fp,
+    pinned: shouldPin,
+  };
+
+  let nextCards: ReportStageCard[];
+  if (existingIdx >= 0 && viewId) {
+    nextCards = [...prev.cards];
+    nextCards[existingIdx] = finalCard;
+  } else {
+    const rest = prev.cards.filter((c) => c.id !== finalCard.id && (!viewId || c.viewId !== viewId));
+    nextCards = [finalCard, ...rest];
+  }
+
+  const nextPinnedIds = shouldPin
+    ? (prev.pinnedReportIds.includes(finalCard.id)
+        ? prev.pinnedReportIds
+        : [finalCard.id, ...prev.pinnedReportIds])
+    : prev.pinnedReportIds;
+
+  let nextHistoryByViewId = prev.viewHistoryByViewId;
+  if (viewId) {
+    const prevEntry = prev.viewHistoryByViewId[viewId];
+    const baseSnapshots = prevEntry
+      ? prevEntry.snapshots.slice(0, prevEntry.currentIndex + 1)
+      : existingCard
+        ? [{ ...existingCard, fingerprint: existingCard.fingerprint ?? computeStageViewContentFingerprint(existingCard) }]
+        : [];
+    const lastSnap = baseSnapshots[baseSnapshots.length - 1];
+    let nextEntry: StageViewHistoryEntry;
+    if (lastSnap && lastSnap.fingerprint === fp && lastSnap.title === finalCard.title) {
+      const updatedSnapshots = [...(prevEntry ? prevEntry.snapshots : baseSnapshots)];
+      const targetIdx = prevEntry ? prevEntry.currentIndex : updatedSnapshots.length - 1;
+      updatedSnapshots[targetIdx] = finalCard;
+      nextEntry = {
+        viewId,
+        snapshots: updatedSnapshots,
+        currentIndex: targetIdx,
+        savedFingerprint: prevEntry?.savedFingerprint ?? (existingCard?.source === 'workspace_view' ? fp : null),
+        saving: prevEntry?.saving ?? false,
+        saveError: prevEntry?.saveError ?? null,
+      };
+    } else {
+      const nextSnapshots = [...baseSnapshots, finalCard].slice(-MAX_STAGE_VIEW_REVISIONS);
+      nextEntry = {
+        viewId,
+        snapshots: nextSnapshots,
+        currentIndex: nextSnapshots.length - 1,
+        savedFingerprint: prevEntry?.savedFingerprint ?? null,
+        saving: false,
+        saveError: null,
+      };
+    }
+    nextHistoryByViewId = {
+      ...prev.viewHistoryByViewId,
+      [viewId]: nextEntry,
+    };
+  }
+
+  const shouldFocus = options.forceFocus === true || (existingIdx < 0 && options.focusOnNew === true);
+  const hiddenByTab = !cardMatchesStageCategory(finalCard, prev.category);
+
+  return {
+    ...prev,
+    cards: nextCards,
+    pinnedReportIds: nextPinnedIds,
+    viewHistoryByViewId: nextHistoryByViewId,
+    ...(shouldFocus ? { focusedReportId: finalCard.id } : {}),
+    ...(shouldFocus && hiddenByTab ? { category: 'overview' as const } : {}),
+    ...(options.logEntry ? { actionLog: [...prev.actionLog, options.logEntry].slice(-MAX_ACTION_LOG) } : {}),
+    ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+  };
+}
+
 export function mergeCardsPreservingState(
   incoming: readonly ReportStageCard[],
   prevSlice: WorkspaceStageSlice,
@@ -265,17 +332,19 @@ export function mergeCardsPreservingState(
   const pinnedSet = new Set(prevSlice.pinnedReportIds);
   const incomingIds = new Set(incoming.map((c) => c.id));
   const mergedIncoming = incoming.map((card) => {
-    const existing = prevSlice.cards.find((c) => c.id === card.id);
-    const activeFilters = prevSlice.filtersByReportId[card.id] ?? card.activeFilters ?? existing?.activeFilters;
+    const existing = prevSlice.cards.find((c) => c.id === card.id || (card.viewId && c.viewId === card.viewId));
+    const viewHistory = card.viewId ? prevSlice.viewHistoryByViewId[card.viewId] : undefined;
+    const baseCard = viewHistory && existing ? existing : card;
+    const activeFilters = prevSlice.filtersByReportId[card.id] ?? baseCard.activeFilters ?? existing?.activeFilters;
     return {
-      ...card,
-      pinned: pinnedSet.has(card.id) || card.pinned === true,
+      ...baseCard,
+      pinned: pinnedSet.has(baseCard.id) || baseCard.pinned === true,
       ...(activeFilters ? { activeFilters } : {}),
     };
   });
   // Keep live in-session emitted artifact cards that haven't been flushed to host `/list` yet
   const liveOnlyArtifacts = prevSlice.cards.filter(
-    (card) => card.kind === 'artifact' && card.source === 'session_artifact' && !incomingIds.has(card.id),
+    (card) => (card.kind === 'artifact' || Boolean(card.viewId)) && card.source === 'session_artifact' && !incomingIds.has(card.id),
   );
   return [...liveOnlyArtifacts, ...mergedIncoming];
 }
@@ -286,8 +355,6 @@ export function resolveFilterDefsForReport(
 ): ReportFilterDef[] | undefined {
   const fromCard = slice.cards.find((c) => c.id === reportId)?.filters;
   if (Array.isArray(fromCard)) return fromCard;
-  const fromDomainPreset = getDomainReportPresets().find((p) => p.id === reportId)?.filters;
-  if (Array.isArray(fromDomainPreset)) return fromDomainPreset;
   return undefined;
 }
 

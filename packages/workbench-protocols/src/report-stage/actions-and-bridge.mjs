@@ -1,9 +1,9 @@
 /**
- * Read-only Stage Action definitions/validators, IsolatedDomainPanel return postMessage
+ * Read-only Stage Action validators, IsolatedDomainPanel return postMessage
  * contracts, explicit Stage Context chips, and Canvas View Replay provenance validators.
  */
 import {
-  BASE_STAGE_ACTIONS,
+  CARD_SPAN_SET,
   FILTER_KEY_RE,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_CANVAS_REPLAY_CONTEXT_BYTES,
@@ -12,11 +12,9 @@ import {
   MAX_REPORT_FILTERS,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_CONTEXT_CHIP_BYTES,
-  PACK_ID_RE,
-  PACK_STAGE_ACTION_NAME_RE,
   REPORT_ID_RE,
-  STRICT_CONTROL_CHAR_RE,
   VARIABLE_NAME_RE,
+  VIEW_SLUG_RE,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -35,425 +33,17 @@ import {
   validateSharedFiltersMap,
 } from './filters-and-dictionary.mjs';
 
-const BASE_STAGE_ACTION_SET = new Set(BASE_STAGE_ACTIONS);
 const ISOLATED_PANEL_EVENT_SET = new Set(ISOLATED_PANEL_RETURN_EVENT_TYPES);
-const PARAM_PROP_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
 const EXPORT_IMAGE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png$/;
 const EXPORT_IMAGE_PNG_DATA_URL_RE = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/;
 
-const STAGE_ACTION_DEF_ALLOWED_KEYS = new Set([
-  'name',
-  'packId',
-  'actionName',
-  'title',
-  'label',
-  'description',
-  'targetReportId',
-  'targetPanelId',
-  'parameters',
-  'readOnly',
-  'writesTruth',
-  'writesLedger',
-  'mutatesWorkspace',
-]);
-
-const ALLOWED_FLAT_PARAM_TYPES = new Set([
-  'string',
-  'number',
-  'integer',
-  'boolean',
-  'array',
-]);
-
-const ALLOWED_PRIMITIVE_PARAM_TYPES = new Set([
-  'string',
-  'number',
-  'integer',
-  'boolean',
-]);
-
-const ALLOWED_PARAM_SCHEMA_KEYS = new Set([
-  'type',
-  'description',
-  'enum',
-  'minLength',
-  'maxLength',
-  'minimum',
-  'maximum',
-  'maxItems',
-  'items',
-]);
-
-function validateFlatParameterSchema(schema) {
-  if (!isPlainObject(schema) || hasUnsafeTree(schema, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'parameters must be a safe flat JSON Schema object' };
-  }
-  if (schema.type !== 'object') {
-    return { ok: false, error: 'parameters.type must be "object"' };
-  }
-  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) {
-    return { ok: false, error: 'parameters.additionalProperties must be false (fail-closed)' };
-  }
-  for (const topKey of Object.keys(schema)) {
-    if (!['type', 'properties', 'required', 'additionalProperties'].includes(topKey)) {
-      return { ok: false, error: `parameters schema contains unsupported keyword "${topKey}"` };
-    }
-  }
-  if (!isPlainObject(schema.properties)) {
-    return { ok: false, error: 'parameters.properties must be a plain object' };
-  }
-  const propEntries = Object.entries(schema.properties);
-  if (propEntries.length > 24) {
-    return { ok: false, error: 'parameters.properties supports at most 24 fields' };
-  }
-
-  const normalizedProps = {};
-  for (const [propKey, propSchema] of propEntries) {
-    if (!PARAM_PROP_KEY_RE.test(propKey)) {
-      return { ok: false, error: `Invalid parameter property key "${propKey}"` };
-    }
-    if (!isPlainObject(propSchema)) {
-      return { ok: false, error: `Parameter "${propKey}" schema must be a plain object` };
-    }
-    for (const sk of Object.keys(propSchema)) {
-      if (!ALLOWED_PARAM_SCHEMA_KEYS.has(sk)) {
-        return { ok: false, error: `Parameter "${propKey}" uses unsupported schema keyword "${sk}"` };
-      }
-    }
-    const pType = propSchema.type;
-    if (!ALLOWED_FLAT_PARAM_TYPES.has(pType)) {
-      return {
-        ok: false,
-        error: `Parameter "${propKey}" must use a flat primitive or array type (got "${String(pType)}")`,
-      };
-    }
-
-    const outProp = { type: pType };
-    if (propSchema.description !== undefined) {
-      const desc = cleanShortString(propSchema.description, 200);
-      if (!desc) return { ok: false, error: `Parameter "${propKey}".description is invalid` };
-      outProp.description = desc;
-    }
-
-    if (pType === 'string') {
-      if (propSchema.minLength !== undefined) {
-        if (!Number.isInteger(propSchema.minLength) || propSchema.minLength < 0 || propSchema.minLength > 500) {
-          return { ok: false, error: `Parameter "${propKey}".minLength is invalid` };
-        }
-        outProp.minLength = propSchema.minLength;
-      }
-      if (propSchema.maxLength !== undefined) {
-        if (!Number.isInteger(propSchema.maxLength) || propSchema.maxLength < 1 || propSchema.maxLength > 500) {
-          return { ok: false, error: `Parameter "${propKey}".maxLength must be 1..500` };
-        }
-        outProp.maxLength = propSchema.maxLength;
-      }
-    } else if (pType === 'number' || pType === 'integer') {
-      if (propSchema.minimum !== undefined) {
-        if (typeof propSchema.minimum !== 'number' || !Number.isFinite(propSchema.minimum)) {
-          return { ok: false, error: `Parameter "${propKey}".minimum must be a finite number` };
-        }
-        outProp.minimum = propSchema.minimum;
-      }
-      if (propSchema.maximum !== undefined) {
-        if (typeof propSchema.maximum !== 'number' || !Number.isFinite(propSchema.maximum)) {
-          return { ok: false, error: `Parameter "${propKey}".maximum must be a finite number` };
-        }
-        outProp.maximum = propSchema.maximum;
-      }
-    } else if (pType === 'array') {
-      if (!isPlainObject(propSchema.items) || !ALLOWED_PRIMITIVE_PARAM_TYPES.has(propSchema.items.type)) {
-        return { ok: false, error: `Array parameter "${propKey}" requires primitive items schema` };
-      }
-      const itemOut = { type: propSchema.items.type };
-      if (propSchema.items.maxLength !== undefined) {
-        if (!Number.isInteger(propSchema.items.maxLength) || propSchema.items.maxLength < 1 || propSchema.items.maxLength > 256) {
-          return { ok: false, error: `Array parameter "${propKey}".items.maxLength is invalid` };
-        }
-        itemOut.maxLength = propSchema.items.maxLength;
-      }
-      if (propSchema.items.enum !== undefined) {
-        if (!Array.isArray(propSchema.items.enum) || propSchema.items.enum.length === 0 || propSchema.items.enum.length > 100) {
-          return { ok: false, error: `Array parameter "${propKey}".items.enum is invalid` };
-        }
-        itemOut.enum = [...propSchema.items.enum];
-      }
-      outProp.items = itemOut;
-      const maxItems = propSchema.maxItems === undefined ? 50 : propSchema.maxItems;
-      if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > 100) {
-        return { ok: false, error: `Array parameter "${propKey}".maxItems must be 1..100` };
-      }
-      outProp.maxItems = maxItems;
-    }
-
-    if (propSchema.enum !== undefined) {
-      if (!Array.isArray(propSchema.enum) || propSchema.enum.length === 0 || propSchema.enum.length > 100) {
-        return { ok: false, error: `Parameter "${propKey}".enum must be a non-empty array (<= 100)` };
-      }
-      if (pType === 'array') {
-        return { ok: false, error: `Array parameter "${propKey}" cannot declare top-level enum` };
-      }
-      for (const val of propSchema.enum) {
-        if (!matchesPrimitiveType(pType, val)) {
-          return { ok: false, error: `Parameter "${propKey}".enum contains value not matching type "${pType}"` };
-        }
-      }
-      outProp.enum = [...propSchema.enum];
-    }
-
-    normalizedProps[propKey] = outProp;
-  }
-
-  let required = [];
-  if (schema.required !== undefined) {
-    if (!Array.isArray(schema.required)) {
-      return { ok: false, error: 'parameters.required must be an array of property names' };
-    }
-    const seenReq = new Set();
-    for (const reqKey of schema.required) {
-      if (typeof reqKey !== 'string' || !Object.hasOwn(normalizedProps, reqKey)) {
-        return { ok: false, error: `parameters.required references unknown property "${String(reqKey)}"` };
-      }
-      if (!seenReq.has(reqKey)) {
-        seenReq.add(reqKey);
-        required.push(reqKey);
-      }
-    }
-  }
-
-  return {
-    ok: true,
-    schema: {
-      type: 'object',
-      properties: normalizedProps,
-      ...(required.length > 0 ? { required } : {}),
-      additionalProperties: false,
-    },
-  };
-}
-
-function matchesPrimitiveType(type, value) {
-  if (type === 'string') return typeof value === 'string';
-  if (type === 'boolean') return typeof value === 'boolean';
-  if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
-  if (type === 'integer') return typeof value === 'number' && Number.isInteger(value);
-  return false;
-}
-
 /**
- * Validate a domain pack `workbenchExtensions.stageActions[]` declaration.
- * Requires namespaced `<packId>:<actionName>`, read-only enforcement, and a safe flat JSON Schema.
+ * Fail-closed validator for all 7 base read-only Stage Actions:
+ * `focus_report`, `set_report_filters`, `emit_composed_report`, `pin_report`,
+ * `set_shared_filters`, `switch_stage_view`, `focus_entity`.
  */
-export function validateDomainStageActionDef(def, { packId = '' } = {}) {
-  if (!isPlainObject(def)) {
-    return { ok: false, error: 'Domain stage action definition must be a JSON object' };
-  }
-  if (hasUnsafeTree(def, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Domain stage action definition contains forbidden or unsafe keys' };
-  }
-  for (const key of Object.keys(def)) {
-    if (!STAGE_ACTION_DEF_ALLOWED_KEYS.has(key)) {
-      return { ok: false, error: `Domain stage action definition contains unsupported field "${key}"` };
-    }
-  }
-  if (
-    def.readOnly === false
-    || def.writesTruth === true
-    || def.writesLedger === true
-    || def.mutatesWorkspace === true
-  ) {
-    return { ok: false, error: 'Domain stage actions must be strictly read-only (readOnly: true)' };
-  }
-
-  const name = typeof def.name === 'string' ? def.name.trim() : '';
-  const match = PACK_STAGE_ACTION_NAME_RE.exec(name);
-  if (!match) {
-    return {
-      ok: false,
-      error: `Invalid stage action name "${String(def.name)}": must match <packId>:<actionName>`,
-    };
-  }
-  const [, declaredPackId, actionName] = match;
-  const expectedPackId = typeof packId === 'string' && packId.trim() ? packId.trim() : '';
-  if (expectedPackId && declaredPackId !== expectedPackId) {
-    return {
-      ok: false,
-      error: `Stage action "${name}" namespace "${declaredPackId}" does not match packId "${expectedPackId}"`,
-    };
-  }
-  if (typeof def.packId === 'string' && def.packId.trim() && def.packId.trim() !== declaredPackId) {
-    return {
-      ok: false,
-      error: `Stage action "${name}" packId "${def.packId}" does not match namespace "${declaredPackId}"`,
-    };
-  }
-  if (typeof def.actionName === 'string' && def.actionName.trim() && def.actionName.trim() !== actionName) {
-    return {
-      ok: false,
-      error: `Stage action "${name}" actionName "${def.actionName}" does not match "${actionName}"`,
-    };
-  }
-  if (BASE_STAGE_ACTION_SET.has(name) || BASE_STAGE_ACTION_SET.has(actionName)) {
-    return { ok: false, error: `Stage action "${name}" conflicts with a reserved base stage action` };
-  }
-
-  const description = cleanShortString(def.description ?? def.title ?? def.label, 400);
-  if (!description) {
-    return { ok: false, error: `Stage action "${name}" requires a safe non-empty description` };
-  }
-  let title;
-  if (def.title !== undefined || def.label !== undefined) {
-    title = cleanShortString(def.title ?? def.label, 120);
-    if (!title) return { ok: false, error: `Stage action "${name}" has an invalid title/label` };
-  }
-
-  let targetReportId;
-  if (def.targetReportId !== undefined) {
-    const clean = typeof def.targetReportId === 'string' ? def.targetReportId.trim() : '';
-    if (!clean || !REPORT_ID_RE.test(clean)) {
-      return { ok: false, error: `Stage action "${name}".targetReportId is invalid` };
-    }
-    targetReportId = clean;
-  }
-  let targetPanelId;
-  if (def.targetPanelId !== undefined) {
-    const clean = typeof def.targetPanelId === 'string' ? def.targetPanelId.trim() : '';
-    if (!clean || !REPORT_ID_RE.test(clean)) {
-      return { ok: false, error: `Stage action "${name}".targetPanelId is invalid` };
-    }
-    targetPanelId = clean;
-  }
-
-  const paramsCheck = validateFlatParameterSchema(def.parameters);
-  if (!paramsCheck.ok) {
-    return { ok: false, error: `Stage action "${name}": ${paramsCheck.error}` };
-  }
-
-  return {
-    ok: true,
-    actionDef: {
-      name,
-      packId: declaredPackId,
-      actionName,
-      ...(title ? { title } : {}),
-      description,
-      ...(targetReportId ? { targetReportId } : {}),
-      ...(targetPanelId ? { targetPanelId } : {}),
-      parameters: paramsCheck.schema,
-      readOnly: true,
-    },
-  };
-}
-
-function validateValueAgainstFlatSchema(schema, rawParams) {
-  const input = rawParams === undefined || rawParams === null ? {} : rawParams;
-  if (!isPlainObject(input) || hasUnsafeTree(input, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Stage action params must be a safe plain object' };
-  }
-  if (containsUnsafeHtmlOrScript(input)) {
-    return { ok: false, error: 'Stage action params must not contain raw HTML or script payloads' };
-  }
-
-  const props = schema.properties ?? {};
-  for (const key of Object.keys(input)) {
-    if (!Object.hasOwn(props, key)) {
-      return { ok: false, error: `Unknown stage action parameter "${key}"` };
-    }
-  }
-
-  const required = Array.isArray(schema.required) ? schema.required : [];
-  for (const reqKey of required) {
-    if (!Object.hasOwn(input, reqKey) || input[reqKey] === undefined || input[reqKey] === null) {
-      return { ok: false, error: `Missing required stage action parameter "${reqKey}"` };
-    }
-  }
-
-  const normalized = {};
-  for (const [key, propSchema] of Object.entries(props)) {
-    if (!Object.hasOwn(input, key) || input[key] === undefined) continue;
-    const val = input[key];
-    if (propSchema.type === 'array') {
-      if (!Array.isArray(val)) {
-        return { ok: false, error: `Parameter "${key}" must be an array` };
-      }
-      const maxItems = propSchema.maxItems ?? 50;
-      if (val.length > maxItems) {
-        return { ok: false, error: `Parameter "${key}" exceeds maxItems (${maxItems})` };
-      }
-      const itemType = propSchema.items.type;
-      const outItems = [];
-      for (const item of val) {
-        if (!matchesPrimitiveType(itemType, item)) {
-          return { ok: false, error: `Parameter "${key}" array element does not match type "${itemType}"` };
-        }
-        if (itemType === 'string') {
-          const maxLen = propSchema.items.maxLength ?? 256;
-          if (item.length > maxLen || STRICT_CONTROL_CHAR_RE.test(item)) {
-            return { ok: false, error: `Parameter "${key}" contains invalid string element` };
-          }
-        }
-        if (Array.isArray(propSchema.items.enum) && !propSchema.items.enum.includes(item)) {
-          return { ok: false, error: `Parameter "${key}" contains disallowed enum element` };
-        }
-        outItems.push(item);
-      }
-      normalized[key] = outItems;
-      continue;
-    }
-
-    if (!matchesPrimitiveType(propSchema.type, val)) {
-      return { ok: false, error: `Parameter "${key}" must match type "${propSchema.type}"` };
-    }
-    if (propSchema.type === 'string') {
-      const maxLen = propSchema.maxLength ?? 500;
-      const minLen = propSchema.minLength ?? 0;
-      if (val.length < minLen || val.length > maxLen || STRICT_CONTROL_CHAR_RE.test(val)) {
-        return { ok: false, error: `Parameter "${key}" string length or characters invalid` };
-      }
-    }
-    if (propSchema.type === 'number' || propSchema.type === 'integer') {
-      if (typeof propSchema.minimum === 'number' && val < propSchema.minimum) {
-        return { ok: false, error: `Parameter "${key}" must be >= ${propSchema.minimum}` };
-      }
-      if (typeof propSchema.maximum === 'number' && val > propSchema.maximum) {
-        return { ok: false, error: `Parameter "${key}" must be <= ${propSchema.maximum}` };
-      }
-    }
-    if (Array.isArray(propSchema.enum) && !propSchema.enum.includes(val)) {
-      return { ok: false, error: `Parameter "${key}" value is not in allowed enum` };
-    }
-    normalized[key] = val;
-  }
-
-  return { ok: true, params: normalized };
-}
-
-function normalizeRegisteredActionMap(registeredPackActions) {
-  const map = new Map();
-  if (!registeredPackActions) return map;
-  const iterable = registeredPackActions instanceof Map
-    ? registeredPackActions.values()
-    : Array.isArray(registeredPackActions)
-      ? registeredPackActions
-      : [];
-  for (const item of iterable) {
-    const check = validateDomainStageActionDef(item);
-    if (check.ok) {
-      map.set(check.actionDef.name, check.actionDef);
-    }
-  }
-  return map;
-}
-
-/**
- * Fail-closed validator for all Stage Actions:
- * - 4 base actions (`focus_report`, `set_report_filters`, `emit_composed_report`, `pin_report`)
- * - Registered namespaced domain-pack actions (`<packId>:<actionName>`)
- */
-export function validateStageAction(rawAction, optionsOrRegistered = {}) {
-  const options = Array.isArray(optionsOrRegistered) || optionsOrRegistered instanceof Map
-    ? { registeredPackActions: optionsOrRegistered }
-    : (optionsOrRegistered ?? {});
+export function validateStageAction(rawAction, options = {}) {
+  const safeOptions = isPlainObject(options) ? options : {};
 
   if (!isPlainObject(rawAction) || hasUnsafeTree(rawAction, { forbidDynamicKeys: true })) {
     return { ok: false, error: 'Stage action must be a safe plain object' };
@@ -544,8 +134,8 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
     }
 
     let normalizedFilters = {};
-    if (Array.isArray(options.filterDefs)) {
-      const checked = validateReportFilterValues(options.filterDefs, rawAction.filters);
+    if (Array.isArray(safeOptions.filterDefs)) {
+      const checked = validateReportFilterValues(safeOptions.filterDefs, rawAction.filters);
       if (!checked.ok) return { ok: false, error: checked.error };
       normalizedFilters = checked.values;
     } else {
@@ -594,7 +184,7 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
     if (rawFiltersInput !== undefined) {
       const filtersCheck = validateSharedFiltersMap(rawFiltersInput, {
         label: 'set_shared_filters.filters',
-        filterDefs: options.sharedFilterDefs ?? options.filterDefs ?? null,
+        filterDefs: safeOptions.sharedFilterDefs ?? safeOptions.filterDefs ?? null,
         partial: rawAction.replace !== true,
       });
       if (!filtersCheck.ok) return { ok: false, error: filtersCheck.error };
@@ -680,6 +270,8 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
       'report',
       'id',
       'reportId',
+      'viewId',
+      'span',
       'title',
       'badge',
       'subtitle',
@@ -704,6 +296,8 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
     const allowedReportKeys = new Set([
       'id',
       'reportId',
+      'viewId',
+      'span',
       'title',
       'badge',
       'subtitle',
@@ -735,6 +329,26 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
         return { ok: false, error: `emit_composed_report has invalid report id "${String(rawId)}"` };
       }
       id = cleanId;
+    }
+
+    const rawViewId = reportInput.viewId !== undefined ? reportInput.viewId : rawAction.viewId;
+    let viewId;
+    if (rawViewId !== undefined && rawViewId !== null) {
+      const cleanViewId = typeof rawViewId === 'string' ? rawViewId.trim() : '';
+      if (!cleanViewId || cleanViewId.includes('..') || !VIEW_SLUG_RE.test(cleanViewId)) {
+        return { ok: false, error: `emit_composed_report has invalid viewId "${String(rawViewId)}"` };
+      }
+      viewId = cleanViewId;
+    }
+
+    const rawSpan = reportInput.span !== undefined ? reportInput.span : rawAction.span;
+    let span;
+    if (rawSpan !== undefined && rawSpan !== null) {
+      const cleanSpan = typeof rawSpan === 'string' ? rawSpan.trim() : '';
+      if (!CARD_SPAN_SET.has(cleanSpan)) {
+        return { ok: false, error: `emit_composed_report has invalid span "${String(rawSpan)}"` };
+      }
+      span = cleanSpan;
     }
 
     let badge;
@@ -792,6 +406,8 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
         action: 'emit_composed_report',
         report: {
           ...(id ? { id } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(span ? { span } : {}),
           title,
           ...(badge ? { badge } : {}),
           ...(subtitle ? { subtitle } : {}),
@@ -806,49 +422,7 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
     };
   }
 
-  // Domain-pack namespaced action `<packId>:<actionName>`
-  const packMatch = PACK_STAGE_ACTION_NAME_RE.exec(actionName);
-  if (!packMatch) {
-    return { ok: false, error: `Unknown stage action "${actionName}"` };
-  }
-  const registeredMap = normalizeRegisteredActionMap(options.registeredPackActions);
-  const actionDef = registeredMap.get(actionName);
-  if (!actionDef) {
-    return { ok: false, error: `Unregistered domain pack stage action "${actionName}"` };
-  }
-
-  for (const k of Object.keys(rawAction)) {
-    if (!['action', 'params', 'reportId', 'reason', 'readOnly', 'read_only'].includes(k)) {
-      return { ok: false, error: `Stage action "${actionName}" received unsupported field "${k}"` };
-    }
-  }
-
-  let reportId;
-  if (rawAction.reportId !== undefined) {
-    const clean = typeof rawAction.reportId === 'string' ? rawAction.reportId.trim() : '';
-    if (!clean || !REPORT_ID_RE.test(clean)) {
-      return { ok: false, error: `Stage action "${actionName}" has invalid reportId` };
-    }
-    reportId = clean;
-  }
-
-  const paramsCheck = validateValueAgainstFlatSchema(actionDef.parameters, rawAction.params);
-  if (!paramsCheck.ok) {
-    return { ok: false, error: `Stage action "${actionName}": ${paramsCheck.error}` };
-  }
-
-  return {
-    ok: true,
-    action: {
-      action: actionName,
-      packId: actionDef.packId,
-      actionName: actionDef.actionName,
-      ...(reportId ? { reportId } : {}),
-      params: paramsCheck.params,
-      ...(reason ? { reason } : {}),
-      readOnly: true,
-    },
-  };
+  return { ok: false, error: `Unknown stage action "${actionName}"` };
 }
 
 /**
@@ -1349,7 +923,6 @@ export function validateCanvasReplayContext(raw) {
     'workspaceId',
     'stageViewId',
     'reportId',
-    'packId',
     'analysisIndexFingerprint',
     'excludeSemanticMissing',
     'sharedFilters',
@@ -1389,11 +962,6 @@ export function validateCanvasReplayContext(raw) {
     const rid = typeof raw.reportId === 'string' ? raw.reportId.trim() : '';
     if (!rid || !REPORT_ID_RE.test(rid)) return { ok: false, error: 'CanvasReplayContext.reportId is invalid' };
     out.reportId = rid;
-  }
-  if (raw.packId !== undefined && raw.packId !== null) {
-    const pid = typeof raw.packId === 'string' ? raw.packId.trim() : '';
-    if (!pid || !PACK_ID_RE.test(pid)) return { ok: false, error: 'CanvasReplayContext.packId is invalid' };
-    out.packId = pid;
   }
   if (raw.analysisIndexFingerprint !== undefined && raw.analysisIndexFingerprint !== null) {
     const fp = cleanShortString(raw.analysisIndexFingerprint, 160);

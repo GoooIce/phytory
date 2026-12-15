@@ -3,11 +3,22 @@
  * and isolated-panel return payload helpers for Session Mode.
  */
 import {
-  CONFINED_PACK_ID_RE,
   buildConfinedAssetBases,
-  extractPackIdFromIsolatedPanelUrl,
   normalizeConfinedWorkspaceId,
 } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
+  PHYTORY_ARTIFACT_FENCE_LANG,
+  parsePhytoryArtifactDescriptor,
+} from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
+  parsePhytoryUiFenceInfo,
+} from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
+  normalizeActiveStageViews,
+  type ActiveStageViewInput,
+  type ActiveStageViewSummary,
+} from '../../../../packages/workbench-protocols/src/turn-ui-routing-contract.mjs';
+import { extractGenerativeArtifactRefFromCard } from '../generative-artifacts-client.ts';
 import {
   REPORT_ID_RE,
   canonicalizeReportFilters,
@@ -177,9 +188,6 @@ function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' 
   if (category === 'overview') return locale === 'en' ? 'Overview' : '总览';
   if (category === 'presets') return locale === 'en' ? 'Preset Reports' : '预设报表';
   if (category === 'artifacts') return locale === 'en' ? 'Session Artifacts' : '会话产物';
-  if (category.startsWith('pack:')) {
-    return locale === 'en' ? `Pack · ${category.slice(5)}` : `领域包 · ${category.slice(5)}`;
-  }
   return category;
 }
 
@@ -534,15 +542,15 @@ export function buildIsolatedPanelInitPayload(params: {
   compact?: boolean;
   presentationMode?: boolean;
   workspaceId?: string | null;
-  packId?: string | null;
+  artifactId?: string | null;
   isolatedPanelUrl?: string | null;
 }): IsolatedPanelInitPayload {
   const normalizedWorkspaceId = normalizeConfinedWorkspaceId(params.workspaceId);
-  const resolvedPackId =
-    (typeof params.packId === 'string' && CONFINED_PACK_ID_RE.test(params.packId.trim()) ? params.packId.trim() : null)
-    ?? extractPackIdFromIsolatedPanelUrl(params.isolatedPanelUrl);
-  const assetBases = resolvedPackId
-    ? buildConfinedAssetBases({ packId: resolvedPackId, workspaceId: normalizedWorkspaceId })
+  const assetBases = normalizedWorkspaceId
+    ? buildConfinedAssetBases({
+        workspaceId: normalizedWorkspaceId,
+        artifactId: params.artifactId ?? null,
+      })
     : null;
   return {
     reportId: params.reportId,
@@ -593,7 +601,7 @@ export function buildIsolatedPanelCitationChip(
  * `phytory:stage-send-canvas` isolated panel return event for handoff via `onSendReportToCanvas`.
  */
 export function buildCardFromIsolatedPanelSendCanvas(
-  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'packId' | 'fingerprint' | 'activeFilters'>,
+  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'fingerprint' | 'activeFilters'>,
   event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-send-canvas' }>,
   slice: WorkspaceStageSlice,
 ): ReportStageCard | null {
@@ -612,9 +620,8 @@ export function buildCardFromIsolatedPanelSendCanvas(
     kind: 'preset',
     title: rep.title,
     ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
-    badge: rep.badge || sourceCard.badge || '领域微面板快照',
-    source: sourceCard.source || 'domain_pack',
-    ...(sourceCard.packId ? { packId: sourceCard.packId } : {}),
+    badge: rep.badge || sourceCard.badge || '隔离微面板快照',
+    source: sourceCard.source || 'session_artifact',
     status: 'ready',
     pinned: false,
     stale: false,
@@ -629,4 +636,131 @@ export function buildCardFromIsolatedPanelSendCanvas(
     },
     updatedAt: Date.now(),
   });
+}
+
+const FENCED_CODE_BLOCK_RE = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
+
+/**
+ * Extract lightweight generative view summaries (`phytory_ui` with explicit `viewId`
+ * and `phytory-artifact` descriptors) from markdown response text (newest-first).
+ */
+export function extractGenerativeViewsFromMarkdown(
+  markdown: string | null | undefined,
+): ActiveStageViewInput[] {
+  if (typeof markdown !== 'string' || !markdown.includes('```')) return [];
+  const found: ActiveStageViewInput[] = [];
+  FENCED_CODE_BLOCK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = FENCED_CODE_BLOCK_RE.exec(markdown)) !== null) {
+    const infoLine = (match[1] ?? '').trim();
+    const body = match[2] ?? '';
+    if (!infoLine) continue;
+    const lowerInfo = infoLine.toLowerCase();
+    if (lowerInfo === PHYTORY_ARTIFACT_FENCE_LANG || lowerInfo.startsWith(`${PHYTORY_ARTIFACT_FENCE_LANG} `)) {
+      const parsed = parsePhytoryArtifactDescriptor(body);
+      if (parsed.ok) {
+        found.push({
+          viewId: parsed.descriptor.viewId,
+          artifactId: parsed.descriptor.artifactId,
+          title: parsed.descriptor.title,
+          surface: 'artifact',
+        });
+      }
+      continue;
+    }
+    const fenceInfo = parsePhytoryUiFenceInfo(infoLine);
+    if (fenceInfo.isPhytoryUi && fenceInfo.viewId) {
+      found.push({
+        viewId: fenceInfo.viewId,
+        title: fenceInfo.title ?? fenceInfo.viewId,
+        surface: 'phytory_ui',
+      });
+    }
+  }
+  return found.reverse();
+}
+
+/**
+ * Summarize active Workspace Report Stage generative views (`phytory_ui` & `artifact`)
+ * and currently focused stage `viewId` for pre-turn `System One` UI routing (`#251`).
+ */
+export function summarizeActiveStageViewsForRouting(
+  slice: WorkspaceStageSlice | null | undefined,
+  extraViews: readonly ActiveStageViewInput[] = [],
+): {
+  activeStageViews: ActiveStageViewSummary[];
+  focusedStageViewId: string | null;
+} {
+  const candidates: ActiveStageViewInput[] = [];
+  let resolvedFocusedViewId: string | null = null;
+
+  if (slice && slice.cards.length > 0) {
+    const visible = resolveVisibleStageCards(slice);
+    const visibleIds = new Set(visible.map((c) => c.id));
+    const orderedCards = [
+      ...visible,
+      ...slice.cards.filter((c) => !visibleIds.has(c.id)),
+    ];
+    const focusedReportId = typeof slice.focusedReportId === 'string' && slice.focusedReportId.trim()
+      ? slice.focusedReportId.trim()
+      : null;
+
+    for (const card of orderedCards) {
+      const artifactRef = extractGenerativeArtifactRefFromCard(card);
+      if (artifactRef) {
+        const viewId = card.viewId || artifactRef.viewId || card.id;
+        const isFocused = Boolean(
+          focusedReportId
+          && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
+        );
+        if (isFocused && !resolvedFocusedViewId) {
+          resolvedFocusedViewId = viewId;
+        }
+        candidates.push({
+          viewId,
+          artifactId: artifactRef.artifactId,
+          title: card.title || artifactRef.title,
+          surface: 'artifact',
+          focused: isFocused,
+        });
+        continue;
+      }
+
+      const hasGenerativeLayout = Array.isArray(card.blocks)
+        && card.blocks.some((b) => b.kind === 'generative_layout');
+      if (hasGenerativeLayout) {
+        const viewId = card.viewId || card.id;
+        const isFocused = Boolean(
+          focusedReportId
+          && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
+        );
+        if (isFocused && !resolvedFocusedViewId) {
+          resolvedFocusedViewId = viewId;
+        }
+        candidates.push({
+          viewId,
+          title: card.title || viewId,
+          surface: 'phytory_ui',
+          focused: isFocused,
+        });
+      }
+    }
+  }
+
+  for (const extra of extraViews) {
+    if (!extra) continue;
+    if (extra.focused && !resolvedFocusedViewId && typeof extra.viewId === 'string' && extra.viewId.trim()) {
+      resolvedFocusedViewId = extra.viewId.trim();
+    }
+    candidates.push(extra);
+  }
+
+  const activeStageViews = normalizeActiveStageViews(candidates, {
+    focusedStageViewId: resolvedFocusedViewId,
+  });
+  const focusedStageViewId = activeStageViews.find((v) => v.focused)?.viewId ?? null;
+  return {
+    activeStageViews,
+    focusedStageViewId,
+  };
 }

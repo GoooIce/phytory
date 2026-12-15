@@ -11,7 +11,15 @@ import {
   type ReactNode,
 } from 'react';
 import { z } from 'zod';
+import {
+  isWorkspaceDataBinding,
+  type PhytoryUiWorkspaceDataBinding,
+} from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import type { WorkbenchLocale } from '../settings.ts';
+import type { WorkspaceDataSliceResult } from '../workspace-reports-client.ts';
+import { GenMediaCompareWidget, mediaComparePropsSchema } from './MediaCompareBlock.tsx';
+import { GenSpecChartWidget, specChartPropsSchema, toFiniteChartNumber } from './SpecChartBlock.tsx';
+import { GenViewport3DWidget, viewport3dPropsSchema } from './Viewport3DBlock.tsx';
 import {
   applyLocalStateIntent,
   createBlockCatalog,
@@ -22,11 +30,17 @@ import type {
   BlockCatalog,
   BlockSpec,
   EvaluatedSurfaceNode,
+  GenerativeContainerSurface,
   GenerativeSurfaceSource,
   PhytoryUiStateBinding,
   SurfaceEnv,
   SurfaceIntent,
 } from './types.ts';
+import {
+  WorkspaceDataStatusFallback,
+  useWorkspaceDataBinding,
+  workspaceDataBindingSchema,
+} from './workspace-data.tsx';
 
 // ---------------------------------------------------------------------------
 // Zod Schemas for the 15 MIT Base Exploratory Blocks
@@ -258,27 +272,45 @@ function GenTabsWidget({
   );
 }
 
-function GenDataTableWidget({
+function GenDataTableWidget<TContext = unknown>({
   columns,
-  rows,
+  rowsOrBinding,
   caption,
   filterValue,
   filterColumn,
-  locale,
+  env,
 }: {
   columns: readonly string[];
-  rows: ReadonlyArray<Record<string, unknown> | readonly unknown[]>;
+  rowsOrBinding:
+    | ReadonlyArray<Record<string, unknown> | readonly unknown[]>
+    | PhytoryUiWorkspaceDataBinding;
   caption?: string;
   filterValue?: unknown;
   filterColumn?: string;
-  locale: WorkbenchLocale;
+  env: SurfaceEnv<TContext>;
 }) {
+  const locale = env.locale;
   const captionId = useId();
+  const binding = isWorkspaceDataBinding(rowsOrBinding) ? rowsOrBinding : null;
+  const dataState = useWorkspaceDataBinding(binding, env);
+
+  const effectiveColumns = useMemo<readonly string[]>(() => {
+    if (columns.length > 0) return columns;
+    if (dataState.status === 'ready') return dataState.slice.columns;
+    return columns;
+  }, [columns, dataState]);
+
+  const rows: ReadonlyArray<Record<string, unknown> | readonly unknown[]> = useMemo(() => {
+    if (dataState.status === 'ready') return dataState.slice.rows;
+    if (Array.isArray(rowsOrBinding)) return rowsOrBinding;
+    return [];
+  }, [dataState, rowsOrBinding]);
+
   const normalizedRows = useMemo(() => {
     const activeFilter = filterValue !== undefined && filterValue !== null && String(filterValue) !== '' && String(filterValue).toLowerCase() !== 'all'
       ? String(filterValue)
       : null;
-    const filterColIndex = filterColumn ? columns.indexOf(filterColumn) : -1;
+    const filterColIndex = filterColumn ? effectiveColumns.indexOf(filterColumn) : -1;
 
     const filtered = rows.filter((row) => {
       if (!activeFilter) return true;
@@ -297,22 +329,33 @@ function GenDataTableWidget({
 
     return filtered.slice(0, 200).map((row) => {
       if (Array.isArray(row)) {
-        return columns.map((_, idx) => row[idx]);
+        return effectiveColumns.map((_, idx) => row[idx]);
       }
       const rec = row as Record<string, unknown>;
-      return columns.map((col) => rec[col]);
+      return effectiveColumns.map((col) => rec[col]);
     });
-  }, [columns, filterColumn, filterValue, rows]);
+  }, [effectiveColumns, filterColumn, filterValue, rows]);
 
   const tableCssVars = useMemo(() => {
     const vars: Record<string, string> = {};
-    columns.forEach((col, idx) => {
+    effectiveColumns.forEach((col, idx) => {
       vars[`--wb-gen-col-${idx + 1}`] = JSON.stringify(col);
     });
     return vars as CSSProperties;
-  }, [columns]);
+  }, [effectiveColumns]);
+
+  if (dataState.status !== 'inline' && dataState.status !== 'ready') {
+    return (
+      <WorkspaceDataStatusFallback
+        state={dataState}
+        blockName="DataTable"
+        locale={locale}
+      />
+    );
+  }
 
   const effectiveCaption = caption || (locale === 'en' ? 'Exploratory data table' : '探索数据表');
+  const sliceMeta = dataState.status === 'ready' ? dataState.slice : null;
 
   return (
     <div
@@ -325,10 +368,17 @@ function GenDataTableWidget({
       <table className="wb-gen-table" style={tableCssVars}>
         <caption id={captionId} className="wb-gen-table-caption">
           {effectiveCaption}
+          {sliceMeta ? (
+            <span className="wb-gen-table-slice-meta" data-gen-table-total-rows={sliceMeta.totalRows}>
+              {locale === 'en'
+                ? ` · ${normalizedRows.length} / ${sliceMeta.totalRows} rows${sliceMeta.truncated ? ' (read-only slice)' : ''}`
+                : ` · 已加载 ${normalizedRows.length} / ${sliceMeta.totalRows} 行${sliceMeta.truncated ? '（只读切片）' : ''}`}
+            </span>
+          ) : null}
         </caption>
         <thead>
           <tr>
-            {columns.map((col, idx) => (
+            {effectiveColumns.map((col, idx) => (
               <th key={`${col}-${idx}`} scope="col">
                 {col}
               </th>
@@ -338,7 +388,7 @@ function GenDataTableWidget({
         <tbody>
           {normalizedRows.length === 0 ? (
             <tr>
-              <td colSpan={Math.max(1, columns.length)} className="wb-gen-table-empty">
+              <td colSpan={Math.max(1, effectiveColumns.length)} className="wb-gen-table-empty">
                 {locale === 'en' ? 'No matching rows under current filter.' : '当前筛选条件下无匹配记录。'}
               </td>
             </tr>
@@ -357,7 +407,7 @@ function GenDataTableWidget({
                   return (
                     <td
                       key={cIdx}
-                      data-col-label={columns[cIdx]}
+                      data-col-label={effectiveColumns[cIdx]}
                       className={isNumeric ? 'is-num' : undefined}
                     >
                       {formatScalar(cell)}
@@ -467,30 +517,49 @@ function GenToggleGroupWidget({
   );
 }
 
-function GenSimpleChartWidget({
+function GenSimpleChartWidget<TContext = unknown>({
   chartType,
-  data,
+  dataOrBinding,
   xKey,
   yKey,
   title,
-  locale,
+  env,
 }: {
   chartType: 'bar' | 'line' | 'point';
-  data: ReadonlyArray<Record<string, unknown>>;
+  dataOrBinding: ReadonlyArray<Record<string, unknown>> | PhytoryUiWorkspaceDataBinding;
   xKey: string;
   yKey: string;
   title?: string;
-  locale: WorkbenchLocale;
+  env: SurfaceEnv<TContext>;
 }) {
+  const locale = env.locale;
+  const binding = isWorkspaceDataBinding(dataOrBinding) ? dataOrBinding : null;
+  const dataState = useWorkspaceDataBinding(binding, env);
+  const data: ReadonlyArray<Record<string, unknown>> = useMemo(() => {
+    if (dataState.status === 'ready') return dataState.slice.rows;
+    if (Array.isArray(dataOrBinding)) return dataOrBinding;
+    return [];
+  }, [dataOrBinding, dataState]);
+
   const points = useMemo(() => {
     const out: Array<{ xLabel: string; y: number }> = [];
     for (const row of data.slice(0, 48)) {
-      const yVal = Number(row[yKey]);
-      if (!Number.isFinite(yVal)) continue;
+      const yVal = toFiniteChartNumber(row[yKey]);
+      if (yVal === null) continue;
       out.push({ xLabel: formatScalar(row[xKey]), y: yVal });
     }
     return out;
   }, [data, xKey, yKey]);
+
+  if (dataState.status !== 'inline' && dataState.status !== 'ready') {
+    return (
+      <WorkspaceDataStatusFallback
+        state={dataState}
+        blockName="SimpleChart"
+        locale={locale}
+      />
+    );
+  }
 
   const captionText = title || `${yKey} vs ${xKey}`;
   if (points.length === 0) {
@@ -792,22 +861,35 @@ export function createExplorationCatalog<TContext = unknown>(
       positionalArgs: ['columns', 'rows', 'caption', 'filterValue', 'filterColumn'],
       minArgs: 2,
       maxArgs: 5,
-      promptDescription: 'DataTable(columns: string[], rows: (object|array)[], caption?: string, filterValue?: any, filterColumn?: string)',
-      schema: z.object({
-        columns: z.array(z.string().min(1).max(128)).min(1).max(32),
-        rows: z.array(z.union([z.record(z.unknown()), z.array(z.unknown())])).max(500),
-        caption: z.string().max(160).optional(),
-        filterValue: z.unknown().optional(),
-        filterColumn: z.string().max(128).optional(),
-      }),
+      promptDescription: 'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string, filterValue?: any, filterColumn?: string)',
+      schema: z
+        .object({
+          columns: z.array(z.string().min(1).max(128)).max(32),
+          rows: z.union([
+            z.array(z.union([z.record(z.unknown()), z.array(z.unknown())])).max(500),
+            workspaceDataBindingSchema,
+          ]),
+          caption: z.string().max(160).optional(),
+          filterValue: z.unknown().optional(),
+          filterColumn: z.string().max(128).optional(),
+        })
+        .superRefine((val, ctx) => {
+          if (!isWorkspaceDataBinding(val.rows) && val.columns.length === 0) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['columns'],
+              message: 'DataTable requires at least 1 column name when rows are inline',
+            });
+          }
+        }),
       render: ({ props, env }) => (
         <GenDataTableWidget
           columns={props.columns}
-          rows={props.rows}
+          rowsOrBinding={props.rows}
           caption={props.caption}
           filterValue={props.filterValue}
           filterColumn={props.filterColumn}
-          locale={env.locale}
+          env={env}
         />
       ),
     }),
@@ -817,10 +899,10 @@ export function createExplorationCatalog<TContext = unknown>(
       positionalArgs: ['chartType', 'data', 'xKey', 'yKey', 'title'],
       minArgs: 4,
       maxArgs: 5,
-      promptDescription: 'SimpleChart(chartType: "bar"|"line"|"point", data: object[], xKey: string, yKey: string, title?: string)',
+      promptDescription: 'SimpleChart(chartType: "bar"|"line"|"point", data: object[]|WorkspaceData(pathOrIndex, options?), xKey: string, yKey: string, title?: string)',
       schema: z.object({
         chartType: z.enum(['bar', 'line', 'point']),
-        data: z.array(z.record(z.unknown())).max(200),
+        data: z.union([z.array(z.record(z.unknown())).max(500), workspaceDataBindingSchema]),
         xKey: z.string().min(1).max(128),
         yKey: z.string().min(1).max(128),
         title: z.string().max(160).optional(),
@@ -828,13 +910,23 @@ export function createExplorationCatalog<TContext = unknown>(
       render: ({ props, env }) => (
         <GenSimpleChartWidget
           chartType={props.chartType}
-          data={props.data}
+          dataOrBinding={props.data}
           xKey={props.xKey}
           yKey={props.yKey}
           title={props.title}
-          locale={env.locale}
+          env={env}
         />
       ),
+    }),
+
+    defineBlockSpec({
+      name: 'SpecChart',
+      positionalArgs: ['spec', 'data', 'title'],
+      minArgs: 1,
+      maxArgs: 3,
+      promptDescription: 'SpecChart(spec: { mark, encoding, regression?, layer?, facet?, transform?, title? }, data?: object[]|WorkspaceData(pathOrIndex, options?), title?: string)',
+      schema: specChartPropsSchema,
+      render: ({ props, env }) => <GenSpecChartWidget props={props} env={env} />,
     }),
 
     defineBlockSpec({
@@ -1083,6 +1175,40 @@ export function createExplorationCatalog<TContext = unknown>(
         );
       },
     }),
+
+    defineBlockSpec({
+      name: 'Viewport3D',
+      positionalArgs: ['assetPath', 'title', 'options'],
+      minArgs: 1,
+      maxArgs: 3,
+      promptDescription:
+        'Viewport3D(assetPath: string, title?: string, options?: { format?: "glb"|"gltf"|"obj"|"stl", caption?: string, cameraPreset?: "iso"|"front"|"top"|"side" })',
+      schema: viewport3dPropsSchema,
+      render: ({ props, env }) => (
+        <GenViewport3DWidget
+          props={props}
+          env={env}
+          locale={env.locale}
+        />
+      ),
+    }),
+
+    defineBlockSpec({
+      name: 'MediaCompare',
+      positionalArgs: ['beforePath', 'afterPath', 'beforeLabel', 'afterLabel', 'caption', 'defaultMode'],
+      minArgs: 2,
+      maxArgs: 6,
+      promptDescription:
+        'MediaCompare(beforePath: string, afterPath: string, beforeLabel?: string, afterLabel?: string, caption?: string, defaultMode?: "split"|"side-by-side")',
+      schema: mediaComparePropsSchema,
+      render: ({ props, env }) => (
+        <GenMediaCompareWidget
+          props={props}
+          env={env}
+          locale={env.locale}
+        />
+      ),
+    }),
   ];
 
   return createBlockCatalog<TContext>('urn:phytory:generative-surface:1', [
@@ -1102,6 +1228,14 @@ export interface GenerativeSurfaceProps<TContext = unknown> {
   catalog?: BlockCatalog<TContext>;
   locale?: WorkbenchLocale;
   readOnly?: boolean;
+  workspaceId?: string | null;
+  containerSurface?: GenerativeContainerSurface;
+  workspaceDataSlices?: Readonly<Record<string, WorkspaceDataSliceResult>>;
+  loadWorkspaceDataSlice?: (
+    binding: PhytoryUiWorkspaceDataBinding,
+    workspaceId: string,
+    signal?: AbortSignal,
+  ) => Promise<WorkspaceDataSliceResult>;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   hostContext?: TContext;
   maxBlocks?: number;
@@ -1114,6 +1248,10 @@ export function GenerativeSurface<TContext = unknown>({
   catalog = DEFAULT_EXPLORATION_CATALOG as BlockCatalog<TContext>,
   locale = 'zh',
   readOnly = false,
+  workspaceId = null,
+  containerSurface,
+  workspaceDataSlices,
+  loadWorkspaceDataSlice,
   canDispatchIntent,
   hostContext,
   maxBlocks,
@@ -1169,6 +1307,10 @@ export function GenerativeSurface<TContext = unknown>({
     locale,
     readOnly,
     isStreaming: evaluation.status === 'streaming',
+    workspaceId,
+    containerSurface,
+    workspaceDataSlices,
+    loadWorkspaceDataSlice,
     canDispatchIntent,
     hostContext,
   };

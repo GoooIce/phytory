@@ -57,9 +57,6 @@ interface P3Harness {
     canvasEnHtml: string;
     sessionHtml: string;
     auxHtml: string;
-    ledgerHtml: string;
-    singleLedgerHtml: string;
-    staleSingleLedgerHtml: string;
     tutorialHtml: string;
     tutorialEnHtml: string;
     readOnlyShareHtml: string;
@@ -88,7 +85,6 @@ interface P3Harness {
     saveErrorBannerEnHtml: string;
     saveErrorSharedConflictEnHtml: string;
     syncErrorBannerEnHtml: string;
-    degradedPackBannerEnHtml: string;
     loadingEnHtml: string;
     titlePillUnlockedEnHtml: string;
     titlePillLockedEnHtml: string;
@@ -110,7 +106,7 @@ const harnessPromise = loadTsxHarness<P3Harness>({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { ReactFlowProvider } from '@xyflow/react';
-    import { WorkbenchApp, DesktopStatusBanner, handleWorkbenchGlobalShortcut } from '../App.tsx';
+    import { WorkbenchApp, handleWorkbenchGlobalShortcut } from '../App.tsx';
     import { CanvasRoute } from '../canvas/CanvasRoute.tsx';
     import { CanvasTitlePill } from '../canvas/CanvasTitlePill.tsx';
     import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
@@ -335,14 +331,6 @@ const harnessPromise = loadTsxHarness<P3Harness>({
     export function renderAppA11yStates() {
       return withMinimalBrowser(() => {
         clearDomainExtensions();
-        registerDomainExtension({
-          id: 'demo-pack',
-          name: 'Demo Pack',
-          ledgerRoutes: [
-            { id: 'demo-pack:ledger-a', labelZh: '扩展面板甲', labelEn: 'Panel A', isolatedPanelUrl: '/panel-a.html', readOnlyAllowed: true },
-            { id: 'demo-pack:ledger-b', labelZh: '扩展面板乙', labelEn: 'Panel B', isolatedPanelUrl: '/panel-b.html', readOnlyAllowed: true },
-          ],
-        });
         try {
           const base = {
             ready: true,
@@ -371,9 +359,6 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           const auxHtml = withWorkbenchSsrState({ ...base, route: 'aux' }, () =>
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          const ledgerHtml = withWorkbenchSsrState({ ...base, route: 'demo-pack:ledger-a' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
           const tutorialHtml = withWorkbenchSsrState(
             { ...base, route: 'canvas', source: 'corpus', corpusId: 'guided-tutorial', projectName: null, tutorialActive: true, readOnly: true },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
@@ -382,32 +367,15 @@ const harnessPromise = loadTsxHarness<P3Harness>({
             { ...base, route: 'canvas', source: 'corpus', corpusId: 'guided-tutorial', projectName: null, tutorialActive: true, readOnly: true, locale: 'en' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          clearDomainExtensions();
           const readOnlyShareHtml = withWorkbenchSsrState(
             { ...base, route: 'canvas', source: 'share', projectName: null, tutorialActive: false, readOnly: true },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          registerDomainExtension({
-            id: 'single-pack',
-            name: 'Single Pack',
-            ledgerRoutes: [
-              { id: 'single-pack:only', labelZh: '单扩展面板', labelEn: 'Single Panel', isolatedPanelUrl: '/panel-only.html', readOnlyAllowed: true },
-            ],
-          });
-          const singleLedgerHtml = withWorkbenchSsrState({ ...base, route: 'single-pack:only' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          const staleSingleLedgerHtml = withWorkbenchSsrState({ ...base, route: 'single-pack:missing' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
           return {
             canvasHtml,
             canvasEnHtml,
             sessionHtml,
             auxHtml,
-            ledgerHtml,
-            singleLedgerHtml,
-            staleSingleLedgerHtml,
             tutorialHtml,
             tutorialEnHtml,
             readOnlyShareHtml,
@@ -698,13 +666,6 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           history: emptyHistory(),
         }, () => renderToStaticMarkup(React.createElement(WorkbenchApp)));
 
-        const degradedPackBannerEnHtml = renderToStaticMarkup(
-          React.createElement(DesktopStatusBanner, {
-            locale: 'en',
-            degradedPacksOverride: [{ packId: 'demo-pack', label: 'data_missing' }],
-          }),
-        );
-
         const loadingEnHtml = withWorkbenchSsrState({
           ready: false,
           error: null,
@@ -788,7 +749,6 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           saveErrorBannerEnHtml,
           saveErrorSharedConflictEnHtml,
           syncErrorBannerEnHtml,
-          degradedPackBannerEnHtml,
           loadingEnHtml,
           titlePillUnlockedEnHtml,
           titlePillLockedEnHtml,
@@ -925,15 +885,12 @@ test('#F12: route-scoped Cmd/Ctrl+K and input/modal-guarded Cmd/Ctrl+1/2', async
   assert.equal(res.cmd1BlockedByModalDialog, true);
 });
 
-test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including ledger, tutorial, and single-tab read-only', async () => {
+test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including tutorial and single-tab read-only', async () => {
   const harness = await harnessPromise;
   const {
     canvasHtml,
     sessionHtml,
     auxHtml,
-    ledgerHtml,
-    singleLedgerHtml,
-    staleSingleLedgerHtml,
     tutorialHtml,
     tutorialEnHtml,
     readOnlyShareHtml,
@@ -943,9 +900,6 @@ test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including l
     ['canvas', canvasHtml],
     ['session', sessionHtml],
     ['aux', auxHtml],
-    ['ledger', ledgerHtml],
-    ['singleLedger', singleLedgerHtml],
-    ['staleSingleLedger', staleSingleLedgerHtml],
     ['tutorialZh', tutorialHtml],
     ['tutorialEn', tutorialEnHtml],
     ['readOnlyShare', readOnlyShareHtml],
@@ -965,12 +919,6 @@ test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including l
       assert.match(mainTag, /\baria-label="[^"]+"/, `${name}: <main> without aria-labelledby must have aria-label`);
     }
   }
-
-  // Ledger subnav has role="tablist", role="tab", aria-selected, and roving tabIndex
-  const subnav = ledgerHtml.match(/<nav[^>]*data-workbench-ledger-subnav=""[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? '';
-  assert.match(subnav, /role="tablist"/);
-  assert.match(subnav, /id="wb-route-ledger-tab-0"[^>]*role="tab"[^>]*aria-selected="true"[^>]*tabindex="0"/);
-  assert.match(subnav, /id="wb-route-ledger-tab-1"[^>]*role="tab"[^>]*aria-selected="false"[^>]*tabindex="-1"/);
 
   // Drawer & WorkspaceReportStage tablists also expose roving tabIndex
   const { drawerHtml, stageHtml } = harness.renderDrawerAndStageTabs();
@@ -1009,7 +957,6 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
 
   // Key Enter-submit input files & unified dual-mode composer engine import/call isImeComposing
   for (const rel of [
-    'components/LocalRedactionGatePreview.tsx',
     'session/SessionChatPane.tsx',
     'canvas/NodeContextMenuPanels.tsx',
     'lib/composer-interaction-engine.ts',
@@ -1028,7 +975,6 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
       draftText: '正在输入中文',
       locked: false,
       activePreset: 'standard',
-      domainModes: [],
     },
     lookup: {
       resolveWorkspaceCwd: () => null,
@@ -1210,10 +1156,6 @@ test('ADR-0029 T4 i18n: zero CJK leakage in en locale across WorkbenchApp header
   assert.match(syncBanner, /Shared canvas/i);
   assert.doesNotMatch(syncBanner, /[\u4e00-\u9fff]/, 'en syncError banner must not leak CJK');
 
-  assert.match(out.degradedPackBannerEnHtml, /data-desktop-pack-degraded=""/);
-  assert.match(out.degradedPackBannerEnHtml, /degraded/i);
-  assert.doesNotMatch(out.degradedPackBannerEnHtml, /[\u4e00-\u9fff]/, 'en DesktopStatusBanner must not leak CJK');
-
   const loadingDiv = out.loadingEnHtml.match(/<div class="wb-loading"[^>]*data-workbench-loading=""[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
   assert.ok(loadingDiv.length > 0);
   assert.match(loadingDiv, /Loading local canvas/);
@@ -1349,17 +1291,13 @@ test('ADR-0029 T4 craft & a11y: .wb-tab-kbd >= 4.5:1 contrast across all 3 theme
   assert.equal(onEnter, null, 'Enter must be left to native button activation');
   assert.equal(prevented, 1);
 
-  const subnavHandlerMatch = appSrc.match(/const navigateLedgerSubnavTabs\s*=\s*\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);
-  assert.ok(subnavHandlerMatch, 'App.tsx must define navigateLedgerSubnavTabs');
-  assert.doesNotMatch(
-    subnavHandlerMatch[1],
-    /\bsetRoute\s*\(/,
-    'navigateLedgerSubnavTabs must use manual activation (move focus only; do not call setRoute on arrow keys)',
-  );
-  assert.match(subnavHandlerMatch[1], /handleManualTablistKeyDown\(/);
-
   const primaryHandlerMatch = appSrc.match(/const navigatePrimaryTabs\s*=\s*\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\s*\};/);
   assert.ok(primaryHandlerMatch, 'App.tsx must define navigatePrimaryTabs');
+  assert.doesNotMatch(
+    primaryHandlerMatch[1],
+    /\bsetRoute\s*\(/,
+    'navigatePrimaryTabs must use manual activation (move focus only; do not call setRoute on arrow keys)',
+  );
   assert.match(primaryHandlerMatch[1], /handleManualTablistKeyDown\(/);
 
   // 4. Reduced-motion static distinction for .wb-agent-activity-dot
@@ -1371,7 +1309,7 @@ test('ADR-0029 T4 craft & a11y: .wb-tab-kbd >= 4.5:1 contrast across all 3 theme
   const reduceIdx = css.indexOf('@media (prefers-reduced-motion: reduce)');
   assert.ok(noPrefIdx >= 0 && reduceIdx > noPrefIdx);
   const noPrefBlock = css.slice(noPrefIdx, reduceIdx);
-  const reduceBlock = css.slice(reduceIdx, css.indexOf('/* ADR-0022 Local Redaction Gate */', reduceIdx));
+  const reduceBlock = css.slice(reduceIdx, css.indexOf('@layer components', reduceIdx));
   assert.match(noPrefBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:/);
   assert.match(reduceBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:\s*none\s*!important[^}]*box-shadow:[^}]*outline:/);
   assert.match(reduceBlock, /\.wb-menu,\s*\n\s*\.wb-menu \*/, 'reduced-motion rule must cover ShadowRoot .wb-menu portals');

@@ -122,7 +122,6 @@ function isProjectDshSkill(skill: DshSkillOption, catalogByName: Map<string, Phy
   if (catalogByName.has(skill.name)) return true;
   if (skill.role === 'methodology' || skill.role === 'research-action') return true;
   if (skill.source === 'project-dsh') return true;
-  if (skill.domainPackId || skill.source === 'domain-pack' || skill.source?.startsWith('domain-pack:')) return true;
   if (typeof skill.source === 'string' && skill.source !== '' && skill.source !== 'unknown') {
     return false;
   }
@@ -153,33 +152,25 @@ function enrichSkillWithMetadata(skill: DshSkillOption, meta: PhytorySkillMetada
     };
   }
   const isDynamic = (skill.skillMounting ?? meta.skillMounting) === 'dynamic';
-  const datasetReady = skill.datasetReady ?? meta.datasetReady;
-  const disabled = skill.disabled ?? meta.disabled ?? (datasetReady === false ? true : undefined);
-  const missingDatasetSlots = skill.missingDatasetSlots ?? meta.missingDatasetSlots;
-  const guidanceRoute = skill.guidanceRoute ?? meta.guidanceRoute;
+  const disabled = skill.disabled ?? meta.disabled;
   return {
     ...skill,
     description: skill.description?.trim() ? skill.description : meta.description,
     role: skill.role ?? meta.role,
     invocationPolicy: skill.invocationPolicy ?? meta.invocationPolicy,
-    modelInvocable: isDynamic || datasetReady === false
+    modelInvocable: isDynamic || disabled === true
       ? false
       : (typeof skill.modelInvocable === 'boolean' ? skill.modelInvocable : meta.invocationPolicy === 'composable'),
     category: skill.category ?? meta.category,
     titleZh: skill.titleZh ?? meta.titleZh,
     workItemTargetKind: skill.workItemTargetKind ?? meta.workItemTargetKind ?? null,
-    ...(meta.domainPackId && !skill.domainPackId ? { domainPackId: meta.domainPackId } : {}),
-    ...(meta.presetId && !skill.presetId ? { presetId: meta.presetId } : {}),
     ...(meta.skillMounting && !skill.skillMounting ? { skillMounting: meta.skillMounting } : {}),
     ...(meta.group && !skill.group ? { group: meta.group } : {}),
     ...(meta.groupLabel && !skill.groupLabel ? { groupLabel: meta.groupLabel } : {}),
     ...(meta.routeSummary && !skill.routeSummary ? { routeSummary: meta.routeSummary } : {}),
     ...(meta.requiresWorkspaceSignals && !skill.requiresWorkspaceSignals ? { requiresWorkspaceSignals: meta.requiresWorkspaceSignals } : {}),
-    ...(meta.requiredDatasetSlots && !skill.requiredDatasetSlots ? { requiredDatasetSlots: meta.requiredDatasetSlots } : {}),
-    ...(typeof datasetReady === 'boolean' ? { datasetReady } : {}),
     ...(typeof disabled === 'boolean' ? { disabled } : {}),
-    ...(missingDatasetSlots?.length ? { missingDatasetSlots } : {}),
-    ...(guidanceRoute ? { guidanceRoute } : {}),
+    ...(skill.guidanceRoute ? { guidanceRoute: skill.guidanceRoute } : {}),
   };
 }
 
@@ -216,8 +207,6 @@ export function groupAndFilterSlashSkills(
       description: s.description,
       titleZh: s.titleZh,
       requiresWorkspaceSignals: s.requiresWorkspaceSignals,
-      requiredDatasetSlots: s.requiredDatasetSlots,
-      domainPackId: s.domainPackId,
       presetId: s.presetId,
       skillMounting: s.skillMounting,
       group: s.group,
@@ -268,8 +257,8 @@ export function groupAndFilterSlashSkills(
       seen.set(entry.name, {
         name: entry.name,
         description: entry.description,
-        source: entry.domainPackId ? `domain-pack:${entry.domainPackId}` : 'project-dsh',
-        modelInvocable: entry.skillMounting === 'dynamic' || entry.datasetReady === false
+        source: 'project-dsh',
+        modelInvocable: entry.skillMounting === 'dynamic' || entry.disabled === true
           ? false
           : entry.invocationPolicy === 'composable',
         role: entry.role,
@@ -277,18 +266,12 @@ export function groupAndFilterSlashSkills(
         category: entry.category,
         titleZh: entry.titleZh,
         workItemTargetKind: entry.workItemTargetKind ?? null,
-        ...(entry.domainPackId ? { domainPackId: entry.domainPackId } : {}),
-        ...(entry.presetId ? { presetId: entry.presetId } : {}),
         ...(entry.skillMounting ? { skillMounting: entry.skillMounting } : {}),
         ...(entry.group ? { group: entry.group } : {}),
         ...(entry.groupLabel ? { groupLabel: entry.groupLabel } : {}),
         ...(entry.routeSummary ? { routeSummary: entry.routeSummary } : {}),
         ...(entry.requiresWorkspaceSignals ? { requiresWorkspaceSignals: entry.requiresWorkspaceSignals } : {}),
-        ...(entry.requiredDatasetSlots ? { requiredDatasetSlots: entry.requiredDatasetSlots } : {}),
-        ...(typeof entry.datasetReady === 'boolean' ? { datasetReady: entry.datasetReady } : {}),
         ...(typeof entry.disabled === 'boolean' ? { disabled: entry.disabled } : {}),
-        ...(entry.missingDatasetSlots?.length ? { missingDatasetSlots: entry.missingDatasetSlots } : {}),
-        ...(entry.guidanceRoute ? { guidanceRoute: entry.guidanceRoute } : {}),
       });
     }
   }

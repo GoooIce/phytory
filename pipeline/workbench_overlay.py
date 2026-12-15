@@ -1,10 +1,9 @@
 """Neutral Phytory bare dev-web overlay builder and writer (ADR 0040 / ADR 0041).
 
-Scoped strictly to pure-Python bare dev-web launches without Domain Packs (so
-`check-python` remains isolated without Node subprocesses). Desktop
-(`apps/desktop/src/runtime-overlay.mjs`) and Domain-Pack Preview Web
-(`scripts/preview_domain_pack.mjs`) share the canonical Node ESM overlay builder
-at `packages/workbench-protocols/src/dsh-runtime-overlay.mjs`.
+Scoped strictly to pure-Python bare dev-web launches (so `check-python`
+remains isolated without Node subprocesses). Desktop
+(`apps/desktop/src/runtime-overlay.mjs`) uses the canonical Node ESM overlay
+builder at `packages/workbench-protocols/src/dsh-runtime-overlay.mjs`.
 """
 from __future__ import annotations
 
@@ -71,7 +70,6 @@ def build_base_overlay(
     state_dir: str | Path | None = None,
     python_bin: str | Path | None = None,
     python_args: Sequence[str] | None = None,
-    domain_extensions: Sequence[dict[str, Any]] = (),
     enable_hmr: bool = True,
     hmr_base: str | Path = PROJECT_ROOT,
     hmr_roots: Sequence[str] | None = None,
@@ -109,8 +107,6 @@ def build_base_overlay(
         )
     elif python_args is not None:
         host_config["pythonArgs"] = [str(arg) for arg in python_args]
-    if domain_extensions:
-        host_config["domainExtensions"] = copy.deepcopy(list(domain_extensions))
 
     overlay: list[dict[str, Any]] = [
         {"id": "ui-sidebar", "disabled": True},

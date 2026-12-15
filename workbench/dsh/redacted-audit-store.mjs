@@ -1,7 +1,7 @@
 /**
  * Hardened `0o600` redacted atomic audit persistence shared across `workbench/dsh/`
  * host services (`canvas-title.mjs`, `card-interactive-view.mjs`,
- * `dynamic-skill-mounting.mjs`, and `domain-pack-mcp.mjs`).
+ * `dynamic-skill-mounting.mjs`, and `mcp-pre-execute-guard.mjs`).
  *
  * Security invariants enforced uniformly for every write:
  *   1. Per-resolved-path promise serialization lock (`withAuditPathLock`) with tail cleanup.
@@ -230,7 +230,7 @@ export function createRedactedJsonlAuditStore({
 /**
  * Append a single redacted record to a bounded `{ schemaVersion, entries: [...] }`
  * JSON audit file with per-path locking and strict `0o600` symlink-safe atomic write
- * (used by `domain-pack-mcp.mjs`). Propagates symlink/disk errors to caller.
+ * (used by `mcp-pre-execute-guard.mjs`). Propagates symlink/disk errors to caller.
  */
 export async function appendBoundedRedactedJsonAuditEntry({
   filePath,

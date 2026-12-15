@@ -1,10 +1,8 @@
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
-  type CanvasQuestionDraft,
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { getDomainPresets, isScientificPreset } from '../domain-extensions.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel } from '../execution-channel.ts';
 import { compileExecutionContext } from '../execution-context.ts';
@@ -137,11 +135,7 @@ export function resolveTurnSessionStrategy(input: {
     };
   }
 
-  const defaultScientificPreset = getDomainPresets().find(entry => entry.scientific)?.id ?? DEFAULT_DSH_PRESET;
-  const parentPreset = parent.data.dshPreset
-    ?? (parent.data.questionDraft?.researchGoal
-      ? defaultScientificPreset
-      : DEFAULT_DSH_PRESET);
+  const parentPreset = parent.data.dshPreset ?? DEFAULT_DSH_PRESET;
   if (parentPreset !== preset) {
     return {
       kind: 'blocked',
@@ -418,19 +412,13 @@ export async function prepareThoughtTurnInternal(
     throw new Error('请在原画布中保存并选择问题草稿');
   }
 
-  const rawSourceNodeIds = input.sourceNodeIds.length > 0
+  const effectiveSourceNodeIds = input.sourceNodeIds.length > 0
     ? [...new Set(input.sourceNodeIds)]
     : (targetNode.data.questionDraft?.sourceNodeIds
       ?? workingEdges
         .filter(edge => edge.target === input.nodeId && isContextEdge(edge))
         .map(edge => edge.source));
-  const excludeSourceSet = new Set(input.excludeSourceNodeIds ?? []);
-  const effectiveSourceNodeIds = excludeSourceSet.size > 0
-    ? rawSourceNodeIds.filter(id => !excludeSourceSet.has(id))
-    : rawSourceNodeIds;
-  const effectiveEdges = excludeSourceSet.size > 0
-    ? workingEdges.filter(edge => !(edge.target === input.nodeId && excludeSourceSet.has(edge.source)))
-    : workingEdges;
+  const effectiveEdges = workingEdges;
 
   const preset = input.track === 'structured'
     ? (input.preset?.trim() || (input.draft?.researchGoal ? 'research' : DEFAULT_DSH_PRESET))
@@ -455,7 +443,7 @@ export async function prepareThoughtTurnInternal(
   if (input.track === 'structured') {
     const draft = input.draft!;
     if (input.compiledSourceIds) {
-      structuredCompiledIds = input.compiledSourceIds.filter(id => !excludeSourceSet.has(id));
+      structuredCompiledIds = [...input.compiledSourceIds];
     } else {
       const checked = inspectCanvasDraft(draft, {
         projectId: input.projectId,
@@ -463,18 +451,16 @@ export async function prepareThoughtTurnInternal(
         nodes: workingNodes,
         edges: effectiveEdges,
       });
-      structuredCompiledIds = checked.compilation.sources
-        .map(src => src.nodeId)
-        .filter(id => !excludeSourceSet.has(id));
+      structuredCompiledIds = checked.compilation.sources.map(src => src.nodeId);
       structuredMaterialIds = checked.compilation.sources
-        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
+        .filter(src => src.layer === 'material')
         .map(src => src.nodeId);
     }
     const allSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
     if (input.compiledSourceIds) {
       const nodeById = new Map(workingNodes.map(item => [item.id, item]));
       structuredMaterialIds = allSourceIds.filter(
-        id => !excludeSourceSet.has(id) && isMaterialSourceNode(nodeById.get(id)),
+        id => isMaterialSourceNode(nodeById.get(id)),
       );
     }
     strategy = {
@@ -556,27 +542,6 @@ export async function prepareThoughtTurnInternal(
 
   if (input.track === 'structured') {
     const draft = input.draft!;
-    if (excludeSourceSet.size > 0) {
-      const sanitizedDraft: CanvasQuestionDraft = {
-        ...draft,
-        sourceNodeIds: effectiveSourceNodeIds,
-        ...(draft.branchParentNodeId && excludeSourceSet.has(draft.branchParentNodeId)
-          ? { branchParentNodeId: undefined }
-          : {}),
-        ...(effectiveSourceNodeIds.length === 0 && draft.intent !== 'root'
-          ? { intent: 'root' }
-          : {}),
-      };
-      const sanitizedInspection = inspectCanvasDraft(sanitizedDraft, {
-        projectId: input.projectId,
-        requestId: input.nodeId,
-        nodes: effectiveNodes,
-        edges: effectiveEdges,
-      });
-      if (sanitizedInspection.compilation.text.trim()) {
-        promptText = sanitizedInspection.compilation.text;
-      }
-    }
     const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
     const prepared = await prepareResearchSubmission(
       promptText,
@@ -606,16 +571,10 @@ export async function prepareThoughtTurnInternal(
     consumedSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
   } else if (!isResumingSession && strategy) {
     if (strategy.kind === 'create' && strategy.compileContext && effectiveSourceNodeIds.length > 0) {
-      let datasetVersion: string | undefined;
-      if (isScientificPreset(preset) && ports.host.fetchDatasetVersion) {
-        datasetVersion = (await ports.host.fetchDatasetVersion()) ?? undefined;
-        assertPostAwaitTargetWritable(ports, input, effectiveNodes);
-      }
       const compiled = compileExecutionContext({
         projectId: input.projectId,
         requestId: input.nodeId,
         question: trimmedQuestion,
-        datasetVersion,
         intent: effectiveSourceNodeIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: effectiveSourceNodeIds,
         nodes: effectiveNodes,
@@ -625,7 +584,7 @@ export async function prepareThoughtTurnInternal(
       promptText = compiled.text || trimmedQuestion;
       consumedSourceIds = compiled.sources.map(src => src.nodeId);
       const materialIds = compiled.sources
-        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
+        .filter(src => src.layer === 'material')
         .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0 || workspaceId) {
@@ -649,7 +608,7 @@ export async function prepareThoughtTurnInternal(
         assertPostAwaitTargetWritable(ports, input, effectiveNodes);
       }
     } else if ((strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
-      const extraIds = strategy.extraSourceIds.filter(id => !excludeSourceSet.has(id));
+      const extraIds = [...strategy.extraSourceIds];
       const compiled = compileExecutionContext({
         projectId: input.projectId,
         requestId: input.nodeId,
@@ -664,7 +623,7 @@ export async function prepareThoughtTurnInternal(
       promptText = compiled.text || trimmedQuestion;
       consumedSourceIds = compiled.sources.map(src => src.nodeId);
       const materialIds = compiled.sources
-        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
+        .filter(src => src.layer === 'material')
         .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0) {

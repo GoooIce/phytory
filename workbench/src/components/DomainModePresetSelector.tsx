@@ -8,12 +8,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../canvas/icons.tsx';
-import {
-  formatDomainModeCapabilityBadges,
-  isBuiltinPresetId,
-  partitionExecutionModePresets,
-  type DomainModeSummary,
-} from '../lib/domain-mode-mounting.ts';
+import { partitionExecutionModePresets } from '../lib/domain-mode-mounting.ts';
 import { localizePresetLabel } from '../lib/execution-channel.ts';
 import type { DshPresetOption } from '../lib/host-bridge.ts';
 import {
@@ -35,7 +30,6 @@ export interface DomainModePresetSelectorProps {
   value: string;
   defaultPreset?: string;
   presets: readonly DshPresetOption[];
-  domainModes: readonly DomainModeSummary[];
   locale: WorkbenchLocale;
   disabled?: boolean;
   locked?: boolean;
@@ -47,7 +41,7 @@ export interface DomainModePresetSelectorProps {
 }
 
 const POPOVER_WIDTH = 388;
-const POPOVER_ESTIMATED_HEIGHT = 360;
+const POPOVER_ESTIMATED_HEIGHT = 320;
 const MODE_MENU_ITEM_SELECTOR = '[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])';
 
 function computePopoverCoords(button: HTMLButtonElement, openUp: boolean): PopoverCoords {
@@ -69,7 +63,6 @@ export function DomainModePresetSelector({
   value,
   defaultPreset,
   presets,
-  domainModes,
   locale,
   disabled = false,
   locked = false,
@@ -89,21 +82,14 @@ export function DomainModePresetSelector({
   const triggerId = useId();
 
   const grouped = useMemo(
-    () => partitionExecutionModePresets(presets, domainModes, locale),
-    [presets, domainModes, locale],
+    () => partitionExecutionModePresets(presets, locale),
+    [presets, locale],
   );
 
   const activeBuiltin = grouped.builtinOptions.find((item) => item.id === value) ?? null;
-  const activeDomain = grouped.domainOptions.find((item) => item.presetId === value) ?? null;
-  const isDomainActive = !isBuiltinPresetId(value);
   const isDraftOverridden = scope === 'draft' && Boolean(defaultPreset && value !== defaultPreset);
-  const activeName = activeDomain?.name
-    ?? activeBuiltin?.name
-    ?? localizePresetLabel(value, undefined, locale);
-  const activeDescription = activeDomain?.description ?? activeBuiltin?.description ?? '';
-  const activeSkillCount = activeDomain
-    ? (activeDomain.capabilities.dynamicSkillCount || activeDomain.capabilities.totalSkillCount)
-    : 0;
+  const activeName = activeBuiltin?.name ?? localizePresetLabel(value, undefined, locale);
+  const activeDescription = activeBuiltin?.description ?? '';
 
   useEffect(() => {
     if (disabled || locked) {
@@ -157,8 +143,8 @@ export function DomainModePresetSelector({
           ? 'Switch freely on a blank session; locked after the first turn to preserve KV Cache'
           : '空白会话可自由切换，首轮发送后锁定以保护缓存')
       : (isEn
-          ? 'Sets the default execution mode and isolated tool scope for new cards & sessions'
-          : '决定新对话节点与新会话的默认模式与工具作用域');
+          ? 'Sets the default execution mode for new cards & sessions'
+          : '决定新对话节点与新会话的默认执行模式');
 
   const triggerTooltip = activeDescription
     ? (isEn ? `${activeName}: ${activeDescription}` : `${activeName}：${activeDescription}`)
@@ -225,11 +211,10 @@ export function DomainModePresetSelector({
         data-session-locked-preset={value}
       >
         <span
-          className={`wb-dm-lock-pill${isDomainActive ? ' is-domain' : ''}`}
+          className="wb-dm-lock-pill"
           data-tooltip={lockTooltip}
           aria-label={lockTooltip}
         >
-          {isDomainActive ? <span className="wb-dm-dot is-on" aria-hidden="true" /> : null}
           <Icon name="lock" size={11} />
           <span className="wb-dm-lock-name">{activeName}</span>
           <span className="wb-dm-lock-tag">{isEn ? 'Locked' : '已锁定'}</span>
@@ -251,16 +236,14 @@ export function DomainModePresetSelector({
     );
   }
 
-  const hasInstalledDomainModes = grouped.domainOptions.length > 0;
-
   const builtinGroupNode = (
     <div
       className="wb-dm-group"
       role="group"
-      aria-label={isEn ? 'Built-in general modes' : '内置通用模式'}
+      aria-label={isEn ? 'Built-in execution modes' : '内置执行模式'}
       data-domain-mode-group="builtin"
     >
-      <div className="wb-dm-group-title">{isEn ? 'Built-in general modes' : '内置通用模式'}</div>
+      <div className="wb-dm-group-title">{isEn ? 'Built-in execution modes' : '内置执行模式'}</div>
       {grouped.builtinOptions.map((item) => {
         const isSelected = item.id === value;
         return (
@@ -288,66 +271,6 @@ export function DomainModePresetSelector({
           </button>
         );
       })}
-    </div>
-  );
-
-  const domainGroupNode = (
-    <div
-      className="wb-dm-group"
-      role="group"
-      aria-label={isEn ? 'Installed domain pack modes' : '已安装领域包模式'}
-      data-domain-mode-group="domain"
-    >
-      <div className="wb-dm-group-title">{isEn ? 'Installed domain pack modes' : '已安装领域包模式'}</div>
-      {hasInstalledDomainModes ? grouped.domainOptions.map((dm) => {
-        const isSelected = dm.presetId === value;
-        const capSummary = formatDomainModeCapabilityBadges(dm.capabilities, locale);
-        const baseLabel = dm.basePreset === 'ptc'
-          ? (isEn ? 'Based on PTC' : '基于 PTC 模式')
-          : (isEn ? 'Based on Standard' : '基于标准模式');
-        return (
-          <button
-            key={dm.presetId}
-            type="button"
-            role="menuitemradio"
-            aria-checked={isSelected}
-            className={`wb-dm-option is-domain${isSelected ? ' is-selected' : ''}`}
-            data-domain-mode-option={dm.presetId}
-            data-domain-mode-kind="domain"
-            onClick={() => handlePickPreset(dm.presetId)}
-          >
-            <div className="wb-dm-option-top">
-              <span className="wb-dm-option-name">
-                <span className="wb-dm-dot is-on" aria-hidden="true" />
-                <span>{dm.name}</span>
-              </span>
-              {isSelected ? (
-                <span className="wb-dm-option-current">{isEn ? 'Active' : '当前'}</span>
-              ) : (
-                <span className="wb-dm-option-base">{baseLabel}</span>
-              )}
-            </div>
-            {dm.description ? (
-              <div className="wb-dm-option-desc">{dm.description}</div>
-            ) : null}
-            <div
-              className="wb-dm-metrics"
-              data-domain-mode-capabilities={dm.presetId}
-              aria-label={capSummary.inlineSummary}
-            >
-              {capSummary.pills.map((pill) => (
-                <span key={pill} className="wb-dm-metric-pill">{pill}</span>
-              ))}
-            </div>
-          </button>
-        );
-      }) : (
-        <div className="wb-dm-empty" data-domain-mode-empty="">
-          {isEn
-            ? 'No domain pack modes installed. Import a local .phytorypack in Settings.'
-            : '暂未安装领域包模式；可在「设置」导入本地 .phytorypack。'}
-        </div>
-      )}
     </div>
   );
 
@@ -383,19 +306,7 @@ export function DomainModePresetSelector({
       </div>
 
       <div className="wb-dm-pop-scroll">
-        {hasInstalledDomainModes ? (
-          <>
-            {domainGroupNode}
-            <hr className="wb-dm-sep" />
-            {builtinGroupNode}
-          </>
-        ) : (
-          <>
-            {builtinGroupNode}
-            <hr className="wb-dm-sep" />
-            {domainGroupNode}
-          </>
-        )}
+        {builtinGroupNode}
       </div>
 
       {isDraftOverridden && defaultPreset ? (
@@ -429,7 +340,7 @@ export function DomainModePresetSelector({
         ref={triggerRef}
         id={triggerId}
         type="button"
-        className={`wb-dm-trigger${isDomainActive ? ' is-domain' : ''}${compact ? ' is-compact' : ''}${open ? ' is-open' : ''}`}
+        className={`wb-dm-trigger${compact ? ' is-compact' : ''}${open ? ' is-open' : ''}`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -443,13 +354,7 @@ export function DomainModePresetSelector({
         onKeyDown={handleTriggerKeyDown}
         {...triggerDataAttrs}
       >
-        {isDomainActive ? <span className="wb-dm-dot is-on" aria-hidden="true" /> : null}
         <span className="wb-dm-trigger-label">{activeName}</span>
-        {isDomainActive && activeSkillCount > 0 ? (
-          <span className="wb-dm-count-chip" data-domain-mode-skill-count={activeSkillCount}>
-            {isEn ? `${activeSkillCount} skills` : `${activeSkillCount} 技能`}
-          </span>
-        ) : null}
         {isDraftOverridden ? (
           <span className="wb-dm-override-tag" data-draft-preset-override-tag="">
             {isEn ? 'Card' : '单卡'}

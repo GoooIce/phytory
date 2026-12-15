@@ -225,7 +225,7 @@ function buildPhytoryWorkRoutes({ hub, config = {}, workflowHooks = null }) {
 function buildPhytoryWorkTransportOptions(ctx, config = {}) {
   const { hub } = resolvePhytoryWorkspaceHub(ctx, config)
   const hasExplicitHub = Boolean(config?.hub || config?.phytoryHub)
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+  const workflowHooks = config.workflowHooks ?? null
   const routes = buildPhytoryWorkRoutes({ hub, config, workflowHooks })
   return {
     hub,

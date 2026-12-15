@@ -520,15 +520,6 @@ body[data-phytory-theme="command-dark"] {
   white-space: nowrap;
 }
 
-.dsh-td-domain-packs-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-left: auto;
-  border-radius: 50%;
-  background: var(--td-warn);
-}
-
 .dsh-td-sidebar-account {
   margin-top: 6px;
 }

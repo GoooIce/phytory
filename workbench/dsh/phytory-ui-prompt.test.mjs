@@ -6,11 +6,6 @@ import test from 'node:test';
 import { locateDshPackageJson } from '../../packages/workbench-protocols/src/host-runtime-env.mjs';
 import { DEFAULT_PHYTORY_UI_BLOCK_SPECS } from '../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import {
-  DOMAIN_MODE_BASE_REDLINES_ORDER,
-  DOMAIN_MODE_ENVIRONMENT_NOTE_ORDER,
-  apply as applyDomainModeScopePlugin,
-} from './domain-mode-scope-plugin.mjs';
-import {
   PHYTORY_UI_PROMPT_ORDER,
   PHYTORY_UI_PROMPT_SECTION_NAME,
   registerPhytoryUiPrompt,
@@ -23,12 +18,12 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
   assert.equal(PHYTORY_UI_PROMPT_SECTION_NAME, 'phytory:generative-ui-guidance');
   assert.equal(PHYTORY_UI_PROMPT_ORDER, 9100);
   assert.ok(
-    PHYTORY_UI_PROMPT_ORDER > DOMAIN_MODE_BASE_REDLINES_ORDER,
-    'phytory-ui section must order strictly after ADR-0002 base redlines (3200)',
+    PHYTORY_UI_PROMPT_ORDER > 3200,
+    'phytory-ui section must order strictly after base redlines (3200)',
   );
   assert.ok(
-    PHYTORY_UI_PROMPT_ORDER < DOMAIN_MODE_ENVIRONMENT_NOTE_ORDER,
-    'phytory-ui section must order strictly before Domain Mode environmentNote (9500)',
+    PHYTORY_UI_PROMPT_ORDER < 9500,
+    'phytory-ui section must order strictly before trailing scope notes (9500)',
   );
 
   // Missing systemPrompt service fails open with no-op disposer
@@ -55,6 +50,8 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
   assert.equal(recorded[0].interpolate, false);
   assert.match(recorded[0].text, /```phytory-ui/);
   assert.match(recorded[0].text, /@PrefillFollowup/);
+  assert.match(recorded[0].text, /PhytoryArtifactBridge\.readWorkspaceAsset/);
+  assert.match(recorded[0].text, /\/workspace-assets\/__runtime__\/phytory-offline-viz\.js/);
   assert.doesNotMatch(recorded[0].text, /CopilotKit|OpenUI|A2UI/i);
 
   directDispose();
@@ -62,7 +59,7 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
 });
 
 test(
-  'real @deepseek-ai/dsh-system-prompt mounts phytory-ui guidance globally across standard and isolated Domain Mode scopes in strict order with interpolate:false',
+  'real @deepseek-ai/dsh-system-prompt mounts phytory-ui guidance globally across standard and isolated Cordis scopes in strict order with interpolate:false',
   { skip: !dshHarnessPkg && 'dsh runtime package not installed' },
   async (t) => {
     const require = createRequire(dshHarnessPkg);
@@ -82,26 +79,50 @@ test(
     await ctx.plugin(SystemPrompt);
 
     const standardKey = {};
-    const domainAKey = {};
-    const domainBKey = {};
+    const scopeAKey = {};
+    const scopeBKey = {};
     createScope(ctx, standardKey);
-    const domainAScope = createScope(ctx, domainAKey);
-    const domainBScope = createScope(ctx, domainBKey);
+    const scopeA = createScope(ctx, scopeAKey);
+    const scopeB = createScope(ctx, scopeBKey);
 
-    applyDomainModeScopePlugin(domainAScope.ctx, {
-      packId: 'alpha-pack',
-      packName: 'Alpha Pack',
-      presetId: 'alpha-mode',
-      environmentNote: 'Alpha scope rule with literal {{alpha_token}} preserved.',
+    await scopeA.ctx.plugin({
+      name: 'test-scope-a',
+      inject: ['systemPrompt'],
+      apply(scopedCtx) {
+        scopedCtx.systemPrompt.section({
+          name: 'test:base-redlines-a',
+          order: 3200,
+          interpolate: false,
+          text: 'Phytory Base Hard Constraints',
+        });
+        scopedCtx.systemPrompt.section({
+          name: 'test:scope-note-a',
+          order: 9500,
+          interpolate: false,
+          text: '[Scope Note A] literal {{alpha_token}} preserved.',
+        });
+      },
     });
-    applyDomainModeScopePlugin(domainBScope.ctx, {
-      packId: 'beta-pack',
-      packName: 'Beta Pack',
-      presetId: 'beta-mode',
-      environmentNote: 'Beta scope rule with literal {{beta_token}} preserved.',
+    await scopeB.ctx.plugin({
+      name: 'test-scope-b',
+      inject: ['systemPrompt'],
+      apply(scopedCtx) {
+        scopedCtx.systemPrompt.section({
+          name: 'test:base-redlines-b',
+          order: 3200,
+          interpolate: false,
+          text: 'Phytory Base Hard Constraints',
+        });
+        scopedCtx.systemPrompt.section({
+          name: 'test:scope-note-b',
+          order: 9500,
+          interpolate: false,
+          text: '[Scope Note B] literal {{beta_token}} preserved.',
+        });
+      },
     });
 
-    // 1. Standard scope receives phytory-ui guidance with zero Domain Mode leakage
+    // 1. Standard scope receives phytory-ui guidance with zero isolated scope leakage
     const stdPrompt = renderPrompt(await ctx.systemPrompt.assemble({ scope: standardKey }));
     assert.match(stdPrompt, /## Generative Exploration Blocks \(```phytory-ui\)/);
     assert.match(stdPrompt, /@PrefillFollowup\(prompt, label\?\)/);
@@ -110,31 +131,24 @@ test(
     assert.match(stdPrompt, /\/to-spec\b/);
     assert.match(stdPrompt, /never auto-send/i);
     assert.match(stdPrompt, /Strictly forbidden: `Query\(\.\.\.\)`, `Mutation\(\.\.\.\)`/);
-    assert.doesNotMatch(stdPrompt, /Alpha Pack|Beta Pack|alpha_token|beta_token/);
+    assert.doesNotMatch(stdPrompt, /Scope Note A|Scope Note B|alpha_token|beta_token/);
     assert.doesNotMatch(stdPrompt, /CopilotKit|OpenUI|A2UI/i);
 
-    // 2. Domain Mode A receives strict order: Base Redlines (3200) < phytory-ui (9100) < Env Note A (9500), zero Pack B leakage
-    const promptA = renderPrompt(await ctx.systemPrompt.assemble({ scope: domainAKey }));
+    // 2. Scope A receives strict order: 3200 < phytory-ui (9100) < 9500, zero Scope B leakage
+    const promptA = renderPrompt(await ctx.systemPrompt.assemble({ scope: scopeAKey }));
     const redlinesIdxA = promptA.indexOf('Phytory Base Hard Constraints');
     const phytoryUiIdxA = promptA.indexOf('## Generative Exploration Blocks (```phytory-ui)');
-    const envNoteIdxA = promptA.indexOf('[Domain Environment Note — Alpha Pack]');
-    assert.ok(redlinesIdxA >= 0, 'Domain A missing base redlines');
-    assert.ok(phytoryUiIdxA > redlinesIdxA, 'phytory-ui must follow base redlines in Domain A');
-    assert.ok(envNoteIdxA > phytoryUiIdxA, 'Domain A environmentNote must follow phytory-ui');
+    const envNoteIdxA = promptA.indexOf('[Scope Note A]');
+    assert.ok(redlinesIdxA >= 0);
+    assert.ok(phytoryUiIdxA > redlinesIdxA);
+    assert.ok(envNoteIdxA > phytoryUiIdxA);
     assert.ok(promptA.includes('{{alpha_token}}'));
-    assert.doesNotMatch(promptA, /Beta Pack|beta_token/);
-    assert.doesNotMatch(promptA, /CopilotKit|OpenUI|A2UI/i);
+    assert.doesNotMatch(promptA, /Scope Note B|beta_token/);
 
-    // 3. Domain Mode B receives strict order and zero Pack A leakage
-    const promptB = renderPrompt(await ctx.systemPrompt.assemble({ scope: domainBKey }));
-    const redlinesIdxB = promptB.indexOf('Phytory Base Hard Constraints');
-    const phytoryUiIdxB = promptB.indexOf('## Generative Exploration Blocks (```phytory-ui)');
-    const envNoteIdxB = promptB.indexOf('[Domain Environment Note — Beta Pack]');
-    assert.ok(redlinesIdxB >= 0, 'Domain B missing base redlines');
-    assert.ok(phytoryUiIdxB > redlinesIdxB, 'phytory-ui must follow base redlines in Domain B');
-    assert.ok(envNoteIdxB > phytoryUiIdxB, 'Domain B environmentNote must follow phytory-ui');
+    // 3. Scope B receives strict order and zero Scope A leakage
+    const promptB = renderPrompt(await ctx.systemPrompt.assemble({ scope: scopeBKey }));
     assert.ok(promptB.includes('{{beta_token}}'));
-    assert.doesNotMatch(promptB, /Alpha Pack|alpha_token/);
+    assert.doesNotMatch(promptB, /Scope Note A|alpha_token/);
 
     // 4. Disposing removes section cleanly and re-registering with literal {{braces}} keeps interpolate:false intact
     disposePrompt();
@@ -175,12 +189,11 @@ test(
     });
 
     await ctx.plugin(SystemPrompt);
-    // Provide minimal required host stubs for applyWorkbenchDsh
     ctx.webServer = { register: () => () => {} };
     ctx.sessions = { list: () => [] };
     ctx.logger = { info() {}, warn() {}, error() {} };
 
-    await applyWorkbenchDsh(ctx, { domainExtensions: [] });
+    await applyWorkbenchDsh(ctx, {});
 
     const rendered = renderPrompt(await ctx.systemPrompt.assemble());
     assert.match(rendered, /## Generative Exploration Blocks \(```phytory-ui\)/);

@@ -1,5 +1,5 @@
 /**
- * Thin React binding over `composer-interaction-engine.ts` and `useLocalRedactionGate.ts`
+ * Thin React binding over `composer-interaction-engine.ts`
  * shared by Session Mode (`SessionChatPane.tsx`) and Canvas Mode (`ResearchCanvasDraftInput.tsx`).
  */
 import {
@@ -14,8 +14,6 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
-import { useLocalRedactionGate } from '../components/useLocalRedactionGate.ts';
 import type {
   CanvasMentionCandidate,
   MentionAutocompleteOption,
@@ -32,15 +30,7 @@ import {
   type ComposerLookupAdapter,
 } from './composer-interaction-engine.ts';
 import type { WorkbenchLocale } from './settings.ts';
-import type { DomainModeSummary } from './domain-extensions.ts';
 import type { DshSkillOption, WorkspaceTreeEntry } from './host-bridge.ts';
-import type {
-  ComposerRedactionRecoveryState,
-  ComposerRedactionRequirement,
-  ConfirmedLocalRedactionSubmission,
-  OpenPendingLocalRedactionInput,
-  PendingLocalRedactionPreview,
-} from './local-redaction-policy.ts';
 
 export interface UseDualModeComposerOptions {
   draftText: string;
@@ -51,12 +41,9 @@ export interface UseDualModeComposerOptions {
   workspaceId?: string | null;
   sessionId?: string | null;
   activePreset: string;
-  domainModes: readonly DomainModeSummary[];
   domainExtensionsVersion?: unknown;
   getExtraMentionItems?: (query: string) => readonly CanvasMentionCandidate[];
   buildWorkspaceMentions?: (entries: readonly WorkspaceTreeEntry[]) => WorkspaceMentionCandidate[];
-  controlledPendingQuickTaskId?: string | null;
-  onPendingQuickTaskIdChange?: (nextId: string | null) => void;
   onSelectMentionOption?: (option: MentionAutocompleteOption) => void;
   focusPreventScroll?: boolean;
   includeCatalogDefaults?: boolean;
@@ -66,30 +53,7 @@ export interface UseDualModeComposerOptions {
   workspaceSearchLimit?: number;
 }
 
-export interface DualModeComposerRedactionHandle<TRedactionMeta> {
-  readonly manualRedactionGate: boolean;
-  readonly enabled: boolean;
-  readonly autoArmed: boolean;
-  readonly pending: PendingLocalRedactionPreview<TRedactionMeta> | null;
-  setManualRedactionGate(enabled: boolean): void;
-  toggle(): void;
-  open(input: OpenPendingLocalRedactionInput<TRedactionMeta>): void;
-  addExtraTerm(term: string): void;
-  removeExtraTerm(term: string): void;
-  confirm(options?: { displaySourceText?: string }): ConfirmedLocalRedactionSubmission<TRedactionMeta> | null;
-  cancel(): void;
-  clear(): void;
-  evaluateRequirement(draftTextOverride?: string): ComposerRedactionRequirement;
-  recoverAfterError(input: {
-    currentDraft: string;
-    restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    redactionGateRequired: boolean;
-    currentPendingQuickTaskId?: string | null;
-  }): ComposerRedactionRecoveryState;
-}
-
-export interface DualModeComposerHandle<TRedactionMeta = unknown> {
+export interface DualModeComposerHandle {
   readonly engine: ComposerInteractionEngine;
   readonly view: ComposerDerivedView;
   readonly slashMenuId: string;
@@ -118,17 +82,18 @@ export interface DualModeComposerHandle<TRedactionMeta = unknown> {
   toggleGlobalSkills(): void;
   retryLoadSkills(): void;
   insertTriggerChar(char: '/' | '@'): void;
-  pickQuickTask(task: DomainQuickTaskDef): void;
-  setPendingQuickTaskId(nextId: string | null): void;
   resolveWorkspaceCwd(workspaceIdOverride?: string | null): string | null;
   validateSlashInvocation(draftTextOverride?: string): string | null;
+  recoverAfterError(input: {
+    currentDraft: string;
+    restoreDraftOnError: string;
+  }): { readonly draft: string };
   resetTransientAfterSubmit(): void;
-  readonly redaction: DualModeComposerRedactionHandle<TRedactionMeta>;
 }
 
-export function useDualModeComposer<TRedactionMeta = unknown>(
+export function useDualModeComposer(
   options: UseDualModeComposerOptions,
-): DualModeComposerHandle<TRedactionMeta> {
+): DualModeComposerHandle {
   const {
     draftText,
     onDraftTextChange,
@@ -138,12 +103,9 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     workspaceId,
     sessionId,
     activePreset,
-    domainModes,
     domainExtensionsVersion,
     getExtraMentionItems,
     buildWorkspaceMentions,
-    controlledPendingQuickTaskId,
-    onPendingQuickTaskIdChange,
     onSelectMentionOption,
     focusPreventScroll = true,
     includeCatalogDefaults = true,
@@ -164,12 +126,9 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       workspaceId,
       sessionId,
       activePreset,
-      domainModes,
       domainExtensionsVersion,
       getExtraMentionItems,
       buildWorkspaceMentions,
-      controlledPendingQuickTaskId,
-      onPendingQuickTaskIdChange,
       includeCatalogDefaults,
       locale,
     }),
@@ -180,12 +139,9 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       workspaceId,
       sessionId,
       activePreset,
-      domainModes,
       domainExtensionsVersion,
       getExtraMentionItems,
       buildWorkspaceMentions,
-      controlledPendingQuickTaskId,
-      onPendingQuickTaskIdChange,
       includeCatalogDefaults,
       locale,
     ],
@@ -224,16 +180,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     [slashMenuId, mentionMenuId, view],
   );
 
-  const focusTextarea = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el || el.disabled) return;
-    if (focusPreventScroll) {
-      el.focus({ preventScroll: true });
-    } else {
-      el.focus();
-    }
-  }, [textareaRef, focusPreventScroll]);
-
   const restoreFocusAndCaret = useCallback((cursorPos: number) => {
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -248,10 +194,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       }
     });
   }, [textareaRef, focusPreventScroll]);
-
-  const redactionGateUi = useLocalRedactionGate<TRedactionMeta>({
-    onAfterCancel: focusTextarea,
-  });
 
   const syncEngineInputs = useCallback(() => {
     engine.setContextInputs(currentContext);
@@ -315,19 +257,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     restoreFocusAndCaret(applied.nextCursor);
   }, [engine, currentContext.locked, syncEngineInputs, textareaRef, onDraftTextChange, restoreFocusAndCaret]);
 
-  const pickQuickTask = useCallback((task: DomainQuickTaskDef) => {
-    if (currentContext.locked) return;
-    syncEngineInputs();
-    const applied = engine.selectQuickTask(task);
-    onDraftTextChange(applied.nextText);
-    restoreFocusAndCaret(applied.nextCursor);
-  }, [engine, currentContext.locked, syncEngineInputs, onDraftTextChange, restoreFocusAndCaret]);
-
-  const setPendingQuickTaskId = useCallback((nextId: string | null) => {
-    syncEngineInputs();
-    engine.setPendingQuickTaskId(nextId);
-  }, [engine, syncEngineInputs]);
-
   const resolveWorkspaceCwd = useCallback((workspaceIdOverride?: string | null) => {
     syncEngineInputs();
     return engine.resolveWorkspaceCwd(workspaceIdOverride);
@@ -337,6 +266,15 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     syncEngineInputs();
     return engine.validateSlashInvocation(draftTextOverride);
   }, [engine, syncEngineInputs]);
+
+  const recoverAfterError = useCallback((input: {
+    currentDraft: string;
+    restoreDraftOnError: string;
+  }) => {
+    // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
+    // while `engine` already holds the latest committed context synced by useEffect.
+    return engine.recoverAfterError(input);
+  }, [engine]);
 
   const resetTransientAfterSubmit = useCallback(() => {
     engine.resetTransientAfterSubmit();
@@ -381,31 +319,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     }
   }, [engine, syncEngineInputs, onDraftTextChange, onSelectMentionOption, restoreFocusAndCaret]);
 
-  const evaluateRequirement = useCallback((draftTextOverride?: string) => {
-    syncEngineInputs();
-    return engine.evaluateRedactionForSubmit(draftTextOverride);
-  }, [engine, syncEngineInputs]);
-
-  const recoverAfterError = useCallback((input: {
-    currentDraft: string;
-    restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    redactionGateRequired: boolean;
-    currentPendingQuickTaskId?: string | null;
-  }) => {
-    // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
-    // while `engine` already holds the latest committed context synced by useEffect.
-    return engine.recoverRedactionAfterError(input);
-  }, [engine]);
-
-  const setManualRedactionGate = useCallback((nextEnabled: boolean) => {
-    engine.setManualRedactionGate(nextEnabled);
-  }, [engine]);
-
-  const toggleManualRedactionGate = useCallback(() => {
-    engine.toggleManualRedactionGate();
-  }, [engine]);
-
   const textareaHandlers = useMemo(() => ({
     onChange: handleChange,
     onFocus: syncCursorFromTextarea,
@@ -419,32 +332,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     syncCursorFromTextarea,
     handleCompositionStart,
     handleCompositionEnd,
-  ]);
-
-  const redaction = useMemo<DualModeComposerRedactionHandle<TRedactionMeta>>(() => ({
-    manualRedactionGate: view.manualRedactionGate,
-    enabled: view.effectiveRedactionGate,
-    autoArmed: view.quickTaskRequiresRedaction,
-    pending: redactionGateUi.pending,
-    setManualRedactionGate,
-    toggle: toggleManualRedactionGate,
-    open: redactionGateUi.open,
-    addExtraTerm: redactionGateUi.addExtraTerm,
-    removeExtraTerm: redactionGateUi.removeExtraTerm,
-    confirm: redactionGateUi.confirm,
-    cancel: redactionGateUi.cancel,
-    clear: redactionGateUi.clear,
-    evaluateRequirement,
-    recoverAfterError,
-  }), [
-    view.manualRedactionGate,
-    view.effectiveRedactionGate,
-    view.quickTaskRequiresRedaction,
-    redactionGateUi,
-    setManualRedactionGate,
-    toggleManualRedactionGate,
-    evaluateRequirement,
-    recoverAfterError,
   ]);
 
   return {
@@ -465,11 +352,9 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     toggleGlobalSkills,
     retryLoadSkills,
     insertTriggerChar,
-    pickQuickTask,
-    setPendingQuickTaskId,
     resolveWorkspaceCwd,
     validateSlashInvocation,
+    recoverAfterError,
     resetTransientAfterSubmit,
-    redaction,
   };
 }

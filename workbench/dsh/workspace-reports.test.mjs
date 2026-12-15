@@ -469,99 +469,6 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
   assert.ok(unboundIds.includes('artifact:other-chart'))
 })
 
-test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async () => {
-  const domainExtensions = [
-    {
-      id: 'qc-pack',
-      name: 'QC Pack',
-      reportPresets: [
-        {
-          id: 'qc-summary',
-          title: '质控总览',
-          mode: 'sidecar',
-          endpoint: '/reports/qc',
-          method: 'POST',
-          filters: [{ key: 'batch', label: '批次', type: 'text', defaultValue: 'B1' }],
-        },
-        {
-          id: 'qc-panel',
-          title: '质控微面板',
-          mode: 'isolated-panel',
-          isolatedPanelUrl: '/domain-packs/qc-pack/mini.html',
-        },
-      ],
-    },
-  ]
-
-  // 1. Circuit-open sidecar degrades cleanly on both /list and /query
-  const circuitOpenMap = new Map([['qc-pack', { baseUrl: null, status: 'circuit_open' }]])
-  const degradedHandler = createWorkspaceReportsHandler(makeCtx(), {
-    domainExtensions,
-    sidecarEndpoints: circuitOpenMap,
-  })
-  const degradedList = await callHandler(degradedHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list'))
-  assert.equal(degradedList.status, 200)
-  const degradedCard = degradedList.json.cards.find((c) => c.id === 'qc-summary')
-  assert.equal(degradedCard.status, 'degraded')
-
-  const degradedQuery = await callHandler(degradedHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    reportId: 'qc-summary',
-  }))
-  assert.equal(degradedQuery.status, 200)
-  assert.equal(degradedQuery.json.ok, false)
-  assert.equal(degradedQuery.json.degraded, true)
-  assert.equal(degradedQuery.json.status, 'degraded')
-
-  // Isolated panel preset still works cleanly
-  const panelQuery = await callHandler(degradedHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    reportId: 'qc-panel',
-  }))
-  assert.equal(panelQuery.status, 200)
-  assert.equal(panelQuery.json.ok, true)
-  assert.equal(panelQuery.json.card.isolatedPanelUrl, '/domain-packs/qc-pack/mini.html')
-
-  // 2. Ready loopback sidecar forwards read-only POST and normalizes response
-  let seenHeaders = null
-  const readyMap = new Map([['qc-pack', { baseUrl: 'http://127.0.0.1:49152', status: 'ready' }]])
-  const readyHandler = createWorkspaceReportsHandler(makeCtx(), {
-    domainExtensions,
-    sidecarEndpoints: readyMap,
-    fetchFn: async (_url, init) => {
-      seenHeaders = init.headers
-      return new Response(JSON.stringify({
-        title: '质控总览（批次 B1）',
-        fingerprint: 'qc-v1',
-        blocks: [{ id: 'b1', kind: 'summary', markdown: '全部样本通过。' }],
-      }), { status: 200, headers: { 'content-type': 'application/json' } })
-    },
-  })
-  const okQuery = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    reportId: 'qc-summary',
-    filters: { batch: 'B1' },
-  }))
-  assert.equal(okQuery.status, 200)
-  assert.equal(okQuery.json.ok, true)
-  assert.equal(seenHeaders['x-phytory-report-readonly'], '1')
-  assert.equal(okQuery.json.card.title, '质控总览（批次 B1）')
-
-  // 3. Sidecar returning unsafe raw HTML is rejected fail-closed
-  const unsafeHandler = createWorkspaceReportsHandler(makeCtx(), {
-    domainExtensions,
-    sidecarEndpoints: readyMap,
-    fetchFn: async () => new Response(JSON.stringify({
-      title: 'Bad',
-      blocks: [{ id: 'b1', kind: 'summary', markdown: '<iframe src="evil"></iframe>' }],
-    }), { status: 200, headers: { 'content-type': 'application/json' } }),
-  })
-  const unsafeRes = await callHandler(unsafeHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    reportId: 'qc-summary',
-  }))
-  assert.equal(unsafeRes.status, 200)
-  assert.equal(unsafeRes.json.ok, false)
-  assert.equal(unsafeRes.json.degraded, true)
-  assert.equal(unsafeRes.json.status, 'error')
-})
-
 test('workspace local query rejects symlink targets escaping workspace', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-sym-'))
   const outsideDir = await mkdtemp(join(tmpdir(), 'phytory-reports-outside-'))
@@ -585,130 +492,6 @@ test('workspace local query rejects symlink targets escaping workspace', async (
     reportId: 'sym',
   }))
   assert.equal(res.status, 403)
-})
-
-test('domain reportPresets honor 5-state sidecar statuses, workspaceSignals filtering, and datasetRequirements guidance state (ADR-0017)', async (t) => {
-  const plainWs = await mkdtemp(join(tmpdir(), 'phytory-reports-plain-'))
-  const gitWs = await mkdtemp(join(tmpdir(), 'phytory-reports-git-'))
-  t.after(() => rm(plainWs, { recursive: true, force: true }))
-  t.after(() => rm(gitWs, { recursive: true, force: true }))
-  await mkdir(join(gitWs, '.git'), { recursive: true })
-
-  const domainExtensions = [
-    {
-      id: 'gated-pack',
-      name: 'Gated Pack',
-      reportPresets: [
-        {
-          id: 'git-only-report',
-          title: 'Git 信号限定报表',
-          mode: 'isolated-panel',
-          isolatedPanelUrl: '/domain-packs/gated-pack/git.html',
-          workspaceSignals: ['git'],
-        },
-        {
-          id: 'dataset-gated-report',
-          title: '需绑定数据集的报表',
-          mode: 'sidecar',
-          endpoint: '/reports/dataset',
-          method: 'POST',
-          datasetRequirements: ['core-index'],
-        },
-      ],
-    },
-  ]
-
-  const ctx = makeCtx({
-    workspaces: {
-      plain: { id: 'plain', path: plainWs },
-      git: { id: 'git', path: gitWs },
-    },
-  })
-
-  // 1. workspaceSignals hides git-only-report on plain workspace, shows it on git workspace
-  let fetchCalled = 0
-  const readyEndpoints = new Map([['gated-pack', { baseUrl: 'http://127.0.0.1:49200', status: 'ready' }]])
-  const unreadyHandler = createWorkspaceReportsHandler(ctx, {
-    domainExtensions,
-    sidecarEndpoints: readyEndpoints,
-    domainPackBindings: { 'gated-pack': {} },
-    fetchFn: async () => {
-      fetchCalled += 1
-      return new Response(JSON.stringify({ title: 'OK', blocks: [] }), { status: 200 })
-    },
-  })
-
-  const plainList = await callHandler(unreadyHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=plain'))
-  assert.equal(plainList.status, 200)
-  assert.equal(plainList.json.cards.some((c) => c.id === 'git-only-report'), false)
-
-  // datasetRequirements missing -> card stays visible in unavailable guidance state with settings hint
-  const gatedCard = plainList.json.cards.find((c) => c.id === 'dataset-gated-report')
-  assert.ok(gatedCard, 'preset with missing datasetRequirements must stay visible with guidance')
-  assert.equal(gatedCard.status, 'unavailable')
-  assert.match(gatedCard.statusReason || '', /core-index|数据集|设置/)
-  assert.deepEqual(gatedCard.provenance?.missingDatasetRequirements, ['core-index'])
-  assert.equal(gatedCard.provenance?.guidanceRoute, 'settings')
-
-  // Querying a preset with missing datasetRequirements short-circuits before sidecar fetch
-  const gatedQuery = await callHandler(unreadyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'plain',
-    reportId: 'dataset-gated-report',
-  }))
-  assert.equal(gatedQuery.status, 200)
-  assert.equal(gatedQuery.json.ok, false)
-  assert.equal(gatedQuery.json.status, 'unavailable')
-  assert.equal(fetchCalled, 0)
-
-  // On git workspace with validated dataset binding, git-only-report is visible and dataset-gated-report is ready
-  const readyHandler = createWorkspaceReportsHandler(ctx, {
-    domainExtensions,
-    sidecarEndpoints: readyEndpoints,
-    domainPackBindings: {
-      'gated-pack': {
-        'core-index': { path: '/data/core', schemaVersion: '1.0', required: true },
-      },
-    },
-    fetchFn: async () => {
-      fetchCalled += 1
-      return new Response(JSON.stringify({
-        title: '数据集已就绪报表',
-        blocks: [{ id: 'b1', kind: 'summary', markdown: '就绪。' }],
-      }), { status: 200, headers: { 'content-type': 'application/json' } })
-    },
-  })
-  const gitList = await callHandler(readyHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=git'))
-  assert.equal(gitList.json.cards.some((c) => c.id === 'git-only-report'), true)
-  assert.equal(gitList.json.cards.find((c) => c.id === 'dataset-gated-report')?.status, 'ready')
-
-  const okQuery = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'git',
-    reportId: 'dataset-gated-report',
-  }))
-  assert.equal(okQuery.json.ok, true)
-  assert.equal(fetchCalled, 1)
-
-  // 2. 5-state sidecar statuses align cleanly: starting / restarting / degraded / stopped
-  for (const [epStatus, expectedCardStatus, expectedPattern] of [
-    ['starting', 'unavailable', /启动/],
-    ['restarting', 'degraded', /重启/],
-    ['degraded', 'degraded', /降级|熔断/],
-    ['stopped', 'unavailable', /停止|未启动/],
-  ]) {
-    const stateHandler = createWorkspaceReportsHandler(ctx, {
-      domainExtensions,
-      sidecarEndpoints: new Map([['gated-pack', { baseUrl: null, status: epStatus }]]),
-      domainPackBindings: {
-        'gated-pack': {
-          'core-index': { path: '/data/core', schemaVersion: '1.0', required: true },
-        },
-      },
-    })
-    const stateList = await callHandler(stateHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=git'))
-    const card = stateList.json.cards.find((c) => c.id === 'dataset-gated-report')
-    assert.equal(card.status, expectedCardStatus, `status mismatch for sidecar state "${epStatus}"`)
-    assert.match(card.statusReason || '', expectedPattern)
-  }
 })
 
 test('registerWorkspaceReports mounts prefix route on webServer', () => {
@@ -1157,7 +940,7 @@ test('ADR-0020 /list loads indexes/ & dictionaries/ subdirectories and rejects s
   assert.ok(res.json.warnings.some((w) => w.includes('stage.json')))
 })
 
-test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset queries with unrelated required filters, and rejects undeclared keys (Finding 6)', async (t) => {
+test('ADR-0020 /query merges stageViews sharedFilters, allows subset queries with unrelated required filters, and rejects undeclared keys (Finding 6)', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-f6-'))
   const wsZeroDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-f6-zero-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
@@ -1170,12 +953,12 @@ test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset
 
   for (const dir of [wsDir, wsZeroDir]) {
     const db = new DatabaseSync(join(dir, '.phytory', 'index', 'items.sqlite'))
-    db.exec('CREATE TABLE items (id TEXT, pack_tier TEXT, age INTEGER)')
+    db.exec('CREATE TABLE items (id TEXT, sub_tier TEXT, age INTEGER)')
     db.exec("INSERT INTO items VALUES ('I1', 'T1', 50), ('I2', 'T2', 70)")
     db.close()
   }
 
-  // Workspace declares a REQUIRED filter `cohort` and an optional range filter `age` with defaultValue
+  // Workspace declares a REQUIRED filter `cohort`, an optional range filter `age`, and a stageView-scoped filter `sub_tier`
   await writeFile(
     join(wsDir, '.phytory', 'reports', 'stage.json'),
     JSON.stringify({
@@ -1198,19 +981,34 @@ test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset
           max: 100,
         },
       ],
-      stageViews: [{ id: 'ws-main', title: '工作区视角', sharedFilters: [] }],
+      stageViews: [
+        { id: 'ws-main', title: '工作区视角', sharedFilters: [] },
+        {
+          id: 'sub-view',
+          title: '子视角',
+          sharedFilters: [
+            {
+              key: 'sub_tier',
+              label: '分层',
+              type: 'select',
+              required: false,
+              options: [{ value: 'T1', label: 'T1' }, { value: 'T2', label: 'T2' }],
+            },
+          ],
+        },
+      ],
     }),
     'utf8',
   )
 
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'pack-tier-card.json'),
+    join(wsDir, '.phytory', 'reports', 'sub-tier-card.json'),
     JSON.stringify({
-      id: 'pack-tier-card',
-      title: '领域视角过滤卡片',
+      id: 'sub-tier-card',
+      title: '子视角过滤卡片',
       sourcePath: '.phytory/index/items.sqlite',
-      sql: 'SELECT id, pack_tier, age FROM items WHERE (:pack_tier IS NULL OR pack_tier = :pack_tier) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) ORDER BY id',
-      subscribesTo: { sharedFilters: ['pack_tier', 'age'] },
+      sql: 'SELECT id, sub_tier, age FROM items WHERE (:sub_tier IS NULL OR sub_tier = :sub_tier) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) ORDER BY id',
+      subscribesTo: { sharedFilters: ['sub_tier', 'age'] },
     }),
     'utf8',
   )
@@ -1226,64 +1024,39 @@ test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset
     'utf8',
   )
 
-  const domainStageViews = [
-    {
-      id: 'pack-view',
-      title: '领域扩展视角',
-      sharedFilters: [
-        {
-          key: 'pack_tier',
-          label: '领域分层',
-          type: 'select',
-          required: false,
-          options: [{ value: 'T1', label: 'T1' }, { value: 'T2', label: 'T2' }],
-        },
-      ],
-      readOnly: true,
-    },
-  ]
-
   const handler = createWorkspaceReportsHandler(
     makeCtx({ workspaces: { wsF6: { id: 'wsF6', path: wsDir } } }),
-    { getDomainStageViews: () => domainStageViews },
   )
 
-  // /list exposes workspace + domain-pack sharedFilters
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsF6'))
   assert.equal(listRes.status, 200)
-  assert.deepEqual(listRes.json.sharedFilters.map((f) => f.key), ['cohort', 'age', 'pack_tier'])
+  assert.deepEqual(listRes.json.sharedFilters.map((f) => f.key), ['cohort', 'age', 'sub_tier'])
 
-  // Subset /query using ONLY domain-pack filter `pack_tier` succeeds (does NOT fail on unrelated required `cohort`,
-  // and does NOT silently inject untouched `age` defaultValue { min: 40, max: 60 } which would hide I2 if T2)
-  const queryPackTier = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  const querySubTier = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
     workspaceId: 'wsF6',
-    reportId: 'pack-tier-card',
-    sharedFilters: { pack_tier: 'T2' },
+    reportId: 'sub-tier-card',
+    sharedFilters: { sub_tier: 'T2' },
   }))
-  assert.equal(queryPackTier.status, 200, JSON.stringify(queryPackTier.json))
-  assert.deepEqual(queryPackTier.json.table.rows.map((r) => r.id), ['I2'])
+  assert.equal(querySubTier.status, 200, JSON.stringify(querySubTier.json))
+  assert.deepEqual(querySubTier.json.table.rows.map((r) => r.id), ['I2'])
 
-  // Explicit null clear on optional range filter `age` succeeds without triggering unrelated required `cohort`
   const queryClearAge = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
     workspaceId: 'wsF6',
-    reportId: 'pack-tier-card',
+    reportId: 'sub-tier-card',
     sharedFilters: { age: null },
   }))
   assert.equal(queryClearAge.status, 200, JSON.stringify(queryClearAge.json))
   assert.equal(queryClearAge.json.table.rows.length, 2)
 
-  // Invalid option for domain-pack filter `pack_tier` is rejected with 400
   const badOption = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
     workspaceId: 'wsF6',
-    reportId: 'pack-tier-card',
-    sharedFilters: { pack_tier: 'NOT_A_TIER' },
+    reportId: 'sub-tier-card',
+    sharedFilters: { sub_tier: 'NOT_A_TIER' },
   }))
   assert.equal(badOption.status, 400)
 
-  // Workspace with zero declared shared filters (and zero domain stageViews) fails closed on undeclared keys
   const zeroHandler = createWorkspaceReportsHandler(
     makeCtx({ workspaces: { wsZero: { id: 'wsZero', path: wsZeroDir } } }),
-    { getDomainStageViews: () => [] },
   )
   const undeclared = await callHandler(zeroHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
     workspaceId: 'wsZero',
@@ -1291,4 +1064,285 @@ test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset
     sharedFilters: { sneaky: 'x' },
   }))
   assert.equal(undeclared.status, 400)
+})
+
+test('POST /data-slice reads >64KB workspace CSV/TSV/JSON and Analysis Index slices with projection/pagination and fails closed on symlinks, traversal, and ledgers', async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-data-slice-'))
+  t.after(async () => {
+    await rm(rootDir, { recursive: true, force: true })
+  })
+  const wsDir = join(rootDir, 'ws')
+  const outsideDir = join(rootDir, 'outside')
+  await mkdir(join(wsDir, 'datasets'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'human-records'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+
+  // 1. Write a > 80 KB CSV with 2,000 rows, leading-zero IDs, quoted commas, and numeric columns
+  const csvLines = ['subject_id,arm,score,note']
+  for (let i = 1; i <= 2000; i += 1) {
+    const id = String(i).padStart(5, '0')
+    const arm = i % 2 === 0 ? 'treatment' : 'control'
+    const score = (10 + (i % 90) * 0.25).toFixed(2)
+    csvLines.push(`${id},${arm},${score},"cohort, sample #${i}"`)
+  }
+  const csvContent = csvLines.join('\n')
+  assert.ok(Buffer.byteLength(csvContent, 'utf8') > 64 * 1024, 'CSV fixture must exceed 64 KB')
+  await writeFile(join(wsDir, 'datasets', 'cohort-large.csv'), csvContent, 'utf8')
+
+  // 2. Write a TSV and a JSON dataset
+  await writeFile(
+    join(wsDir, 'datasets', 'genes.tsv'),
+    ['gene\tlog2fc\tsignificant', 'GENE1\t2.45\ttrue', 'GENE2\t-1.12\tfalse', 'GENE3\t0.08\tfalse'].join('\n'),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, 'datasets', 'metrics.json'),
+    JSON.stringify({
+      rows: [
+        { model: 'M1', auc: 0.91, n: 150 },
+        { model: 'M2', auc: 0.87, n: 150 },
+      ],
+    }),
+    'utf8',
+  )
+
+  // 3. Write an Analysis Index SQLite database + manifest
+  const idxDbPath = join(wsDir, '.phytory', 'index', 'cohort.sqlite')
+  const db = new DatabaseSync(idxDbPath)
+  db.exec('CREATE TABLE biomarker_summary (marker TEXT, arm TEXT, effect REAL);')
+  db.exec(`
+    INSERT INTO biomarker_summary (marker, arm, effect) VALUES
+      ('BM-01', 'treatment', 0.84),
+      ('BM-02', 'treatment', 0.62),
+      ('BM-03', 'control', 0.19);
+  `)
+  db.close()
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'analysis-index.json'),
+    JSON.stringify({
+      id: 'cohort-main',
+      title: '队列索引',
+      indexPath: '.phytory/index/cohort.sqlite',
+      engine: 'sqlite',
+      indexFingerprint: 'fp-cohort-1',
+      tables: [{ name: 'biomarker_summary', kind: 'summary' }],
+    }),
+    'utf8',
+  )
+
+  // 4. Write outside secret + escaping symlink + human ledger
+  const outsideCsv = join(outsideDir, 'secret.csv')
+  await writeFile(outsideCsv, 'secret\ntop-secret', 'utf8')
+  await symlink(outsideCsv, join(wsDir, 'datasets', 'escape-link.csv'))
+  await writeFile(join(wsDir, '.phytory', 'human-records', 'ledger.json'), '[{"private":true}]', 'utf8')
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsData: { id: 'wsData', path: wsDir } } }),
+  )
+
+  // Query >64KB CSV with filter (arm=treatment -> 1000 matching rows), projection, offset=10, limit=25
+  const csvRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/cohort-large.csv',
+    columns: ['subject_id', 'score'],
+    filterColumn: 'arm',
+    filterValue: 'treatment',
+    offset: 10,
+    limit: 25,
+  }))
+  assert.equal(csvRes.status, 200, JSON.stringify(csvRes.json))
+  assert.equal(csvRes.json.ok, true)
+  assert.equal(csvRes.json.totalRows, 1000)
+  assert.equal(csvRes.json.returnedRows, 25)
+  assert.equal(csvRes.json.truncated, true)
+  assert.deepEqual(csvRes.json.columns, ['subject_id', 'score'])
+  // 11th treatment row is i = 22 -> "00022" (leading zeros preserved!)
+  assert.equal(csvRes.json.rows[0].subject_id, '00022')
+  assert.equal(typeof csvRes.json.rows[0].score, 'number')
+  assert.equal(Object.hasOwn(csvRes.json.rows[0], 'note'), false)
+  const scoreSchema = csvRes.json.schema.find((col) => col.name === 'score')
+  assert.equal(scoreSchema?.type, 'number')
+  assert.equal(typeof scoreSchema?.min, 'number')
+  assert.equal(typeof scoreSchema?.max, 'number')
+
+  // Query TSV
+  const tsvRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/genes.tsv',
+  }))
+  assert.equal(tsvRes.status, 200)
+  assert.equal(tsvRes.json.rows.length, 3)
+  assert.equal(tsvRes.json.rows[0].log2fc, 2.45)
+  assert.equal(tsvRes.json.rows[0].significant, true)
+
+  // Query JSON object with { rows: [...] }
+  const jsonRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/metrics.json',
+  }))
+  assert.equal(jsonRes.status, 200)
+  assert.equal(jsonRes.json.rows.length, 2)
+  assert.equal(jsonRes.json.rows[0].auc, 0.91)
+
+  // Query Analysis Index slice
+  const idxRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    analysisIndexId: 'cohort-main',
+    table: 'biomarker_summary',
+    columns: ['marker', 'effect'],
+    filterColumn: 'arm',
+    filterValue: 'treatment',
+    limit: 10,
+  }))
+  assert.equal(idxRes.status, 200, JSON.stringify(idxRes.json))
+  assert.equal(idxRes.json.sourceKind, 'analysis_index')
+  assert.equal(idxRes.json.rows.length, 2)
+  assert.deepEqual(idxRes.json.columns, ['marker', 'effect'])
+  assert.equal(idxRes.json.rows[0].marker, 'BM-01')
+
+  // Security rejections: escaping symlink, traversal, absolute path, human ledger, undeclared index table
+  const symlinkRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/escape-link.csv',
+  }))
+  assert.equal(symlinkRes.status, 403)
+
+  const traversalRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: '../outside/secret.csv',
+  }))
+  assert.ok(traversalRes.status === 400 || traversalRes.status === 403)
+
+  const ledgerRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: '.phytory/human-records/ledger.json',
+  }))
+  assert.ok(ledgerRes.status === 400 || ledgerRes.status === 403)
+
+  const badTableRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    analysisIndexId: 'cohort-main',
+    table: 'undeclared_table',
+  }))
+  assert.ok(badTableRes.status === 400 || badTableRes.status === 403)
+})
+
+test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug confinement and GET /list loads saved views as Preset Reports', async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-save-view-'))
+  t.after(async () => {
+    await rm(rootDir, { recursive: true, force: true })
+  })
+  const wsDir = join(rootDir, 'ws')
+  await mkdir(wsDir, { recursive: true })
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
+  )
+
+  const validCode = [
+    'd = WorkspaceData("datasets/cohort.csv", { limit: 100 })',
+    't = DataTable(["id", "score"], d, "队列视图")',
+    'root = Stack([t])',
+  ].join('\n')
+
+  // Reject unconfirmed save
+  const unconfirmed = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'cohort-overview',
+    confirmed: false,
+    view: {
+      title: '队列总览',
+      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+    },
+  }))
+  assert.equal(unconfirmed.status, 400)
+
+  // Reject traversal viewId
+  const badSlug = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: '../escape',
+    confirmed: true,
+    view: {
+      title: 'Bad',
+      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+    },
+  }))
+  assert.equal(badSlug.status, 400)
+
+  // Confirmed save persists .phytory/views/cohort-overview.json (accepting saveStageViewToWorkspace's schema_version + updatedAt)
+  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'cohort-overview',
+    confirmed: true,
+    view: {
+      schema_version: 'phytory-workspace-view/1',
+      title: '队列总览视图',
+      subtitle: '已保存工作区探索视图',
+      span: 'wide',
+      blocks: [{ id: 'g1', kind: 'generative_layout', title: '探索表', payload: { code: validCode } }],
+      updatedAt: '2026-12-14T22:00:00.000Z',
+    },
+  }))
+  assert.equal(saved.status, 201, JSON.stringify(saved.json))
+  assert.equal(saved.json.ok, true)
+  assert.equal(saved.json.relativePath, '.phytory/views/cohort-overview.json')
+  const persistedJson = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'cohort-overview.json'), 'utf8'))
+  assert.equal(persistedJson.viewId, 'cohort-overview')
+  assert.equal(persistedJson.readOnly, true)
+
+  // Also save a Route B micro-app artifact view into .phytory/views/ via createGenerativeArtifactsService
+  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  const artifactDir = join(wsDir, '.phytory', 'artifacts', 'flow-field')
+  await mkdir(artifactDir, { recursive: true })
+  await writeFile(
+    join(artifactDir, 'index.html'),
+    '<!doctype html><html><head><title>涡量场微应用</title></head><body><canvas id="c"></canvas></body></html>',
+    'utf8',
+  )
+  const artifactService = createGenerativeArtifactsService(
+    makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
+    { stateDir: join(rootDir, 'state') },
+  )
+  t.after(() => artifactService.dispose())
+  const savedRouteB = await artifactService.saveArtifactView({
+    workspaceId: 'wsViews',
+    artifactId: 'flow-field',
+    viewId: 'flow-field-saved',
+    title: '已保存涡量场微应用',
+    description: '三维流场切片交互微应用',
+  })
+  assert.equal(savedRouteB.ok, true)
+  assert.equal(savedRouteB.relativePath, '.phytory/views/flow-field-saved.json')
+
+  // GET /list automatically loads BOTH Route A and Route B .phytory/views/*.json without validation warnings
+  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
+  assert.equal(listRes.status, 200)
+  assert.deepEqual(listRes.json.warnings, [])
+  assert.equal(listRes.json.presets.workspaceLocalCount, 2)
+  const loadedCard = listRes.json.cards.find((c) => c.id === 'cohort-overview')
+  assert.ok(loadedCard)
+  assert.equal(loadedCard.viewId, 'cohort-overview')
+  assert.equal(loadedCard.kind, 'preset')
+  assert.equal(loadedCard.source, 'workspace_view')
+  assert.equal(loadedCard.blocks?.[0]?.kind, 'generative_layout')
+
+  const loadedArtifactCard = listRes.json.cards.find((c) => c.id === 'flow-field-saved')
+  assert.ok(loadedArtifactCard)
+  assert.equal(loadedArtifactCard.viewId, 'flow-field-saved')
+  assert.equal(loadedArtifactCard.kind, 'artifact')
+  assert.equal(loadedArtifactCard.source, 'workspace_view')
+  assert.equal(loadedArtifactCard.status, 'ready')
+  assert.equal(
+    loadedArtifactCard.isolatedPanelUrl,
+    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
+  )
+  assert.equal(loadedArtifactCard.provenance?.artifactId, 'flow-field')
+  assert.equal(loadedArtifactCard.provenance?.revision, 1)
+  assert.equal(
+    loadedArtifactCard.provenance?.panelUrl,
+    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
+  )
 })

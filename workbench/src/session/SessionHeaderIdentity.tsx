@@ -1,13 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../canvas/icons.tsx';
 import {
   readHostWorkspacesState,
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
-import {
-  useDomainExtensions,
-  useDomainReportPresets,
-} from '../lib/domain-extensions.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
@@ -38,8 +34,6 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
   const sidebarCollapsed = useWorkbench((state) => state.sidebarCollapsed);
   const readOnly = useWorkbench((state) => state.readOnly);
   const locale = useWorkbench((state) => state.locale);
-  const domainExtensions = useDomainExtensions();
-  const domainReportPresets = useDomainReportPresets();
 
   const [open, setOpen] = useState(defaultOpen);
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readInitialWorkspaces);
@@ -81,37 +75,8 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
   const activeTitle = activeWorkspace?.title?.trim() || activeWorkspaceId;
   const isEn = locale === 'en';
 
-  const packSummaryLabel = useMemo<string | null>(() => {
-    const presetCount = domainReportPresets.length;
-    if (presetCount > 0) {
-      const packNames: string[] = [];
-      const seen = new Set<string>();
-      for (const preset of domainReportPresets) {
-        const packId = preset.packId;
-        if (seen.has(packId)) continue;
-        seen.add(packId);
-        const ext = domainExtensions.find((entry) => entry.id === packId);
-        packNames.push(ext?.name?.trim() || packId);
-      }
-      if (packNames.length === 1) {
-        return packNames[0];
-      }
-      return isEn
-        ? `${packNames[0]} +${packNames.length - 1}`
-        : `${packNames[0]} 等 ${packNames.length} 个领域包`;
-    }
-    if (domainExtensions.length > 0) {
-      const first = domainExtensions[0];
-      const name = first.name?.trim() || first.id;
-      return isEn
-        ? (domainExtensions.length === 1 ? name : `${domainExtensions.length} domain packs`)
-        : (domainExtensions.length === 1 ? name : `${domainExtensions.length} 个领域包`);
-    }
-    return null;
-  }, [domainExtensions, domainReportPresets, isEn]);
-
-  // Expanded sidebar owns Workspace Scope (ADR-0025 / ADR-0029); emit nothing when 0 domain packs are active.
-  if (!sidebarCollapsed && !packSummaryLabel) {
+  // Expanded sidebar owns Workspace Scope (ADR-0025 / ADR-0029).
+  if (!sidebarCollapsed) {
     return null;
   }
 
@@ -199,16 +164,6 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             onClose={handleClose}
           />
         </div>
-      ) : null}
-
-      {packSummaryLabel ? (
-        <span
-          className="wb-session-pack-pill"
-          data-session-header-pack-pill=""
-          data-session-preset-count={domainReportPresets.length}
-        >
-          {packSummaryLabel}
-        </span>
       ) : null}
     </div>
   );

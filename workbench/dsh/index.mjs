@@ -3,8 +3,12 @@
 import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtdag/dsh/lib/index.js';
 import { safeService } from './host-utils.mjs';
 import { registerBrandAssets } from './brand-assets.mjs';
-import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs';
-import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs';
+import { registerConfinedAssetsRoutes } from './confined-assets.mjs';
+import {
+  createGenerativeArtifactsService,
+  registerGenerativeArtifacts,
+} from './generative-artifacts.mjs';
+import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs';
 import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
@@ -66,36 +70,29 @@ function registerChartTools(ctx, config = {}) {
 }
 
 export async function apply(ctx, config) {
-  const domainRuntime = createDomainPackHostRuntime(config);
-  const detachSidecarBridge = domainRuntime.attachHostSidecarBridge();
-  const unbindCtx = domainRuntime.bindContext(ctx);
-  if (typeof ctx?.effect === 'function') {
-    ctx.effect(() => () => {
-      detachSidecarBridge();
-      unbindCtx();
-      domainRuntime.dispose();
-    }, 'workbench domain pack host runtime');
-  }
-
-  domainRuntime.registerPhytorySidecars(ctx);
-  await domainRuntime.loadCatalog();
-
   const phytoryHub = createPhytoryWorkspaceHub(ctx, config);
+  const generativeArtifactsService = createGenerativeArtifactsService(ctx, config);
   if (typeof ctx?.effect === 'function') {
     ctx.effect(() => () => {
       void phytoryHub.dispose();
+      void generativeArtifactsService.dispose();
     }, 'workbench phytory workspace truth hub');
   }
 
-  const runtimeConfig = { ...config, domainRuntime, phytoryHub };
+  const runtimeConfig = {
+    ...config,
+    phytoryHub,
+    generativeArtifactsService,
+    resolveArtifactScopeRoot: (scopeId) => generativeArtifactsService.resolveScopeRoot(scopeId),
+  };
 
-  registerDomainPackMcpPreExecuteGuard(ctx, {
-    domainRuntime,
+  registerMcpPreExecuteGuard(ctx, {
+    servers: config?.mcpServers,
+    getServers: config?.getMcpServers,
     stateDir: config?.stateDir,
   });
-  domainRuntime.registerDomainModePresets(ctx);
-  domainRuntime.registerGlobalDomainPackSkillProvider(ctx);
-  domainRuntime.registerExtensionsRoutes(ctx);
+  registerConfinedAssetsRoutes(ctx, runtimeConfig);
+  registerGenerativeArtifacts(ctx, runtimeConfig, generativeArtifactsService);
   registerDynamicSkillMounting(ctx, runtimeConfig);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);

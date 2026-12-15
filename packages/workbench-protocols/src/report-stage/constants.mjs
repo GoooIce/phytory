@@ -6,9 +6,17 @@ import { COMPOSED_VIEW_BLOCK_KINDS } from '../canvas-view-control.mjs';
 
 export const WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1 = 'workspace-report-stage/1';
 export const WORKSPACE_REPORT_STAGE_SCHEMA_VERSION = 'workspace-report-stage/2';
+export const WORKSPACE_SAVED_VIEW_DECLARATIVE_SCHEMA_VERSION = 'phytory-workspace-view/1';
+export const WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION = 'generative-artifact-view/1';
 export const WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS = Object.freeze([
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+]);
+export const WORKSPACE_SAVED_VIEW_COMPAT_SCHEMA_VERSIONS = Object.freeze([
+  WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1,
+  WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  WORKSPACE_SAVED_VIEW_DECLARATIVE_SCHEMA_VERSION,
+  WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION,
 ]);
 export const STAGE_ACTION_SCHEMA_VERSION = 'stage-action/1';
 export const STAGE_ACTION_TOOL_NAME = 'emit_stage_action';
@@ -105,13 +113,13 @@ export const MAX_CANVAS_REPLAY_CONTEXT_BYTES = 16 * 1024;
 export const MAX_VARIABLE_DICTIONARY_ENTRIES = 10_000;
 export const MAX_STAGE_VIEWS = 32;
 
-export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const REPORT_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
 export const REPORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const VIEW_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 export const FILTER_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
-export const PACK_STAGE_ACTION_NAME_RE = /^([a-z0-9][a-z0-9-]{0,63}):([a-z][a-z0-9_]{0,63})$/;
 
 export const COMPAT_SCHEMA_VERSION_SET = new Set(WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS);
+export const SAVED_VIEW_SCHEMA_VERSION_SET = new Set(WORKSPACE_SAVED_VIEW_COMPAT_SCHEMA_VERSIONS);
 export const CARD_SPAN_SET = new Set(REPORT_CARD_SPANS);
 const LOCAL_EXT_SET = new Set(REPORT_LOCAL_DATA_EXTENSIONS);
 export const VARIABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,127}$/;

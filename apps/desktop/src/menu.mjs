@@ -33,7 +33,6 @@ const MENU_COPY = Object.freeze({
     newCanvas: '新建画布',
     newSession: '新建会话',
     importReferenceSources: '导入引用资料…',
-    importDomainPack: '导入领域包 (.phytorypack)…',
     exportCanvas: '导出画布',
     exportCanvasJson: '导出画布 JSON…',
     exportCanvasHtml: '导出画布 HTML…',
@@ -93,7 +92,6 @@ const MENU_COPY = Object.freeze({
     newCanvas: 'New Canvas',
     newSession: 'New Session',
     importReferenceSources: 'Import Reference Sources…',
-    importDomainPack: 'Import Domain Pack (.phytorypack)…',
     exportCanvas: 'Export Canvas',
     exportCanvasJson: 'Export Canvas JSON…',
     exportCanvasHtml: 'Export Canvas HTML…',
@@ -188,7 +186,6 @@ export function buildDesktopMenuTemplate({
       commandItem('new-session', copy.newSession, { accelerator: 'Shift+CommandOrControl+N' }),
       { type: 'separator' },
       commandItem('import-reference-sources', copy.importReferenceSources, { accelerator: 'CommandOrControl+I' }),
-      commandItem('import-domain-pack', copy.importDomainPack),
       { type: 'separator' },
       {
         id: 'export-canvas',

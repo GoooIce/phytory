@@ -18,7 +18,10 @@ import type {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
+import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import type {
   IsolatedPanelReturnRejectedInfo,
   IsolatedPanelReturnResult,
@@ -36,8 +39,8 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  type PackStageActionEnvelope,
   type SelectedVariableRef,
+  type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
@@ -76,10 +79,10 @@ interface StageSurfaceContextValue {
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
+  workspaceId: string | null;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   selectedVariable?: SelectedVariableRef | null;
@@ -98,6 +101,7 @@ const StageSurfaceContext = createContext<StageSurfaceContextValue>({
   focused: false,
   locale: 'zh',
   readOnly: false,
+  workspaceId: null,
   selectedRows: [],
 });
 
@@ -524,16 +528,10 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
 
   if (descriptor) {
     const Renderer = descriptor.component;
-    const basePayload = block.payload;
-    const enrichedPayload = ctx.packAction && basePayload && typeof basePayload === 'object' && !Array.isArray(basePayload)
-      ? { ...(basePayload as Record<string, unknown>), stageAction: ctx.packAction }
-      : (basePayload ?? (ctx.packAction ? { stageAction: ctx.packAction } : undefined));
-
     return (
       <div
         className="wb-report-extension-block"
         data-report-extension-type={extType}
-        data-report-extension-stage-action={ctx.packAction?.action ?? ''}
       >
         <Renderer
           id={block.id}
@@ -541,7 +539,7 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
           title={block.title}
           markdown={block.markdown}
           source={block.source}
-          payload={enrichedPayload}
+          payload={block.payload}
           readOnly
         />
       </div>
@@ -658,6 +656,8 @@ function StageBlockSurfaceSlot({
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
           locale={surfaceCtx.locale}
           readOnly={surfaceCtx.readOnly}
+          workspaceId={surfaceCtx.workspaceId}
+          containerSurface="stage"
           canDispatchIntent={surfaceCtx.canDispatchIntent}
           onIntent={surfaceCtx.onSurfaceIntent}
           fallback={() => (
@@ -748,7 +748,6 @@ export function ReportStageBlocksSurface({
   workspaceId = null,
   selectedRows = [],
   onToggleRow,
-  packAction = null,
   focusedEntity = null,
   onFocusEntity,
   selectedVariable = null,
@@ -769,7 +768,6 @@ export function ReportStageBlocksSurface({
   workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   selectedVariable?: SelectedVariableRef | null;
@@ -836,10 +834,10 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       readOnly: effectiveReadOnly,
+      workspaceId: workspaceId ?? activeWsId ?? null,
       canDispatchIntent: canDispatchStageIntent,
       selectedRows,
       onToggleRow,
-      packAction,
       focusedEntity,
       onFocusEntity,
       selectedVariable,
@@ -857,10 +855,11 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       effectiveReadOnly,
+      workspaceId,
+      activeWsId,
       canDispatchStageIntent,
       selectedRows,
       onToggleRow,
-      packAction,
       focusedEntity,
       onFocusEntity,
       selectedVariable,
@@ -932,11 +931,17 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
   const isEn = locale === 'en';
   if (card.badge && card.badge.trim()) return card.badge.trim();
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
+  if (card.source === 'workspace_view') return isEn ? 'Workspace View' : '工作区视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
   if (card.source === 'workspace_local') return isEn ? 'Local Preset · Read-only' : '本地预设 · 只读';
-  if (card.packId) return isEn ? `Preset · ${card.packId}` : `预设报表 · ${card.packId}`;
   return isEn ? 'Preset Report' : '预设报表';
+}
+
+export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
+  if (isIsolatedPanelCard(card) || extractGenerativeArtifactRefFromCard(card)) return false;
+  if (card.viewId) return true;
+  return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
 }
 
 export interface ReportStageCardProps {
@@ -949,7 +954,6 @@ export interface ReportStageCardProps {
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   sharedFilters?: Record<string, ReportFilterValue>;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
@@ -960,6 +964,10 @@ export interface ReportStageCardProps {
   workspaceId?: string | null;
   presentationMode?: boolean;
   locale: WorkbenchLocale;
+  viewVersionMeta?: StageViewVersionMeta | null;
+  onUndoViewRevision?: (viewId: string) => void;
+  onRedoViewRevision?: (viewId: string) => void;
+  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
   onTogglePin: (card: ReportStageCard) => void;
@@ -996,7 +1004,6 @@ export function ReportStageCard({
   error = null,
   activeFilters,
   sharedFilters,
-  packAction = null,
   focusedEntity = null,
   selectedVariable = null,
   excludeSemanticMissing,
@@ -1007,6 +1014,10 @@ export function ReportStageCard({
   workspaceId = null,
   presentationMode = false,
   locale,
+  viewVersionMeta = null,
+  onUndoViewRevision,
+  onRedoViewRevision,
+  onSaveToWorkspaceViews,
   onFocus,
   onCite,
   onTogglePin,
@@ -1021,16 +1032,12 @@ export function ReportStageCard({
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
+  const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
   const isCompactSpan = resolvedSpan === 'compact';
-  const missingDatasetSlots = Array.isArray(card.provenance?.missingDatasetRequirements)
-    ? (card.provenance.missingDatasetRequirements as unknown[]).filter(
-        (slot): slot is string => typeof slot === 'string' && slot.trim().length > 0,
-      )
-    : [];
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0 || isolated;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -1053,12 +1060,10 @@ export function ReportStageCard({
       compact: true,
       presentationMode,
       workspaceId,
-      packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
     [
       card.id,
-      card.packId,
       card.isolatedPanelUrl,
       resolvedCardActiveFilters,
       resolvedCardSharedFilters,
@@ -1072,6 +1077,55 @@ export function ReportStageCard({
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
     [onIsolatedPanelReturn, card],
   );
+
+  if (generativeArtifactRef && !loading && !isDegraded) {
+    return (
+      <article
+        className={`wb-report-stage-card wb-report-span-${resolvedSpan} is-generative-artifact${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}`}
+        data-report-stage-card={card.id}
+        data-report-card-kind={card.kind}
+        data-card-span={resolvedSpan}
+        data-report-card-pinned={pinned ? 'true' : 'false'}
+        data-report-card-stale={card.stale ? 'true' : 'false'}
+        data-report-card-status={card.status}
+      >
+        <GenerativeArtifactSurface
+          artifactId={generativeArtifactRef.artifactId}
+          scopeId={generativeArtifactRef.scopeId}
+          workspaceId={workspaceId}
+          viewId={generativeArtifactRef.viewId}
+          title={card.title}
+          subtitle={card.subtitle}
+          description={card.description}
+          entry={generativeArtifactRef.entry}
+          revision={generativeArtifactRef.revision ?? null}
+          panelId={card.id}
+          locale={locale}
+          compact
+          presentationMode={presentationMode}
+          pinned={pinned}
+          sentCanvasNodeId={sentCanvasNodeId}
+          initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
+          onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
+          onFocusExpand={() => onFocus(card)}
+          onCiteInChat={() => onCite(card)}
+          citedInChat={cited}
+          onPinToStage={() => onTogglePin(card)}
+          onSendToCanvas={canSendToCanvas ? () => onSendToCanvas(card) : undefined}
+          onViewInCanvas={
+            onOpenCanvasNode
+              ? (nodeId) => onOpenCanvasNode(nodeId)
+              : onViewInCanvas
+                ? () => onViewInCanvas()
+                : undefined
+          }
+          onTogglePresentation={() => {
+            workbenchPanelCoordinator.toggleStagePresentation(workspaceId, { reportId: card.id });
+          }}
+        />
+      </article>
+    );
+  }
 
   return (
     <article
@@ -1088,6 +1142,19 @@ export function ReportStageCard({
       <div className="wb-report-stage-card-head">
         <div className="wb-report-stage-card-badges">
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {card.viewId ? (
+            <span
+              className="wb-report-stage-chip wb-report-view-version-pill"
+              data-report-view-id={card.viewId}
+              data-report-view-version={
+                viewVersionMeta
+                  ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}`
+                  : '1/1'
+              }
+            >
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+            </span>
+          ) : null}
           {pinned ? (
             <span className="wb-report-pin-pill" data-report-pin-indicator="">
               {isEn ? 'Pinned' : '已置顶'}
@@ -1104,17 +1171,59 @@ export function ReportStageCard({
             </span>
           ) : null}
         </div>
-        {card.stale ? (
-          <button
-            type="button"
-            className="wb-report-stale-pill"
-            data-report-card-stale-pill={card.id}
-            disabled={loading}
-            onClick={() => onRefresh(card)}
-          >
-            {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
-          </button>
-        ) : null}
+        <div className="wb-report-view-controls">
+          {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+            <>
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-report-view-undo={card.viewId}
+                disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
+                onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+              >
+                {isEn ? 'Undo' : '回退上一版'}
+              </button>
+              {viewVersionMeta.canRedo && onRedoViewRevision ? (
+                <button
+                  type="button"
+                  className="wb-report-foot-btn"
+                  data-report-view-redo={card.viewId}
+                  onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                >
+                  {isEn ? 'Redo' : '下一版'}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+            <button
+              type="button"
+              className={`wb-report-foot-btn${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
+              data-report-save-view={card.viewId ?? card.id}
+              disabled={!workspaceId || viewVersionMeta?.saving === true}
+              onClick={() => onSaveToWorkspaceViews(card)}
+            >
+              {viewVersionMeta?.saving
+                ? (isEn ? 'Saving…' : '保存中…')
+                : viewVersionMeta?.isSaved
+                  ? (isEn ? 'Saved View' : '已保存视图')
+                  : viewVersionMeta?.hasSavedBefore
+                    ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                    : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
+            </button>
+          ) : null}
+          {card.stale ? (
+            <button
+              type="button"
+              className="wb-report-stale-pill"
+              data-report-card-stale-pill={card.id}
+              disabled={loading}
+              onClick={() => onRefresh(card)}
+            >
+              {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* Band 2: full-width untruncated title */}
@@ -1136,26 +1245,15 @@ export function ReportStageCard({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={13} />
               <span>
-                {missingDatasetSlots.length > 0
-                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
-                  : card.status === 'error'
-                    ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
-                    : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
+                {card.status === 'error'
+                  ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
+                  : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
-              {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源或扩展服务暂不可用。')}
+              {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源暂不可用。')}
             </p>
-            {missingDatasetSlots.length > 0 ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-card-bind-dataset={card.id}
-                onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-              >
-                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
-              </button>
-            ) : queryable ? (
+            {queryable ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"
@@ -1172,7 +1270,6 @@ export function ReportStageCard({
             title={card.title}
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
-            stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact
             presentationMode={presentationMode}
@@ -1185,7 +1282,6 @@ export function ReportStageCard({
             locale={locale}
             readOnly={presentationMode}
             workspaceId={workspaceId}
-            packAction={packAction}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}
             selectedVariable={selectedVariable}

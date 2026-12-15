@@ -73,7 +73,7 @@ export function resolveManagedPythonRuntime({
 }
 
 /**
- * Spawn a short-lived or sidecar Python subprocess using read-only interpreter flags,
+ * Spawn a short-lived Python subprocess using read-only interpreter flags,
  * sanitized environment (no model keys), BLAS limits, and optional active-task tracking.
  */
 export function spawnManagedPython({

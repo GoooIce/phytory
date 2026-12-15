@@ -15,7 +15,6 @@ import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './Rese
 import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getNodeChannelOverride,
-  isScientificPreset,
 } from '../lib/canvas-turn/index.ts';
 import {
   emitOpenDrawer,
@@ -174,7 +173,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
   const draftForms = useDomainDraftForms();
-  const activePreset = data.dshPreset ?? agentPreset;
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
     data,
     agentPreset,
@@ -299,7 +297,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       ) : (
         <>
           <div className="wb-node-head drag-handle">
-        <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
+        <span className="wb-node-mark" data-tone="note" aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
         {draftHeaderLabel ? (

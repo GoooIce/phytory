@@ -1,6 +1,6 @@
 /**
  * Frozen desktop IPC, preload bridge, and host identity constants shared across
- * host/vault, domain packs/sidecar, and manual release information (ADR-0007).
+ * host/vault and manual release information (ADR-0007 / ADR-0034).
  * Changes here require cross-slice coordination (ADR 0039–0042).
  */
 
@@ -18,13 +18,6 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
-export const DESKTOP_SIDECAR_STATUSES = Object.freeze([
-  'starting',
-  'ready',
-  'restarting',
-  'degraded',
-  'stopped',
-]);
 export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
   'resolve',
   'describe',
@@ -49,13 +42,6 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
   RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
-  DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
-  DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
-  DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
-  DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
-  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
-  DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
-  DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
@@ -70,7 +56,6 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
   'new-canvas',
   'new-session',
   'import-reference-sources',
-  'import-domain-pack',
   'export-canvas-json',
   'export-canvas-html',
   'open-settings',
@@ -86,7 +71,7 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
 ]);
 
 export const DESKTOP_MENU_LOCALES = Object.freeze(['zh', 'en']);
-export const DESKTOP_MENU_ROUTES = Object.freeze(['canvas', 'session', 'aux', 'ledger']);
+export const DESKTOP_MENU_ROUTES = Object.freeze(['canvas', 'session', 'aux']);
 export const DESKTOP_MENU_SURFACES = Object.freeze(['app', 'shell']);
 export const DESKTOP_MENU_FALLBACK_EDIT_ACTIONS = Object.freeze(['undo', 'redo']);
 export const DESKTOP_MENU_STATE_KEYS = Object.freeze([
@@ -139,14 +124,6 @@ export function isValidMainToHostMessage(msg) {
       return true;
     case 'quit-inspection':
       return Number.isSafeInteger(msg.requestId);
-    case 'sidecar-endpoint-update':
-      return (
-        Number.isSafeInteger(msg.requestId) &&
-        typeof msg.packId === 'string' &&
-        msg.packId.length > 0 &&
-        (msg.baseUrl === null || typeof msg.baseUrl === 'string') &&
-        DESKTOP_SIDECAR_STATUSES.includes(msg.status)
-      );
     case 'credentials-rpc-result':
       return (
         Number.isSafeInteger(msg.requestId) &&
@@ -178,14 +155,6 @@ export function isValidHostToMainMessage(msg) {
         typeof msg.scheduledTasks === 'boolean' &&
         (msg.tasks === undefined || (Array.isArray(msg.tasks) && msg.tasks.every(isValidActiveTaskSummary))) &&
         (msg.error === undefined || typeof msg.error === 'string')
-      );
-    case 'sidecar-endpoint-ack':
-      return (
-        Number.isSafeInteger(msg.requestId) &&
-        typeof msg.packId === 'string' &&
-        msg.packId.length > 0 &&
-        (msg.baseUrl === null || typeof msg.baseUrl === 'string') &&
-        typeof msg.ok === 'boolean'
       );
     case 'credentials-rpc':
       return (
@@ -275,8 +244,8 @@ export function areDesktopMenuStatesEqual(a, b) {
 }
 
 /**
- * Derive dynamic enablement and check states for all 16 allowlisted workbench
- * commands from `{ surface, menuState }` (ADR-0031 §3–§4).
+ * Derive dynamic enablement and check states for all 15 allowlisted workbench
+ * commands from `{ surface, menuState }` (ADR-0031 §3–§4, ADR-0034).
  *
  * Shared single source of truth for Electron main menu builders and the
  * renderer desktop menu command controller.
@@ -302,7 +271,6 @@ export function resolveDesktopMenuEnablement(options = {}) {
       && !state.readOnly
       && !state.recordPresentation
       && !tutorialActive,
-    'import-domain-pack': isApp && !effectiveReadOnly,
     'export-canvas-json': isApp && state.hasActiveCanvas && !tutorialActive,
     'export-canvas-html': isApp && state.hasActiveCanvas && !tutorialActive,
     'open-settings': isApp && !effectiveReadOnly,

@@ -179,7 +179,7 @@ export async function prepareDesktopStaging({
     name: 'phytory-desktop',
     productName: 'Phytory',
     version,
-    description: 'Local-first scientific research canvas and agent workbench with pluggable domain packs.',
+    description: 'Local-first scientific research canvas and agent workbench.',
     author: 'Phytory Contributors',
     private: true,
     license: 'MIT',

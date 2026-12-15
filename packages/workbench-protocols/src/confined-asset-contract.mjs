@@ -1,20 +1,58 @@
 /**
- * Shared pure protocol contract for ADR-0022 Confined Asset Routes and extended
- * static MIME allowlists (browser-safe, zero Node built-in dependencies).
+ * Shared pure protocol contract for workspace-confined read-only asset routes
+ * and static MIME allowlists (browser-safe, zero Node built-in dependencies;
+ * ADR-0022 / ADR-0034).
  *
  * Shared by:
  *   - Electron desktop protocol handler (`apps/desktop/src/protocol-proxy.mjs`)
- *   - Electron domain-pack controller & manager (`apps/desktop/src/domain-packs/`)
- *   - Local `dsh` host parity route (`workbench/dsh/domain-pack-runtime.mjs`)
- *   - Workbench isolated panel init payload (`workbench/src/lib/session-stage/stage-context.ts`)
+ *   - Local `dsh` host confined workspace asset route (`workbench/dsh/`)
+ *   - Workbench isolated panel / micro-app artifact init payload (`workbench/src/`)
  */
 
-export const CONFINED_ASSET_ROUTE_PREFIX = '/domain-packs/';
-export const CONFINED_PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-export const CONFINED_SLOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const CONFINED_ASSET_ROUTE_PREFIX = '/workspace-assets/';
+export const CONFINED_ARTIFACT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 
 export const CONFINED_ASSET_ALLOWED_METHODS = Object.freeze(['GET', 'HEAD']);
 export const CONFINED_ASSET_SANDBOX_CSP = "default-src 'none'; sandbox";
+
+const DESKTOP_CONFINED_ASSET_SOURCE = 'phytory-app://app/workspace-assets/';
+
+export function buildConfinedArtifactOfflineCsp(expectedSameOrigin = null) {
+  const normalizedExpected = normalizeOriginString(expectedSameOrigin);
+  const sources = [];
+  if (
+    normalizedExpected
+    && normalizedExpected !== 'null'
+    && normalizedExpected !== 'phytory-app://app'
+  ) {
+    sources.push(`${normalizedExpected}${CONFINED_ASSET_ROUTE_PREFIX}`);
+  }
+  sources.push(DESKTOP_CONFINED_ASSET_SOURCE);
+  const hostAssetSources = sources.join(' ');
+  return [
+    "default-src 'none'",
+    `script-src ${hostAssetSources} 'unsafe-inline' 'wasm-unsafe-eval' blob:`,
+    `style-src ${hostAssetSources} 'unsafe-inline'`,
+    `img-src ${hostAssetSources} data: blob:`,
+    `font-src ${hostAssetSources} data:`,
+    `media-src ${hostAssetSources} data: blob:`,
+    "connect-src 'none'",
+    'worker-src blob:',
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-src 'none'",
+  ].join('; ');
+}
+
+export const CONFINED_ARTIFACT_OFFLINE_CSP = buildConfinedArtifactOfflineCsp();
+
+export const CONFINED_RUNTIME_WORKSPACE_ID = '__runtime__';
+export const CONFINED_RUNTIME_ASSETS = Object.freeze({
+  'phytory-artifact-bridge.js': 'text/javascript; charset=utf-8',
+  'phytory-artifact-base.css': 'text/css; charset=utf-8',
+  'phytory-offline-viz.js': 'text/javascript; charset=utf-8',
+});
 
 export const CONFINED_MEDIA_MAX_BYTES = 64 * 1024 * 1024;
 export const CONFINED_SCENE_JSON_MAX_BYTES = 4 * 1024 * 1024;
@@ -31,6 +69,8 @@ export const PANEL_MIME_TYPES = Object.freeze({
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
   '.woff2': 'font/woff2',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -40,25 +80,11 @@ export const PANEL_MIME_TYPES = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.obj': 'model/obj',
+  '.stl': 'model/stl',
+  '.pdb': 'chemical/x-pdb',
   '.bin': 'application/octet-stream',
   '.wasm': 'application/wasm',
-});
-
-export const DATASET_ASSET_MIME_TYPES = Object.freeze({
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.bin': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.json': 'application/json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.csv': 'text/csv; charset=utf-8',
-  '.tsv': 'text/tab-separated-values; charset=utf-8',
-  '.woff2': 'font/woff2',
 });
 
 export const WORKSPACE_MEDIA_MIME_TYPES = Object.freeze({
@@ -66,8 +92,13 @@ export const WORKSPACE_MEDIA_MIME_TYPES = Object.freeze({
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.obj': 'model/obj',
+  '.stl': 'model/stl',
+  '.pdb': 'chemical/x-pdb',
   '.bin': 'application/octet-stream',
   '.wasm': 'application/wasm',
 });
@@ -97,10 +128,17 @@ export function normalizeConfinedWorkspaceId(raw) {
   return raw;
 }
 
+export function normalizeConfinedArtifactId(raw) {
+  if (typeof raw !== 'string') return null;
+  if (!raw || raw !== raw.trim()) return null;
+  if (!CONFINED_ARTIFACT_ID_RE.test(raw)) return null;
+  return raw;
+}
+
 export function isConfinedAssetRoutePathname(rawPathname) {
   return (
     typeof rawPathname === 'string' &&
-    (rawPathname === '/domain-packs' || rawPathname.startsWith(CONFINED_ASSET_ROUTE_PREFIX))
+    (rawPathname === '/workspace-assets' || rawPathname.startsWith(CONFINED_ASSET_ROUTE_PREFIX))
   );
 }
 
@@ -126,11 +164,11 @@ export function extractRawUrlPathname(rawUrl) {
 }
 
 /**
- * Parse and validate a `/domain-packs/<packId>/...` pathname into one of three
- * strictly confined read-only route classes:
- *   1. `panel`: `/domain-packs/<packId>/<relPath>`
- *   2. `dataset`: `/domain-packs/<packId>/datasets/<slotId>/<relPath>`
- *   3. `workspace-media` | `workspace-scene`: `/domain-packs/<packId>/workspace/<workspaceId>/<relPath>`
+ * Parse and validate a `/workspace-assets/<workspaceId>/...` pathname into one of three
+ * strictly confined read-only workspace route classes:
+ *   1. `workspace-artifact`: `/workspace-assets/<workspaceId>/.phytory/artifacts/<artifactId>/<relPath>`
+ *   2. `workspace-scene`: `/workspace-assets/<workspaceId>/.phytory/scenes/<rel>.json`
+ *   3. `workspace-media`: `/workspace-assets/<workspaceId>/<relPath>`
  */
 export function parseConfinedAssetPathname(rawPathname) {
   if (typeof rawPathname !== 'string' || !rawPathname.startsWith(CONFINED_ASSET_ROUTE_PREFIX)) {
@@ -142,7 +180,7 @@ export function parseConfinedAssetPathname(rawPathname) {
 
   const rest = rawPathname.slice(CONFINED_ASSET_ROUTE_PREFIX.length);
   if (!rest) {
-    return { ok: false, status: 404, reason: 'missing_pack_id' };
+    return { ok: false, status: 404, reason: 'missing_workspace_id' };
   }
 
   const rawSegments = rest.split('/');
@@ -150,8 +188,14 @@ export function parseConfinedAssetPathname(rawPathname) {
 
   for (let i = 0; i < rawSegments.length; i += 1) {
     const rawSeg = rawSegments[i];
-    // Allow trailing slash ONLY for `/domain-packs/<packId>/` -> panel `index.html`
-    if (rawSeg === '' && i === 1 && rawSegments.length === 2) {
+    // Allow trailing slash ONLY for `/workspace-assets/<workspaceId>/.phytory/artifacts/<artifactId>/` -> `index.html`
+    if (
+      rawSeg === ''
+      && i === rawSegments.length - 1
+      && rawSegments.length === 5
+      && decodedSegments[1] === '.phytory'
+      && decodedSegments[2] === 'artifacts'
+    ) {
       decodedSegments.push('');
       continue;
     }
@@ -177,149 +221,128 @@ export function parseConfinedAssetPathname(rawPathname) {
     decodedSegments.push(decoded);
   }
 
-  const packId = decodedSegments[0];
-  if (!CONFINED_PACK_ID_RE.test(packId)) {
-    return { ok: false, status: 400, reason: 'invalid_pack_id' };
+  const workspaceId = normalizeConfinedWorkspaceId(decodedSegments[0]);
+  if (!workspaceId) {
+    return { ok: false, status: 400, reason: 'invalid_workspace_id' };
   }
 
-  if (decodedSegments.length === 1) {
-    return { ok: false, status: 404, reason: 'missing_asset_path' };
+  const fileSegments = decodedSegments.slice(1);
+  if (fileSegments.length === 0) {
+    return { ok: false, status: 404, reason: 'missing_workspace_asset_path' };
   }
 
-  const second = decodedSegments[1];
-
-  // Route 2: Dataset slot read-only route
-  if (second === 'datasets') {
-    if (decodedSegments.length < 3) {
-      return { ok: false, status: 404, reason: 'missing_slot_id' };
+  // Route 0: Built-in offline runtime scripts/styles (`/workspace-assets/__runtime__/<assetName>`)
+  if (workspaceId === CONFINED_RUNTIME_WORKSPACE_ID) {
+    if (fileSegments.length !== 1 || !Object.hasOwn(CONFINED_RUNTIME_ASSETS, fileSegments[0])) {
+      return { ok: false, status: 404, reason: 'runtime_asset_not_found' };
     }
-    const slotId = decodedSegments[2];
-    if (!CONFINED_SLOT_ID_RE.test(slotId)) {
-      return { ok: false, status: 400, reason: 'invalid_slot_id' };
-    }
-    const fileSegments = decodedSegments.slice(3);
-    if (fileSegments.length === 0) {
-      return { ok: false, status: 404, reason: 'missing_dataset_asset_path' };
-    }
-    for (const seg of fileSegments) {
-      if (seg.startsWith('.')) {
-        return { ok: false, status: 403, reason: 'hidden_segment_forbidden' };
-      }
-    }
-    const ext = lowercaseExtension(fileSegments[fileSegments.length - 1]);
-    if (!Object.hasOwn(DATASET_ASSET_MIME_TYPES, ext)) {
-      return { ok: false, status: 403, reason: 'disallowed_asset_type' };
-    }
+    const assetName = fileSegments[0];
+    const ext = lowercaseExtension(assetName);
     return {
       ok: true,
-      kind: 'dataset',
-      packId,
-      slotId,
-      relPath: fileSegments.join('/'),
-      segments: fileSegments,
+      kind: 'runtime-asset',
+      workspaceId,
+      assetName,
+      relPath: `${CONFINED_RUNTIME_WORKSPACE_ID}/${assetName}`,
+      segments: [assetName],
       extension: ext,
-      mimeType: DATASET_ASSET_MIME_TYPES[ext],
-      maxBytes: CONFINED_MEDIA_MAX_BYTES,
+      mimeType: CONFINED_RUNTIME_ASSETS[assetName],
+      maxBytes: CONFINED_SCENE_JSON_MAX_BYTES,
       sandboxCsp: true,
     };
   }
 
-  // Route 3: Workspace read-only media & confined scene JSON route
-  if (second === 'workspace') {
-    if (decodedSegments.length < 3) {
-      return { ok: false, status: 404, reason: 'missing_workspace_id' };
-    }
-    const workspaceId = normalizeConfinedWorkspaceId(decodedSegments[2]);
-    if (!workspaceId) {
-      return { ok: false, status: 400, reason: 'invalid_workspace_id' };
-    }
-    const fileSegments = decodedSegments.slice(3);
-    if (fileSegments.length === 0) {
-      return { ok: false, status: 404, reason: 'missing_workspace_asset_path' };
-    }
+  // Explicit ledger isolation guard (ADR-0002 / ADR-0022 / ADR-0034)
+  if (fileSegments[0] === '.phytory' && LEDGER_SUBDIRS.has(fileSegments[1])) {
+    return { ok: false, status: 403, reason: 'ledger_path_forbidden' };
+  }
 
-    // Explicit ledger isolation guard (ADR-0002 / ADR-0022)
-    if (fileSegments[0] === '.phytory' && LEDGER_SUBDIRS.has(fileSegments[1])) {
-      return { ok: false, status: 403, reason: 'ledger_path_forbidden' };
+  // Route 1: Confined workspace generative micro-app / exploration artifact under `.phytory/artifacts/<artifactId>/...`
+  if (fileSegments[0] === '.phytory' && fileSegments[1] === 'artifacts') {
+    if (fileSegments.length < 3) {
+      return { ok: false, status: 404, reason: 'missing_artifact_id' };
     }
-
-    // Confined workspace scene JSON strictly under `.phytory/scenes/<rel>.json`
-    if (fileSegments[0] === '.phytory' && fileSegments[1] === 'scenes') {
-      const sceneTail = fileSegments.slice(2);
-      if (sceneTail.length === 0) {
-        return { ok: false, status: 404, reason: 'missing_scene_file' };
-      }
-      for (const seg of sceneTail) {
-        if (seg.startsWith('.') || WORKSPACE_FORBIDDEN_SEGMENTS.has(seg)) {
-          return { ok: false, status: 403, reason: 'workspace_path_forbidden' };
-        }
-      }
-      const ext = lowercaseExtension(sceneTail[sceneTail.length - 1]);
-      if (ext !== '.json') {
-        return { ok: false, status: 403, reason: 'disallowed_asset_type' };
-      }
-      return {
-        ok: true,
-        kind: 'workspace-scene',
-        packId,
-        workspaceId,
-        relPath: fileSegments.join('/'),
-        segments: fileSegments,
-        extension: '.json',
-        mimeType: 'application/json; charset=utf-8',
-        maxBytes: CONFINED_SCENE_JSON_MAX_BYTES,
-        sandboxCsp: true,
-      };
+    const artifactId = normalizeConfinedArtifactId(fileSegments[2]);
+    if (!artifactId) {
+      return { ok: false, status: 400, reason: 'invalid_artifact_id' };
     }
+    const rawTail = fileSegments.slice(3);
+    if (rawTail.length === 0) {
+      return { ok: false, status: 404, reason: 'missing_artifact_asset_path' };
+    }
+    const artifactTail = rawTail.length === 1 && rawTail[0] === '' ? ['index.html'] : rawTail;
+    for (const seg of artifactTail) {
+      if (seg.startsWith('.') || WORKSPACE_FORBIDDEN_SEGMENTS.has(seg)) {
+        return { ok: false, status: 403, reason: 'hidden_segment_forbidden' };
+      }
+    }
+    const ext = lowercaseExtension(artifactTail[artifactTail.length - 1]);
+    if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) {
+      return { ok: false, status: 403, reason: 'disallowed_asset_type' };
+    }
+    const resolvedSegments = ['.phytory', 'artifacts', artifactId, ...artifactTail];
+    return {
+      ok: true,
+      kind: 'workspace-artifact',
+      workspaceId,
+      artifactId,
+      relPath: resolvedSegments.join('/'),
+      segments: resolvedSegments,
+      extension: ext,
+      mimeType: PANEL_MIME_TYPES[ext],
+      maxBytes: CONFINED_MEDIA_MAX_BYTES,
+      sandboxCsp: false,
+    };
+  }
 
-    // Static workspace raster/3D/WASM media (no hidden dirs, no node_modules, no active docs)
-    for (const seg of fileSegments) {
+  // Route 2: Confined workspace scene JSON strictly under `.phytory/scenes/<rel>.json`
+  if (fileSegments[0] === '.phytory' && fileSegments[1] === 'scenes') {
+    const sceneTail = fileSegments.slice(2);
+    if (sceneTail.length === 0) {
+      return { ok: false, status: 404, reason: 'missing_scene_file' };
+    }
+    for (const seg of sceneTail) {
       if (seg.startsWith('.') || WORKSPACE_FORBIDDEN_SEGMENTS.has(seg)) {
         return { ok: false, status: 403, reason: 'workspace_path_forbidden' };
       }
     }
-    const ext = lowercaseExtension(fileSegments[fileSegments.length - 1]);
-    if (!Object.hasOwn(WORKSPACE_MEDIA_MIME_TYPES, ext)) {
+    const ext = lowercaseExtension(sceneTail[sceneTail.length - 1]);
+    if (ext !== '.json') {
       return { ok: false, status: 403, reason: 'disallowed_asset_type' };
     }
     return {
       ok: true,
-      kind: 'workspace-media',
-      packId,
+      kind: 'workspace-scene',
       workspaceId,
       relPath: fileSegments.join('/'),
       segments: fileSegments,
-      extension: ext,
-      mimeType: WORKSPACE_MEDIA_MIME_TYPES[ext],
-      maxBytes: CONFINED_MEDIA_MAX_BYTES,
+      extension: '.json',
+      mimeType: 'application/json; charset=utf-8',
+      maxBytes: CONFINED_SCENE_JSON_MAX_BYTES,
       sandboxCsp: true,
     };
   }
 
-  // Route 1: Pack static panel assets
-  const fileSegments =
-    decodedSegments.length === 2 && decodedSegments[1] === ''
-      ? ['index.html']
-      : decodedSegments.slice(1);
+  // Route 3: Static workspace raster/3D/WASM media (no hidden dirs, no node_modules, no active docs)
   for (const seg of fileSegments) {
-    if (seg.startsWith('.')) {
-      return { ok: false, status: 403, reason: 'hidden_segment_forbidden' };
+    if (seg.startsWith('.') || WORKSPACE_FORBIDDEN_SEGMENTS.has(seg)) {
+      return { ok: false, status: 403, reason: 'workspace_path_forbidden' };
     }
   }
   const ext = lowercaseExtension(fileSegments[fileSegments.length - 1]);
-  if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) {
+  if (!Object.hasOwn(WORKSPACE_MEDIA_MIME_TYPES, ext)) {
     return { ok: false, status: 403, reason: 'disallowed_asset_type' };
   }
   return {
     ok: true,
-    kind: 'panel',
-    packId,
+    kind: 'workspace-media',
+    workspaceId,
     relPath: fileSegments.join('/'),
     segments: fileSegments,
     extension: ext,
-    mimeType: PANEL_MIME_TYPES[ext],
+    mimeType: WORKSPACE_MEDIA_MIME_TYPES[ext],
     maxBytes: CONFINED_MEDIA_MAX_BYTES,
-    sandboxCsp: false,
+    sandboxCsp: true,
   };
 }
 
@@ -400,6 +423,7 @@ export function buildConfinedAssetResponseHeaders({
   mimeType,
   kind,
   byteLength = undefined,
+  expectedSameOrigin = null,
 }) {
   const headers = {
     'content-type': mimeType || 'application/octet-stream',
@@ -411,35 +435,27 @@ export function buildConfinedAssetResponseHeaders({
   if (typeof byteLength === 'number' && Number.isFinite(byteLength) && byteLength >= 0) {
     headers['content-length'] = String(byteLength);
   }
-  if (kind === 'dataset' || kind === 'workspace-media' || kind === 'workspace-scene') {
+  if (kind === 'workspace-artifact') {
+    headers['content-security-policy'] = buildConfinedArtifactOfflineCsp(expectedSameOrigin);
+  } else if (kind === 'workspace-media' || kind === 'workspace-scene' || kind === 'runtime-asset') {
     headers['content-security-policy'] = CONFINED_ASSET_SANDBOX_CSP;
   }
   return headers;
 }
 
-export function extractPackIdFromIsolatedPanelUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith(CONFINED_ASSET_ROUTE_PREFIX)) return null;
-  const rest = trimmed.slice(CONFINED_ASSET_ROUTE_PREFIX.length);
-  const slash = rest.indexOf('/');
-  const candidate = slash < 0 ? rest : rest.slice(0, slash);
-  return CONFINED_PACK_ID_RE.test(candidate) ? candidate : null;
-}
-
 /**
- * Build strictly relative confined asset route bases for `phytory:panel-init`.
+ * Build strictly relative confined workspace asset route bases for `phytory:panel-init`.
  * Never returns host absolute filesystem paths.
  */
-export function buildConfinedAssetBases({ packId, workspaceId = null }) {
-  const cleanPackId = typeof packId === 'string' ? packId.trim() : '';
-  if (!CONFINED_PACK_ID_RE.test(cleanPackId)) return null;
+export function buildConfinedAssetBases({ workspaceId, artifactId = null } = {}) {
   const cleanWorkspaceId = normalizeConfinedWorkspaceId(workspaceId);
+  if (!cleanWorkspaceId) return null;
+  const encodedWs = encodeURIComponent(cleanWorkspaceId);
+  const cleanArtifactId = normalizeConfinedArtifactId(artifactId);
   return {
-    panel: `/domain-packs/${cleanPackId}/`,
-    datasets: `/domain-packs/${cleanPackId}/datasets/`,
-    workspace: cleanWorkspaceId
-      ? `/domain-packs/${cleanPackId}/workspace/${encodeURIComponent(cleanWorkspaceId)}/`
+    workspace: `/workspace-assets/${encodedWs}/`,
+    artifact: cleanArtifactId
+      ? `/workspace-assets/${encodedWs}/.phytory/artifacts/${encodeURIComponent(cleanArtifactId)}/`
       : null,
   };
 }

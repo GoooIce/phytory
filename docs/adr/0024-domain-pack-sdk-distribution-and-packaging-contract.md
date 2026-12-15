@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0034-generative-exploration-artifacts-and-domain-pack-retirement.md
 ---
 
 # 领域包开发套件分发模式、经典离线面板脚本与同级 MCP 模块打包契约

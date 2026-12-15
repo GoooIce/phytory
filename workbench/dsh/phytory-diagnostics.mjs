@@ -388,7 +388,7 @@ export async function handlePhytoryDiagnosticRoute({
   refreshAndBroadcast,
   workflowHooks = null,
 }) {
-  // GET /diagnostics/probes?phase=1|4 (declarative read-only domain-pack probes)
+  // GET /diagnostics/probes?phase=1|4 (declarative read-only workflow probes)
   if (req.method === 'GET' && subpath === '/diagnostics/probes') {
     const url = new URL(req.url ?? '', 'http://localhost')
     const rawPhase = url.searchParams.get('phase')

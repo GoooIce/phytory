@@ -7,7 +7,9 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
 import type {
   IsolatedPanelReturnRejectedInfo,
   IsolatedPanelReturnResult,
@@ -17,18 +19,18 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  type PackStageActionEnvelope,
   type SelectedVariableRef,
+  type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
-import { useWorkbench } from '../store.ts';
 import type { StageEntityCitePayload } from './stage-blocks.tsx';
 import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
   badgeTextForCard,
+  isSavableGenerativeViewCard,
   resolveCardBlocks,
 } from './ReportStageCard.tsx';
 
@@ -44,7 +46,6 @@ export interface ReportFocusedViewProps {
   sharedFilters?: Record<string, ReportFilterValue>;
   updatedByAgent: boolean;
   selectedRows: readonly number[];
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
@@ -55,6 +56,10 @@ export interface ReportFocusedViewProps {
   workspaceId?: string | null;
   presentationMode?: boolean;
   locale: WorkbenchLocale;
+  viewVersionMeta?: StageViewVersionMeta | null;
+  onUndoViewRevision?: (viewId: string) => void;
+  onRedoViewRevision?: (viewId: string) => void;
+  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onBack: () => void;
   onTogglePin: () => void;
   onCite: () => void;
@@ -110,7 +115,7 @@ function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): s
   if (typeof prov.engine === 'string') parts.push(prov.engine.toUpperCase());
   if (typeof prov.sessionId === 'string') parts.push(`${isEn ? 'session' : '会话'} ${prov.sessionId}`);
   if (parts.length === 0) {
-    parts.push(card.packId ? `${card.packId} (${card.source})` : card.source);
+    parts.push(card.source);
   }
   return parts.join(' · ');
 }
@@ -129,7 +134,6 @@ export function ReportFocusedView({
   sharedFilters,
   updatedByAgent,
   selectedRows,
-  packAction = null,
   focusedEntity = null,
   selectedVariable = null,
   excludeSemanticMissing,
@@ -140,6 +144,10 @@ export function ReportFocusedView({
   workspaceId = null,
   presentationMode = false,
   locale,
+  viewVersionMeta = null,
+  onUndoViewRevision,
+  onRedoViewRevision,
+  onSaveToWorkspaceViews,
   onBack,
   onTogglePin,
   onCite,
@@ -167,6 +175,7 @@ export function ReportFocusedView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, activeFiltersKey, filterDefs]);
 
+  const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
@@ -187,12 +196,10 @@ export function ReportFocusedView({
       compact: false,
       presentationMode,
       workspaceId,
-      packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
     [
       card.id,
-      card.packId,
       card.isolatedPanelUrl,
       activeFilters,
       resolvedSharedFilters,
@@ -270,6 +277,19 @@ export function ReportFocusedView({
             {isEn ? '← Back to overview grid' : '← 返回总览网格'}
           </button>
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {card.viewId ? (
+            <span
+              className="wb-report-stage-chip wb-report-view-version-pill"
+              data-report-view-id={card.viewId}
+              data-report-view-version={
+                viewVersionMeta
+                  ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}`
+                  : '1/1'
+              }
+            >
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+            </span>
+          ) : null}
           {effectiveExcludeMissing !== undefined && (card.subscribesTo || typeof card.excludeSemanticMissing === 'boolean') ? (
             <span
               className={`wb-report-missing-pill${effectiveExcludeMissing ? ' is-excluded' : ' is-included'}`}
@@ -301,6 +321,46 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
+            {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+              <>
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  data-report-view-undo={card.viewId}
+                  disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
+                  onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                >
+                  {isEn ? 'Undo' : '回退上一版'}
+                </button>
+                {viewVersionMeta.canRedo && onRedoViewRevision ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-report-view-redo={card.viewId}
+                    onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                  >
+                    {isEn ? 'Redo' : '下一版'}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+              <button
+                type="button"
+                className={`wb-toolbar-btn${viewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
+                data-report-save-view={card.viewId ?? card.id}
+                disabled={!workspaceId || viewVersionMeta?.saving === true}
+                onClick={() => onSaveToWorkspaceViews(card)}
+              >
+                {viewVersionMeta?.saving
+                  ? (isEn ? 'Saving…' : '保存中…')
+                  : viewVersionMeta?.isSaved
+                    ? (isEn ? 'Saved View' : '已保存视图')
+                    : viewVersionMeta?.hasSavedBefore
+                      ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                      : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
@@ -561,36 +621,44 @@ export function ReportFocusedView({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={14} />
               <span>
-                {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0
-                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
-                  : (isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）')}
+                {isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
-              {card.statusReason || error || (isEn ? 'Sidecar or local data source unavailable.' : '数据文件或扩展服务暂不可用。')}
+              {card.statusReason || error || (isEn ? 'Local data source unavailable.' : '本地数据文件暂不可用。')}
             </p>
-            {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0 ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-focused-bind-dataset={card.id}
-                onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-              >
-                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
-              </button>
-            ) : queryable ? (
+            {queryable ? (
               <button type="button" className="wb-toolbar-btn" onClick={onRefresh}>
                 {isEn ? 'Retry query' : '重试只读查询'}
               </button>
             ) : null}
           </div>
+        ) : generativeArtifactRef ? (
+          <GenerativeArtifactSurface
+            artifactId={generativeArtifactRef.artifactId}
+            scopeId={generativeArtifactRef.scopeId}
+            workspaceId={workspaceId}
+            viewId={generativeArtifactRef.viewId}
+            title={card.title}
+            subtitle={card.subtitle}
+            description={card.description}
+            entry={generativeArtifactRef.entry}
+            revision={generativeArtifactRef.revision ?? null}
+            panelId={card.id}
+            locale={locale}
+            chromeMode="embedded-controls"
+            compact={false}
+            presentationMode={presentationMode}
+            pinned={pinned}
+            initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
+            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
+          />
         ) : isolated && card.isolatedPanelUrl ? (
           <IsolatedDomainPanel
             panelId={card.id}
             title={card.title}
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
-            stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact={false}
             presentationMode={presentationMode}
@@ -607,7 +675,6 @@ export function ReportFocusedView({
                 workspaceId={workspaceId}
                 selectedRows={selectedRows}
                 onToggleRow={onToggleRow}
-                packAction={packAction}
                 focusedEntity={focusedEntity}
                 onFocusEntity={onFocusEntity}
                 selectedVariable={selectedVariable}

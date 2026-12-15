@@ -13,8 +13,6 @@ interface P2Harness {
   runSettingsScenarios: () => {
     allHtml: string;
     modelsWorkspaceHtml: string;
-    packsDesktopHtml: string;
-    packsWebFallbackHtml: string;
     appearanceHtml: string;
     advancedHtml: string;
     deepLinkState: {
@@ -28,29 +26,15 @@ interface P2Harness {
     canvasHeader: string;
     auxHeaderZh: string;
     auxHeaderEn: string;
-    ledgerHeaderZh: string;
-    ledgerHeaderEn: string;
-    multiLedgerHeaderZh: string;
-    multiLedgerHeaderEn: string;
   };
-  runDomainModeAndQuickTasksScenarios: () => {
-    modeWithDomainHtml: string;
-    modeWithoutDomainHtml: string;
-    quickTasksMultiGroupHtml: string;
-    quickTasksSingleGroupHtml: string;
-    filteredByGroupCount: number;
-    filteredByDataModeCount: number;
-    filteredByTopicModeCount: number;
-    filteredByComboIds: string[];
-    keyboardDownFrom0: number;
-    keyboardDownWrap: number;
-    keyboardUpWrap: number;
+  runDomainModeScenarios: () => {
+    builtinPopoverHtml: string;
   };
   runSessionChatScenarios: () => {
     hostTitleSyncedHtml: string;
     unsyncedLocalTitleHtml: string;
     streamingGuardHtml: string;
-    composerWithDomainHtml: string;
+    composerStandardHtml: string;
   };
   runContextMenuAndDrawerScenarios: () => {
     clampedRightBottom: { left: number; top: number };
@@ -79,15 +63,10 @@ const harnessPromise = (async () => {
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { NodeContextMenu, clampContextMenuPosition } from '../canvas/NodeContextMenu.tsx';
       import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-      import {
-        DomainQuickTasksPopover,
-        applyQuickTaskFacetFilters,
-        stepQuickTaskKeyboardIndex,
-      } from '../components/DomainQuickTasksPopover.tsx';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
-      import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+      import { clearDomainExtensions } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
       import {
         createInMemoryHostEnvironmentPort,
@@ -100,14 +79,6 @@ const harnessPromise = (async () => {
         const env = createInMemoryHostEnvironmentPort({
           ...(opts.withDesktop ? {
             desktop: {
-              domainPacks: {
-                list: async () => ({ ok: true, packs: [], banners: [] }),
-                importArchive: async () => ({ ok: true }),
-                setEnabled: async () => ({ ok: true }),
-                bindDataset: async () => ({ ok: true }),
-                restartEngine: async () => ({ ok: true }),
-                onStatusChanged: () => () => {},
-              },
               releaseInfo: {
                 get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
                 openReleasesPage: async () => true,
@@ -135,52 +106,6 @@ const harnessPromise = (async () => {
         return html.match(/<header class="wb-header">([\\s\\S]*?)<\\/header>/)?.[1] ?? '';
       }
 
-      const SAMPLE_DOMAIN_MODE = {
-        packId: 'neutral-pack',
-        presetId: 'neutral-lab-mode',
-        name: '通用实验模式',
-        description: '领域中立分析与质控工作流',
-        basePreset: 'standard' as const,
-        skillMounting: 'dynamic' as const,
-        capabilities: {
-          subdomainCount: 2,
-          dynamicSkillCount: 8,
-          totalSkillCount: 8,
-          quickTaskCount: 3,
-          readOnlyToolCount: 4,
-          subdomains: [
-            { group: 'qc', groupLabel: '质量检查', skillCount: 4 },
-            { group: 'stats', groupLabel: '统计汇总', skillCount: 4 },
-          ],
-        },
-        quickTasks: [
-          {
-            id: 'qt-qc-1',
-            group: 'qc',
-            groupLabel: '质量检查',
-            title: '批次缺失值检查',
-            displayPrompt: '请对当前数据表执行批次缺失值检查。',
-            inputMode: 'data' as const,
-          },
-          {
-            id: 'qt-qc-2',
-            group: 'qc',
-            groupLabel: '质量检查',
-            title: '实验质控文献综述',
-            displayPrompt: '请梳理近三年实验质控方法学文献。',
-            inputMode: 'topic' as const,
-          },
-          {
-            id: 'qt-stats-1',
-            group: 'stats',
-            groupLabel: '统计汇总',
-            title: '分组方差检验',
-            displayPrompt: '请按实验组别运行方差齐性与显著性检验。',
-            inputMode: 'data' as const,
-          },
-        ],
-      };
-
       export function runSettingsScenarios() {
         const basePatch = {
           ready: true,
@@ -205,16 +130,6 @@ const harnessPromise = (async () => {
             renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const packsDesktopHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
-          withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
-          ),
-        );
-        const packsWebFallbackHtml = withFakeHostEnv({ withDesktop: false }, (env) =>
-          withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
-          ),
-        );
         const appearanceHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'appearance', settingsFocusSection: null }, () =>
             renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
@@ -234,7 +149,7 @@ const harnessPromise = (async () => {
           projectName: 'P2 测试画布',
           history: emptyHistory(),
         });
-        useWorkbench.getState().openSettingsSection('desktop-domain-packs');
+        useWorkbench.getState().openSettingsSection('desktop-release');
         const snap = useWorkbench.getState();
         const deepLinkState = {
           route: snap.route,
@@ -254,8 +169,6 @@ const harnessPromise = (async () => {
         return {
           allHtml,
           modelsWorkspaceHtml,
-          packsDesktopHtml,
-          packsWebFallbackHtml,
           appearanceHtml,
           advancedHtml,
           deepLinkState,
@@ -266,19 +179,6 @@ const harnessPromise = (async () => {
       export function runHeaderScenarios() {
         return withFakeHostEnv({ withDesktop: false }, () => {
           clearDomainExtensions();
-          registerDomainExtension({
-            id: 'neutral-pack',
-            name: '通用实验领域包',
-            ledgerRoutes: [
-              {
-                id: 'neutral-explorer',
-                labelZh: '结构总览面板',
-                labelEn: 'Structure Explorer',
-                isolatedPanelUrl: '/domain-packs/neutral-pack/index.html',
-              },
-            ],
-          });
-
           const base = {
             ready: true,
             source: 'project',
@@ -301,39 +201,6 @@ const harnessPromise = (async () => {
           const auxEnHtml = withWorkbenchPatch({ ...base, route: 'aux', locale: 'en' }, () =>
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          const ledgerZhHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'zh' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          const ledgerEnHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'en' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-
-          // Multi-panel Extension registration (>= 2 visible panels) retains disambiguating ledger identity pill
-          clearDomainExtensions();
-          registerDomainExtension({
-            id: 'neutral-pack',
-            name: '通用实验领域包',
-            ledgerRoutes: [
-              {
-                id: 'neutral-explorer',
-                labelZh: '结构总览面板',
-                labelEn: 'Structure Explorer',
-                isolatedPanelUrl: '/domain-packs/neutral-pack/index.html',
-              },
-              {
-                id: 'neutral-compare',
-                labelZh: '对照评测面板',
-                labelEn: 'Comparison Panel',
-                isolatedPanelUrl: '/domain-packs/neutral-pack/compare.html',
-              },
-            ],
-          });
-          const multiLedgerZhHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'zh' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          const multiLedgerEnHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'en' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
 
           clearDomainExtensions();
           resetWorkbenchStore();
@@ -341,94 +208,27 @@ const harnessPromise = (async () => {
             canvasHeader: headerOf(canvasHtml),
             auxHeaderZh: headerOf(auxZhHtml),
             auxHeaderEn: headerOf(auxEnHtml),
-            ledgerHeaderZh: headerOf(ledgerZhHtml),
-            ledgerHeaderEn: headerOf(ledgerEnHtml),
-            multiLedgerHeaderZh: headerOf(multiLedgerZhHtml),
-            multiLedgerHeaderEn: headerOf(multiLedgerEnHtml),
           };
         });
       }
 
-      export function runDomainModeAndQuickTasksScenarios() {
-        const modeWithDomainHtml = renderToStaticMarkup(
+      export function runDomainModeScenarios() {
+        const builtinPopoverHtml = renderToStaticMarkup(
           React.createElement(DomainModePresetSelector, {
             scope: 'toolbar',
             value: 'standard',
             presets: [],
-            domainModes: [SAMPLE_DOMAIN_MODE],
             locale: 'zh',
             defaultOpen: true,
             onSelect: () => {},
           }),
         );
-        const modeWithoutDomainHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'toolbar',
-            value: 'standard',
-            presets: [],
-            domainModes: [],
-            locale: 'zh',
-            defaultOpen: true,
-            onSelect: () => {},
-          }),
-        );
-        const quickTasksMultiGroupHtml = renderToStaticMarkup(
-          React.createElement(DomainQuickTasksPopover, {
-            scope: 'session',
-            modeName: SAMPLE_DOMAIN_MODE.name,
-            capabilities: SAMPLE_DOMAIN_MODE.capabilities,
-            quickTasks: SAMPLE_DOMAIN_MODE.quickTasks,
-            locale: 'zh',
-            defaultOpen: true,
-            initialActiveIndex: 1,
-            onSelectQuickTask: () => {},
-          }),
-        );
-        const quickTasksSingleGroupHtml = renderToStaticMarkup(
-          React.createElement(DomainQuickTasksPopover, {
-            scope: 'session',
-            modeName: SAMPLE_DOMAIN_MODE.name,
-            capabilities: SAMPLE_DOMAIN_MODE.capabilities,
-            quickTasks: SAMPLE_DOMAIN_MODE.quickTasks.filter((t) => t.group === 'qc'),
-            locale: 'zh',
-            defaultOpen: true,
-            onSelectQuickTask: () => {},
-          }),
-        );
-
-        const byGroup = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', group: 'qc' });
-        const byData = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', inputMode: 'data' });
-        const byTopic = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', inputMode: 'topic' });
-        const byCombo = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, {
-          query: '缺失',
-          group: 'qc',
-          inputMode: 'data',
-        });
-
-        return {
-          modeWithDomainHtml,
-          modeWithoutDomainHtml,
-          quickTasksMultiGroupHtml,
-          quickTasksSingleGroupHtml,
-          filteredByGroupCount: byGroup.flatMap((g) => g.items).length,
-          filteredByDataModeCount: byData.flatMap((g) => g.items).length,
-          filteredByTopicModeCount: byTopic.flatMap((g) => g.items).length,
-          filteredByComboIds: byCombo.flatMap((g) => g.items).map((t) => t.id),
-          keyboardDownFrom0: stepQuickTaskKeyboardIndex(0, 'ArrowDown', 3),
-          keyboardDownWrap: stepQuickTaskKeyboardIndex(2, 'ArrowDown', 3),
-          keyboardUpWrap: stepQuickTaskKeyboardIndex(0, 'ArrowUp', 3),
-        };
+        return { builtinPopoverHtml };
       }
 
       export function runSessionChatScenarios() {
         return withFakeHostEnv({ withDesktop: false }, () => {
           clearDomainExtensions();
-          registerDomainExtension({
-            id: SAMPLE_DOMAIN_MODE.packId,
-            name: '通用实验领域包',
-            domainModes: [SAMPLE_DOMAIN_MODE],
-          });
-
           const stageStore = useSessionStageStore;
           stageStore.getState().reset();
           sessionTurnRegistry.reset();
@@ -436,7 +236,7 @@ const harnessPromise = (async () => {
           let hostTitleSyncedHtml = '';
           let unsyncedLocalTitleHtml = '';
           let streamingGuardHtml = '';
-          let composerWithDomainHtml = '';
+          let composerStandardHtml = '';
           try {
             // Q10=A: Host metadata is the single source of truth for session titles (dead lock icon removed)
             sessionTurnRegistry.seedSessionSnapshot('sess-persist-1', {
@@ -493,7 +293,7 @@ const harnessPromise = (async () => {
               ),
             );
 
-            composerWithDomainHtml = withWorkbenchPatch({ agentPreset: SAMPLE_DOMAIN_MODE.presetId }, () =>
+            composerStandardHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -515,7 +315,7 @@ const harnessPromise = (async () => {
             hostTitleSyncedHtml,
             unsyncedLocalTitleHtml,
             streamingGuardHtml,
-            composerWithDomainHtml,
+            composerStandardHtml,
           };
         });
       }
@@ -630,23 +430,39 @@ const harnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/stale/jargon cleanup', async () => {
+test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired domain-packs removal, and dead/stale/jargon cleanup', async () => {
   const harness = await harnessPromise;
   const out = harness.runSettingsScenarios();
 
-  // 1. Default 'all' renders 5-tab nav and preserves all sections
+  // 1. Default 'all' renders 4-tab nav (no 'packs' tab) and preserves remaining sections
   assert.match(out.allHtml, /data-settings-category-nav=""/);
   assert.match(out.allHtml, /role="tablist"/);
-  for (const tabId of ['all', 'models-workspace', 'packs', 'appearance', 'advanced']) {
+  for (const tabId of ['all', 'models-workspace', 'appearance', 'advanced']) {
     assert.match(out.allHtml, new RegExp(`data-settings-category-tab="${tabId}"`));
   }
+  assert.doesNotMatch(out.allHtml, /data-settings-category-tab="packs"/);
   assert.match(out.allHtml, /data-settings-category-tab="all"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-settings-category-tab="all"/);
   for (const section of [
     'models', 'auto-titling', 'card-interactive-view', 'workspace-conventions',
     'roles', 'keys', 'execution-budget', 'notifications', 'appearance',
-    'data', 'presentation', 'tutorial', 'diagnostics', 'operations', 'desktop-domain-packs', 'desktop-release', 'brand',
+    'data', 'tutorial', 'diagnostics', 'desktop-release', 'brand',
   ]) {
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
+  }
+  assert.doesNotMatch(out.allHtml, /data-settings-section="desktop-domain-packs"/);
+
+  // #252 / F6: Pure navigation jump filler cards holding zero configuration state (演示 / 会话导入) are removed
+  for (const [tabLabel, html] of [
+    ['all', out.allHtml],
+    ['models-workspace', out.modelsWorkspaceHtml],
+    ['appearance', out.appearanceHtml],
+    ['advanced', out.advancedHtml],
+  ] as const) {
+    assert.doesNotMatch(
+      html,
+      /data-settings-section="presentation"|data-enter-presentation|data-exit-presentation|data-settings-section="operations"|data-operation-import/,
+      `${tabLabel} tab must not render non-setting presentation or session-import jump filler cards`,
+    );
   }
 
   // 2. Category filtering isolates expected cards per tab
@@ -658,40 +474,32 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="auto-titling"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="appearance"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="diagnostics"/);
-  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="desktop-domain-packs"/);
-
-  assert.match(out.packsDesktopHtml, /data-settings-section="desktop-domain-packs"/);
-  assert.match(out.packsDesktopHtml, /data-settings-section="desktop-release"/);
-  assert.doesNotMatch(out.packsDesktopHtml, /data-settings-section="models"/);
-  assert.doesNotMatch(out.packsDesktopHtml, /data-settings-section="appearance"/);
-  assert.match(out.packsWebFallbackHtml, /data-settings-section="desktop-domain-packs"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="desktop-release"/);
 
   assert.match(out.appearanceHtml, /data-settings-section="appearance"/);
   assert.match(out.appearanceHtml, /data-settings-section="tutorial"/);
-  assert.match(out.appearanceHtml, /data-settings-section="operations"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="diagnostics"/);
 
   assert.match(out.advancedHtml, /data-settings-section="card-interactive-view"/);
   assert.match(out.advancedHtml, /data-settings-section="diagnostics"/);
+  assert.match(out.advancedHtml, /data-settings-section="desktop-release"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="appearance"/);
   // CardInteractiveViewSettingsCard folds probe & ledger in collapsed <details> by default
   assert.match(out.advancedHtml, /<details[^>]*data-card-view-advanced-details=""/);
   assert.doesNotMatch(out.advancedHtml, /<details[^>]*open[^>]*data-card-view-advanced-details=""/);
 
-  // 3. openSettingsSection('desktop-domain-packs') deep-link state & focused section marker
+  // 3. openSettingsSection('desktop-release') deep-link state & focused section marker
   assert.deepEqual(out.deepLinkState, {
     route: 'aux',
-    settingsCategory: 'packs',
-    settingsFocusSection: 'desktop-domain-packs',
+    settingsCategory: 'advanced',
+    settingsFocusSection: 'desktop-release',
   });
-  assert.match(out.deepLinkHtml, /data-settings-section="desktop-domain-packs"[^>]*data-settings-focused="true"/);
+  assert.match(out.deepLinkHtml, /data-settings-section="desktop-release"[^>]*data-settings-focused="true"/);
 
   // 4. Dead buttons, stale W1-W5 changelog, and jargon removed cleanly
   assert.doesNotMatch(out.allHtml, /data-operation-condense|data-operation-fanout|压缩到 chat|分叉到 chat/);
-  assert.match(out.allHtml, /data-operation-import=""/);
-  assert.match(out.allHtml, /导入会话/);
   assert.doesNotMatch(out.allHtml, /data-release-notes|2026-10-24|W1|W5/);
   assert.doesNotMatch(out.allHtml, /查看只读轨迹/);
   assert.match(out.allHtml, /工作区报表台/);
@@ -701,12 +509,39 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
     /Judge provider|dsh host|harness extraContext|大屏风格|大屏态|ctx\.llm|\/v1\/decisions|\/v1\/systemone|API 模型未用于原生对话/,
   );
 
-  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards
+  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards,
+  //    and #252 / F6 responsive min(100%, 360px) track + min-width: 0 + narrow container padding
+  //    prevents 375px horizontal overflow
   const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
   assert.match(css, /\.wb-settings-grid\s*\{[^}]*align-items:\s*start;/);
+  assert.doesNotMatch(
+    css,
+    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*360px\s*,/,
+    '.wb-settings-grid must not hardcode rigid 360px minimum column width',
+  );
+  assert.match(
+    css,
+    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*360px\s*\)\s*,\s*1fr\s*\)/,
+    '.wb-settings-grid must bound track minimum to min(100%, 360px) for < 420px narrow viewports',
+  );
+  assert.match(
+    css,
+    /\.wb-settings\s*\{[^}]*container-type:\s*inline-size;/,
+    '.wb-settings must establish inline-size container query context for narrow-pane & split-window adaptation',
+  );
+  assert.match(
+    css,
+    /@container\s+wb-settings\s*\([^)]*480px\)/,
+    'workbench.css must compress .wb-settings horizontal padding inside narrow @container wb-settings',
+  );
+  assert.match(
+    css,
+    /\.wb-settings-section,\s*\.wb-settings-card\s*\{[^}]*\bmin-w-0\b/,
+    '.wb-settings-card grid items must enforce min-width: 0 so inner controls cannot expand 1fr tracks past 100%',
+  );
 });
 
-test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and omits redundant left identity on aux and single-panel ledger', async () => {
+test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and omits redundant left identity on aux', async () => {
   const harness = await harnessPromise;
   const out = harness.runHeaderScenarios();
 
@@ -715,10 +550,6 @@ test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and om
     ['canvas', out.canvasHeader],
     ['aux-zh', out.auxHeaderZh],
     ['aux-en', out.auxHeaderEn],
-    ['single-ledger-zh', out.ledgerHeaderZh],
-    ['single-ledger-en', out.ledgerHeaderEn],
-    ['multi-ledger-zh', out.multiLedgerHeaderZh],
-    ['multi-ledger-en', out.multiLedgerHeaderEn],
   ] as const) {
     assert.match(hdr, /class="wb-header-inner"/, `${label}: expected .wb-header-inner wrapper`);
     const leftIdx = hdr.indexOf('data-workbench-header-left=""');
@@ -737,18 +568,6 @@ test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and om
   assert.doesNotMatch(out.auxHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
   assert.doesNotMatch(out.auxHeaderEn, /data-workbench-route-identity=/);
   assert.doesNotMatch(out.auxHeaderEn, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
-
-  // Single-panel Extension (ledger) omits redundant left route-identity pill and hides canvas chrome
-  assert.doesNotMatch(out.ledgerHeaderZh, /data-workbench-route-identity=/);
-  assert.doesNotMatch(out.ledgerHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
-  assert.doesNotMatch(out.ledgerHeaderEn, /data-workbench-route-identity=/);
-  assert.doesNotMatch(out.ledgerHeaderEn, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
-
-  // Multi-panel Extension (ledger >= 2 panels) retains disambiguating left panel identity pill
-  assert.match(out.multiLedgerHeaderZh, /data-workbench-route-identity="ledger"/);
-  assert.match(out.multiLedgerHeaderZh, />结构总览面板</);
-  assert.match(out.multiLedgerHeaderEn, /data-workbench-route-identity="ledger"/);
-  assert.match(out.multiLedgerHeaderEn, />Structure Explorer</);
 
   // CSS layout contract: 52px header, 3-column symmetric anchor grid, pure @container wb-header without @media(max-width: 1280px) shadowing
   const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
@@ -780,50 +599,13 @@ test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and om
   assert.match(css, /\.wb-agent-activity-label\s*\{[^}]*truncate/);
 });
 
-test('#F11 DomainModePresetSelector promotes installed domain modes above built-in modes and clamps built-in copy to 1 line', async () => {
+test('#F11 DomainModePresetSelector renders clean built-in 4-preset group and clamps built-in copy to 1 line', async () => {
   const harness = await harnessPromise;
-  const out = harness.runDomainModeAndQuickTasksScenarios();
+  const out = harness.runDomainModeScenarios();
 
-  const domainIdx = out.modeWithDomainHtml.indexOf('data-domain-mode-group="domain"');
-  const builtinIdx = out.modeWithDomainHtml.indexOf('data-domain-mode-group="builtin"');
-  assert.ok(domainIdx >= 0 && builtinIdx >= 0, 'both domain and builtin groups must render');
-  assert.ok(domainIdx < builtinIdx, 'installed domain pack modes must render ABOVE built-in general modes');
-  assert.match(out.modeWithDomainHtml, /wb-dm-option-desc is-single-line/);
-
-  const emptyBuiltinIdx = out.modeWithoutDomainHtml.indexOf('data-domain-mode-group="builtin"');
-  const emptyDomainIdx = out.modeWithoutDomainHtml.indexOf('data-domain-mode-group="domain"');
-  assert.ok(emptyBuiltinIdx >= 0 && emptyBuiltinIdx < emptyDomainIdx, 'when zero domain modes are installed, built-in modes remain first');
-});
-
-test('#F11 DomainQuickTasksPopover supports subdomain/inputMode facet filtering and combobox keyboard navigation', async () => {
-  const harness = await harnessPromise;
-  const out = harness.runDomainModeAndQuickTasksScenarios();
-
-  // Multi-group popover renders subdomain strip + inputMode toggle + combobox ARIA + plain skill-matching copy
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-filters=""/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="all"/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="qc"/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="stats"/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-filters=""/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-chip="data"/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-chip="topic"/);
-  assert.match(out.quickTasksMultiGroupHtml, /role="combobox"/);
-  assert.match(out.quickTasksMultiGroupHtml, /aria-activedescendant="[^"]+qt-qc-2"/);
-  assert.match(out.quickTasksMultiGroupHtml, /data-quick-task-item="qt-qc-2"[^>]*data-quick-task-active="true"/);
-  assert.doesNotMatch(out.quickTasksMultiGroupHtml, /窄池精判/);
-  assert.match(out.quickTasksMultiGroupHtml, /按需自动匹配对应专业技能/);
-
-  // Single-group popover keeps header compact without redundant subdomain strip
-  assert.doesNotMatch(out.quickTasksSingleGroupHtml, /data-quick-tasks-subdomain-filters=""/);
-
-  // Pure facet filter & keyboard index stepping
-  assert.equal(out.filteredByGroupCount, 2);
-  assert.equal(out.filteredByDataModeCount, 2);
-  assert.equal(out.filteredByTopicModeCount, 1);
-  assert.deepEqual(out.filteredByComboIds, ['qt-qc-1']);
-  assert.equal(out.keyboardDownFrom0, 1);
-  assert.equal(out.keyboardDownWrap, 0);
-  assert.equal(out.keyboardUpWrap, 2);
+  assert.match(out.builtinPopoverHtml, /data-domain-mode-group="builtin"/);
+  assert.doesNotMatch(out.builtinPopoverHtml, /data-domain-mode-group="domain"/);
+  assert.match(out.builtinPopoverHtml, /wb-dm-option-desc is-single-line/);
 });
 
 test('#F11 SessionChatPane uses host-truth session titles without dead lock icon, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
@@ -846,15 +628,16 @@ test('#F11 SessionChatPane uses host-truth session titles without dead lock icon
   assert.match(out.streamingGuardHtml, /data-session-new-streaming-cancel=""/);
 
   // 3. 2-row compact composer toolbar with right-aligned send button
-  assert.match(out.composerWithDomainHtml, /data-session-composer-row="primary"/);
-  assert.match(out.composerWithDomainHtml, /data-session-composer-row="secondary"/);
-  assert.match(out.composerWithDomainHtml, /wb-session-send-btn--end/);
+  assert.match(out.composerStandardHtml, /data-session-composer-row="primary"/);
+  assert.match(out.composerStandardHtml, /data-session-composer-row="secondary"/);
+  assert.match(out.composerStandardHtml, /wb-session-send-btn--end/);
+  assert.doesNotMatch(out.composerStandardHtml, /data-quick-tasks-trigger=/);
 
-  // 4. Static contract check for outside pointerdown & Escape closing `moreOpen` and openSettingsSection deep-link
+  // 4. Static contract check for outside pointerdown & Escape closing `moreOpen` and zero retired domain-packs deep-link
   const paneSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'session/SessionChatPane.tsx'), 'utf8');
   assert.match(paneSrc, /addEventListener\('pointerdown', onPointerDown, true\)/);
   assert.match(paneSrc, /event\.key !== 'Escape'/);
-  assert.match(paneSrc, /openSettingsSection\('desktop-domain-packs'\)/);
+  assert.doesNotMatch(paneSrc, /openSettingsSection\('desktop-domain-packs'\)/);
 });
 
 test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action convergence, and copy toast', async () => {

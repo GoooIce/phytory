@@ -1,6 +1,6 @@
 /**
  * Report preset slugs, stage views, workspace stage orchestration config,
- * domain pack report presets, and workspace-local SQL report preset validators.
+ * and workspace-local SQL report preset validators.
  */
 import {
   BLOCK_ID_RE,
@@ -10,12 +10,15 @@ import {
   FILTER_KEY_RE,
   FORBIDDEN_DYNAMIC_KEYS,
   MAX_REPORT_QUERY_ROWS,
+  MAX_STAGE_BLOCKS,
   MAX_STAGE_VIEWS,
-  PACK_ID_RE,
   REPORT_ID_RE,
   REPORT_SLUG_RE,
+  SAVED_VIEW_SCHEMA_VERSION_SET,
   VARIABLE_NAME_RE,
+  VIEW_SLUG_RE,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -23,6 +26,16 @@ import {
   validateSafeRelativeUrl,
   validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
+import { normalizeConfinedArtifactId } from '../confined-asset-contract.mjs';
+import {
+  RESERVED_NON_MICROAPP_ARTIFACT_DIRS,
+  normalizeArtifactEntryPath,
+} from '../generative-artifact-contract.mjs';
+import {
+  validateSafeChartPayload,
+  validateSafeTablePayload,
+  validateStageBlock,
+} from './blocks-and-cards.mjs';
 import {
   validateAnalysisIndexManifest,
   validateReportFilterDefs,
@@ -30,31 +43,6 @@ import {
   validateVariableDictionary,
 } from './filters-and-dictionary.mjs';
 import { validateReadOnlyReportSql } from './sql.mjs';
-
-const DOMAIN_PRESET_ALLOWED_KEYS = new Set([
-  'id',
-  'packId',
-  'title',
-  'description',
-  'badge',
-  'category',
-  'span',
-  'stageViewId',
-  'subscribesTo',
-  'mode',
-  'endpoint',
-  'method',
-  'timeoutMs',
-  'isolatedPanelUrl',
-  'panelId',
-  'workspaceSignals',
-  'datasetRequirements',
-  'requiredDatasets',
-  'filters',
-  'readOnly',
-  'writesTruth',
-  'writesLedger',
-]);
 
 const LOCAL_PRESET_ALLOWED_KEYS = new Set([
   'schemaVersion',
@@ -127,6 +115,20 @@ export function validateReportSlug(slug) {
     return {
       ok: false,
       error: `Invalid report preset slug "${String(slug)}": must match ${REPORT_SLUG_RE.source}`,
+    };
+  }
+  return { ok: true, slug: trimmed };
+}
+
+export function validateViewSlug(slug) {
+  if (typeof slug !== 'string') {
+    return { ok: false, error: 'Workspace view slug must be a string' };
+  }
+  const trimmed = slug.trim();
+  if (!trimmed || trimmed.includes('..') || !VIEW_SLUG_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Invalid workspace view slug "${String(slug)}": must match ${VIEW_SLUG_RE.source}`,
     };
   }
   return { ok: true, slug: trimmed };
@@ -501,232 +503,6 @@ export function validateWorkspaceStageConfig(raw) {
   };
 }
 
-/**
- * Validate a domain pack `workbenchExtensions.reportPresets[]` item.
- */
-export function validateDomainReportPreset(preset, {
-  packId = '',
-  hasSidecar = true,
-  requireDeclaredSidecar = false,
-} = {}) {
-  if (!isPlainObject(preset)) {
-    return { ok: false, error: 'Domain report preset must be a JSON object' };
-  }
-  if (hasUnsafeTree(preset, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Domain report preset contains forbidden or unsafe keys' };
-  }
-  for (const key of Object.keys(preset)) {
-    if (!DOMAIN_PRESET_ALLOWED_KEYS.has(key)) {
-      return { ok: false, error: `Domain report preset contains unsupported field "${key}"` };
-    }
-  }
-  if (preset.readOnly === false || preset.writesTruth === true || preset.writesLedger === true) {
-    return { ok: false, error: 'Domain report presets must be strictly read-only (readOnly: true)' };
-  }
-
-  const normalizedPackId = typeof packId === 'string' && packId.trim()
-    ? packId.trim()
-    : (typeof preset.packId === 'string' && preset.packId.trim() ? preset.packId.trim() : '');
-  if (normalizedPackId && !PACK_ID_RE.test(normalizedPackId)) {
-    return { ok: false, error: `Invalid packId "${normalizedPackId}"` };
-  }
-  if (
-    typeof packId === 'string' && packId.trim()
-    && typeof preset.packId === 'string' && preset.packId.trim()
-    && packId.trim() !== preset.packId.trim()
-  ) {
-    return { ok: false, error: `Preset packId "${preset.packId}" does not match "${packId}"` };
-  }
-
-  const id = typeof preset.id === 'string' ? preset.id.trim() : '';
-  if (!id || !REPORT_ID_RE.test(id)) {
-    return { ok: false, error: `Invalid domain report preset id "${String(preset.id)}"` };
-  }
-  const title = cleanShortString(preset.title, 160);
-  if (!title) {
-    return { ok: false, error: `Domain report preset "${id}" requires a safe non-empty title` };
-  }
-
-  let description;
-  if (preset.description !== undefined) {
-    description = cleanShortString(preset.description, 500, { allowMultiline: true });
-    if (!description) {
-      return { ok: false, error: `Domain report preset "${id}" has an invalid description` };
-    }
-  }
-  let badge;
-  if (preset.badge !== undefined) {
-    badge = cleanShortString(preset.badge, 64);
-    if (!badge) return { ok: false, error: `Domain report preset "${id}" has an invalid badge` };
-  }
-  let category;
-  if (preset.category !== undefined) {
-    category = cleanShortString(preset.category, 64);
-    if (!category) return { ok: false, error: `Domain report preset "${id}" has an invalid category` };
-  }
-  let span;
-  if (preset.span !== undefined) {
-    const cleanSpan = typeof preset.span === 'string' ? preset.span.trim() : '';
-    if (!CARD_SPAN_SET.has(cleanSpan)) {
-      return { ok: false, error: `Domain report preset "${id}" has unsupported span "${String(preset.span)}"` };
-    }
-    span = cleanSpan;
-  }
-  let stageViewId;
-  if (preset.stageViewId !== undefined) {
-    const cleanView = typeof preset.stageViewId === 'string' ? preset.stageViewId.trim() : '';
-    if (!cleanView || !REPORT_ID_RE.test(cleanView)) {
-      return { ok: false, error: `Domain report preset "${id}" has invalid stageViewId` };
-    }
-    stageViewId = cleanView;
-  }
-  const subCheck = validateReportSubscribesTo(preset.subscribesTo);
-  if (!subCheck.ok) {
-    return { ok: false, error: `Domain report preset "${id}": ${subCheck.error}` };
-  }
-
-  let workspaceSignals;
-  if (preset.workspaceSignals !== undefined) {
-    if (!Array.isArray(preset.workspaceSignals) || preset.workspaceSignals.length > 32) {
-      return { ok: false, error: `Domain report preset "${id}".workspaceSignals must be an array (<= 32)` };
-    }
-    workspaceSignals = [];
-    for (const sig of preset.workspaceSignals) {
-      const clean = cleanShortString(sig, 128);
-      if (!clean) return { ok: false, error: `Domain report preset "${id}" has invalid workspaceSignal` };
-      workspaceSignals.push(clean);
-    }
-  }
-
-  const rawDatasetReqs = preset.datasetRequirements ?? preset.requiredDatasets;
-  let datasetRequirements;
-  if (rawDatasetReqs !== undefined) {
-    if (!Array.isArray(rawDatasetReqs) || rawDatasetReqs.length > 16) {
-      return { ok: false, error: `Domain report preset "${id}".datasetRequirements must be an array (<= 16)` };
-    }
-    datasetRequirements = [];
-    for (const reqId of rawDatasetReqs) {
-      const clean = cleanShortString(reqId, 128);
-      if (!clean) return { ok: false, error: `Domain report preset "${id}" has invalid dataset requirement id` };
-      datasetRequirements.push(clean);
-    }
-  }
-
-  const filtersCheck = validateReportFilterDefs(preset.filters);
-  if (!filtersCheck.ok) {
-    return { ok: false, error: `Domain report preset "${id}": ${filtersCheck.error}` };
-  }
-
-  const inferredMode = typeof preset.mode === 'string' && preset.mode.trim()
-    ? preset.mode.trim()
-    : (preset.isolatedPanelUrl || preset.panelId ? 'isolated-panel' : 'sidecar');
-
-  if (inferredMode !== 'sidecar' && inferredMode !== 'isolated-panel') {
-    return { ok: false, error: `Domain report preset "${id}" has unsupported mode "${inferredMode}"` };
-  }
-
-  if (inferredMode === 'sidecar') {
-    const endpoint = validateSafeRelativeUrl(preset.endpoint);
-    if (!endpoint) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}" sidecar endpoint must be a safe relative path starting with /`,
-      };
-    }
-    if (requireDeclaredSidecar && !hasSidecar) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}" uses sidecar mode, but manifest declares no sidecar`,
-      };
-    }
-    const method = preset.method === undefined ? 'POST' : String(preset.method).toUpperCase();
-    if (method !== 'GET' && method !== 'POST') {
-      return { ok: false, error: `Domain report preset "${id}" sidecar method must be GET or POST` };
-    }
-    const timeoutMs = preset.timeoutMs === undefined
-      ? 10_000
-      : (Number.isInteger(preset.timeoutMs) && preset.timeoutMs >= 500 && preset.timeoutMs <= 30_000
-        ? preset.timeoutMs
-        : null);
-    if (timeoutMs === null) {
-      return { ok: false, error: `Domain report preset "${id}".timeoutMs must be an integer between 500 and 30000` };
-    }
-    return {
-      ok: true,
-      preset: {
-        id,
-        ...(normalizedPackId ? { packId: normalizedPackId } : {}),
-        title,
-        ...(description ? { description } : {}),
-        ...(badge ? { badge } : {}),
-        ...(category ? { category } : {}),
-        ...(span ? { span } : {}),
-        ...(stageViewId ? { stageViewId } : {}),
-        ...(subCheck.subscribesTo ? { subscribesTo: subCheck.subscribesTo } : {}),
-        mode: 'sidecar',
-        endpoint,
-        method,
-        timeoutMs,
-        ...(workspaceSignals ? { workspaceSignals } : {}),
-        ...(datasetRequirements ? { datasetRequirements } : {}),
-        filters: filtersCheck.filters,
-        readOnly: true,
-      },
-    };
-  }
-
-  // isolated-panel mode
-  const panelPrefix = normalizedPackId ? `/domain-packs/${normalizedPackId}/` : '/';
-  let isolatedPanelUrl = null;
-  if (preset.isolatedPanelUrl !== undefined) {
-    isolatedPanelUrl = validateSafeRelativeUrl(preset.isolatedPanelUrl, { requiredPrefix: panelPrefix });
-    if (!isolatedPanelUrl) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}".isolatedPanelUrl must be a safe path under ${panelPrefix}`,
-      };
-    }
-  }
-  let panelId = null;
-  if (preset.panelId !== undefined) {
-    panelId = cleanShortString(preset.panelId, 64);
-    if (!panelId || !REPORT_ID_RE.test(panelId)) {
-      return { ok: false, error: `Domain report preset "${id}".panelId is invalid` };
-    }
-  }
-  if (!isolatedPanelUrl && !panelId) {
-    return {
-      ok: false,
-      error: `Domain report preset "${id}" in isolated-panel mode requires isolatedPanelUrl or panelId`,
-    };
-  }
-  if (!isolatedPanelUrl && normalizedPackId && panelId) {
-    isolatedPanelUrl = `/domain-packs/${normalizedPackId}/index.html`;
-  }
-
-  return {
-    ok: true,
-    preset: {
-      id,
-      ...(normalizedPackId ? { packId: normalizedPackId } : {}),
-      title,
-      ...(description ? { description } : {}),
-      ...(badge ? { badge } : {}),
-      ...(category ? { category } : {}),
-      ...(span ? { span } : {}),
-      ...(stageViewId ? { stageViewId } : {}),
-      ...(subCheck.subscribesTo ? { subscribesTo: subCheck.subscribesTo } : {}),
-      mode: 'isolated-panel',
-      ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
-      ...(panelId ? { panelId } : {}),
-      ...(workspaceSignals ? { workspaceSignals } : {}),
-      ...(datasetRequirements ? { datasetRequirements } : {}),
-      filters: filtersCheck.filters,
-      readOnly: true,
-    },
-  };
-}
-
 function validateChartMapping(rawChart) {
   if (rawChart === undefined || rawChart === null) return { ok: true, chart: undefined };
   if (!isPlainObject(rawChart) || hasUnsafeTree(rawChart, { forbidDynamicKeys: true }) || containsUnsafeHtmlOrScript(rawChart)) {
@@ -964,6 +740,312 @@ export function validateWorkspaceLocalReportPreset(preset) {
       view,
       ...(chartCheck.chart ? { chart: chartCheck.chart } : {}),
       ...(table ? { table } : {}),
+      readOnly: true,
+    },
+  };
+}
+
+const SAVED_VIEW_RESERVED_ARTIFACT_SET = new Set(RESERVED_NON_MICROAPP_ARTIFACT_DIRS);
+const SAVED_HASH_TOKEN_RE = /^[A-Za-z0-9._:-]{4,128}$/;
+
+const SAVED_VIEW_ALLOWED_KEYS = new Set([
+  'schemaVersion',
+  'schema_version',
+  'viewId',
+  'id',
+  'kind',
+  'artifactId',
+  'entry',
+  'artifactPath',
+  'savedRevision',
+  'savedHash',
+  'title',
+  'subtitle',
+  'description',
+  'badge',
+  'span',
+  'stageViewId',
+  'blocks',
+  'chart',
+  'table',
+  'isolatedPanelUrl',
+  'panelUrl',
+  'provenance',
+  'savedAt',
+  'updatedAt',
+  'readOnly',
+  'writesTruth',
+  'writesLedger',
+]);
+
+/**
+ * Validate a persisted `.phytory/views/<viewId>.json` generative exploration view preset (ADR-0034),
+ * serving as the single authoritative contract for both Route A declarative views and Route B
+ * offline micro-app artifact views.
+ */
+export function validateWorkspaceSavedView(raw) {
+  if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
+    return { ok: false, error: 'Workspace saved view must be a safe JSON object' };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!SAVED_VIEW_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `Workspace saved view contains unsupported field "${key}"` };
+    }
+  }
+  if (raw.readOnly === false || raw.writesTruth === true || raw.writesLedger === true) {
+    return { ok: false, error: 'Workspace saved views must be strictly read-only' };
+  }
+
+  let explicitSchemaVersion = null;
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== null) {
+    if (typeof raw.schemaVersion !== 'string' || !SAVED_VIEW_SCHEMA_VERSION_SET.has(raw.schemaVersion.trim())) {
+      return { ok: false, error: `Workspace saved view has unsupported schemaVersion "${String(raw.schemaVersion)}"` };
+    }
+    explicitSchemaVersion = raw.schemaVersion.trim();
+  }
+  if (raw.schema_version !== undefined && raw.schema_version !== null) {
+    if (typeof raw.schema_version !== 'string' || !SAVED_VIEW_SCHEMA_VERSION_SET.has(raw.schema_version.trim())) {
+      return { ok: false, error: `Workspace saved view has unsupported schema_version "${String(raw.schema_version)}"` };
+    }
+    const snakeVersion = raw.schema_version.trim();
+    if (explicitSchemaVersion && explicitSchemaVersion !== snakeVersion) {
+      return { ok: false, error: 'Workspace saved view has conflicting schemaVersion and schema_version' };
+    }
+    explicitSchemaVersion = snakeVersion;
+  }
+
+  const rawViewId = raw.viewId !== undefined ? raw.viewId : raw.id;
+  const slugCheck = validateViewSlug(rawViewId);
+  if (!slugCheck.ok) {
+    return { ok: false, error: slugCheck.error };
+  }
+  const viewId = slugCheck.slug;
+
+  let normalizedKind;
+  if (raw.kind !== undefined && raw.kind !== null) {
+    const cleanKind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+    if (cleanKind === 'generative_artifact' || cleanKind === 'generative-artifact') {
+      normalizedKind = 'generative_artifact';
+    } else if (cleanKind === 'declarative') {
+      normalizedKind = 'declarative';
+    } else {
+      return { ok: false, error: `Workspace saved view "${viewId}" has unsupported kind "${String(raw.kind)}"` };
+    }
+  }
+
+  const isArtifactView = normalizedKind === 'generative_artifact'
+    || (normalizedKind === undefined && (
+      raw.artifactId !== undefined
+      || explicitSchemaVersion === WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION
+    ));
+
+  if (!isArtifactView) {
+    for (const artifactOnlyKey of ['artifactId', 'entry', 'artifactPath', 'savedRevision', 'savedHash']) {
+      if (raw[artifactOnlyKey] !== undefined && raw[artifactOnlyKey] !== null) {
+        return {
+          ok: false,
+          error: `Workspace saved view "${viewId}" includes "${artifactOnlyKey}" without generative_artifact kind`,
+        };
+      }
+    }
+  }
+
+  const title = cleanShortString(raw.title, 160);
+  if (!title) {
+    return { ok: false, error: `Workspace saved view "${viewId}" requires a safe non-empty title` };
+  }
+
+  let subtitle;
+  if (raw.subtitle !== undefined && raw.subtitle !== null) {
+    subtitle = cleanShortString(raw.subtitle, 240);
+    if (!subtitle) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid subtitle` };
+  }
+
+  let description;
+  if (raw.description !== undefined && raw.description !== null) {
+    description = cleanShortString(raw.description, 600, { allowMultiline: true });
+    if (!description) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid description` };
+  }
+
+  let badge;
+  if (raw.badge !== undefined && raw.badge !== null) {
+    badge = cleanShortString(raw.badge, 64);
+    if (!badge) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid badge` };
+  }
+
+  let span;
+  if (raw.span !== undefined && raw.span !== null) {
+    const cleanSpan = typeof raw.span === 'string' ? raw.span.trim() : '';
+    if (!CARD_SPAN_SET.has(cleanSpan)) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has unsupported span "${String(raw.span)}"` };
+    }
+    span = cleanSpan;
+  }
+
+  let stageViewId;
+  if (raw.stageViewId !== undefined && raw.stageViewId !== null) {
+    const cleanStageView = typeof raw.stageViewId === 'string' ? raw.stageViewId.trim() : '';
+    if (!cleanStageView || !REPORT_ID_RE.test(cleanStageView)) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has invalid stageViewId` };
+    }
+    stageViewId = cleanStageView;
+  }
+
+  let artifactId;
+  let entry;
+  let artifactPath;
+  let savedRevision;
+  let savedHash;
+  if (isArtifactView) {
+    const cleanArtifactId = normalizeConfinedArtifactId(
+      typeof raw.artifactId === 'string' ? raw.artifactId.trim() : raw.artifactId,
+    );
+    if (!cleanArtifactId || SAVED_VIEW_RESERVED_ARTIFACT_SET.has(cleanArtifactId.toLowerCase())) {
+      return {
+        ok: false,
+        error: `Workspace saved view "${viewId}" requires a valid non-reserved artifactId`,
+      };
+    }
+    artifactId = cleanArtifactId;
+
+    const cleanEntry = normalizeArtifactEntryPath(raw.entry);
+    if (!cleanEntry) {
+      return {
+        ok: false,
+        error: `Workspace saved view "${viewId}" requires a confined relative .html entry`,
+      };
+    }
+    entry = cleanEntry;
+
+    const expectedArtifactPath = `.phytory/artifacts/${artifactId}/${entry}`;
+    if (raw.artifactPath !== undefined && raw.artifactPath !== null) {
+      const cleanPath = typeof raw.artifactPath === 'string' ? raw.artifactPath.trim() : '';
+      if (cleanPath !== expectedArtifactPath) {
+        return {
+          ok: false,
+          error: `Workspace saved view "${viewId}" artifactPath must match "${expectedArtifactPath}"`,
+        };
+      }
+    }
+    artifactPath = expectedArtifactPath;
+
+    if (raw.savedRevision !== undefined && raw.savedRevision !== null) {
+      if (
+        typeof raw.savedRevision !== 'number'
+        || !Number.isInteger(raw.savedRevision)
+        || raw.savedRevision < 1
+        || raw.savedRevision > 1_000_000
+      ) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedRevision` };
+      }
+      savedRevision = raw.savedRevision;
+    }
+
+    if (raw.savedHash !== undefined && raw.savedHash !== null) {
+      const cleanHash = cleanShortString(raw.savedHash, 128);
+      if (!cleanHash || !SAVED_HASH_TOKEN_RE.test(cleanHash)) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedHash` };
+      }
+      savedHash = cleanHash;
+    }
+  }
+
+  const blocks = [];
+  if (raw.blocks !== undefined && raw.blocks !== null) {
+    if (!Array.isArray(raw.blocks) || raw.blocks.length > MAX_STAGE_BLOCKS) {
+      return { ok: false, error: `Workspace saved view "${viewId}".blocks must be an array (<= ${MAX_STAGE_BLOCKS})` };
+    }
+    const seenIds = new Set();
+    for (let idx = 0; idx < raw.blocks.length; idx += 1) {
+      const check = validateStageBlock(raw.blocks[idx], idx);
+      if (!check.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${check.error}` };
+      if (seenIds.has(check.block.id)) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has duplicate block id "${check.block.id}"` };
+      }
+      seenIds.add(check.block.id);
+      blocks.push(check.block);
+    }
+  }
+
+  const chartCheck = validateSafeChartPayload(raw.chart);
+  if (!chartCheck.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${chartCheck.error}` };
+
+  const tableCheck = validateSafeTablePayload(raw.table);
+  if (!tableCheck.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${tableCheck.error}` };
+
+  let isolatedPanelUrl;
+  const rawPanelUrl = raw.isolatedPanelUrl !== undefined && raw.isolatedPanelUrl !== null
+    ? raw.isolatedPanelUrl
+    : raw.panelUrl;
+  if (rawPanelUrl !== undefined && rawPanelUrl !== null) {
+    isolatedPanelUrl = validateSafeRelativeUrl(rawPanelUrl);
+    if (!isolatedPanelUrl) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has invalid isolatedPanelUrl` };
+    }
+  }
+
+  if (!isArtifactView && blocks.length === 0 && !chartCheck.chart && !tableCheck.table && !isolatedPanelUrl) {
+    return {
+      ok: false,
+      error: `Workspace saved view "${viewId}" requires at least one block, chart, table, or isolatedPanelUrl`,
+    };
+  }
+
+  let provenance;
+  if (raw.provenance !== undefined && raw.provenance !== null) {
+    if (!isPlainObject(raw.provenance) || containsUnsafeHtmlOrScript(raw.provenance)) {
+      return { ok: false, error: `Workspace saved view "${viewId}".provenance must be a safe plain object` };
+    }
+    provenance = raw.provenance;
+  }
+
+  let savedAt;
+  if (raw.savedAt !== undefined && raw.savedAt !== null) {
+    savedAt = cleanShortString(String(raw.savedAt), 64);
+    if (!savedAt) return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedAt` };
+  }
+
+  let updatedAt;
+  if (raw.updatedAt !== undefined && raw.updatedAt !== null) {
+    updatedAt = cleanShortString(String(raw.updatedAt), 64);
+    if (!updatedAt) return { ok: false, error: `Workspace saved view "${viewId}" has invalid updatedAt` };
+  }
+
+  const effectiveSavedAt = savedAt ?? updatedAt;
+  const resolvedSchemaVersion = explicitSchemaVersion
+    ?? (isArtifactView ? WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION : WORKSPACE_REPORT_STAGE_SCHEMA_VERSION);
+
+  return {
+    ok: true,
+    view: {
+      schemaVersion: resolvedSchemaVersion,
+      viewId,
+      id: viewId,
+      ...(isArtifactView
+        ? {
+            kind: 'generative_artifact',
+            artifactId,
+            entry,
+            artifactPath,
+            ...(savedRevision !== undefined ? { savedRevision } : {}),
+            ...(savedHash ? { savedHash } : {}),
+          }
+        : normalizedKind
+          ? { kind: normalizedKind }
+          : {}),
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(description ? { description } : {}),
+      ...(badge ? { badge } : {}),
+      ...(span ? { span } : {}),
+      ...(stageViewId ? { stageViewId } : {}),
+      ...(blocks.length > 0 ? { blocks } : {}),
+      ...(chartCheck.chart ? { chart: chartCheck.chart } : {}),
+      ...(tableCheck.table ? { table: tableCheck.table } : {}),
+      ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
+      ...(provenance ? { provenance } : {}),
+      ...(effectiveSavedAt ? { savedAt: effectiveSavedAt } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
       readOnly: true,
     },
   };

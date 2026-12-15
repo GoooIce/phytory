@@ -18,13 +18,6 @@ const CHANNELS = {
   RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
   RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
-  DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
-  DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
-  DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
-  DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
-  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
-  DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
-  DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
@@ -39,7 +32,6 @@ const ALLOWED_MENU_COMMANDS = new Set([
   'new-canvas',
   'new-session',
   'import-reference-sources',
-  'import-domain-pack',
   'export-canvas-json',
   'export-canvas-html',
   'open-settings',
@@ -80,26 +72,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     quarantineAndRestore: (snapshotId) => ipcRenderer.invoke(CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, snapshotId),
     openBackupDir: () => ipcRenderer.invoke(CHANNELS.RECOVERY_OPEN_BACKUP_DIR),
     restartSafeMode: () => ipcRenderer.invoke(CHANNELS.RECOVERY_RESTART_SAFE_MODE),
-  }),
-  domainPacks: Object.freeze({
-    list: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_LIST),
-    importArchive: (archivePath, confirmed) =>
-      ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_IMPORT, { archivePath, confirmed }),
-    setEnabled: (packId, enabled) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_ENABLED, { packId, enabled }),
-    bindDataset: (packId, requirementId, directoryPath) =>
-      ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_BIND_DATASET, { packId, requirementId, directoryPath }),
-    setMcpServerState: (packIdOrPayload, serverName, patch) => {
-      if (packIdOrPayload && typeof packIdOrPayload === 'object' && !Array.isArray(packIdOrPayload)) {
-        return ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, packIdOrPayload);
-      }
-      return ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
-        packId: packIdOrPayload,
-        serverName,
-        ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}),
-      });
-    },
-    restartEngine: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_RESTART_ENGINE),
-    onStatusChanged: (listener) => subscribe(CHANNELS.DOMAIN_PACKS_STATUS_CHANGED, listener),
   }),
   workspace: Object.freeze({
     openPath: (targetOrPayload, options) => {

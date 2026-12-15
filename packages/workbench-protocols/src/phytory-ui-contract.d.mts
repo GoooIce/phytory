@@ -17,6 +17,52 @@ export declare const ALLOWED_PHYTORY_UI_ACTIONS: readonly [
   'ToAssistant',
 ];
 export declare const PROVENANCE_LOCKED_BLOCK_NAMES: readonly string[];
+export declare const WORKSPACE_DATA_ALLOWED_EXTENSIONS: readonly ['.csv', '.tsv', '.json'];
+export declare const MAX_WORKSPACE_DATA_SLICE_ROWS: 500;
+export declare const DEFAULT_WORKSPACE_DATA_SLICE_ROWS: 200;
+export declare const MAX_WORKSPACE_DATA_SLICE_OFFSET: 100000;
+export declare const PHYTORY_UI_VIEW_ID_RE: RegExp;
+
+export type PhytoryUiWorkspaceDataFormat = 'csv' | 'tsv' | 'json' | 'analysis_index';
+
+export interface PhytoryUiWorkspaceDataBindingBase {
+  readonly __phytoryWorkspaceData: true;
+  readonly columns?: readonly string[];
+  readonly limit: number;
+  readonly offset: number;
+  readonly filterColumn?: string;
+  readonly filterValue?: string | number | boolean;
+}
+
+export interface PhytoryUiWorkspaceFileDataBinding extends PhytoryUiWorkspaceDataBindingBase {
+  readonly sourceKind: 'file';
+  readonly path: string;
+  readonly format: 'csv' | 'tsv' | 'json';
+  readonly recordsKey?: string;
+  readonly analysisIndexId?: undefined;
+  readonly table?: undefined;
+}
+
+export interface PhytoryUiWorkspaceAnalysisIndexDataBinding extends PhytoryUiWorkspaceDataBindingBase {
+  readonly sourceKind: 'analysis_index';
+  readonly analysisIndexId: string;
+  readonly table?: string;
+  readonly format: 'analysis_index';
+  readonly path?: undefined;
+  readonly recordsKey?: undefined;
+}
+
+export type PhytoryUiWorkspaceDataBinding =
+  | PhytoryUiWorkspaceFileDataBinding
+  | PhytoryUiWorkspaceAnalysisIndexDataBinding;
+
+export interface PhytoryUiFenceInfo {
+  readonly isPhytoryUi: boolean;
+  readonly viewId: string | null;
+  readonly title: string | null;
+  readonly placement: 'inline' | 'stage' | null;
+  readonly span: 'full' | 'wide' | 'half' | 'compact' | null;
+}
 
 export interface PhytoryUiBlockDescriptor {
   readonly name: string;
@@ -44,7 +90,17 @@ export interface PhytoryUiStateBinding<T = unknown> {
 }
 
 export interface PhytoryUiExpr {
-  kind: 'literal' | 'var' | 'ref' | 'array' | 'object' | 'unary' | 'binary' | 'ternary' | 'action';
+  kind:
+    | 'literal'
+    | 'var'
+    | 'ref'
+    | 'array'
+    | 'object'
+    | 'unary'
+    | 'binary'
+    | 'ternary'
+    | 'action'
+    | 'workspace_data';
   [key: string]: unknown;
 }
 
@@ -81,6 +137,7 @@ export interface PhytoryUiParseResult {
   initialState: Record<string, unknown>;
   nodes: Map<string, PhytoryUiParsedNode>;
   nodeOrder: string[];
+  dataBindings?: Map<string, { id: string; expr: PhytoryUiExpr; line: number }>;
   unresolvedRefs: string[];
   warnings: string[];
   errors: string[];
@@ -107,6 +164,14 @@ export interface GenerativeLayoutBlockPayload {
   fallbackMarkdown?: string;
 }
 
+export function isWorkspaceDataBinding(value: unknown): value is PhytoryUiWorkspaceDataBinding;
+export function validateWorkspaceDataBinding(
+  rawSource: unknown,
+  rawOptions?: unknown,
+):
+  | { ok: true; binding: PhytoryUiWorkspaceDataBinding }
+  | { ok: false; securityError: boolean; error: string };
+export function parsePhytoryUiFenceInfo(rawInfo: unknown): PhytoryUiFenceInfo;
 export function parsePhytoryUi(rawCode: unknown, options?: PhytoryUiParseOptions): PhytoryUiParseResult;
 export function evaluatePhytoryUiExpr(expr: PhytoryUiExpr | null | undefined, state?: Record<string, unknown>): unknown;
 export function evaluatePhytoryUiProgram(

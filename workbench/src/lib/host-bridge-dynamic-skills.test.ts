@@ -6,80 +6,59 @@ import {
 } from './host-bridge.ts';
 import { parseSessionJsonl } from './session-turns.ts';
 
-test('mountDynamicDomainSkills skips builtin general presets locally in 0ms without calling fetch', async () => {
-  let called = 0;
-  const fetchImpl: typeof fetch = async () => {
-    called += 1;
-    throw new Error('should not call fetch');
-  };
-
-  for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
-    const res = await mountDynamicDomainSkills(
-      { agentPreset: preset, prompt: 'Analyze cohort data' },
-      { fetchImpl },
-    );
-    assert.equal(res.ok, true);
-    assert.equal(res.phase, 'idle');
-    assert.equal(res.routeKind, 'none');
-    assert.equal(res.driver, 'local');
-    assert.deepEqual(res.mountedSkills, []);
-  }
-  assert.equal(called, 0);
-});
-
-test('mountDynamicDomainSkills posts to /thoughtdag/api/domain-skills/mount and parses sanitized result', async () => {
+test('mountDynamicDomainSkills posts under built-in general presets to /thoughtdag/api/domain-skills/mount and parses sanitized result', async () => {
+  const seenPresets: string[] = [];
   const captured: { url: string; body: Record<string, unknown> | null } = { url: '', body: null };
   const fetchImpl: typeof fetch = async (input, init) => {
     captured.url = String(input);
-    captured.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    captured.body = parsed;
+    seenPresets.push(String(parsed.agentPreset ?? ''));
     return new Response(JSON.stringify({
       ok: true,
       phase: 'mounted',
-      routeKind: 'quick_task_narrow',
-      agentPreset: 'neutral-mode',
+      routeKind: 'two_stage',
+      agentPreset: parsed.agentPreset ?? 'standard',
       mountedSkills: [
         {
           id: 'smoke-check',
           subdomain: '诊断核查',
-          packId: 'smoke-fixture-pack',
+          source: 'workspace',
           summary: '运行中性冒烟基线检查清单',
         },
       ],
-      deliverables: ['结构化基线检查清单'],
-      stopConditions: ['完成基线核查后停止'],
       decisionDurationMs: 42,
       reasonCode: 'ok',
       driver: 'decisions',
       injectionToken: 'tok-123',
-      quickTaskId: 'smoke-baseline-check',
     }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
   };
 
-  const res = await mountDynamicDomainSkills(
-    {
-      sessionId: 'sess-1',
-      turnKey: 'req-1',
-      agentPreset: 'neutral-mode',
-      prompt: '请执行中性冒烟核查',
-      quickTaskId: 'smoke-baseline-check',
-      workspaceId: 'ws-1',
-    },
-    { fetchImpl },
-  );
+  for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
+    const res = await mountDynamicDomainSkills(
+      {
+        sessionId: 'sess-1',
+        turnKey: 'req-1',
+        agentPreset: preset,
+        prompt: '请执行中性冒烟核查',
+        workspaceId: 'ws-1',
+      },
+      { fetchImpl },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.phase, 'mounted');
+    assert.equal(res.routeKind, 'two_stage');
+    assert.equal(res.mountedSkills.length, 1);
+    assert.equal(res.mountedSkills[0]?.id, 'smoke-check');
+    assert.equal(res.mountedSkills[0]?.source, 'workspace');
+    assert.equal(res.injectionToken, 'tok-123');
+  }
 
   assert.equal(captured.url, '/thoughtdag/api/domain-skills/mount');
-  assert.equal(captured.body?.agentPreset, 'neutral-mode');
-  assert.equal(captured.body?.quickTaskId, 'smoke-baseline-check');
-  assert.equal(res.phase, 'mounted');
-  assert.equal(res.routeKind, 'quick_task_narrow');
-  assert.equal(res.mountedSkills.length, 1);
-  assert.equal(res.mountedSkills[0]?.id, 'smoke-check');
-  assert.deepEqual(res.deliverables, ['结构化基线检查清单']);
-  assert.deepEqual(res.stopConditions, ['完成基线核查后停止']);
-  assert.equal(res.injectionToken, 'tok-123');
+  assert.deepEqual(seenPresets, ['standard', 'ptc', 'minimal', 'cordis']);
 });
 
 test('mountDynamicDomainSkills fails open on network failure or HTTP 500 without throwing', async () => {
@@ -87,7 +66,7 @@ test('mountDynamicDomainSkills fails open on network failure or HTTP 500 without
     throw new Error('ECONNREFUSED');
   };
   const netRes = await mountDynamicDomainSkills(
-    { agentPreset: 'neutral-mode', prompt: 'Compare two datasets' },
+    { agentPreset: 'standard', prompt: 'Compare two datasets' },
     { fetchImpl: networkErrFetch },
   );
   assert.equal(netRes.ok, true);
@@ -98,12 +77,12 @@ test('mountDynamicDomainSkills fails open on network failure or HTTP 500 without
 
   const http500Fetch: typeof fetch = async () => new Response('boom', { status: 500 });
   const errRes = await mountDynamicDomainSkills(
-    { agentPreset: 'neutral-mode', prompt: 'Run quick task', quickTaskId: 'qt-1' },
+    { agentPreset: 'ptc', prompt: 'Run multi-step check' },
     { fetchImpl: http500Fetch },
   );
   assert.equal(errRes.ok, true);
   assert.equal(errRes.phase, 'fail_open');
-  assert.equal(errRes.routeKind, 'quick_task_narrow');
+  assert.equal(errRes.routeKind, 'two_stage');
   assert.deepEqual(errRes.mountedSkills, []);
 });
 
@@ -113,7 +92,7 @@ test('fetchDynamicSkillAudit reads redacted audit entries and fails open on erro
     entries: [
       {
         timestamp: '2026-12-05T10:00:00.000Z',
-        agentPreset: 'neutral-mode',
+        agentPreset: 'standard',
         routeKind: 'two_stage',
         driver: 'decisions',
         durationMs: 120,
@@ -127,7 +106,7 @@ test('fetchDynamicSkillAudit reads redacted audit entries and fails open on erro
   const audit = await fetchDynamicSkillAudit(10, { fetchImpl: okFetch });
   assert.equal(audit.ok, true);
   assert.equal(audit.entries.length, 1);
-  assert.equal(audit.entries[0]?.agentPreset, 'neutral-mode');
+  assert.equal(audit.entries[0]?.agentPreset, 'standard');
 });
 
 test('parseSessionJsonl ignores skill-invocation messages so original prompt & Output Citation stay byte-for-byte unpolluted', () => {
@@ -176,4 +155,122 @@ test('parseSessionJsonl ignores skill-invocation messages so original prompt & O
   assert.equal(parsed.turns[0]?.response, '队列方差分析已完成，关键指标见表 1。');
   assert.equal(parsed.turns[0]?.question.includes('<skill_content'), false);
   assert.equal(parsed.turns[0]?.response.includes('<skill_content'), false);
+});
+
+test('mountDynamicDomainSkills forwards activeStageViews & focusedStageViewId and parses turnUiHint, while parseSessionJsonl ignores phytory-turn-ui-hint injections', async () => {
+  const captured: { body: Record<string, unknown> | null } = { body: null };
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    captured.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: 'standard',
+      mountedSkills: [],
+      decisionDurationMs: 18,
+      reasonCode: 'no_ready_dynamic_skills',
+      driver: 'local',
+      injectionToken: 'tok-ui-1',
+      turnUiHint: {
+        modality: 'artifact',
+        placement: 'stage',
+        target: {
+          mode: 'edit',
+          viewId: 'artifact-flow-sim',
+          artifactId: 'flow-sim',
+        },
+        reasonCode: 'ok',
+      },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const res = await mountDynamicDomainSkills(
+    {
+      sessionId: 'sess-ui-1',
+      agentPreset: 'standard',
+      prompt: '给这个微应用加个阈值滑块',
+      workspaceId: 'ws-flow',
+      focusedStageViewId: 'artifact-flow-sim',
+      activeStageViews: [
+        {
+          viewId: 'cohort-overview',
+          title: '队列总览',
+          surface: 'phytory_ui',
+          focused: false,
+        },
+        {
+          viewId: 'artifact-flow-sim',
+          artifactId: 'flow-sim',
+          title: '二维流场仿真',
+          surface: 'artifact',
+          focused: true,
+        },
+      ],
+    },
+    { fetchImpl },
+  );
+
+  assert.ok(captured.body);
+  assert.equal(captured.body.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal(Array.isArray(captured.body.activeStageViews), true);
+  assert.equal((captured.body.activeStageViews as unknown[]).length, 2);
+  assert.deepEqual(res.turnUiHint, {
+    modality: 'artifact',
+    placement: 'stage',
+    target: {
+      mode: 'edit',
+      viewId: 'artifact-flow-sim',
+      artifactId: 'flow-sim',
+    },
+    reasonCode: 'ok',
+  });
+
+  // Verify transient <turn_ui_hint> pre-step user/message never pollutes question or Output Citation truth
+  const rawQuestion = '给这个微应用加个阈值滑块';
+  const jsonlWithHint = [
+    JSON.stringify({ type: 'session', seq: 0, data: { id: 'sess-ui-1', cwd: '/tmp/ws' } }),
+    JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 2,
+      data: {
+        id: 'u-ui-1',
+        source: { kind: 'user', rpcId: 'rpc-ui-1' },
+        content: [{ type: 'text', text: rawQuestion }],
+      },
+    }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 3,
+      data: {
+        id: 'hint-ui-1',
+        source: { kind: 'phytory-turn-ui-hint', form: 'advisory' },
+        content: [{
+          type: 'text',
+          text: '<turn_ui_hint modality="artifact" placement="stage" target="edit:artifact-flow-sim" artifactId="flow-sim">\nAdvisory hint\n</turn_ui_hint>',
+        }],
+      },
+    }),
+    JSON.stringify({
+      type: 'assistant/message',
+      seq: 4,
+      data: {
+        message: {
+          id: 'a-ui-1',
+          role: 'assistant',
+          content: [{ type: 'text', text: '已通过增量 edit 更新阈值滑块。' }],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 5, data: { turn: 1 } }),
+  ].join('\n');
+
+  const parsed = parseSessionJsonl(jsonlWithHint);
+  assert.equal(parsed.turns.length, 1);
+  assert.equal(parsed.turns[0]?.question, rawQuestion);
+  assert.equal(parsed.turns[0]?.question.includes('<turn_ui_hint'), false);
+  assert.equal(parsed.turns[0]?.response.includes('<turn_ui_hint'), false);
 });

@@ -39,7 +39,7 @@ function mergeTriageMatchers(workflowHooks, extraMatchers) {
 
 function buildPhytoryTriageTransportOptions(ctx, config = {}) {
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+  const workflowHooks = config.workflowHooks ?? null
 
   const routes = [
     {
@@ -57,7 +57,7 @@ function buildPhytoryTriageTransportOptions(ctx, config = {}) {
         })
         return {
           ...result,
-          domainTriageMatchers: mergedMatchers.filter(m => Boolean(m.packId)),
+          domainTriageMatchers: mergedMatchers.filter(m => Boolean(m.sourceId || m.packId)),
         }
       },
     },
@@ -133,7 +133,7 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
  */
 export function buildPhytoryTriageTools(ctx, config = {}) {
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+  const workflowHooks = config.workflowHooks ?? null
   const resolveTarget = (args, context) => hub.resolveToolWorkspace({
     workspaceId: args?.workspaceId,
     workspacePath: args?.workspacePath,

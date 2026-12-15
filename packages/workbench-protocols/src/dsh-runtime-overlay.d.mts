@@ -2,11 +2,10 @@
  * IMPORTANT: Node-only module (`node:fs`, `node:path`, `node:url`).
  * Do NOT import from browser-bundled `workbench/src/` UI code.
  */
-export type DshRuntimeMode = 'desktop' | 'preview-web';
+export type DshRuntimeMode = 'desktop';
 
 export declare const DSH_RUNTIME_MODES: Readonly<{
   DESKTOP: 'desktop';
-  PREVIEW_WEB: 'preview-web';
 }>;
 
 export declare const DEFAULT_MOUNT_PREFIX: '/thoughtdag';
@@ -61,13 +60,7 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly formaBin?: string | null;
   readonly safeMode?: boolean;
   readonly devHmr?: boolean;
-  readonly domainExtensions?: readonly Record<string, unknown>[];
-  readonly domainPackBindings?: Readonly<Record<string, unknown>>;
-  readonly disabledDomainPackIds?: readonly string[];
   readonly extraPatches?: readonly Record<string, unknown>[];
-  readonly defaultPreset?: string | null;
-  readonly defaultModel?: string | DshDefaultModelSpec | null;
-  readonly defaultReasoningEffort?: string | null;
 }
 
 export type DshOverlayEntry = Record<string, unknown>;
@@ -81,9 +74,6 @@ export interface WriteDesktopRuntimeConfigOptions
     BuildDshRuntimeOverlayOptions,
     | 'mode'
     | 'requireHostEntry'
-    | 'defaultPreset'
-    | 'defaultModel'
-    | 'defaultReasoningEffort'
     | 'stateDir'
     | 'mountPrefix'
     | 'trustedHosts'
@@ -103,19 +93,3 @@ export interface WriteDesktopRuntimeConfigResult {
 export declare function writeDesktopRuntimeConfig(
   options: WriteDesktopRuntimeConfigOptions,
 ): Promise<WriteDesktopRuntimeConfigResult>;
-
-export interface WritePreviewRuntimeOverlayOptions
-  extends Omit<BuildDshRuntimeOverlayOptions, 'mode' | 'credentialsPluginPath'> {
-  readonly overlayFile?: string;
-  readonly dshHomeDir?: string;
-  readonly overlay?: readonly DshOverlayEntry[];
-}
-
-export interface WritePreviewRuntimeOverlayResult {
-  readonly overlayFile: string;
-  readonly overlay: DshOverlayEntry[];
-}
-
-export declare function writePreviewRuntimeOverlay(
-  options: WritePreviewRuntimeOverlayOptions,
-): Promise<WritePreviewRuntimeOverlayResult>;

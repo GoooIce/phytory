@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
-  LocalRedactionGateError,
-  collectCanvasWiredRedactionSources,
-  computeConfirmedRedactionTextHash,
-  confirmPendingLocalRedactionPreview,
-  openPendingLocalRedactionPreview,
-} from './local-redaction-policy.ts';
 import { useWorkbench } from '../store.ts';
-import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+import { clearDomainExtensions } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
 import { applyCanvasDraftCommand, prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
@@ -29,7 +21,6 @@ import {
   refreshCanvasExecution,
   replayEvidenceNode,
   requestBranchSend,
-  restoreBranchSendQueue,
   retryThoughtNodeRequest,
   sendDshTurn,
   startBranchSendQueue,
@@ -2175,13 +2166,12 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: req.quickTaskId ? 'quick_task_narrow' : 'explicit_slash',
+        routeKind: req.prompt.startsWith('/') ? 'explicit_slash' : 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
         decisionDurationMs: 12,
         reasonCode: 'ok',
         driver: 'decisions',
-        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
       }),
     },
   });
@@ -2189,18 +2179,17 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
   env.host.setSessionLog('sess-dm-2', mkCompletedLog('sess-dm-2', 'rpc-fresh-2', '/neutral-skill-001 inspect sample 2', 'Inspect done'));
 
   await sendDshTurn('n-qt', 'Run QC on sample 1', {
-    preset: 'neutral-mode',
-    quickTaskId: 'qt-qc',
+    preset: 'standard',
     ports: env.ports,
   });
   await sendDshTurn('n-cmd', '/neutral-skill-001 inspect sample 2', {
-    preset: 'neutral-mode',
+    preset: 'standard',
     ports: env.ports,
   });
 
   assert.equal(env.host.mountSkillCalls.length, 2);
   assert.equal(env.host.mountSkillCalls[0].sessionId, 'sess-dm-1');
-  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-qc');
+  assert.equal(env.host.mountSkillCalls[0].agentPreset, 'standard');
   assert.equal(env.host.mountSkillCalls[0].turnKey, undefined, 'Canvas must not pass nodeId as turnKey');
   assert.equal(env.host.mountSkillCalls[1].sessionId, 'sess-dm-2');
   assert.equal(env.host.mountSkillCalls[1].turnKey, undefined, 'Canvas explicit /cmd must not pass nodeId as turnKey');
@@ -2290,7 +2279,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     const priorMount = {
       phase: 'mounted' as const,
       routeKind: 'two_stage' as const,
-      mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+      mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
       decisionDurationMs: 18,
       reasonCode: 'ok',
     };
@@ -2313,7 +2302,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
             kind: 'thought',
             question: 'Resume prior domain turn',
             dshSessionId: 'sess-existing-2',
-            dshPreset: 'neutral-mode',
+            dshPreset: 'ptc',
             dshTurnState: 'error',
             dynamicSkillMount: priorMount,
           },
@@ -2368,7 +2357,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     );
 
     await sendDshTurn('n-resume-domain', 'Resume prior domain turn', {
-      preset: 'neutral-mode',
+      preset: 'ptc',
       resumeSessionId: 'sess-existing-2',
       ports: env.ports,
     });
@@ -2381,11 +2370,11 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
   }
 });
 
-test('Slice 6 regression: queued Canvas branch send retains quickTaskId and workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async () => {
+test('Slice 6 regression: queued Canvas branch send retains workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async () => {
   const projectId = 'proj-queued-qt-signals';
   const base = decodeGraph({
     nodes: [
-      { id: 'p-wait', data: { kind: 'thought', question: 'Parent running', dshTurnState: 'running', dshPreset: 'neutral-mode' } },
+      { id: 'p-wait', data: { kind: 'thought', question: 'Parent running', dshTurnState: 'running', dshPreset: 'standard' } },
     ],
     edges: [],
   })!;
@@ -2406,7 +2395,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   const full = decodeGraph({
     nodes: [
       ...base.nodes,
-      { id: 'c-queued-qt', data: { kind: 'thought', question: draft.question, questionDraft: draft, dshPreset: 'neutral-mode' } },
+      { id: 'c-queued-qt', data: { kind: 'thought', question: draft.question, questionDraft: draft, dshPreset: 'ptc' } },
     ],
     edges: [
       { id: 'e-q-qt', source: 'p-wait', target: 'c-queued-qt', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
@@ -2421,13 +2410,12 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: 'quick_task_narrow',
+        routeKind: 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
         decisionDurationMs: 11,
         reasonCode: 'ok',
         driver: 'decisions',
-        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
       }),
       sessionLogs: {
         'sess-qqt-child': [
@@ -2442,8 +2430,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   });
 
   const queuedRes = await submitInlineCanvasDraft('c-queued-qt', {
-    preset: 'neutral-mode',
-    quickTaskId: 'qt-queued-1',
+    preset: 'ptc',
     workspaceSignals: ['git', 'python'],
     ports: env.ports,
   });
@@ -2459,7 +2446,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   await drainQueuedCanvasTurn(projectId, 'c-queued-qt', env.ports);
 
   assert.equal(env.host.mountSkillCalls.length, 1);
-  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');
+  assert.equal(env.host.mountSkillCalls[0].agentPreset, 'ptc', 'queued branch send must forward preset');
   assert.deepEqual(env.host.mountSkillCalls[0].workspaceSignals, ['git', 'python'], 'queued branch send must forward workspaceSignals');
 });
 
@@ -2485,7 +2472,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
           agentPreset: req.agentPreset,
           mountedSkills: [],
           decisionDurationMs: 4,
-          reasonCode: hostPhase === 'skipped' ? 'dataset_not_ready' : 'unknown_skill',
+          reasonCode: hostPhase === 'skipped' ? 'explicit_slash_passthrough' : 'unknown_skill',
           driver: 'local',
         }),
         sessionLogs: {
@@ -2500,7 +2487,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       },
     });
 
-    await sendDshTurn(nodeId, prompt, { preset: 'neutral-mode', ports: env.ports });
+    await sendDshTurn(nodeId, prompt, { preset: 'standard', ports: env.ports });
     const updated = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === nodeId)!;
     assert.equal(
       updated.data.dynamicSkillMount?.phase,
@@ -2511,32 +2498,10 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
   }
 });
 
-test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail closed without confirmation, strip wired/inline raw media, and dispatch redacted payload after confirmation', async () => {
+test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-ups dispatch directly with wired media sources and remain editable while queued', async () => {
   clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-canvas-redact',
-    name: '中性画布脱敏包',
-    domainMode: {
-      presetId: 'neutral-canvas-redact-mode',
-      name: '画布脱敏模式',
-      description: '测试画布本地前置脱敏门禁',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    quickTasks: [
-      {
-        id: 'qt-redacted-canvas',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '画布脱敏分析',
-        displayPrompt: '请整理脱敏记录',
-        inputMode: 'data',
-        redactionGate: true,
-      },
-    ],
-  });
 
-  const projectId = 'proj-canvas-redact';
+  const projectId = 'proj-canvas-direct';
   const rawText = '机构：北辰实验中心\n姓名：张明，手机号：13812345678\n请对照 @scans/inline-02.jpg 与 @tables/metrics.csv 汇总要点。';
   const baseGraph = decodeGraph({
     nodes: [
@@ -2552,20 +2517,6 @@ test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail close
         },
       },
       {
-        id: 'node-ex-img',
-        data: {
-          kind: 'thought',
-          question: '页面截图摘录',
-          researchExcerpt: {
-            kind: 'pdf-image',
-            filename: 'report.pdf',
-            persistedPath: '.phytory/materials/ex-1.png',
-            persistenceStatus: 'persisted',
-            workspaceId: 'ws-redact',
-          },
-        },
-      },
-      {
         id: 'node-csv-safe',
         data: {
           kind: 'file',
@@ -2576,576 +2527,143 @@ test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail close
           materialPreview: { kind: 'table', title: 'metrics.csv', size: 128 },
         },
       },
-    ],
-    edges: [],
-  })!;
-
-  const draft = prepareCanvasDraft({
-    projectId,
-    requestId: 'draft-redact-1',
-    intent: 'branch',
-    sourceNodeIds: ['node-img-raw', 'node-ex-img', 'node-csv-safe'],
-    contextPassMode: 'output-citation',
-    nodes: baseGraph.nodes,
-    edges: baseGraph.edges,
-    now: '2026-12-07T02:00:00Z',
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    branchQuestionText: rawText,
-    workspaceId: 'ws-redact',
-  });
-
-  const graph = decodeGraph({
-    nodes: [
-      ...baseGraph.nodes,
-      {
-        id: 'draft-redact-1',
-        data: {
-          kind: 'thought',
-          question: rawText,
-          dshPreset: 'neutral-canvas-redact-mode',
-          questionDraft: draft,
-        },
-      },
-    ],
-    edges: [
-      { id: 'e-img', source: 'node-img-raw', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-ex', source: 'node-ex-img', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-csv', source: 'node-csv-safe', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-    ],
-  })!;
-
-  const completedLog = [
-    { type: 'session', seq: 1, id: 'sess-canvas-redact' },
-    { type: 'turn/start', seq: 2, data: { turn: 1 } },
-    { type: 'user/message', seq: 3, data: { id: 'u-cr', source: { kind: 'user', rpcId: 'rpc-cr' }, content: 'Q' } },
-    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-cr', content: '脱敏摘要完成。' } } },
-    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
-  ].map((e) => JSON.stringify(e)).join('\n');
-
-  const env = createInMemoryTurnLifecycleEnv({
-    host: {
-      onCreateSession: async () => 'sess-canvas-redact',
-      resolveRpcId: () => 'rpc-cr',
-      sessionLogs: { 'sess-canvas-redact': completedLog },
-      onMountDynamicDomainSkills: async (req) => ({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-audit', subdomain: '核查', packId: 'neutral-canvas-redact', summary: '核查' }],
-        decisionDurationMs: 5,
-        reasonCode: 'ok',
-        driver: 'local',
-        quickTaskId: req.quickTaskId ?? undefined,
-      }),
-    },
-    materials: {
-      workspaces: [{
-        workspaceId: 'ws-redact',
-        files: {
-          'scans/raw-01.png': 'PNG_RAW_BYTES',
-          '.phytory/materials/ex-1.png': 'PNG_EXCERPT_BYTES',
-          'tables/metrics.csv': 'metric,value\na,1.2\n',
-        },
-      }],
-    },
-    graph: {
-      projectId,
-      nodes: graph.nodes,
-      edges: graph.edges,
-      phytoryWorkspaceId: 'ws-redact',
-    },
-  });
-
-  // Sync store state for executeDraftSubmitWithGates
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: '脱敏画布',
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    phytoryWorkspaceId: 'ws-redact',
-    agentPreset: 'neutral-canvas-redact-mode',
-    history: emptyHistory(),
-  });
-
-  try {
-    // 1) Programmatic unconfirmed dispatch with redactionGate.required=true fails closed with status='blocked-redaction'
-    const unconfirmedManual = await executeDraftSubmitWithGates({
-      nodeId: 'draft-redact-1',
-      text: rawText,
-      preset: 'neutral-canvas-redact-mode',
-      effectiveWorkspaceId: 'ws-redact',
-      redactionGate: { required: true, confirmed: false },
-      ports: env.ports,
-    });
-    assert.equal(unconfirmedManual.status, 'blocked-redaction');
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.mountSkillCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 2) Programmatic unconfirmed dispatch with redactionGate:true quickTaskId fails closed
-    const unconfirmedQt = await executeDraftSubmitWithGates({
-      nodeId: 'draft-redact-1',
-      text: rawText,
-      preset: 'neutral-canvas-redact-mode',
-      quickTaskId: 'qt-redacted-canvas',
-      effectiveWorkspaceId: 'ws-redact',
-      ports: env.ports,
-    });
-    assert.equal(unconfirmedQt.status, 'blocked-redaction');
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.mountSkillCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 3) Direct sendDshTurn bypass without confirmation throws LocalRedactionGateError
-    await assert.rejects(
-      () => sendDshTurn('draft-redact-1', rawText, {
-        preset: 'neutral-canvas-redact-mode',
-        quickTaskId: 'qt-redacted-canvas',
-        ports: env.ports,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.mountSkillCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 4) Collect wired sources & open/confirm preview via unified policy
-    const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'draft-redact-1');
-    const preview = openPendingLocalRedactionPreview({
-      sourceText: rawText,
-      wiredSources,
-      triggeredByQuickTask: true,
-      quickTaskTitle: '画布脱敏分析',
-      meta: null,
-    });
-    const evaluation = preview.evaluation;
-    const confirmed = confirmPendingLocalRedactionPreview(preview);
-    assert.deepEqual([...evaluation.blockedSourceNodeIds].sort(), ['node-ex-img', 'node-img-raw']);
-    assert.equal(evaluation.blockedAttachments.some((item) => item.path === 'scans/inline-02.jpg'), true);
-    assert.equal(evaluation.blockedAttachments.some((item) => item.nodeId === 'node-csv-safe'), false);
-
-    // 4b) TOCTOU hash mismatch fails closed on both executeDraftSubmitWithGates and direct sendDshTurn
-    const mismatchedGate = {
-      ...confirmed.gate,
-      confirmedTextHash: computeConfirmedRedactionTextHash('其他文本'),
-    };
-    const tamperedGateRes = await executeDraftSubmitWithGates({
-      nodeId: 'draft-redact-1',
-      text: confirmed.redactedText,
-      preset: 'neutral-canvas-redact-mode',
-      quickTaskId: 'qt-redacted-canvas',
-      effectiveWorkspaceId: 'ws-redact',
-      redactionGate: mismatchedGate,
-      ports: env.ports,
-    });
-    assert.equal(tamperedGateRes.status, 'blocked-redaction');
-    await assert.rejects(
-      () => sendDshTurn('draft-redact-1', confirmed.redactedText, {
-        preset: 'neutral-canvas-redact-mode',
-        quickTaskId: 'qt-redacted-canvas',
-        redactionGate: mismatchedGate,
-        ports: env.ports,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.mountSkillCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 5) Confirmed dispatch sends strictly redacted text to BOTH skill mounting AND observer.submit,
-    //    excludes raw media sources from prompt materialization, keeps safe CSV, and enforces attachments=[]
-    const dispatched = await executeDraftSubmitWithGates({
-      nodeId: 'draft-redact-1',
-      text: confirmed.redactedText,
-      preset: 'neutral-canvas-redact-mode',
-      quickTaskId: 'qt-redacted-canvas',
-      effectiveWorkspaceId: 'ws-redact',
-      redactionGate: confirmed.gate,
-      ports: env.ports,
-    });
-    assert.equal(dispatched.status, 'dispatched');
-    assert.equal(env.host.mountSkillCalls.length, 1);
-    assert.equal(env.host.submittedPrompts.length, 1);
-
-    const mountPrompt = env.host.mountSkillCalls[0]!.prompt;
-    const submittedPrompt = env.host.submittedPrompts[0]!.prompt;
-    for (const payload of [mountPrompt, submittedPrompt]) {
-      assert.doesNotMatch(payload, /张明|13812345678|北辰实验中心/);
-      assert.doesNotMatch(payload, /scans\/raw-01\.png|ex-1\.png|scans\/inline-02\.jpg/);
-      assert.match(payload, /\[LOCAL_MEDIA_OMITTED:jpg\]/);
-      assert.match(payload, /@tables\/metrics\.csv/);
-    }
-    assert.deepEqual(env.host.submittedPrompts[0]?.attachments, []);
-  } finally {
-    clearDomainExtensions();
-  }
-});
-
-test('ADR-0022 Finding 2a: structured Canvas dispatch enforces redactionGate confirmation, excludes blocked raw media, and scrubs final prompt symmetrically with dsh-track', async () => {
-  clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-struct-redact',
-    name: '结构化脱敏包',
-    domainMode: {
-      presetId: 'neutral-struct-mode',
-      name: '结构化脱敏模式',
-      description: '测试结构化画布脱敏门禁对称性',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    quickTasks: [
-      {
-        id: 'qt-struct-redacted',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '结构化脱敏分析',
-        displayPrompt: '请核查结构化样本',
-        inputMode: 'data',
-        redactionGate: true,
-      },
-    ],
-  });
-
-  const projectId = 'proj-struct-redact';
-  const rawQuestion = '机构：东岳实验中心\n姓名：王明，手机号：13911112222\n请结合 @scans/raw-struct.png 与 @tables/metrics.csv 给出结论。';
-  const baseGraph = decodeGraph({
-    nodes: [
-      {
-        id: 'struct-img-raw',
-        data: {
-          kind: 'file',
-          question: 'raw-wired.png',
-          sourceOrigin: 'workspace-ref',
-          workspacePath: 'scans/raw-wired.png',
-          workspacePathStatus: 'matched',
-          materialPreview: { kind: 'image', title: 'raw-wired.png', size: 1024 },
-        },
-      },
-      {
-        id: 'struct-csv-safe',
-        data: {
-          kind: 'file',
-          question: 'metrics.csv',
-          sourceOrigin: 'workspace-ref',
-          workspacePath: 'tables/metrics.csv',
-          workspacePathStatus: 'matched',
-          materialPreview: { kind: 'table', title: 'metrics.csv', size: 128 },
-        },
-      },
-    ],
-    edges: [],
-  })!;
-
-  // Structured draft (has researchGoal => shouldUseStructuredDraftDispatch(draft) === true)
-  const draft = prepareCanvasDraft({
-    projectId,
-    requestId: 'struct-draft-1',
-    intent: 'fan-in',
-    sourceNodeIds: ['struct-img-raw', 'struct-csv-safe'],
-    contextPassMode: 'output-citation',
-    nodes: baseGraph.nodes,
-    edges: baseGraph.edges,
-    now: '2026-12-07T02:00:00Z',
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-    researchGoal: {
-      text: rawQuestion,
-      maxCalls: 3,
-      deadlineMs: 60_000,
-    },
-    workspaceId: 'ws-struct-redact',
-  });
-
-  const graph = decodeGraph({
-    nodes: [
-      ...baseGraph.nodes,
-      {
-        id: 'struct-draft-1',
-        data: {
-          kind: 'thought',
-          question: rawQuestion,
-          dshPreset: 'neutral-struct-mode',
-          questionDraft: draft,
-        },
-      },
-    ],
-    edges: [
-      { id: 'e-s-img', source: 'struct-img-raw', target: 'struct-draft-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-s-csv', source: 'struct-csv-safe', target: 'struct-draft-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-    ],
-  })!;
-
-  const env = createInMemoryTurnLifecycleEnv({
-    host: {
-      onCreateSession: async () => 'sess-struct-redact',
-      resolveRpcId: () => 'rpc-struct-redact',
-      sessionLogs: {
-        'sess-struct-redact': [
-          { type: 'session', seq: 1, id: 'sess-struct-redact' },
-          { type: 'turn/start', seq: 2, data: { turn: 1 } },
-          { type: 'user/message', seq: 3, data: { id: 'u-sr', source: { kind: 'user', rpcId: 'rpc-struct-redact' }, content: 'Q' } },
-          { type: 'assistant/message', seq: 4, data: { message: { id: 'a-sr', content: '结构化脱敏完成。' } } },
-          { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
-        ].map((e) => JSON.stringify(e)).join('\n'),
-      },
-    },
-    materials: {
-      workspaces: [{
-        workspaceId: 'ws-struct-redact',
-        files: {
-          'scans/raw-wired.png': 'PNG_RAW_BYTES',
-          'tables/metrics.csv': 'metric,value\na,1.2\n',
-        },
-      }],
-    },
-    graph: {
-      projectId,
-      nodes: graph.nodes,
-      edges: graph.edges,
-      phytoryWorkspaceId: 'ws-struct-redact',
-    },
-  });
-
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: '结构化脱敏画布',
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    phytoryWorkspaceId: 'ws-struct-redact',
-    agentPreset: 'neutral-struct-mode',
-    history: emptyHistory(),
-  });
-
-  try {
-    // 1) Unconfirmed structured submitInlineCanvasDraft must fail closed
-    await assert.rejects(
-      () => submitInlineCanvasDraft('struct-draft-1', {
-        text: rawQuestion,
-        quickTaskId: 'qt-struct-redacted',
-        redactionGate: { required: true, confirmed: false },
-        ports: env.ports,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 2) Unconfirmed direct dispatchCanvasRequest must fail closed
-    const freshBefore = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'struct-draft-1')!.data.questionDraft!;
-    await assert.rejects(
-      () => dispatchCanvasRequest('struct-draft-1', freshBefore.contextText, freshBefore, projectId, {
-        ports: env.ports,
-        redactionGate: { required: true, confirmed: false },
-      } as Parameters<typeof dispatchCanvasRequest>[4]),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 2b) TOCTOU hash mismatch on direct dispatchCanvasRequest fails closed
-    await assert.rejects(
-      () => dispatchCanvasRequest('struct-draft-1', freshBefore.contextText, freshBefore, projectId, {
-        ports: env.ports,
-        redactionGate: {
-          required: true,
-          confirmed: true,
-          confirmedTextHash: computeConfirmedRedactionTextHash('不匹配的旧草稿'),
-        },
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(env.host.createCalls.length, 0);
-    assert.equal(env.host.submittedPrompts.length, 0);
-
-    // 3) Confirmed submitInlineCanvasDraft through structured track excludes raw image, scrubs prompt, and sends attachments=[]
-    const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'struct-draft-1');
-    const preview = openPendingLocalRedactionPreview({
-      sourceText: rawQuestion,
-      wiredSources,
-      triggeredByQuickTask: true,
-      quickTaskTitle: '结构化脱敏分析',
-      meta: null,
-    });
-    const confirmed = confirmPendingLocalRedactionPreview(preview);
-    const res = await submitInlineCanvasDraft('struct-draft-1', {
-      text: confirmed.redactedText,
-      quickTaskId: 'qt-struct-redacted',
-      redactionGate: confirmed.gate,
-      ports: env.ports,
-    });
-    assert.equal(res.status, 'sent');
-    assert.equal(env.host.submittedPrompts.length, 1);
-
-    const submitted = env.host.submittedPrompts[0]!;
-    assert.doesNotMatch(submitted.prompt, /王明|13911112222|东岳实验中心/);
-    assert.doesNotMatch(submitted.prompt, /raw-wired\.png|raw-struct\.png/);
-    assert.match(submitted.prompt, /\[LOCAL_MEDIA_OMITTED:png\]/);
-    assert.match(submitted.prompt, /@tables\/metrics\.csv/);
-    assert.deepEqual(submitted.attachments, []);
-    await refreshCanvasExecution(projectId, 'struct-draft-1');
-  } finally {
-    clearDomainExtensions();
-  }
-});
-
-test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media before reference gating, survives store ticks & restoreBranchSendQueue, and fails closed if edited after confirmation', async () => {
-  clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-queue-redact',
-    name: '排队脱敏包',
-    domainMode: {
-      presetId: 'neutral-queue-mode',
-      name: '排队脱敏模式',
-      description: '测试排队追问脱敏门禁持久化与编辑失效',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    quickTasks: [
-      {
-        id: 'qt-queue-redacted',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '排队脱敏追问',
-        displayPrompt: '请整理脱敏追问',
-        inputMode: 'data',
-        redactionGate: true,
-      },
-    ],
-  });
-
-  const projectId = 'proj-queue-redact';
-  const rawQuestion = '机构：南山中心\n姓名：赵华，手机号：13700009999\n请对照 @scans/inline-q.png 与 @tables/metrics.csv 汇总。';
-  const baseGraph = decodeGraph({
-    nodes: [
       {
         id: 'parent-waiting',
         data: {
           kind: 'thought',
           question: '父轮仍在运行',
           dshTurnState: 'running',
-          dshPreset: 'neutral-queue-mode',
-        },
-      },
-      {
-        id: 'blocked-missing-img',
-        data: {
-          kind: 'file',
-          question: 'missing-raw.png',
-          sourceOrigin: 'workspace-ref',
-          workspacePath: 'scans/missing-raw.png',
-          // Intentionally missing in workspace: if NOT excluded before reconcileAndGateReferenceSources, queuing throws ReferenceSourceGateError!
-          workspacePathStatus: 'missing',
-          materialPreview: { kind: 'image', title: 'missing-raw.png', size: 512 },
-        },
-      },
-      {
-        id: 'safe-csv',
-        data: {
-          kind: 'file',
-          question: 'metrics.csv',
-          sourceOrigin: 'workspace-ref',
-          workspacePath: 'tables/metrics.csv',
-          workspacePathStatus: 'matched',
-          materialPreview: { kind: 'table', title: 'metrics.csv', size: 64 },
+          dshPreset: 'standard',
         },
       },
     ],
     edges: [],
   })!;
 
-  const wiredSources = collectCanvasWiredRedactionSources(
-    baseGraph.nodes,
-    [],
-    ['parent-waiting', 'blocked-missing-img', 'safe-csv'],
-  );
-  const previewGood = openPendingLocalRedactionPreview({
-    sourceText: rawQuestion,
-    wiredSources,
-    triggeredByQuickTask: true,
-    quickTaskTitle: '排队脱敏追问',
-    meta: null,
-  });
-  const evalGood = previewGood.evaluation;
-
-  const makeDraft = (requestId: string) => prepareCanvasDraft({
+  const dshDraft = prepareCanvasDraft({
     projectId,
-    requestId,
+    requestId: 'draft-direct-1',
     intent: 'branch',
-    sourceNodeIds: ['parent-waiting', 'blocked-missing-img', 'safe-csv'],
+    sourceNodeIds: ['node-img-raw', 'node-csv-safe'],
     contextPassMode: 'output-citation',
     nodes: baseGraph.nodes,
     edges: baseGraph.edges,
-    now: '2026-12-07T02:00:00Z',
+    now: '2026-12-14T02:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    branchQuestionText: evalGood.redactedText,
-    workspaceId: 'ws-queue-redact',
+    branchQuestionText: rawText,
+    workspaceId: 'ws-direct',
   });
 
-  const draftRestore = makeDraft('queued-restore-node');
-  const draftEdited = makeDraft('queued-edited-node');
+  const structDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'struct-direct-1',
+    intent: 'fan-in',
+    sourceNodeIds: ['node-img-raw', 'node-csv-safe'],
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-14T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    researchGoal: {
+      text: rawText,
+      maxCalls: 3,
+      deadlineMs: 60_000,
+    },
+    workspaceId: 'ws-direct',
+  });
+
+  const queuedDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'queued-direct-1',
+    intent: 'branch',
+    sourceNodeIds: ['parent-waiting', 'node-csv-safe'],
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-14T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    branchQuestionText: '初始排队问题：姓名：张明',
+    workspaceId: 'ws-direct',
+  });
 
   const graph = decodeGraph({
     nodes: [
       ...baseGraph.nodes,
       {
-        id: 'queued-restore-node',
+        id: 'draft-direct-1',
         data: {
           kind: 'thought',
-          question: evalGood.redactedText,
-          dshPreset: 'neutral-queue-mode',
-          questionDraft: draftRestore,
+          question: rawText,
+          dshPreset: 'standard',
+          questionDraft: dshDraft,
         },
       },
       {
-        id: 'queued-edited-node',
+        id: 'struct-direct-1',
         data: {
           kind: 'thought',
-          question: evalGood.redactedText,
-          dshPreset: 'neutral-queue-mode',
-          questionDraft: draftEdited,
+          question: rawText,
+          dshPreset: 'standard',
+          questionDraft: structDraft,
+        },
+      },
+      {
+        id: 'queued-direct-1',
+        data: {
+          kind: 'thought',
+          question: '初始排队问题：姓名：张明',
+          dshPreset: 'standard',
+          questionDraft: queuedDraft,
         },
       },
     ],
     edges: [
-      { id: 'e-q1-p', source: 'parent-waiting', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-q1-img', source: 'blocked-missing-img', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-q1-csv', source: 'safe-csv', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-q2-p', source: 'parent-waiting', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-q2-img', source: 'blocked-missing-img', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
-      { id: 'e-q2-csv', source: 'safe-csv', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-img', source: 'node-img-raw', target: 'draft-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-csv', source: 'node-csv-safe', target: 'draft-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-s-img', source: 'node-img-raw', target: 'struct-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-s-csv', source: 'node-csv-safe', target: 'struct-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q-p', source: 'parent-waiting', target: 'queued-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q-csv', source: 'node-csv-safe', target: 'queued-direct-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
     ],
   })!;
 
-  const completedLog = [
-    { type: 'session', seq: 1, id: 'sess-queue-redact' },
+  const makeCompletedLog = (sid: string, rpcId: string) => [
+    { type: 'session', seq: 1, id: sid },
     { type: 'turn/start', seq: 2, data: { turn: 1 } },
-    { type: 'user/message', seq: 3, data: { id: 'u-qr', source: { kind: 'user', rpcId: 'rpc-qr' }, content: 'Q' } },
-    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-qr', content: '排队脱敏完成。' } } },
+    { type: 'user/message', seq: 3, data: { id: `u-${sid}`, source: { kind: 'user', rpcId }, content: 'Q' } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: `a-${sid}`, content: '已完成。' } } },
     { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
   ].map((e) => JSON.stringify(e)).join('\n');
 
+  let sessionSeq = 0;
   const env = createInMemoryTurnLifecycleEnv({
     host: {
-      onCreateSession: async () => 'sess-queue-redact',
-      resolveRpcId: () => 'rpc-qr',
-      sessionLogs: { 'sess-queue-redact': completedLog },
+      onCreateSession: async () => {
+        sessionSeq += 1;
+        return `sess-canvas-direct-${sessionSeq}`;
+      },
+      resolveRpcId: () => 'rpc-direct',
+      sessionLogs: {
+        'sess-canvas-direct-1': makeCompletedLog('sess-canvas-direct-1', 'rpc-direct'),
+        'sess-canvas-direct-2': makeCompletedLog('sess-canvas-direct-2', 'rpc-direct'),
+        'sess-canvas-direct-3': makeCompletedLog('sess-canvas-direct-3', 'rpc-direct'),
+      },
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'neutral-audit', subdomain: '核查', source: 'workspace', summary: '核查' }],
+        decisionDurationMs: 4,
+        reasonCode: 'ok',
+        driver: 'local',
+      }),
     },
     materials: {
       workspaces: [{
-        workspaceId: 'ws-queue-redact',
+        workspaceId: 'ws-direct',
         files: {
+          'scans/raw-01.png': 'PNG_RAW_BYTES',
           'tables/metrics.csv': 'metric,value\na,1.2\n',
         },
       }],
@@ -3154,7 +2672,7 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
       projectId,
       nodes: graph.nodes,
       edges: graph.edges,
-      phytoryWorkspaceId: 'ws-queue-redact',
+      phytoryWorkspaceId: 'ws-direct',
     },
   });
 
@@ -3162,136 +2680,439 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
     ready: true,
     source: 'project',
     projectId,
-    projectName: '排队脱敏画布',
+    projectName: '直发画布',
     readOnly: false,
     recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
     edges: graph.edges,
-    phytoryWorkspaceId: 'ws-queue-redact',
-    agentPreset: 'neutral-queue-mode',
+    phytoryWorkspaceId: 'ws-direct',
+    agentPreset: 'standard',
     history: emptyHistory(),
   });
 
   try {
-    // 1) Queuing while parent is waiting MUST exclude blocked-missing-img BEFORE reconcileAndGateReferenceSources
-    const q1 = await requestBranchSend('queued-restore-node', {
-      dispatchMode: 'dsh',
-      preset: 'neutral-queue-mode',
-      quickTaskId: 'qt-queue-redacted',
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: evalGood.blockedSourceNodeIds,
-        extraTerms: ['内部代号Z'],
-      },
+    // 1) DSH track dispatches directly without confirmation modal, preserving text and wired image/CSV references
+    const dshRes = await executeDraftSubmitWithGates({
+      nodeId: 'draft-direct-1',
+      text: rawText,
+      preset: 'standard',
+      effectiveWorkspaceId: 'ws-direct',
       ports: env.ports,
     });
-    assert.equal(q1, 'waiting');
+    assert.equal(dshRes.status, 'dispatched');
+    assert.equal(env.host.mountSkillCalls.length, 1);
+    assert.equal(env.host.submittedPrompts.length, 1);
+    assert.match(env.host.submittedPrompts[0]!.prompt, /张明，手机号：13812345678/);
+    assert.match(env.host.submittedPrompts[0]!.prompt, /@scans\/inline-02\.jpg/);
+    assert.match(env.host.submittedPrompts[0]!.prompt, /scans\/raw-01\.png/);
+    assert.doesNotMatch(env.host.submittedPrompts[0]!.prompt, /REDACTED|LOCAL_MEDIA_OMITTED/);
 
-    const q2 = await requestBranchSend('queued-edited-node', {
-      dispatchMode: 'dsh',
-      preset: 'neutral-queue-mode',
-      quickTaskId: 'qt-queue-redacted',
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: evalGood.blockedSourceNodeIds,
-      },
+    // 2) Structured track dispatches directly without pre-send redaction interception
+    useWorkbench.setState({
+      nodes: env.graph.getProjectGraph(projectId)!.nodes,
+      edges: env.graph.getProjectGraph(projectId)!.edges,
+    });
+    const structRes = await submitInlineCanvasDraft('struct-direct-1', {
+      text: rawText,
       ports: env.ports,
     });
-    assert.equal(q2, 'waiting');
+    assert.equal(structRes.status, 'sent');
+    assert.equal(env.host.submittedPrompts.length, 2);
+    assert.match(env.host.submittedPrompts[1]!.prompt, /张明，手机号：13812345678/);
+    assert.doesNotMatch(env.host.submittedPrompts[1]!.prompt, /REDACTED|LOCAL_MEDIA_OMITTED/);
+    await refreshCanvasExecution(projectId, 'struct-direct-1');
 
-    // Persisted marker must exist on branchSendIntent
-    const gAfterQueue = env.graph.getProjectGraph(projectId)!;
-    const intent1 = gAfterQueue.nodes.find((n) => n.id === 'queued-restore-node')?.data.questionDraft?.branchSendIntent;
-    assert.equal(intent1?.redactionGate?.required, true);
-    assert.equal(intent1?.redactionGate?.confirmed, true);
-    assert.equal(typeof intent1?.redactionGate?.confirmedTextHash, 'string');
-    assert.ok((intent1?.redactionGate?.confirmedTextHash?.length ?? 0) >= 32);
-    assert.deepEqual(intent1?.redactionGate?.blockedSourceNodeIds, ['blocked-missing-img']);
+    // 3) Queued follow-up queues directly, stays editable in place while waiting, and drains with updated text
+    const qRes = await requestBranchSend('queued-direct-1', {
+      dispatchMode: 'dsh',
+      preset: 'standard',
+      ports: env.ports,
+    });
+    assert.equal(qRes, 'waiting');
 
-    // 2) Simulate store ticks (`observe()`) and reload (`restoreBranchSendQueue`) — confirmation must survive!
-    useWorkbench.setState({ nodes: gAfterQueue.nodes, edges: gAfterQueue.edges });
-    startBranchSendQueue();
-    useWorkbench.setState({ projectName: '排队脱敏画布-tick' });
-    await restoreBranchSendQueue(env.ports);
-
-    // 3) Confirmed queued gated draft MUST stay non-editable until cancelled or dispatched (CODING_STANDARDS.md)
-    assert.throws(
-      () => applyCanvasDraftCommand(
-        { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
-        { type: 'update-text', nodeId: 'queued-edited-node', text: '补加新隐私：姓名：李四 手机号：13688887777' },
-        { now: '2026-12-07T02:01:00Z' },
-      ),
-      (err: unknown) => err instanceof Error && err.message === CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
+    const gQueued = env.graph.getProjectGraph(projectId)!;
+    const edited = applyCanvasDraftCommand(
+      { projectId, nodes: gQueued.nodes, edges: gQueued.edges },
+      { type: 'update-text', nodeId: 'queued-direct-1', text: '排队期间原地修改：补充李四 13900001111' },
+      { now: '2026-12-14T02:01:00Z' },
     );
-
-    // 3b) Defense-in-depth TOCTOU: simulate out-of-band persisted storage tampering bypassing update-text
-    await env.ports.graph.updateProjectGraph(projectId, (cur) => ({
-      ...cur,
-      nodes: cur.nodes.map((n) => {
-        if (n.id !== 'queued-edited-node' || !n.data.questionDraft) return n;
-        const tamperedText = '补加新隐私：姓名：李四 手机号：13688887777';
-        const { branchSendIntent, ...draftWithoutIntent } = n.data.questionDraft;
-        const tamperedWithoutIntent = {
-          ...draftWithoutIntent,
-          question: tamperedText,
-          branchDraftText: tamperedText,
-        };
-        return {
-          ...n,
-          data: {
-            ...n.data,
-            question: tamperedText,
-            questionDraft: {
-              ...tamperedWithoutIntent,
-              branchSendIntent: branchSendIntent
-                ? { ...branchSendIntent, basis: JSON.stringify(tamperedWithoutIntent) }
-                : undefined,
-            },
-          },
-        };
-      }),
-    }));
-
-    // Complete parent turn so both queued drafts become ready
-    await env.ports.graph.updateProjectGraph(projectId, (cur) => ({
-      ...cur,
-      nodes: cur.nodes.map((n) => (
+    await env.ports.graph.updateProjectGraph(projectId, () => ({
+      ...gQueued,
+      nodes: edited.graph.nodes.map((n) => (
         n.id === 'parent-waiting'
-          ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成分析。' } }
+          ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮完成。' } }
           : n
       )),
+      edges: [...edited.graph.edges],
     }));
+    useWorkbench.setState({
+      nodes: env.graph.getProjectGraph(projectId)!.nodes,
+      edges: env.graph.getProjectGraph(projectId)!.edges,
+    });
 
-    // 4) Draining out-of-band tampered queued-edited-node MUST fail closed: zero dispatch, reverted with queueRevertReason
-    await drainQueuedCanvasTurn(projectId, 'queued-edited-node', env.ports);
-    assert.equal(env.host.submittedPrompts.length, 0, 'tampered queued draft must NOT dispatch');
-    const editedNodeAfter = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'queued-edited-node')!;
-    assert.equal(editedNodeAfter.data.questionDraft?.branchSendIntent, undefined, 'invalidated queued draft must be reverted');
-    assert.ok(editedNodeAfter.data.questionDraft?.queueRevertReason, 'reverted draft must explain re-confirmation is required');
-
-    // Once reverted/cancelled (branchSendIntent cleared), editing succeeds again
-    const editableAfterRevert = applyCanvasDraftCommand(
-      { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
-      { type: 'update-text', nodeId: 'queued-edited-node', text: '取消排队后重新编辑的问题' },
-      { now: '2026-12-07T02:02:00Z' },
-    );
-    assert.equal(
-      editableAfterRevert.graph.nodes.find((n) => n.id === 'queued-edited-node')?.data.questionDraft?.branchDraftText,
-      '取消排队后重新编辑的问题',
-    );
-
-    // 5) Draining queued-restore-node (unedited after confirmation & restore) MUST succeed with redacted payload & excluded raw image
-    await drainQueuedCanvasTurn(projectId, 'queued-restore-node', env.ports);
-    assert.equal(env.host.submittedPrompts.length, 1);
-    const submitted = env.host.submittedPrompts[0]!;
-    assert.doesNotMatch(submitted.prompt, /赵华|13700009999|南山中心|missing-raw\.png|inline-q\.png/);
-    assert.match(submitted.prompt, /@tables\/metrics\.csv/);
-    assert.deepEqual(submitted.attachments, []);
+    await drainQueuedCanvasTurn(projectId, 'queued-direct-1', env.ports);
+    assert.equal(env.host.submittedPrompts.length, 3);
+    assert.match(env.host.submittedPrompts[2]!.prompt, /排队期间原地修改：补充李四 13900001111/);
   } finally {
     clearDomainExtensions();
+  }
+});
+
+test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent generative views & workspace activeStageViews to host.mountDynamicDomainSkills without mutating node question', async () => {
+  const projectId = 'proj-canvas-turn-ui-routing';
+  const parentResponse = [
+    '已生成流场剖切微应用：',
+    '```phytory-artifact',
+    '{"artifactId":"flow-sim","viewId":"artifact-flow-sim","title":"二维流场仿真","entry":"index.html"}',
+    '```',
+  ].join('\n');
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-art',
+        data: {
+          kind: 'thought',
+          question: '构建流场剖切微应用',
+          response: parentResponse,
+          dshSessionId: 'sess-parent-art',
+          dshPreset: 'standard',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'child-edit',
+        data: {
+          kind: 'thought',
+          question: '',
+          dshPreset: 'standard',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-child',
+        source: 'parent-art',
+        target: 'child-edit',
+        data: { kind: 'thought', passMode: 'output-citation' },
+      },
+    ],
+  })!;
+
+  const followupText = '给刚才这个流场仿真微应用加个阈值滑块';
+  const completedChildLog = [
+    { type: 'session', id: 'sess-child-edit-1', cwd: '/repo' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u-child-1', source: { kind: 'user', rpcId: 'rpc-child-edit-1' }, content: followupText } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'a-child-1', content: '已通过增量 edit 更新阈值滑块。' } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((l) => JSON.stringify(l)).join('\n');
+
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-canvas-ui', files: {} }] },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-canvas-ui',
+    },
+    host: {
+      onCreateSession: async () => 'sess-child-edit-1',
+      onForkSession: async () => 'sess-child-edit-1',
+      resolveRpcId: () => 'rpc-child-edit-1',
+      sessionLogs: {
+        'sess-parent-art': completedChildLog,
+        'sess-child-edit-1': completedChildLog,
+      },
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'none',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [],
+        decisionDurationMs: 11,
+        reasonCode: 'no_ready_dynamic_skills',
+        driver: 'local',
+        turnUiHint: {
+          modality: 'artifact',
+          placement: 'stage',
+          target: {
+            mode: 'edit',
+            viewId: 'artifact-flow-sim',
+            artifactId: 'flow-sim',
+          },
+          reasonCode: 'ok',
+        },
+      }),
+    },
+  });
+
+  await sendDshTurn('child-edit', followupText, {
+    preset: 'standard',
+    sourceNodeIds: ['parent-art'],
+    ports: env.ports,
+  });
+
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  const mountCall = env.host.mountSkillCalls[0]!;
+  assert.equal(mountCall.focusedStageViewId, 'artifact-flow-sim');
+  assert.deepEqual(mountCall.activeStageViews, [
+    {
+      viewId: 'artifact-flow-sim',
+      artifactId: 'flow-sim',
+      title: '二维流场仿真',
+      surface: 'artifact',
+      focused: true,
+    },
+  ]);
+
+  const settledChild = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'child-edit')!;
+  assert.equal(settledChild.data.question, followupText);
+  assert.equal(settledChild.data.question.includes('<turn_ui_hint'), false);
+  await cancelDshTurn('child-edit', { ports: env.ports });
+});
+
+test('Canvas turn artifact hot-reload & structured-track dynamic skill mount parity (#246 review fix)', async () => {
+  const {
+    extractGenerativeArtifactRefFromCard,
+    subscribeGenerativeArtifactRevision,
+  } = await import('./generative-artifacts-client.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+
+  useSessionStageStore.getState().reset();
+  const projectId = 'proj-canvas-artifact-hot-reload';
+  const parentMarkdown = [
+    '流场微应用初版：',
+    '',
+    '```phytory-artifact',
+    'artifactId: flow-sim',
+    'viewId: artifact-flow-sim',
+    'title: 二维流场仿真',
+    'entry: index.html',
+    '```',
+  ].join('\n');
+
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-art-src',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '做一个二维流场仿真器',
+          response: parentMarkdown,
+          summary: '已生成二维流场仿真微应用',
+          dshTurnState: 'completed',
+          dshSessionId: 'sess-parent-src',
+          dshPreset: 'standard',
+          importIdentity: {
+            version: 1,
+            sourceId: 'sess-parent-src:1',
+            sessionId: 'sess-parent-src',
+            requestId: 'rpc-parent-src',
+            userMessageId: 'u-parent-src',
+            turn: 1,
+          },
+        },
+      },
+      {
+        id: 'dsh-touch-child',
+        position: { x: 420, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '给流场仿真增加涡量等值线开关',
+          dshTurnState: 'draft',
+        },
+      },
+      {
+        id: 'struct-touch-child',
+        position: { x: 420, y: 320 },
+        data: {
+          kind: 'thought',
+          question: '',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-dsh',
+        source: 'parent-art-src',
+        target: 'dsh-touch-child',
+        data: { contextPassMode: 'output-citation', edgeRole: 'thought' },
+      },
+      {
+        id: 'e-parent-struct',
+        source: 'parent-art-src',
+        target: 'struct-touch-child',
+        data: { contextPassMode: 'output-citation', edgeRole: 'thought' },
+      },
+    ],
+  })!;
+
+  const structDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'struct-touch-child',
+    intent: 'branch',
+    sourceNodeIds: ['parent-art-src'],
+    branchParentNodeId: 'parent-art-src',
+    branchQuestionText: '在结构化轨道微调流场仿真的边界层参数',
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-14T22:00:00Z',
+    workspaceId: 'ws-canvas-hot',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen' },
+  });
+  const nodesWithStructDraft = baseGraph.nodes.map((n) =>
+    n.id === 'struct-touch-child'
+      ? { ...n, data: { ...n.data, question: structDraft.question, questionDraft: structDraft } }
+      : n,
+  );
+
+  const mkArtifactTouchLog = (sessionId: string, rpcId: string, prompt: string, artifactId: string, answer: string) =>
+    [
+      { type: 'session', id: sessionId, cwd: '/workspace/ws-canvas-hot' },
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { id: `u-${rpcId}`, source: { kind: 'user', rpcId }, content: prompt } },
+      {
+        type: 'tool/call',
+        seq: 3,
+        data: {
+          callId: `call-${rpcId}`,
+          name: 'edit',
+          arguments: JSON.stringify({ path: `.phytory/artifacts/${artifactId}/app.js` }),
+        },
+      },
+      {
+        type: 'tool/result',
+        seq: 4,
+        data: {
+          message: {
+            source: { kind: 'tool', callId: `call-${rpcId}` },
+            isError: false,
+            content: [{ type: 'text', text: 'Edited app.js' }],
+          },
+        },
+      },
+      { type: 'assistant/message', seq: 5, data: { message: { id: `a-${rpcId}`, content: answer } } },
+      { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n');
+
+  let sessionSeq = 0;
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-canvas-hot', files: {} }] },
+    graph: {
+      projectId,
+      nodes: nodesWithStructDraft,
+      edges: baseGraph.edges,
+      phytoryWorkspaceId: 'ws-canvas-hot',
+    },
+    host: {
+      onCreateSession: async () => `sess-hot-${++sessionSeq}`,
+      resolveRpcId: () => `rpc-hot-${sessionSeq}`,
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'cfd-vortex-helper', subdomain: 'CFD', source: 'workspace', summary: 'Vortex contour helper' }],
+        decisionDurationMs: 9,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        turnUiHint: {
+          modality: 'artifact',
+          placement: 'stage',
+          target: { mode: 'edit', viewId: 'artifact-flow-sim', artifactId: 'flow-sim' },
+          reasonCode: 'ok',
+        },
+      }),
+    },
+  });
+
+  const dshPromptSample = '给流场仿真增加涡量等值线开关';
+  env.host.setSessionLog(
+    'sess-hot-1',
+    mkArtifactTouchLog('sess-hot-1', 'rpc-hot-1', dshPromptSample, 'flow-sim', '已在 app.js 中增加涡量等值线开关。'),
+  );
+  env.host.setSessionLog(
+    'sess-hot-2',
+    mkArtifactTouchLog('sess-hot-2', 'rpc-hot-2', structDraft.contextText, 'boundary-sim', '已更新边界层微应用参数。'),
+  );
+
+  const dshRevisions: number[] = [];
+  const structRevisions: number[] = [];
+  const unsubDsh = subscribeGenerativeArtifactRevision('ws-canvas-hot', 'flow-sim', (rev) => {
+    dshRevisions.push(rev);
+  });
+  const unsubStruct = subscribeGenerativeArtifactRevision('ws-canvas-hot', 'boundary-sim', (rev) => {
+    structRevisions.push(rev);
+  });
+
+  try {
+    // 1. dsh-track turn completion triggers artifact revision hot-reload & stage card sync
+    await sendDshTurn('dsh-touch-child', dshPromptSample, {
+      preset: 'standard',
+      sourceNodeIds: ['parent-art-src'],
+      ports: env.ports,
+    });
+    for (let i = 0; i < 20 && dshRevisions.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(dshRevisions.length, 1, 'expected dsh-track turn completion to bump flow-sim revision');
+    const dshSlice = useSessionStageStore.getState().getWorkspaceSlice('ws-canvas-hot');
+    assert.equal(
+      dshSlice.cards.some((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'flow-sim'),
+      true,
+      'expected dsh-track turn completion to sync flow-sim onto Stage store',
+    );
+
+    // 2. structured-track aligns on runDynamicSkillMountForTurn (including upstream activeStageViews) AND syncs artifact touches on completion
+    const mountCallsBeforeStruct = env.host.mountSkillCalls.length;
+    await dispatchCanvasRequest(
+      'struct-touch-child',
+      structDraft.contextText,
+      structDraft,
+      projectId,
+      { ports: env.ports },
+    );
+    assert.equal(
+      env.host.mountSkillCalls.length,
+      mountCallsBeforeStruct + 1,
+      'expected structured-track dispatchCanvasRequest to run dynamic skill mounting + turn UI routing',
+    );
+    const structMountCall = env.host.mountSkillCalls[env.host.mountSkillCalls.length - 1]!;
+    assert.equal(structMountCall.sessionId, 'sess-hot-2');
+    assert.equal(structMountCall.focusedStageViewId, 'artifact-flow-sim');
+    assert.equal(
+      structMountCall.activeStageViews?.some((v) => v.artifactId === 'flow-sim' && v.surface === 'artifact'),
+      true,
+    );
+
+    // Wait briefly for readJob microtasks to finalize structured turn completion
+    for (let i = 0; i < 20 && structRevisions.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(structRevisions.length, 1, 'expected structured-track turn completion to bump boundary-sim revision');
+    assert.equal(
+      useSessionStageStore
+        .getState()
+        .getWorkspaceSlice('ws-canvas-hot')
+        .cards.some((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'boundary-sim'),
+      true,
+      'expected structured-track turn completion to sync boundary-sim onto Stage store',
+    );
+
+    const updatedGraph = env.graph.getProjectGraph(projectId)!;
+    const structAnchor = updatedGraph.nodes.find((n) => n.id === 'struct-touch-child')!;
+    assert.equal(structAnchor.data.dynamicSkillMount?.phase, 'mounted');
+    assert.equal(structAnchor.data.dynamicSkillMount?.mountedSkills[0]?.id, 'cfd-vortex-helper');
+  } finally {
+    await cancelDshTurn('dsh-touch-child', { ports: env.ports }).catch(() => {});
+    unsubDsh();
+    unsubStruct();
+    useSessionStageStore.getState().reset();
   }
 });

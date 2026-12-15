@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0034-generative-exploration-artifacts-and-domain-pack-retirement.md
 ---
 
 # 领域包本地内核最小通用接线契约（hostContractVersion 2.0.0）

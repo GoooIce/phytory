@@ -4,7 +4,7 @@
  *
  * Guarantees:
  * - Pure zero-dependency ESM module shared across browser workbench, host `workbench/dsh/`,
- *   desktop `apps/desktop/src/domain-packs/`, and Node protocol tests.
+ *   and Node protocol tests.
  * - Strictly domain-neutral MIT base (ADR-0008); zero third-party UI framework brand strings.
  * - Strictly read-only & fail-closed on mutating SQL, multi-statement injection, comments hiding
  *   writes, undeclared filters, unregistered stage actions, or raw HTML/script payloads.
@@ -29,8 +29,6 @@ export {
   MAX_STAGE_CONTEXT_CHIP_BYTES,
   MAX_STAGE_VIEWS,
   MAX_VARIABLE_DICTIONARY_ENTRIES,
-  PACK_ID_RE,
-  PACK_STAGE_ACTION_NAME_RE,
   REPORT_CARD_KINDS,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
@@ -43,9 +41,13 @@ export {
   REPORT_STAGE_EXTENDED_CHART_TYPES,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
+  VIEW_SLUG_RE,
   WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1,
+  WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION,
+  WORKSPACE_SAVED_VIEW_COMPAT_SCHEMA_VERSIONS,
+  WORKSPACE_SAVED_VIEW_DECLARATIVE_SCHEMA_VERSION,
   canonicalizeReportFilters,
   containsUnsafeHtmlOrScript,
   engineForLocalReportPath,
@@ -78,10 +80,11 @@ export {
 } from './report-stage/filters-and-dictionary.mjs';
 
 export {
-  validateDomainReportPreset,
   validateReportSlug,
   validateStageViewDef,
+  validateViewSlug,
   validateWorkspaceLocalReportPreset,
+  validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from './report-stage/presets-and-views.mjs';
 
@@ -96,7 +99,6 @@ export { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs';
 
 export {
   validateCanvasReplayContext,
-  validateDomainStageActionDef,
   validateIsolatedPanelReturnMessage,
   validateStageAction,
   validateStageContextChipPayload,

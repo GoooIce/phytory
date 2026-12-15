@@ -19,7 +19,6 @@ import type {
   ResearchTaskStatus,
 } from '../host-bridge.ts';
 import type { HostTurnRuntimePort } from '../host-turn-runtime.ts';
-import type { LocalRedactionGateToken } from '../local-redaction-policy.ts';
 import type { MaterialsHost } from '../materials/host.ts';
 import type { ReferenceSourceGateReport } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode } from '../model.ts';
@@ -270,15 +269,12 @@ export interface PreparedThoughtTurn {
   reconciledReferences: ReconciledReferencesSnapshot;
 }
 
-export type CanvasRedactionGateOptions = LocalRedactionGateToken;
-
 export interface InternalPrepareThoughtTurnInput {
   track: 'dsh' | 'structured';
   projectId: string;
   nodeId: string;
   rawQuestion: string;
   sourceNodeIds: string[];
-  excludeSourceNodeIds?: readonly string[];
   nodes?: WorkbenchNode[];
   edges?: WorkbenchEdge[];
   otherProject?: boolean;
@@ -298,9 +294,7 @@ export interface SendDshTurnOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
-  redactionGate?: CanvasRedactionGateOptions;
   resumeSessionId?: string;
   preserveQuestion?: boolean;
   cwd?: string;
@@ -312,8 +306,7 @@ export interface SendDshTurnOptions {
 export interface DispatchCanvasRequestOptions {
   ports?: TurnLifecyclePorts;
   materialsHost?: MaterialsHost;
-  quickTaskId?: string | null;
-  redactionGate?: CanvasRedactionGateOptions;
+  workspaceSignals?: readonly string[];
 }
 
 export interface RequestBranchSendOptions {
@@ -321,9 +314,7 @@ export interface RequestBranchSendOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
-  redactionGate?: CanvasRedactionGateOptions;
   materialsHost?: MaterialsHost;
   ports?: TurnLifecyclePorts;
 }
@@ -339,9 +330,7 @@ export interface SubmitInlineCanvasDraftOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
-  redactionGate?: CanvasRedactionGateOptions;
   fetchVersion?: () => Promise<string | null>;
   host?: MaterialsHost;
   ports?: TurnLifecyclePorts;
@@ -356,7 +345,6 @@ export interface DraftSubmitExecutionResult {
     | 'blocked-slash'
     | 'blocked-workspace'
     | 'blocked-reference'
-    | 'blocked-redaction'
     | 'direct-wait-what'
     | 'direct-handoff'
     | 'dispatched';
@@ -370,9 +358,7 @@ export interface ExecuteDraftSubmitWithGatesInput {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
-  redactionGate?: CanvasRedactionGateOptions;
   effectiveWorkspaceId?: string;
   referenceGate?: ReferenceSourceGateReport;
   forceOutputCitation?: boolean;

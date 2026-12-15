@@ -135,7 +135,7 @@ test('Brake 1 research profile verifies data_sha256, non-empty outputs, zero MOC
   });
 });
 
-test('Brake 1 supports pluggable .phytory/checks/ definitions and read-only domain-pack brake1Validators (#44/#51 seam)', async () => {
+test('Brake 1 supports pluggable .phytory/checks/ definitions and read-only brake1Validators (#44/#51 seam)', async () => {
   await withTempDir(async (dir) => {
     const checksDir = join(dir, '.phytory', 'checks');
     const sliceDir = join(dir, 'sandbox');
@@ -162,17 +162,17 @@ test('Brake 1 supports pluggable .phytory/checks/ definitions and read-only doma
     let receivedReadOnly = false;
     const domainValidators = [
       {
-        id: 'pack-bio-schema',
-        name: '领域包只读契约校验',
-        source: 'domain-pack:demo',
+        id: 'hook-neutral-schema',
+        name: '工作流只读契约校验',
+        source: 'hook:demo',
         async run(ctx) {
           receivedReadOnly = ctx.readOnly === true && Object.isFrozen(ctx);
           return {
-            id: 'pack-bio-schema',
-            name: '领域包只读契约校验',
-            source: 'domain-pack:demo',
+            id: 'hook-neutral-schema',
+            name: '工作流只读契约校验',
+            source: 'hook:demo',
             status: 'pass',
-            summary: '字段口径符合领域包声明',
+            summary: '字段口径符合声明契约',
           };
         },
       },
@@ -190,7 +190,7 @@ test('Brake 1 supports pluggable .phytory/checks/ definitions and read-only doma
     assert.equal(receivedReadOnly, true);
     assert.equal(res.passed, true);
     assert.ok(res.checks.some((c) => c.id === 'retro-no-hack' && c.status === 'pass'));
-    assert.ok(res.checks.some((c) => c.id === 'pack-bio-schema' && c.status === 'pass'));
+    assert.ok(res.checks.some((c) => c.id === 'hook-neutral-schema' && c.status === 'pass'));
 
     // Now inject forbidden pattern into report.md -> workspace check fails deterministically
     await writeFile(join(sliceDir, 'report.md'), 'HACK_SKIP temporary\n', 'utf8');

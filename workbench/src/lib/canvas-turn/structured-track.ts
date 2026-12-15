@@ -15,18 +15,16 @@ import {
   projectStructuredTurnArtifacts,
   reconcileResearchTaskStatus,
 } from '../structured-research/index.ts';
-import {
-  evaluateRedactionDispatchPreflight,
-  sealLocalRedactionDispatchEnvelope,
-} from '../local-redaction-policy.ts';
+import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
+import { runDynamicSkillMountForTurn } from '../host-turn-runtime.ts';
 import { recordCanvasSession, sameRepairIdentity } from '../session-associations.ts';
 import {
   createDefaultTurnLifecyclePorts,
   readSessionExecutionLog,
   snapshotWorkbenchContext,
 } from './adapters.ts';
-import { finalizeStructuredTurnCompletion } from './finalize.ts';
+import { collectCanvasStageRoutingSummary, finalizeStructuredTurnCompletion } from './finalize.ts';
 import {
   canvasQuestionCard,
   prepareApprovalDecision,
@@ -47,7 +45,6 @@ import {
   useCanvasExecutions,
 } from './state.ts';
 import {
-  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
   type CanvasExecutionView,
@@ -306,23 +303,6 @@ export async function executeStructuredTurnInternal(
       throw new Error('来源轮正在保存完整回答，请稍后再发送追问');
     }
   }
-  const effectivePreset = (node?.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim()
-    || DEFAULT_DSH_PRESET;
-  const confirmedDraftText = (draft.branchDraftText ?? draft.question).trim() || confirmedText;
-  // Defense-in-depth fail-closed guard symmetrically matching dsh-track.ts via unified policy (ADR-0022).
-  const redactionPreflight = evaluateRedactionDispatchPreflight({
-    agentPreset: effectivePreset,
-    quickTaskId: options?.quickTaskId,
-    redactionGate: options?.redactionGate,
-    rawText: confirmedDraftText,
-    attachments: [],
-    canvasContext: {
-      nodes: state.nodes,
-      edges: state.edges,
-      sourceNodeIds: draft.sourceNodeIds,
-      nodeId,
-    },
-  });
 
   const key = executionKey(state.projectId, nodeId);
   if (jobs.has(key) || node?.data.canvasExecution) throw new Error('此请求已有执行记录；不会重复发送');
@@ -350,16 +330,11 @@ export async function executeStructuredTurnInternal(
     if (issue) throw new Error(issue);
   }
 
-  const excludeSourceNodeIds = [...redactionPreflight.blockedSourceNodeIds];
-  const excludeSourceSet = new Set(excludeSourceNodeIds);
-
   const materialIds = checked.compilation.sources
-    .filter(source => source.layer === 'material' && !excludeSourceSet.has(source.nodeId))
+    .filter(source => source.layer === 'material')
     .map(source => source.nodeId);
   const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
-  const compiledSourceIds = checked.compilation.sources
-    .map(src => src.nodeId)
-    .filter(id => !excludeSourceSet.has(id));
+  const compiledSourceIds = checked.compilation.sources.map(src => src.nodeId);
 
   const preparedTurn = internalCache?.prepared ?? await prepareThoughtTurnInternal(
     {
@@ -368,7 +343,6 @@ export async function executeStructuredTurnInternal(
       nodeId,
       rawQuestion: confirmedText,
       sourceNodeIds: draft.sourceNodeIds,
-      ...(excludeSourceNodeIds.length > 0 ? { excludeSourceNodeIds } : {}),
       nodes: state.nodes,
       edges: state.edges,
       otherProject,
@@ -473,19 +447,60 @@ export async function executeStructuredTurnInternal(
       throw new Error(hasMaterialsOrConvention ? '原请求不可用；引用资料未发送' : '原请求不可用；问题未发送');
     }
 
-    // Final fail-closed sealed dispatch envelope: idempotent scrub & strict attachments=[] (ADR-0022).
-    const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
-      agentPreset: effectivePreset,
-      quickTaskId: options?.quickTaskId,
-      redactionGate: redactionPreflight.gate,
-      promptText: preparedTurn.promptText,
-      displayQuestion: preparedTurn.displayQuestion,
-      confirmedTextToVerify: confirmedDraftText,
-      attachments: preparedTurn.attachments,
-      attachmentPolicy: 'strip',
+    const structuredStageSummary = collectCanvasStageRoutingSummary({
+      nodes: state.nodes,
+      candidateNodeIds: draft.sourceNodeIds,
+      workspaceId: preparedTurn.workspaceId,
+    });
+    await runDynamicSkillMountForTurn({
+      agentPreset: preparedTurn.preset,
+      displayPrompt: preparedTurn.displayQuestion,
+      mountPrompt: preparedTurn.promptText,
+      sessionId: job.execution.sessionId!,
+      workspaceId: preparedTurn.workspaceId,
+      workspaceSignals: options?.workspaceSignals,
+      activeStageViews: structuredStageSummary.activeStageViews,
+      focusedStageViewId: structuredStageSummary.focusedStageViewId,
+      host: ports.host,
+      checkAbort: async () => {
+        if (
+          !isTurnTargetWritable(ports.graph.getActiveContext(), job.execution.projectId, nodeId, {
+            allowOffscreenProject: true,
+          })
+        ) {
+          throw new Error('原画布或节点状态已变更；问题未发送');
+        }
+      },
+      onStateChange: async (mountState, { stage }) => {
+        const record = toDynamicSkillMountRecord(mountState);
+        if (stage === 'deciding') {
+          const currentCtx = ports.graph.getActiveContext();
+          if (currentCtx.source === 'project' && currentCtx.projectId === job.execution.projectId) {
+            ports.graph.patchNodeDataLive(job.execution.projectId, nodeId, { dynamicSkillMount: record });
+          }
+          return;
+        }
+        const patched = await ports.graph.updateProjectGraph(job.execution.projectId, graph => {
+          const anchor = graph.nodes.find(
+            item => item.id === nodeId && item.data.canvasExecution?.attemptId === job.execution.attemptId,
+          );
+          if (!anchor || anchor.data.archived) return null;
+          return {
+            ...graph,
+            nodes: graph.nodes.map(item => (
+              item.id === nodeId
+                ? { ...item, data: { ...item.data, dynamicSkillMount: record } }
+                : item
+            )),
+          };
+        });
+        if (!patched) {
+          throw new Error('原请求已删除或已归档；问题未发送');
+        }
+      },
     });
 
-    const result = await job.observer.submit(sealedEnvelope.promptText, async requestId => {
+    const result = await job.observer.submit(preparedTurn.promptText, async requestId => {
       job.execution = {
         ...job.execution,
         requestId,
@@ -495,7 +510,7 @@ export async function executeStructuredTurnInternal(
       const ownedReq = await saveJob(job);
       job.execution = ports.graph.recordCanvasSession(job.execution);
       if (!ownedReq || !(await saveJob(job))) throw new Error('原请求已删除；问题未发送');
-    }, job.execution.task, sealedEnvelope.attachments);
+    }, job.execution.task, preparedTurn.attachments);
     // An observed user/message outranks an ambiguous admission reply.
     job.execution = {
       ...job.execution,

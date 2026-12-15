@@ -17,11 +17,6 @@ import {
   type IsolatedPanelReturnRejectedInfo,
 } from '../lib/isolated-panel-coordinator.ts';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
-import {
-  useDomainExtensions,
-  useDomainReportPresets,
-  useDomainStageViews,
-} from '../lib/domain-extensions.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
@@ -33,7 +28,6 @@ import {
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
   stageWorkspaceKey,
-  synthesizeCardFromDomainPreset,
   useSessionStageStore,
   type SelectedVariableRef,
   type StageCategory,
@@ -69,8 +63,6 @@ export interface WorkspaceReportStageProps {
   onBindWorkspace: () => void;
   /** Optional initial open state for the single AudienceExportDialog (SSR/UI testing). */
   initialAudienceExportOpen?: boolean;
-  /** Optional initial redacted-media opt-in override (SSR/UI testing). */
-  initialIncludeRedactedMedia?: boolean;
 }
 
 const INLINE_SHARED_FILTER_LIMIT = 3;
@@ -361,7 +353,6 @@ export function WorkspaceReportStage({
   onEnterCanvasMode,
   onBindWorkspace,
   initialAudienceExportOpen = false,
-  initialIncludeRedactedMedia,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -388,10 +379,12 @@ export function WorkspaceReportStage({
   const citeReport = useSessionStageStore((state) => state.citeReport);
   const dismissFallbackNotice = useSessionStageStore((state) => state.dismissFallbackNotice);
   const dismissViewReplayBanner = useSessionStageStore((state) => state.dismissViewReplayBanner);
+  const undoStageViewRevision = useSessionStageStore((state) => state.undoStageViewRevision);
+  const redoStageViewRevision = useSessionStageStore((state) => state.redoStageViewRevision);
+  const getStageViewVersionMeta = useSessionStageStore((state) => state.getStageViewVersionMeta);
+  const saveStageViewToWorkspace = useSessionStageStore((state) => state.saveStageViewToWorkspace);
+  const notify = useWorkbench((state) => state.notify);
 
-  const domainExtensions = useDomainExtensions();
-  const domainReportPresets = useDomainReportPresets();
-  const domainStageViews = useDomainStageViews();
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
   const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
@@ -426,69 +419,16 @@ export function WorkspaceReportStage({
     void flushPendingRefresh(workspaceId);
   }, [isStageVisible, slice.pendingRefresh, workspaceId, flushPendingRefresh]);
 
-  // Merge hydrated stageViews with registered domain stageViews before `/list` settles
-  const stageViews = useMemo<HydratedStageViewDef[]>(() => {
-    const out: HydratedStageViewDef[] = [...slice.stageViews];
-    const seen = new Set(out.map((v) => v.id));
-    if (!slice.loadedOnce) {
-      for (const view of domainStageViews) {
-        if (seen.has(view.id)) continue;
-        seen.add(view.id);
-        out.push(view);
-      }
-    }
-    return out;
-  }, [slice.stageViews, slice.loadedOnce, domainStageViews]);
+  const stageViews = slice.stageViews;
+  const effectiveSlice = slice;
 
-  const effectiveSlice = useMemo(
-    () => (stageViews === slice.stageViews ? slice : { ...slice, stageViews }),
-    [slice, stageViews],
-  );
-
-  // Synchronously merge registered domain presets so SSR and initial render immediately
-  // show domain-pack presets before `/list` settles, while `/list` cards override them cleanly.
   const allCards = useMemo<ReportStageCardModel[]>(() => {
     const pinnedSet = new Set(slice.pinnedReportIds);
-    const byId = new Map<string, ReportStageCardModel>();
-
-    for (const card of slice.cards) {
-      byId.set(card.id, {
-        ...card,
-        pinned: pinnedSet.has(card.id) || card.pinned === true,
-      });
-    }
-
-    if (!slice.loadedOnce) {
-      for (const preset of domainReportPresets) {
-        if (byId.has(preset.id)) continue;
-        const synth = synthesizeCardFromDomainPreset(preset);
-        if (synth) {
-          byId.set(synth.id, {
-            ...synth,
-            pinned: pinnedSet.has(synth.id),
-          });
-        }
-      }
-    }
-
-    return [...byId.values()];
-  }, [slice.cards, slice.loadedOnce, slice.pinnedReportIds, domainReportPresets]);
-
-  const packFilterEntries = useMemo(() => {
-    const seen = new Set<string>();
-    const entries: Array<{ packId: string; label: string; count: number }> = [];
-    for (const card of allCards) {
-      if (!card.packId || seen.has(card.packId)) continue;
-      seen.add(card.packId);
-      const ext = domainExtensions.find((item) => item.id === card.packId);
-      entries.push({
-        packId: card.packId,
-        label: ext?.name?.trim() || card.packId,
-        count: allCards.filter((item) => item.packId === card.packId).length,
-      });
-    }
-    return entries;
-  }, [allCards, domainExtensions]);
+    return slice.cards.map((card) => ({
+      ...card,
+      pinned: pinnedSet.has(card.id) || card.pinned === true,
+    }));
+  }, [slice.cards, slice.pinnedReportIds]);
 
   const activeStageView = useMemo(
     () => resolveActiveStageView(effectiveSlice),
@@ -704,6 +644,27 @@ export function WorkspaceReportStage({
     }
   };
 
+  const handleSaveCardToWorkspaceViews = useCallback(
+    (targetCard: ReportStageCardModel) => {
+      void saveStageViewToWorkspace(workspaceId, targetCard.viewId ?? targetCard.id).then((res) => {
+        if (res.ok) {
+          notify(
+            'success',
+            isEn
+              ? `Saved view to ${res.relativePath ?? `.phytory/views/${res.viewId}.json`}`
+              : `已保存为工作区视图（${res.relativePath ?? `.phytory/views/${res.viewId}.json`}）`,
+          );
+        } else {
+          notify(
+            'error',
+            res.error ?? (isEn ? 'Failed to save workspace view.' : '保存工作区视图失败。'),
+          );
+        }
+      });
+    },
+    [isEn, notify, saveStageViewToWorkspace, workspaceId],
+  );
+
   const handleRefreshStaleOrList = () => {
     if (focusedCard && isQueryablePresetCard(focusedCard)) {
       void queryReportCard(workspaceId, focusedCard.id, { forceRefresh: true });
@@ -769,7 +730,6 @@ export function WorkspaceReportStage({
               { kind: 'category', id: 'overview' },
               { kind: 'category', id: 'presets' },
               { kind: 'category', id: 'artifacts' },
-              ...packFilterEntries.map((pack) => ({ kind: 'category' as const, id: `pack:${pack.packId}` as StageCategory })),
             ];
             const targetEl = event.target as HTMLElement;
             const currentViewId = targetEl.dataset.reportStageViewTab;
@@ -839,25 +799,6 @@ export function WorkspaceReportStage({
                 onClick={() => setCategory(workspaceId, key)}
               >
                 {label}
-              </button>
-            );
-          })}
-
-          {packFilterEntries.map((pack) => {
-            const key: StageCategory = `pack:${pack.packId}`;
-            const isActive = slice.activeStageViewId === null && slice.category === key;
-            return (
-              <button
-                key={pack.packId}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                tabIndex={isActive ? 0 : -1}
-                className={`wb-report-stage-tab${isActive ? ' is-active' : ''}`}
-                data-report-stage-tab={key}
-                onClick={() => setCategory(workspaceId, key)}
-              >
-                {pack.label}
               </button>
             );
           })}
@@ -1379,11 +1320,6 @@ export function WorkspaceReportStage({
             sharedFilters={slice.sharedFilters}
             updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
             selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
-            packAction={
-              slice.packActionByReportId[focusedCard.id]
-              ?? (focusedCard.packId ? slice.packActionByPackId[focusedCard.packId] : null)
-              ?? null
-            }
             focusedEntity={slice.focusedEntity}
             selectedVariable={slice.selectedVariable}
             excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
@@ -1394,6 +1330,10 @@ export function WorkspaceReportStage({
             workspaceId={workspaceId}
             presentationMode={presentationMode}
             locale={locale}
+            viewVersionMeta={focusedCard.viewId ? getStageViewVersionMeta(workspaceId, focusedCard.viewId) : null}
+            onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
+            onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
+            onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
             onBack={() => focusReport(workspaceId, null)}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
@@ -1444,11 +1384,6 @@ export function WorkspaceReportStage({
                 error={slice.queryErrorByReportId[card.id] ?? null}
                 activeFilters={cardFilters}
                 sharedFilters={slice.sharedFilters}
-                packAction={
-                  slice.packActionByReportId[card.id]
-                  ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
-                  ?? null
-                }
                 focusedEntity={slice.focusedEntity}
                 selectedVariable={slice.selectedVariable}
                 excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
@@ -1459,6 +1394,10 @@ export function WorkspaceReportStage({
                 workspaceId={workspaceId}
                 presentationMode={presentationMode}
                 locale={locale}
+                viewVersionMeta={card.viewId ? getStageViewVersionMeta(workspaceId, card.viewId) : null}
+                onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
+                onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
+                onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
                 onTogglePin={(target) => togglePinReport(workspaceId, target.id)}
@@ -1490,8 +1429,8 @@ export function WorkspaceReportStage({
               </h2>
               <p className="wb-report-stage-card-desc">
                 {isEn
-                  ? 'Domain-pack presets, local .phytory/reports/*.json read-only queries, and live session charts appear here without modifying canvas layout.'
-                  : '此处将统一汇聚已启用领域包的预设报表、工作区 .phytory/reports/*.json 只读查询与当前会话产出的受控图表及组合视图。可在右侧让助手起草只读报表配置，经确认后落盘。'}
+                  ? 'Local .phytory/reports/*.json read-only queries, live session charts, and generative exploration artifacts appear here without modifying canvas layout.'
+                  : '此处将统一汇聚工作区 .phytory/reports/*.json 只读预设报表与当前会话产出的受控图表及生成式探索视图。可在右侧让助手起草只读报表配置，经确认后落盘。'}
               </p>
             </article>
           ) : null}
@@ -1505,7 +1444,6 @@ export function WorkspaceReportStage({
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
         activeFilters={focusedCard ? (slice.filtersByReportId[focusedCard.id] ?? focusedCard.activeFilters) : slice.sharedFilters}
-        initialIncludeRedactedMedia={initialIncludeRedactedMedia}
         onClose={() => setAudienceExportOpen(false)}
       />
     </section>

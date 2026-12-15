@@ -35,7 +35,6 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
   const serialized = JSON.stringify(BASE_TARGET_PATHS);
   for (const expected of [
     'packages/workbench-protocols/src',
-    'packages/domain-pack-sdk/src',
     'workbench/src',
     'workbench/dsh',
     'pipeline/stat_charts.py',
@@ -47,6 +46,8 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
   ]) {
     assert.equal(serialized.includes(expected), true, `BASE_TARGET_PATHS missing ${expected}`);
   }
+  assert.equal(serialized.includes('packages/domain-pack-sdk'), false, 'BASE_TARGET_PATHS must not list retired domain-pack-sdk');
+  assert.equal(serialized.includes('smoke-fixture-pack'), false, 'BASE_TARGET_PATHS must not list retired smoke-fixture-pack');
   assert.equal(serialized.includes('.dsh/skills/ask-hl'), false, 'BASE_TARGET_PATHS must not list removed ask-hl');
   for (const target of BASE_TARGET_PATHS.pythonModules) {
     assert.ok(existsSync(join(REPO_ROOT, target)), `Python compliance target must exist: ${target}`);
@@ -472,12 +473,10 @@ test('domain-neutral-base: rejects retired domain defaults, routes, projections 
   });
 });
 
-test('domain-neutral-base: permits generic evidence metadata, figures and domain-pack content', () => {
+test('domain-neutral-base: permits generic evidence metadata, figures and historical archive tests', () => {
   withFixture({
     'workbench/src/evidence.ts': "const genomeVersion = provenance.genomeVersion || 'not_recorded';\nconst statistic = 'lmm_beta';",
     'workbench/src/figures.tsx': 'export function ForestPlot() {}\nexport function MetaForestChart() {}',
-    'apps/desktop/src/domain-packs/controller.mjs': 'export function importArchive() {}',
-    'fixtures/smoke-fixture-pack/panel/index.html': '<div>GwasRoute B73 / AGPv4</div>',
     'workbench/src/archive.test.ts': "const oldPayload = 'ManhattanPlot';",
     'apps/desktop/tests/archive.test.mjs': "const oldPayload = 'RsiRoute';",
     'docs/adr/0008.md': 'GwasRoute B73 / AGPv4',
@@ -652,7 +651,6 @@ test('bio-domain-hardcode: blocks bioinformatics mode, MCP tool, and bio pack id
       'workbench/dsh/bio-mcp.mjs': "export const server = 'bio_public_data';\n",
       'apps/desktop/src/bio-pack.mjs': "export const tool = 'bio_gene_lookup';\n",
       'packages/workbench-protocols/src/bio-contract.mjs': "export const q = 'bio_literature_quick_lookup';\n",
-      'fixtures/smoke-fixture-pack/manifest.json': '{"id":"smoke-fixture-pack","mode":"bioinformatics-mode"}\n',
       'pipeline/new_helper.py': "PACK_NAME = 'bio_domain_pack'\nMCP = 'bio_mcp_server'\n",
     },
     (root) => {
@@ -663,7 +661,6 @@ test('bio-domain-hardcode: blocks bioinformatics mode, MCP tool, and bio pack id
         bio.map((v) => `${v.file}:${v.line}`).sort(),
         [
           'apps/desktop/src/bio-pack.mjs:1',
-          'fixtures/smoke-fixture-pack/manifest.json:1',
           'packages/workbench-protocols/src/bio-contract.mjs:1',
           'pipeline/new_helper.py:1',
           'pipeline/new_helper.py:2',
@@ -687,7 +684,7 @@ test('private-skill-source: blocks external private skill repository identifiers
         "const e = 'k-dense-ai/scientific-skills';",
         "const safe = 'domain-skill-catalog';",
       ].join('\n'),
-      'fixtures/smoke-fixture-pack/skills/demo/SKILL.md': 'Imported from codar external skill pack.\n',
+      '.dsh/skills/demo/SKILL.md': 'Imported from codar external skill pack.\n',
       'workbench/dsh/private-ref.mjs': "export const repo = 'diagram-to-pptx';\n",
     },
     (root) => {
@@ -697,7 +694,7 @@ test('private-skill-source: blocks external private skill repository identifiers
       assert.deepEqual(
         hits.map((v) => `${v.file}:${v.line}`).sort(),
         [
-          'fixtures/smoke-fixture-pack/skills/demo/SKILL.md:1',
+          '.dsh/skills/demo/SKILL.md:1',
           'workbench/dsh/private-ref.mjs:1',
           'workbench/src/private-skills.ts:1',
           'workbench/src/private-skills.ts:2',

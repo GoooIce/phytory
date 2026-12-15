@@ -166,11 +166,11 @@ test('normalizeSandboxRelativePath and detectTargetPathCollisions guard path esc
   assert.equal(collisions.conflicts[1].targetPath, 'outputs/plot.svg');
 });
 
-test('validateBrake1ValidatorResult enforces read-only pass|fail|not_run contract for #44/#51 plugins', () => {
+test('validateBrake1ValidatorResult enforces read-only pass|fail|not_run contract for declarative validators', () => {
   const valid = validateBrake1ValidatorResult({
-    id: 'pack-check-1',
+    id: 'ws-check-1',
     name: 'Schema integrity',
-    source: 'domain-pack:genomics',
+    source: 'workspace:schema',
     status: 'pass',
     summary: 'Verified 3 files',
   });

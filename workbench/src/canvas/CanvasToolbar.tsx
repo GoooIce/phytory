@@ -21,16 +21,9 @@ import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
-import { useDomainModes } from '../lib/domain-extensions.ts';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
-import {
-  clearPendingQuickTaskForDraft,
-  isBuiltinPresetId,
-} from '../lib/domain-mode-mounting.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import {
@@ -47,7 +40,6 @@ export interface CanvasToolbarProps {
   lineageActive?: boolean;
   onToggleLineage?: () => void;
   onNewQuestion?: () => void;
-  onPickQuickTask?: (task: DomainQuickTaskDef) => void;
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
@@ -62,13 +54,12 @@ const CANVAS_TOOLBAR_EXTRA_ITEM_WIDTH_PX = 100;
 
 export function shouldCollapseCanvasToolbarHelpers(
   containerWidthPx: number | null | undefined,
-  options?: { hasQuickTasks?: boolean; hasHostDrift?: boolean },
+  options?: { hasHostDrift?: boolean },
 ): boolean {
   if (typeof containerWidthPx !== 'number' || !Number.isFinite(containerWidthPx) || containerWidthPx <= 0) {
     return false;
   }
-  const extra = (options?.hasQuickTasks ? CANVAS_TOOLBAR_EXTRA_ITEM_WIDTH_PX : 0)
-    + (options?.hasHostDrift ? CANVAS_TOOLBAR_EXTRA_ITEM_WIDTH_PX : 0);
+  const extra = options?.hasHostDrift ? CANVAS_TOOLBAR_EXTRA_ITEM_WIDTH_PX : 0;
   return containerWidthPx < CANVAS_TOOLBAR_NARROW_THRESHOLD_PX + extra;
 }
 
@@ -106,7 +97,6 @@ export function CanvasToolbar({
   lineageActive = false,
   onToggleLineage,
   onNewQuestion,
-  onPickQuickTask,
   onImportMaterials,
   onQuickSearch,
   initialToolbarWidth,
@@ -135,7 +125,6 @@ export function CanvasToolbar({
   const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const locale = useWorkbench((state) => state.locale);
   const isEn = locale === 'en';
-  const domainModes = useDomainModes();
 
   const presets = useHostPresets(locale);
   const normalizedModel = toCanvasModelId(agentModel);
@@ -156,12 +145,9 @@ export function CanvasToolbar({
     getHostDriftState,
   );
 
-  const activeDomainMode = domainModes.find((mode) => mode.presetId === agentPreset) ?? null;
-  const hasQuickTasks = Boolean(activeDomainMode && activeDomainMode.quickTasks.length > 0);
   const showHostDrift = hostDrift.drifted && !hostDrift.dismissed;
   const hasWorkspaceTools = Boolean(phytoryWorkspaceId && phytoryInitialized);
   const overflowViewHelpers = !canvasBlocked && shouldCollapseCanvasToolbarHelpers(toolbarWidth, {
-    hasQuickTasks,
     hasHostDrift: showHostDrift,
   });
   const foldHostDrift = showHostDrift && overflowViewHelpers;
@@ -364,15 +350,6 @@ export function CanvasToolbar({
   const handleSelectToolbarPreset = (nextPresetId: string) => {
     if (canvasBlocked) return;
     setAgentPreset(nextPresetId);
-    if (isBuiltinPresetId(nextPresetId)) {
-      const wb = useWorkbench.getState();
-      if (wb.selectedId) {
-        const selectedNode = wb.nodes.find((item) => item.id === wb.selectedId);
-        if (selectedNode && !selectedNode.data.dshPreset) {
-          clearPendingQuickTaskForDraft(selectedNode.id);
-        }
-      }
-    }
   };
 
   const viewHelperActions: CanvasViewHelperAction[] = [
@@ -671,27 +648,10 @@ export function CanvasToolbar({
               scope="toolbar"
               value={agentPreset}
               presets={presets}
-              domainModes={domainModes}
               locale={locale}
               disabled={canvasBlocked}
               onSelect={handleSelectToolbarPreset}
             />
-            {activeDomainMode && activeDomainMode.quickTasks.length > 0 ? (
-              <DomainQuickTasksPopover
-                scope="toolbar"
-                modeName={activeDomainMode.name}
-                capabilities={activeDomainMode.capabilities}
-                quickTasks={activeDomainMode.quickTasks}
-                locale={locale}
-                disabled={canvasBlocked}
-                onSelectQuickTask={(task) => {
-                  if (canvasBlocked) return;
-                  if (onPickQuickTask) {
-                    onPickQuickTask(task);
-                  }
-                }}
-              />
-            ) : null}
             <ExecutionChannelPicker
               catalog={catalog}
               modelId={normalizedModel}

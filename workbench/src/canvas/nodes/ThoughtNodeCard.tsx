@@ -51,6 +51,7 @@ import {
   syncDshTurnFromSession,
 } from '../../lib/canvas-turn/index.ts';
 import {
+  hasPhytoryArtifactFence,
   hasPhytoryUiFence,
   SafeMarkdownView,
   type MarkdownCitationContext,
@@ -110,7 +111,12 @@ function ValidationBadge({ state }: { state: WorkbenchNodeData['validation'] }) 
   );
 }
 
-export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
+export function ThoughtNodeCard({
+  id,
+  data,
+  selected,
+  initialFullscreenRoot = null,
+}: WorkbenchCardProps & { initialFullscreenRoot?: ShadowRoot | Document | null }) {
   useDomainExtensions();
   const tier = useZoomTier();
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
@@ -173,8 +179,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const domainConflict = data.domainDocConflict ?? null;
   const pendingQaAnswersRef = useRef<{ key: string; callId: string; answers: ResearchQuestionAnswer[] } | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
+  const [fullscreen, setFullscreen] = useState(Boolean(initialFullscreenRoot));
+  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(initialFullscreenRoot);
   const cardRootRef = useRef<HTMLDivElement | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
   const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -1085,7 +1091,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </div>
                 );
               })() : null}
-              {data.dshTurnState !== 'running' && data.response && hasPhytoryUiFence(data.response) ? (
+              {data.dshTurnState !== 'running' && data.response && (hasPhytoryUiFence(data.response) || hasPhytoryArtifactFence(data.response)) ? (
                 <button
                   type="button"
                   className="wb-gen-thought-chip nodrag nopan"
@@ -1099,9 +1105,13 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   }}
                 >
                   <span>
-                    {locale === 'en'
-                      ? 'Generative Exploration Block · Open details to interact'
-                      : '生成式探索块 · 在详情中交互查看'}
+                    {hasPhytoryArtifactFence(data.response)
+                      ? (locale === 'en'
+                          ? 'Generative Micro-App · Open details to interact'
+                          : '生成式微应用 · 在详情中交互查看')
+                      : (locale === 'en'
+                          ? 'Generative Exploration Block · Open details to interact'
+                          : '生成式探索块 · 在详情中交互查看')}
                   </span>
                 </button>
               ) : null}
@@ -1701,6 +1711,16 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   mode: 'interactive',
                   isStreaming: data.dshTurnState === 'running',
                   readOnly: !canMutate,
+                  workspaceId: effectiveWorkspaceId,
+                  sessionId:
+                    data.dshSessionId
+                    ?? data.importSessionId
+                    ?? data.researchSessionId
+                    ?? data.canvasAnswer?.sessionId
+                    ?? requestAnchorNode?.data.dshSessionId
+                    ?? requestAnchorNode?.data.canvasExecution?.sessionId
+                    ?? null,
+                  containerSurface: 'fullscreen',
                   onIntent: (intent) => {
                     if (intent.type === 'prefill_followup' && canMutate) {
                       try {

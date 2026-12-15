@@ -1630,7 +1630,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
   const platform = config.platform ?? process.platform;
   const defaultExecutor = typeof config.sliceExecutor === 'function' ? config.sliceExecutor : undefined;
   const explicitDomainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null;
+  const workflowHooks = config.workflowHooks ?? null;
   const resolveDomainValidators = () => {
     const runtimeValidators = workflowHooks && typeof workflowHooks.buildBrake1Validators === 'function'
       ? workflowHooks.buildBrake1Validators()

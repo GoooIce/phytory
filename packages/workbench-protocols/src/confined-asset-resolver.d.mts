@@ -1,43 +1,9 @@
 import type { ConfinedAssetRouteKind } from './confined-asset-contract.mjs';
 import type { ReadConfinedRootAssetInput, ReadConfinedRootAssetResult } from './confined-asset-fs.mjs';
 
-export const CONFINED_ASSET_ROUTE_CONTRACT_VERSION: '2.0.0';
-
-export type ConfinedAssetDisabledPackStatus =
-  | 'disabled'
-  | 'incompatible_disabled'
-  | 'conflict_disabled'
-  | 'corrupt_disabled'
-  | 'safe_mode_disabled';
-
-export const CONFINED_ASSET_DISABLED_PACK_STATUSES: readonly ConfinedAssetDisabledPackStatus[];
-
-export type ConfinedAssetDatasetSlotBinding =
-  | string
-  | {
-      path?: string | null;
-    }
-  | null
-  | undefined;
-
-export interface ConfinedAssetPackRecord {
-  safeMode?: boolean;
-  disabled?: boolean;
-  enabled?: boolean;
-  status?: string | null;
-  panelRootDir?: string | null;
-  versionDir?: string | null;
-  declaredDatasetSlots?: ReadonlySet<string> | readonly string[] | null;
-  datasetBindings?: Readonly<Record<string, ConfinedAssetDatasetSlotBinding>> | null;
-  lookupDatasetSlot?: (
-    slotId: string,
-  ) => Promise<ConfinedAssetDatasetSlotBinding> | ConfinedAssetDatasetSlotBinding;
-}
+export const CONFINED_ASSET_ROUTE_CONTRACT_VERSION: '3.0.0';
 
 export interface ConfinedAssetLookupAdapter {
-  lookupPack?: (
-    packId: string,
-  ) => Promise<ConfinedAssetPackRecord | null | undefined> | ConfinedAssetPackRecord | null | undefined;
   lookupWorkspaceRoot?: (
     workspaceId: string,
   ) => Promise<string | null | undefined> | string | null | undefined;

@@ -9,20 +9,23 @@ import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
-import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
+import {
+  DEFAULT_EXPLORATION_CATALOG,
+  evaluateSurface,
+  type SurfaceIntent,
+} from '../lib/generative-surface/index.ts';
+import { parsePhytoryUiFenceInfo } from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { parseSafeMarkdown } from '../lib/materials/safe-markdown.ts';
+import {
+  buildReportStageCardFromArtifact,
+  emitGenerativeArtifactToStage,
+  extractArtifactTouchPathsFromSessionEvents,
+  syncTurnArtifactTouchesToStage,
+} from '../lib/generative-artifacts-client.ts';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
-import {
-  LocalRedactionGatePreview,
-  LocalRedactionGateToggle,
-} from '../components/LocalRedactionGatePreview.tsx';
-import type { LocalRedactionGateToken } from '../lib/local-redaction-policy.ts';
-import {
-  isBuiltinPresetId,
-} from '../lib/domain-mode-mounting.ts';
 import {
   forkRuntimeSession,
   openRuntimeNativeSession,
@@ -40,7 +43,7 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { hostRejected } from '../lib/host-bridge.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
@@ -77,11 +80,6 @@ export interface SessionChatPaneProps {
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
-}
-
-interface PendingSessionRedactionMeta {
-  rawDraft: string;
-  activeQuickTaskId: string | null;
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -379,7 +377,6 @@ export function SessionChatPane({
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
-  const domainModes = useDomainModes();
 
   // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
   const turnSnap = useSessionTurnSnapshot(sessionId);
@@ -437,7 +434,7 @@ export function SessionChatPane({
     ? parsedSession.agentPreset
     : agentPreset;
 
-  const composer = useDualModeComposer<PendingSessionRedactionMeta>({
+  const composer = useDualModeComposer({
     draftText: draft,
     onDraftTextChange: updateDraft,
     textareaRef,
@@ -445,16 +442,12 @@ export function SessionChatPane({
     workspaceId,
     sessionId,
     activePreset: effectiveAgentPreset,
-    domainModes,
     domainExtensionsVersion: domainExtensions,
     focusPreventScroll: false,
     locale,
   });
 
   const { syncCursor: syncComposerCursor, restoreFocusAndCaret: restoreComposerFocusAndCaret } = composer;
-  const activeDomainMode = composer.view.activeDomainMode;
-  const activeQuickTasks = composer.view.activeQuickTasks;
-  const pendingRedactionGate = composer.redaction.pending;
 
   const stageContextSnapshot = useMemo(
     () => buildStageContextSnapshot(workspaceId, slice, locale),
@@ -607,7 +600,6 @@ export function SessionChatPane({
       sessionTurnRegistry.resetNewSessionEntry();
     }
     setLocalValidationError(null);
-    composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
     onSelectSession(null);
   };
@@ -623,9 +615,6 @@ export function SessionChatPane({
   const handleSelectSessionPreset = (nextPresetId: string) => {
     if (writeBlocked || isPresetLocked) return;
     setAgentPreset(nextPresetId);
-    if (isBuiltinPresetId(nextPresetId)) {
-      composer.setPendingQuickTaskId(null);
-    }
   };
 
   const handleForkSession = async () => {
@@ -662,23 +651,16 @@ export function SessionChatPane({
   const dispatchSessionTurn = async ({
     displayPrompt,
     outgoingPrompt,
-    activeQuickTaskId,
     cwd,
-    redactionGateRequired,
-    redactionGate,
     restoreDraftOnError,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
-    activeQuickTaskId: string | null;
     cwd: string | null;
-    redactionGateRequired: boolean;
-    redactionGate?: LocalRedactionGateToken;
     restoreDraftOnError: string;
   }) => {
     const sendScope = { workspaceId, sessionId };
     setLocalValidationError(null);
-    composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
 
     await sessionTurnRegistry.sendTurn({
@@ -690,12 +672,8 @@ export function SessionChatPane({
       model: agentModel,
       reasoningEffort: agentReasoningEffort,
       cwd,
-      quickTaskId: activeQuickTaskId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
-      activePackId: activeDomainMode?.packId ?? null,
-      ...(redactionGate ? { redactionGate } : {}),
-      redactionGateRequired,
       restoreDraftOnError,
       onSelectSession: (nextSid) => onSelectSession(nextSid),
       onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
@@ -707,12 +685,9 @@ export function SessionChatPane({
         const sendScopeCurrentDraft =
           textareaRef.current?.value
           ?? getSessionComposerDraft(originWorkspaceId, failedSid ?? sendScope.sessionId);
-        const recovered = composer.redaction.recoverAfterError({
+        const recovered = composer.recoverAfterError({
           currentDraft: sendScopeCurrentDraft,
           restoreDraftOnError,
-          currentPendingQuickTaskId: null,
-          submittedQuickTaskId: activeQuickTaskId,
-          redactionGateRequired,
         });
         const targetSid = failedSid ?? sendScope.sessionId;
         if (!getSessionComposerDraft(originWorkspaceId, targetSid) && recovered.draft) {
@@ -730,7 +705,7 @@ export function SessionChatPane({
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending || writeBlocked || pendingRedactionGate) return;
+    if (!trimmed || sending || writeBlocked) return;
 
     const skillErr = composer.validateSlashInvocation(trimmed);
     if (skillErr) {
@@ -744,58 +719,40 @@ export function SessionChatPane({
       slice,
     });
     const cwd = composer.resolveWorkspaceCwd(workspaceId);
-    const {
-      activeQuickTaskId,
-      matchedQuickTask,
-      triggeredByQuickTask,
-      redactionRequired,
-    } = composer.redaction.evaluateRequirement(trimmed);
-
-    // ADR-0022 Local Redaction Gate: execute strictly BEFORE Dynamic Skill Mounting & host dispatch.
-    if (redactionRequired) {
-      setLocalValidationError(null);
-      sessionTurnRegistry.clearSendError(sessionId);
-      composer.redaction.open({
-        sourceText: outgoingPrompt,
-        workspacePath: cwd,
-        triggeredByQuickTask,
-        quickTaskTitle: matchedQuickTask?.title ?? null,
-        meta: {
-          rawDraft: trimmed,
-          activeQuickTaskId,
-        },
-      });
-      return;
-    }
 
     await dispatchSessionTurn({
       displayPrompt: trimmed,
       outgoingPrompt,
-      activeQuickTaskId,
       cwd,
-      redactionGateRequired: false,
       restoreDraftOnError: trimmed,
     });
   };
 
-  const handleConfirmSessionRedaction = async () => {
-    if (!pendingRedactionGate || sending || writeBlocked) return;
-    const confirmed = composer.redaction.confirm({
-      displaySourceText: pendingRedactionGate.meta.rawDraft,
-    });
-    if (!confirmed) return;
-    await dispatchSessionTurn({
-      displayPrompt: confirmed.redactedDisplayText,
-      outgoingPrompt: confirmed.redactedText,
-      activeQuickTaskId: confirmed.meta.activeQuickTaskId,
-      cwd: confirmed.gate.workspacePath ?? null,
-      redactionGateRequired: true,
-      redactionGate: confirmed.gate,
-      restoreDraftOnError: confirmed.meta.rawDraft,
-    });
-  };
-
   const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
+  const processedArtifactEventCountRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+
+  useEffect(() => {
+    if (sending) return;
+    const rawEvents = sessionData.rawEvents;
+    const scopeKey = `${workspaceId ?? ''}::${effectiveSessionId ?? ''}`;
+    const prev = processedArtifactEventCountRef.current;
+    const startIdx = prev.key === scopeKey && prev.count <= rawEvents.length ? prev.count : 0;
+    if (startIdx >= rawEvents.length) {
+      processedArtifactEventCountRef.current = { key: scopeKey, count: rawEvents.length };
+      return;
+    }
+    const deltaEvents = rawEvents.slice(startIdx);
+    processedArtifactEventCountRef.current = { key: scopeKey, count: rawEvents.length };
+    const candidatePaths = extractArtifactTouchPathsFromSessionEvents(deltaEvents);
+    if (candidatePaths.length > 0) {
+      syncTurnArtifactTouchesToStage({
+        workspaceId,
+        sessionId: effectiveSessionId,
+        paths: candidatePaths,
+        stageStore: useSessionStageStore,
+      });
+    }
+  }, [sending, sessionData.rawEvents, workspaceId, effectiveSessionId]);
 
   const canDispatchChatIntent = useCallback(
     (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
@@ -819,17 +776,29 @@ export function SessionChatPane({
   );
 
   const buildExplorationCardFromFence = useCallback(
-    (turnIndex: number, blockIndex: number, code: string, turnQuestion?: string) => {
-      const titleSeed = turnQuestion?.trim().split('\n')[0]?.slice(0, 48)
+    (
+      turnIndex: number,
+      blockIndex: number,
+      code: string,
+      turnQuestion?: string,
+      fenceMeta?: { viewId?: string; title?: string; span?: 'full' | 'wide' | 'half' | 'compact' },
+    ) => {
+      const titleSeed = fenceMeta?.title?.trim()
+        || turnQuestion?.trim().split('\n')[0]?.slice(0, 48)
         || (isEn ? `Exploration View #${turnIndex + 1}` : `探索视图 #${turnIndex + 1}`);
-      const reportId = `gen-${(effectiveSessionId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-t${turnIndex}-b${blockIndex}`;
+      const reportId = fenceMeta?.viewId?.trim()
+        || `gen-${(effectiveSessionId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-t${turnIndex}-b${blockIndex}`;
       return {
         reportId,
+        viewId: fenceMeta?.viewId?.trim() || undefined,
         title: titleSeed,
+        span: fenceMeta?.span,
         card: buildComposedReportArtifactCard(
           {
             id: reportId,
+            ...(fenceMeta?.viewId?.trim() ? { viewId: fenceMeta.viewId.trim() } : {}),
             title: titleSeed,
+            ...(fenceMeta?.span ? { span: fenceMeta.span } : {}),
             badge: isEn ? 'Generative Exploration' : '生成式探索块',
             blocks: [
               {
@@ -846,6 +815,38 @@ export function SessionChatPane({
     },
     [effectiveSessionId, isEn],
   );
+
+  // Automatically project settled `phytory-ui viewId=...` fences onto Workspace Report Stage
+  // (adding/focusing brand-new viewIds and evolving subsequent revisions in place via undo stack).
+  useEffect(() => {
+    for (const turn of parsedSession.turns) {
+      if (!turn.response || !turn.response.toLowerCase().includes('phytory-ui')) continue;
+      const blocks = parseSafeMarkdown(turn.response);
+      blocks.forEach((block, blockIndex) => {
+        if (block.type !== 'code') return;
+        const fenceInfo = parsePhytoryUiFenceInfo(block.lang);
+        if (!fenceInfo.isPhytoryUi || !fenceInfo.viewId) return;
+        const evalRes = evaluateSurface(
+          { kind: 'phytory-ui', code: block.code, isStreaming: false },
+          DEFAULT_EXPLORATION_CATALOG,
+        );
+        if (evalRes.status !== 'ready') return;
+        const titleSeed = fenceInfo.title?.trim()
+          || turn.question?.trim().split('\n')[0]?.slice(0, 48)
+          || fenceInfo.viewId;
+        const eventId = `fence-view:${effectiveSessionId ?? 'local'}:t${turn.index}:b${blockIndex}`;
+        useSessionStageStore.getState().upsertGenerativeStageView(workspaceId, {
+          viewId: fenceInfo.viewId,
+          title: titleSeed,
+          ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
+          code: block.code,
+          badge: isEn ? 'Generative Exploration' : '生成式探索块',
+          sessionId: effectiveSessionId,
+          eventId,
+        });
+      });
+    }
+  }, [effectiveSessionId, isEn, parsedSession.turns, workspaceId]);
   const latestTurn = parsedSession.turns.at(-1) ?? null;
   const latestTurnSentNodeId = latestTurn
     ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
@@ -1133,14 +1134,89 @@ export function SessionChatPane({
                           mode: 'interactive',
                           isStreaming: false,
                           readOnly: writeBlocked,
+                          workspaceId,
+                          sessionId: effectiveSessionId,
+                          containerSurface: 'chat',
                           canDispatchIntent: canDispatchChatIntent,
                           onIntent: handleChatGenerativeIntent,
-                          onPinToStage: ({ code, blockIndex }) => {
-                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
+                          onPinArtifactToStage: ({ descriptor }) => {
+                            const res = emitGenerativeArtifactToStage({
+                              workspaceId,
+                              sessionId: effectiveSessionId,
+                              descriptor,
+                              stageStore: useSessionStageStore,
+                              pin: true,
+                              focus: true,
+                            });
+                            if (res.applied && res.reportId) {
+                              focusReport(workspaceId, res.reportId);
+                              notify(
+                                'success',
+                                isEn ? 'Pinned micro-app artifact to Report Stage.' : '已将生成式微应用固定到工作区报表台。',
+                              );
+                            } else {
+                              notify(
+                                'error',
+                                res.fallbackNotice || (isEn ? 'Could not pin micro-app artifact.' : '无法固定该生成式微应用。'),
+                              );
+                            }
+                          },
+                          onSendArtifactToCanvas: ({ descriptor }) => {
+                            const card = buildReportStageCardFromArtifact({
+                              workspaceId,
+                              sessionId: effectiveSessionId,
+                              artifactId: descriptor.artifactId,
+                              viewId: descriptor.viewId,
+                              title: descriptor.title,
+                              subtitle: descriptor.subtitle,
+                              description: descriptor.description,
+                              entry: descriptor.entry,
+                            });
+                            if (!card) {
+                              notify('error', isEn ? 'Invalid micro-app descriptor.' : '微应用引用未通过校验，无法发送到画布。');
+                              return;
+                            }
+                            workbenchPanelCoordinator.handoffReportCardToCanvas(card, {
+                              sessionId: effectiveSessionId,
+                              workspaceId,
+                              locale,
+                            });
+                          },
+                          onPinToStage: ({ code, blockIndex, viewId, title, span }) => {
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question, {
+                              viewId,
+                              title,
+                              span,
+                            });
+                            if (built.viewId) {
+                              const upserted = useSessionStageStore.getState().upsertGenerativeStageView(workspaceId, {
+                                viewId: built.viewId,
+                                title: built.title,
+                                ...(built.span ? { span: built.span } : {}),
+                                code,
+                                badge: isEn ? 'Generative Exploration' : '生成式探索块',
+                                sessionId: effectiveSessionId,
+                                focus: true,
+                              });
+                              if (upserted.applied) {
+                                focusReport(workspaceId, built.viewId);
+                                notify(
+                                  'success',
+                                  isEn ? 'Focused exploration view on Report Stage.' : '已在工作区报表台聚焦该探索视图。',
+                                );
+                              } else {
+                                notify(
+                                  'error',
+                                  upserted.error || (isEn ? 'Could not update exploration view.' : '无法更新该探索视图。'),
+                                );
+                              }
+                              return;
+                            }
                             const res = useSessionStageStore.getState().applyStageAction(workspaceId, {
                               action: 'emit_composed_report',
                               id: built.reportId,
                               title: built.title,
+                              ...(built.span ? { span: built.span } : {}),
                               badge: isEn ? 'Generative Exploration' : '生成式探索块',
                               blocks: [
                                 {
@@ -1151,8 +1227,8 @@ export function SessionChatPane({
                                 },
                               ],
                             });
-                            if (res.applied) {
-                              focusReport(workspaceId, built.reportId);
+                            if (res.applied && res.reportId) {
+                              focusReport(workspaceId, res.reportId);
                               notify(
                                 'success',
                                 isEn ? 'Pinned exploration block to Report Stage.' : '已将生成式探索块固定到工作区报表台。',
@@ -1164,13 +1240,22 @@ export function SessionChatPane({
                               );
                             }
                           },
-                          onSendToCanvas: ({ code, blockIndex }) => {
-                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
-                            if (!built.card) {
+                          onSendToCanvas: ({ code, blockIndex, viewId, title, span }) => {
+                            const stageSlice = useSessionStageStore.getState().getWorkspaceSlice(workspaceId);
+                            const existingStageCard = viewId
+                              ? stageSlice.cards.find((c) => c.viewId === viewId || c.id === viewId)
+                              : undefined;
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question, {
+                              viewId,
+                              title,
+                              span,
+                            });
+                            const cardToSend = existingStageCard ?? built.card;
+                            if (!cardToSend) {
                               notify('error', isEn ? 'Invalid exploration block.' : '探索块未通过校验，无法发送到画布。');
                               return;
                             }
-                            workbenchPanelCoordinator.handoffReportCardToCanvas(built.card, {
+                            workbenchPanelCoordinator.handoffReportCardToCanvas(cardToSend, {
                               sessionId: effectiveSessionId,
                               workspaceId,
                               locale,
@@ -1316,6 +1401,9 @@ export function SessionChatPane({
                     mode: 'interactive',
                     isStreaming: true,
                     readOnly: true,
+                    workspaceId,
+                    sessionId: effectiveSessionId,
+                    containerSurface: 'chat',
                   }}
                 />
               </div>
@@ -1562,7 +1650,6 @@ export function SessionChatPane({
             onSelectSkill={composer.selectSlashSkill}
             onToggleGlobal={composer.toggleGlobalSkills}
             onRetryLoad={composer.retryLoadSkills}
-            onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
           />
         ) : composer.view.mentionMenuOpen ? (
           <ComposerMentionPopup
@@ -1629,7 +1716,6 @@ export function SessionChatPane({
                 scope="session"
                 value={effectiveAgentPreset}
                 presets={presets}
-                domainModes={domainModes}
                 locale={locale}
                 disabled={writeBlocked}
                 locked={isPresetLocked}
@@ -1638,20 +1724,6 @@ export function SessionChatPane({
                 onSelect={handleSelectSessionPreset}
                 onStartNewSession={handleNewSession}
               />
-
-              {activeDomainMode && activeQuickTasks.length > 0 ? (
-                <DomainQuickTasksPopover
-                  scope="session"
-                  modeName={activeDomainMode.name}
-                  capabilities={activeDomainMode.capabilities}
-                  quickTasks={activeQuickTasks}
-                  locale={locale}
-                  disabled={writeBlocked}
-                  compact
-                  openUp
-                  onSelectQuickTask={composer.pickQuickTask}
-                />
-              ) : null}
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">
@@ -1670,15 +1742,6 @@ export function SessionChatPane({
                 onSelectReasoningEffort={(nextEffort) => {
                   setAgentReasoningEffort(nextEffort);
                 }}
-              />
-
-              <LocalRedactionGateToggle
-                scope="session"
-                locale={locale}
-                enabled={composer.redaction.enabled}
-                autoArmed={composer.redaction.autoArmed}
-                disabled={writeBlocked}
-                onToggle={composer.redaction.toggle}
               />
 
               {sending ? (
@@ -1705,21 +1768,6 @@ export function SessionChatPane({
           </div>
         </div>
       </div>
-
-      <LocalRedactionGatePreview
-        open={pendingRedactionGate !== null}
-        scope="session"
-        locale={locale}
-        evaluation={pendingRedactionGate?.evaluation ?? null}
-        extraTerms={pendingRedactionGate?.extraTerms ?? []}
-        triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
-        quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
-        busy={sending}
-        onAddExtraTerm={composer.redaction.addExtraTerm}
-        onRemoveExtraTerm={composer.redaction.removeExtraTerm}
-        onCancel={composer.redaction.cancel}
-        onConfirm={() => { void handleConfirmSessionRedaction(); }}
-      />
     </aside>
   );
 }

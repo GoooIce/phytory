@@ -1,12 +1,12 @@
 /**
- * Pure declarative contract for Domain Pack `manifest.json` `workflowHooks`
+ * Pure declarative contract for workspace/extension `workflowHooks`
  * (`triageMatchers`, read-only `brake1Validators`, `diagnosticProbes`)
- * (Spec #33, Ticket #44, ADR-0002 / ADR-0004).
+ * (Spec #33, Ticket #44, ADR-0002 / ADR-0004 / ADR-0034).
  *
  * Guarantees:
  *   - MIT base boundary preserved: purely declarative JSON slots, zero dynamic host JS injection
  *   - `triageMatchers` ONLY suggest categories/hints and can never override 5-state roles or out-of-scope memory
- *   - `brake1Validators` run read-only in sandbox or managed sidecar, return `pass | fail | not_run` + evidence summary,
+ *   - `brake1Validators` run read-only in sandbox, return `pass | fail | not_run` + evidence summary,
  *     and are strictly forbidden from mutating `.phytory/work/` truth store, `.git/hooks/`, or append-only ledgers
  *   - `diagnosticProbes` supply read-only Phase 1 repro templates or Phase 4 `[DEBUG-<tag>]` probes
  */
@@ -23,7 +23,6 @@ export const WORKFLOW_HOOK_SLOTS = Object.freeze([
 export const BRAKE1_VALIDATOR_MODES = Object.freeze([
   'declarative-check',
   'command',
-  'sidecar',
 ])
 
 const HOOK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
@@ -101,8 +100,9 @@ export function validateWorkflowHooks(rawHooks, options = {}) {
     return { ok: false, error: 'workflowHooks 必须是 JSON 对象' }
   }
 
-  const packId = typeof options.packId === 'string' && options.packId.trim() ? options.packId.trim() : 'pack'
-  const hasSidecar = options.hasSidecar === true
+  const sourceId = typeof options.sourceId === 'string' && options.sourceId.trim()
+    ? options.sourceId.trim()
+    : (typeof options.packId === 'string' && options.packId.trim() ? options.packId.trim() : 'workspace')
 
   const allowedTopKeys = new Set(WORKFLOW_HOOK_SLOTS)
   for (const key of Object.keys(rawHooks)) {
@@ -150,7 +150,7 @@ export function validateWorkflowHooks(rawHooks, options = {}) {
       }
       triageMatchers.push({
         id,
-        packId,
+        sourceId,
         category: raw.category,
         keywords,
         ...(typeof raw.hint === 'string' && raw.hint.trim() ? { hint: raw.hint.trim() } : {}),
@@ -218,7 +218,7 @@ export function validateWorkflowHooks(rawHooks, options = {}) {
         }
         brake1Validators.push({
           id,
-          packId,
+          sourceId,
           name,
           mode,
           kind,
@@ -245,43 +245,11 @@ export function validateWorkflowHooks(rawHooks, options = {}) {
           : 15_000
         brake1Validators.push({
           id,
-          packId,
+          sourceId,
           name,
           mode,
           command,
           args,
-          timeoutMs,
-          readOnly: true,
-        })
-      } else if (mode === 'sidecar') {
-        const endpoint = typeof raw.endpoint === 'string' ? raw.endpoint.trim() : ''
-        if (!endpoint || !endpoint.startsWith('/') || endpoint.includes('..')) {
-          return { ok: false, error: `brake1Validator(${id}) 的 sidecar endpoint 必须是以 / 开头的合法相对路径` }
-        }
-        const forbiddenReason = containsForbiddenTargetText(endpoint)
-        if (forbiddenReason) {
-          return {
-            ok: false,
-            error: `brake1Validator(${id}) 的 sidecar endpoint 触发安全拦截：${forbiddenReason}`,
-          }
-        }
-        if (options.requireDeclaredSidecar === true && !hasSidecar) {
-          return {
-            ok: false,
-            error: `brake1Validator(${id}) 声明使用 sidecar，但领域包 manifest 未声明 sidecar 入口`,
-          }
-        }
-        const method = raw.method === 'GET' ? 'GET' : 'POST'
-        const timeoutMs = Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0
-          ? Math.min(30_000, Math.floor(raw.timeoutMs))
-          : 15_000
-        brake1Validators.push({
-          id,
-          packId,
-          name,
-          mode,
-          endpoint,
-          method,
           timeoutMs,
           readOnly: true,
         })
@@ -341,7 +309,7 @@ export function validateWorkflowHooks(rawHooks, options = {}) {
 
       diagnosticProbes.push({
         id,
-        packId,
+        sourceId,
         title,
         phase,
         ...(kind ? { kind } : {}),
@@ -402,13 +370,13 @@ export function detectForbiddenLedgerOrTruthWriteAttempt({ modifiedPaths = [], p
 }
 
 /**
- * Normalize and fail-close any domain-pack `brake1Validator` output into
+ * Normalize and fail-close any `brake1Validator` output into
  * `{ id, name, source, status: 'pass' | 'fail' | 'not_run', summary, evidence?, logs?, readOnly: true }`.
  */
 export function normalizeBrake1ValidatorOutput(raw, meta = {}) {
-  const id = typeof meta.id === 'string' && meta.id.trim() ? meta.id.trim() : 'domain-validator'
+  const id = typeof meta.id === 'string' && meta.id.trim() ? meta.id.trim() : 'validator'
   const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : id
-  const source = typeof meta.source === 'string' && meta.source.trim() ? meta.source.trim() : 'domain-pack'
+  const source = typeof meta.source === 'string' && meta.source.trim() ? meta.source.trim() : 'workspace'
 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {

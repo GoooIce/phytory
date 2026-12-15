@@ -37,19 +37,21 @@ import {
   type HostTurnRuntimePort,
   type SessionTurnController,
 } from './host-turn-runtime.ts';
-import type { LocalRedactionGateToken } from './local-redaction-policy.ts';
 import {
   getSessionComposerDraft,
   setSessionComposerDraft,
 } from './session-draft-store.ts';
 import { sessionLabel } from './session-label.ts';
 import {
+  extractGenerativeViewsFromMarkdown,
   extractStageEventsFromSessionLog,
   stageWorkspaceKey,
+  summarizeActiveStageViewsForRouting,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
   type SessionStageStoreApi,
 } from './session-stage-store.ts';
+import type { ActiveStageViewInput } from './host-bridge.ts';
 import type { ParsedSession } from './session-turns.ts';
 import type { WorkbenchLocale } from './settings.ts';
 import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from './tool-read-receipt.ts';
@@ -111,12 +113,10 @@ export interface SendSessionTurnInput {
   model: string;
   reasoningEffort?: string | null;
   cwd?: string | null;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
+  activeStageViews?: readonly ActiveStageViewInput[];
+  focusedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
-  activePackId?: string | null;
-  redactionGate?: LocalRedactionGateToken;
-  redactionGateRequired?: boolean;
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
   onSelectSession?: (sessionId: string) => void;
@@ -785,6 +785,21 @@ export function createSessionTurnRegistry(
 
       try {
         const host = getHost();
+        const turnMarkdownViews: ActiveStageViewInput[] = [];
+        const priorTurns = existingSnap?.sessionData.parsed.turns ?? [];
+        for (let i = priorTurns.length - 1; i >= 0 && turnMarkdownViews.length < 16; i -= 1) {
+          const resp = priorTurns[i]?.response;
+          if (resp) {
+            turnMarkdownViews.push(...extractGenerativeViewsFromMarkdown(resp));
+          }
+        }
+        const stageRoutingSummary = summarizeActiveStageViewsForRouting(
+          getStageStore().getState().getWorkspaceSlice(originWorkspaceId),
+          [...(input.activeStageViews ?? []), ...turnMarkdownViews],
+        );
+        const effectiveActiveStageViews = stageRoutingSummary.activeStageViews;
+        const effectiveFocusedStageViewId = input.focusedStageViewId ?? stageRoutingSummary.focusedStageViewId;
+
         const turnResult = await runSessionModeTurn({
           sessionId: initialSessionId,
           turnsCount: expectedTurnIndex,
@@ -796,14 +811,10 @@ export function createSessionTurnRegistry(
           reasoningEffort: input.reasoningEffort,
           workspaceId: originWorkspaceId,
           cwd: input.cwd,
-          quickTaskId: input.quickTaskId,
           workspaceSignals: input.workspaceSignals,
+          activeStageViews: effectiveActiveStageViews,
+          focusedStageViewId: effectiveFocusedStageViewId,
           knownSkills: input.knownSkills,
-          activePackId: input.activePackId,
-          ...(input.redactionGate ? { redactionGate: input.redactionGate } : {}),
-          redactionGateRequired: input.redactionGateRequired,
-          redactionConfirmed: input.redactionGate?.confirmed === true,
-          attachments: [],
           initialEvents,
           initialSeq,
           pollDelayMs: input.pollDelayMs,

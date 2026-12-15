@@ -8,7 +8,6 @@ import {
 import { Icon } from '../canvas/icons.tsx';
 import { preferredScrollBehavior } from '../lib/a11y.ts';
 import { BRAND } from '../lib/brand.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../lib/dsh-host-drift.ts';
 import {
   getDefaultHostEnvironmentPort,
@@ -22,14 +21,7 @@ import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
 import { CardInteractiveViewSettingsCard } from './settings/CardInteractiveViewSection.tsx';
-import {
-  DesktopPackMcpAndCredentialsPanel,
-  DesktopPacksAndReleaseSection,
-  type DesktopCredentialStatusInfo,
-  type DesktopPackMcpAndCredentialsPanelProps,
-  type DesktopPackMcpServerSummary,
-  type DesktopPackOptionalCredentialSummary,
-} from './settings/DesktopPacksSection.tsx';
+import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection, RolesSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
@@ -37,11 +29,7 @@ import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConvention
 export {
   AutoTitlingSettingsCard,
   CardInteractiveViewSettingsCard,
-  DesktopPackMcpAndCredentialsPanel,
-  type DesktopCredentialStatusInfo,
-  type DesktopPackMcpAndCredentialsPanelProps,
-  type DesktopPackMcpServerSummary,
-  type DesktopPackOptionalCredentialSummary,
+  DesktopReleaseSection,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -51,7 +39,6 @@ const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
 }> = [
   { id: 'all', zh: '全部', en: 'All' },
   { id: 'models-workspace', zh: '模型与工作区', en: 'Models & Workspace' },
-  { id: 'packs', zh: '领域包与数据集', en: 'Packs & Datasets' },
   { id: 'appearance', zh: '外观与引导', en: 'Appearance & Guide' },
   { id: 'advanced', zh: '高级与诊断', en: 'Advanced & Diagnostics' },
 ];
@@ -87,7 +74,6 @@ function SettingsHostDriftNotice() {
  */
 export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const activeEnv = env ?? getDefaultHostEnvironmentPort();
-  const domainExtensions = useDomainExtensions();
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState>(() =>
     activeEnv.runtime.getNotificationPermission(),
   );
@@ -100,7 +86,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const agentRole = useWorkbench((state) => state.agentRole);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const executionBudget = useWorkbench((state) => state.executionBudget);
   const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
@@ -109,7 +94,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
-  const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
@@ -117,12 +101,10 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setPaper = useWorkbench((state) => state.setPaper);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
-  const setRoute = useWorkbench((state) => state.setRoute);
   const settingsCategory = useWorkbench((state) => state.settingsCategory);
   const settingsFocusSection = useWorkbench((state) => state.settingsFocusSection);
   const setSettingsCategory = useWorkbench((state) => state.setSettingsCategory);
   const clearSettingsFocusSection = useWorkbench((state) => state.clearSettingsFocusSection);
-  const requestFit = useWorkbench((state) => state.requestFit);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
 
@@ -140,12 +122,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
     snapshot: diagnostics,
     loadDiagnostics,
   } = useHostDiagnosticsController(activeEnv);
-
-  const enterPresentation = () => {
-    setRecordPresentation(true);
-    setRoute('canvas');
-    requestFit();
-  };
 
   useEffect(() => {
     if (!settingsFocusSection) return undefined;
@@ -212,7 +188,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       <header className="wb-index-head">
         <div>
           <div className="wb-index-kicker">{locale === 'en' ? 'Settings' : '设置'}</div>
-          <h1>{locale === 'en' ? 'Models, Packs, Appearance & Diagnostics' : '模型、领域包、外观与诊断'}</h1>
+          <h1>{locale === 'en' ? 'Models, Appearance & Diagnostics' : '模型、外观与诊断'}</h1>
           <p>
             {locale === 'en'
               ? 'API keys and model credentials stay locally on this device and are never written into research evidence.'
@@ -444,8 +420,8 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             </label>
             <p id="wb-locale-beta-note" className="wb-settings-note" data-locale-beta-note="">
               {locale === 'en'
-                ? 'English (Beta): covers navigation and shell chrome; some settings and domain pack panels remain in Chinese (英文界面当前为 Beta，部分设置项与领域包面板仍保留中文)。'
-                : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与领域包面板仍为中文（English UI is currently in Beta; some settings and domain pack panels remain in Chinese）。'}
+                ? 'English (Beta): covers navigation and shell chrome; some settings and isolated panels remain in Chinese (英文界面当前为 Beta，部分设置项与隔离面板仍保留中文)。'
+                : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与隔离面板仍为中文（English UI is currently in Beta; some settings and isolated panels remain in Chinese）。'}
             </p>
             <label className="wb-settings-field">
               <span>画布纸面</span>
@@ -455,7 +431,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               </select>
             </label>
             <p className="wb-settings-note">
-              中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的领域包隔离面板（面板默认跟随宿主，允许局部或场景覆写）。
+              中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。
             </p>
           </section>
         ) : null}
@@ -474,27 +450,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             onRequestConfirm={requestConfirm}
             env={activeEnv}
           />
-        ) : null}
-
-        {showSection('presentation') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="presentation"
-            data-settings-focused={focusedSection === 'presentation' ? 'true' : undefined}
-          >
-            <h2>演示</h2>
-            <p className="wb-settings-note">隐藏工作台导航栏，只保留画布；画布同时进入只读。</p>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={enterPresentation} data-enter-presentation="">
-                <Icon name="book" />进入演示模式
-              </button>
-              {recordPresentation ? (
-                <button type="button" className="wb-toolbar-btn" onClick={() => setRecordPresentation(false)} data-exit-presentation="">
-                  退出演示
-                </button>
-              ) : null}
-            </div>
-          </section>
         ) : null}
 
         {showSection('tutorial') ? (
@@ -529,7 +484,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             data-settings-focused={focusedSection === 'diagnostics' ? 'true' : undefined}
           >
             <h2>诊断</h2>
-            {diagnostics.error ? <div className="wb-index-warning" data-diagnostics-error="">{diagnostics.error}</div> : null}
+            {diagnostics.error ? <div className="wb-index-warning" role="status" data-diagnostics-error="">{diagnostics.error}</div> : null}
             <SettingsHostDriftNotice />
             <dl className="wb-settings-kv">
               <dt>版本</dt>
@@ -545,31 +500,13 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           </section>
         ) : null}
 
-        {showSection('operations') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="operations"
-            data-settings-focused={focusedSection === 'operations' ? 'true' : undefined}
-          >
-            <h2>会话导入</h2>
-            <p className="wb-settings-note">将已有本地会话导入当前工作台，在会话模式或画布中继续整理研究脉络。</p>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={() => setRoute('session')} data-operation-import="">
-                <Icon name="file" />导入会话
-              </button>
-            </div>
-          </section>
+        {showSection('desktop-release') ? (
+          <DesktopReleaseSection
+            focused={focusedSection === 'desktop-release'}
+            locale={locale}
+            env={activeEnv}
+          />
         ) : null}
-
-        <DesktopPacksAndReleaseSection
-          showPacks={showSection('desktop-domain-packs')}
-          showRelease={showSection('desktop-release')}
-          focusedSection={focusedSection}
-          fallbackWhenEmpty={settingsCategory === 'packs'}
-          domainExtensions={domainExtensions}
-          locale={locale}
-          env={activeEnv}
-        />
 
         {showSection('brand') ? (
           <details
@@ -579,11 +516,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           >
             <summary>关于 {BRAND.displayName}</summary>
             <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>
-            <p>
-              {domainExtensions.length > 0
-                ? `已挂载领域包：${domainExtensions.map((extension) => extension.name).join('、')}。`
-                : '当前运行在通用工作台模式（未挂载领域包）。'}
-            </p>
           </details>
         ) : null}
       </div>

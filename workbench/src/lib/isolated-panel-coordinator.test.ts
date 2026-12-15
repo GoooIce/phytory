@@ -52,14 +52,13 @@ const PANEL_CARD: ReportStageCard = {
   id: 'mini-topology',
   kind: 'preset',
   title: '关联拓扑微面板',
-  badge: 'metrics-pack',
-  source: 'domain_pack',
-  packId: 'metrics-pack',
+  badge: 'WORKSPACE',
+  source: 'workspace_local',
   stageViewId: 'linked-view',
   status: 'ready',
   pinned: false,
   stale: false,
-  isolatedPanelUrl: '/domain-packs/metrics-pack/topology.html',
+  isolatedPanelUrl: '/workspace-assets/ws-coord-1/panels/topology.html',
   provenance: { mode: 'isolated-panel' },
 };
 
@@ -348,13 +347,13 @@ test('isolated-panel-coordinator: URL resolution, host->iframe message builders,
   assert.deepEqual(
     buildIsolatedPanelStageActionMessage('demo-panel', {
       id: 'act-1',
-      action: 'metrics-pack:highlight',
+      action: 'focus_report',
       params: { layer: 'top' },
     }),
     {
       type: 'phytory:stage-action',
       panelId: 'demo-panel',
-      action: 'metrics-pack:highlight',
+      action: 'focus_report',
       params: { layer: 'top' },
       readOnly: true,
     },
@@ -362,8 +361,16 @@ test('isolated-panel-coordinator: URL resolution, host->iframe message builders,
   assert.equal(
     buildIsolatedPanelStageActionMessage('demo-panel', {
       id: 'act-xss',
-      action: 'metrics-pack:highlight',
+      action: 'focus_report',
       params: { html: '<script>alert(1)</script>' },
+    }),
+    null,
+  );
+  assert.equal(
+    buildIsolatedPanelStageActionMessage('demo-panel', {
+      id: 'act-retired-pack',
+      action: 'metrics-pack:highlight',
+      params: {},
     }),
     null,
   );
@@ -631,40 +638,27 @@ test('isolated-panel-coordinator: unified Presentation Mode state machine and mo
   assert.equal(slice.focusedReportId, PANEL_CARD.id);
   disposeEsc();
 
-  // Extension Panel ledger presentation mode shares the same single truth & auto-exits on route change
-  assert.equal(coordinator.enterLedgerPresentation('canvas'), false, 'built-in routes cannot enter ledger presentation');
-  assert.equal(coordinator.enterLedgerPresentation('panel-ledger', { panelId: 'ext-viewer', notice: '全景展示' }), true);
-  const sLedger = coordinator.getPresentationState();
-  assert.equal(sLedger.active, true);
-  assert.equal(sLedger.kind, 'ledger');
-  assert.equal(sLedger.route, 'panel-ledger');
-  assert.equal(sLedger.notice, '全景展示');
-  assert.equal(isPresentationActiveForContext(sLedger, { route: 'panel-ledger', workspaceId: wsId }), true);
-  assert.equal(isPresentationActiveForContext(sLedger, { route: 'other-ledger', workspaceId: wsId }), false);
-
-  // Reconciling with invalidated route auto-exits cleanly
-  assert.equal(coordinator.reconcilePresentationContext({ route: 'panel-ledger', workspaceId: wsId }), false);
+  // Reconciling with invalidated route or invalidated workspace auto-exits stage presentation cleanly
+  assert.equal(coordinator.enterStagePresentation(wsId), true);
+  assert.equal(coordinator.reconcilePresentationContext({ route: 'session', workspaceId: wsId }), false);
   assert.equal(coordinator.getPresentationState().active, true);
   assert.equal(coordinator.reconcilePresentationContext({ route: 'canvas', workspaceId: wsId }), true);
   assert.equal(coordinator.getPresentationState().active, false);
 
-  // Reconciling with invalidated workspace auto-exits stage presentation cleanly
   assert.equal(coordinator.enterStagePresentation(wsId), true);
-  assert.equal(coordinator.reconcilePresentationContext({ route: 'session', workspaceId: wsId }), false);
-  assert.equal(coordinator.getPresentationState().active, true);
   assert.equal(coordinator.reconcilePresentationContext({ route: 'session', workspaceId: 'ws-other' }), true);
   assert.equal(coordinator.getPresentationState().active, false);
 
   // Unsafe notice text is sanitized to null
-  assert.equal(coordinator.enterLedgerPresentation('panel-ledger', { notice: '<script>alert(1)</script>' }), true);
+  assert.equal(coordinator.enterStagePresentation(wsId, { notice: '<script>alert(1)</script>' }), true);
   assert.equal(coordinator.getPresentationState().notice, null);
 
   off();
 });
 
-test('isolated-panel-coordinator: unified 5-event return executor has full Q9 parity between Session Mode and Extension Panel', () => {
+test('isolated-panel-coordinator: unified 5-event return executor handles stage-select, stage-presentation, stage-export-image, stage-send-canvas, and stage-cite cleanly', () => {
   const { state, adapter, ensureSlice } = createFakeHost({
-    route: 'ext-viewer',
+    route: 'session',
     locale: 'zh',
     sessionModeWorkspaceId: 'ws-q9',
     phytoryWorkspaceId: 'ws-q9',
@@ -675,90 +669,89 @@ test('isolated-panel-coordinator: unified 5-event return executor has full Q9 pa
   slice.sharedFilterDefs = SHARED_FILTER_DEFS;
 
   const coordinator = createIsolatedPanelCoordinator(adapter, createPresentationModeStore());
-  const ledgerTarget = {
-    kind: 'ledger' as const,
-    route: 'ext-viewer',
-    panelId: 'ext-viewer',
-    title: '扩展全景面板',
+  const stageTarget = {
+    kind: 'stage' as const,
     workspaceId: wsId,
+    card: PANEL_CARD,
   };
 
-  // 1. Q9 PARITY: Extension Panel stage-select persists BOTH focusEntity AND sharedFilters AND stays on Extension Panel tab
-  const ledgerSelect = coordinator.handlePanelReturn(ledgerTarget, {
+  // 1. stage-select persists BOTH focusEntity AND sharedFilters AND triggers consolidated refresh
+  const stageSelect = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-select',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     focusEntity: { key: 'entity_id', value: 'ENT-99', label: '实体 ENT-99' },
     sharedFilters: { site: 'S2' },
     readOnly: true,
   });
-  assert.equal(ledgerSelect.handled, true);
-  assert.equal(state.route, 'ext-viewer', 'Extension Panel stage-select must stay on the Extension Panel tab');
+  assert.equal(stageSelect.handled, true);
+  assert.equal(state.route, 'session');
   assert.equal(slice.focusedEntity?.value, 'ENT-99');
   assert.equal(slice.sharedFilters.site, 'S2');
   assert.equal(slice.fallbackNotices.length, 0);
+  assert.equal(state.refreshCalls.length, 1);
 
-  // 2. Q9 PARITY: Undeclared sharedFilter on Extension Panel fails closed AND records/surfaces rejection notice consistently with Session Mode
-  const ledgerRejectedSelect = coordinator.handlePanelReturn(ledgerTarget, {
+  // 2. Undeclared sharedFilter fails closed AND records inline stage fallbackNotice without duplicate toast
+  const rejectedSelect = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-select',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     sharedFilters: { undeclared_key: 'bad' },
     readOnly: true,
   });
-  assert.equal(ledgerRejectedSelect.handled, false);
-  assert.equal(ledgerRejectedSelect.rejected, true);
+  assert.equal(rejectedSelect.handled, false);
+  assert.equal(rejectedSelect.rejected, true);
   assert.equal(slice.sharedFilters.site, 'S2', 'Failed stage-select must not mutate existing sharedFilters');
-  assert.equal(slice.fallbackNotices.length, 1, 'Extension Panel rejection must record fallbackNotice');
-  assert.equal(state.notifications.at(-1)?.kind, 'error', 'Extension Panel rejection must surface visible error notice');
+  assert.equal(slice.fallbackNotices.length, 1, 'Rejection must record fallbackNotice');
+  assert.equal(state.notifications.length, 0, 'Stage inline fallbackNotice must not double-toast');
 
-  // 3. Extension Panel stage-presentation enters & exits unified ledger presentation mode
-  const ledgerPresentOn = coordinator.handlePanelReturn(ledgerTarget, {
+  // 3. stage-presentation enters & exits unified stage presentation mode
+  const presentOn = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-presentation',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     active: true,
-    notice: '扩展演示提示',
+    notice: '演示提示',
     readOnly: true,
   });
-  assert.equal(ledgerPresentOn.handled, true);
+  assert.equal(presentOn.handled, true);
   assert.equal(coordinator.getPresentationState().active, true);
-  assert.equal(coordinator.getPresentationState().kind, 'ledger');
-  assert.equal(coordinator.getPresentationState().notice, '扩展演示提示');
+  assert.equal(coordinator.getPresentationState().kind, 'stage');
+  assert.equal(coordinator.getPresentationState().notice, '演示提示');
 
-  const ledgerPresentOff = coordinator.handlePanelReturn(ledgerTarget, {
+  const presentOff = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-presentation',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     active: false,
     readOnly: true,
   });
-  assert.equal(ledgerPresentOff.handled, true);
+  assert.equal(presentOff.handled, true);
   assert.equal(coordinator.getPresentationState().active, false);
 
-  // 4. Extension Panel stage-export-image downloads PNG and emits bilingual success toast
-  const ledgerExport = coordinator.handlePanelReturn(ledgerTarget, {
+  // 4. stage-export-image downloads PNG and emits bilingual success toast
+  const stageExport = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-export-image',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     filename: 'ext-fig.png',
     dataUrl: VALID_PNG_DATA_URL,
     mimeType: 'image/png',
     readOnly: true,
   });
-  assert.equal(ledgerExport.handled, true);
-  assert.equal(ledgerExport.exportResult?.ok, true);
+  assert.equal(stageExport.handled, true);
+  assert.equal(stageExport.exportResult?.ok, true);
   assert.equal(state.downloads.at(-1)?.filename, 'ext-fig.png');
   assert.equal(state.notifications.at(-1)?.kind, 'success');
   assert.equal(state.notifications.at(-1)?.text, '已导出 ext-fig.png');
 
-  // 5. Extension Panel stage-send-canvas creates node + toast with undoable jump, then deduplicates + jumps to canvas
+  // 5. stage-send-canvas creates node + toast with undoable jump, then deduplicates + jumps to canvas
   const sendCanvasPayload = {
     type: 'phytory:stage-send-canvas',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     report: {
       id: 'ext-snap-q9',
-      title: '扩展面板快照',
+      title: '隔离面板快照',
       blocks: [{ id: 'b1', kind: 'summary', title: '结论', markdown: '共 4 项结果。' }],
     },
     readOnly: true,
   };
-  const send1 = coordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
+  const send1 = coordinator.handlePanelReturn(stageTarget, sendCanvasPayload);
   assert.equal(send1.handled, true);
   assert.equal(state.canvasNodes.length, 1);
   assert.equal(state.handoffs.length, 1);
@@ -766,51 +759,31 @@ test('isolated-panel-coordinator: unified 5-event return executor has full Q9 pa
   assert.equal(toast1?.kind, 'success');
   assert.equal(toast1?.actionLabel, '去画布查看');
   assert.equal(toast1?.undoable, true);
-  assert.equal(state.route, 'ext-viewer');
+  assert.equal(state.route, 'session');
 
-  const send2 = coordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
+  const send2 = coordinator.handlePanelReturn(stageTarget, sendCanvasPayload);
   assert.equal(send2.handled, true);
   assert.equal(state.canvasNodes.length, 1, 'Duplicate stage-send-canvas must deduplicate');
   assert.equal(state.route, 'canvas', 'Deduplicated handoff jumps directly to Canvas');
   assert.deepEqual(state.focusedNodeIds, ['canvas-node-1']);
 
-  // 6. Extension Panel stage-cite attaches citation chip + draft-only prefill and enters Session Mode
-  state.route = 'ext-viewer';
-  const ledgerCite = coordinator.handlePanelReturn(ledgerTarget, {
+  // 6. stage-cite attaches citation chip + draft-only prefill
+  state.route = 'session';
+  const stageCite = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-cite',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     citation: { title: '实体 ENT-99', summary: '位于关键模块', entityId: 'ENT-99' },
     draftPrompt: '请结合 S2 口径分析 ENT-99',
     readOnly: true,
   });
-  assert.equal(ledgerCite.handled, true);
-  assert.equal(state.route, 'session');
+  assert.equal(stageCite.handled, true);
   assert.equal(slice.citedReports.length, 1);
   assert.equal(slice.composerPrefillDraft?.text, '请结合 S2 口径分析 ENT-99');
-
-  // 7. Session Mode stage-select applies both sharedFilters & focusEntity AND triggers consolidated refresh
-  const stageTarget = {
-    kind: 'stage' as const,
-    workspaceId: wsId,
-    card: PANEL_CARD,
-  };
-  const stageSelect = coordinator.handlePanelReturn(stageTarget, {
-    type: 'phytory:stage-select',
-    panelId: PANEL_CARD.id,
-    sharedFilters: { site: 'S1' },
-    focusEntity: { key: 'entity_id', value: 'ENT-100' },
-    readOnly: true,
-  });
-  assert.equal(stageSelect.handled, true);
-  assert.equal(slice.sharedFilters.site, 'S1');
-  assert.equal(slice.focusedEntity?.value, 'ENT-100');
-  assert.equal(state.refreshCalls.length, 1);
-  assert.equal(state.refreshCalls[0]?.change.kind, 'reset');
 });
 
 test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, read-only handoff single toast, and export error ack', () => {
   const { state, adapter, ensureSlice } = createFakeHost({
-    route: 'ext-viewer',
+    route: 'session',
     locale: 'en',
     readOnlyCanvas: true,
     sessionModeWorkspaceId: 'ws-empty-defs',
@@ -818,22 +791,21 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   });
   const wsId = 'ws-empty-defs';
   const slice = ensureSlice(wsId);
+  slice.cards = [PANEL_CARD];
   slice.sharedFilterDefs = [];
   slice.stageViews = [];
 
   const coordinator = createIsolatedPanelCoordinator(adapter, createPresentationModeStore());
-  const ledgerTarget = {
-    kind: 'ledger' as const,
-    route: 'ext-viewer',
-    panelId: 'ext-viewer',
-    title: 'Extension Viewer',
+  const stageTarget = {
+    kind: 'stage' as const,
     workspaceId: wsId,
+    card: PANEL_CARD,
   };
 
-  // Empty sharedFilterDefs fails closed on undeclared sharedFilters in Extension Panel too
-  const undeclaredRes = coordinator.handlePanelReturn(ledgerTarget, {
+  // Empty sharedFilterDefs fails closed on undeclared sharedFilters
+  const undeclaredRes = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-select',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     sharedFilters: { rogue: 'x' },
     readOnly: true,
   });
@@ -841,13 +813,12 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   assert.equal(undeclaredRes.rejected, true);
   assert.deepEqual(slice.sharedFilters, {});
   assert.equal(slice.fallbackNotices.length, 1);
-  assert.equal(state.notifications.length, 1);
-  assert.equal(state.notifications[0]?.kind, 'error');
+  assert.equal(state.notifications.length, 0);
 
   // Focus-entity-only still passes when sharedFilterDefs is empty
-  const focusOnlyRes = coordinator.handlePanelReturn(ledgerTarget, {
+  const focusOnlyRes = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-select',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     focusEntity: { key: 'id', value: 'ITEM-7' },
     readOnly: true,
   });
@@ -857,9 +828,9 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   // Read-only stage-send-canvas emits exactly ONE error toast (no double-toasting) and records fallback notice
   const beforeToasts = state.notifications.length;
   const beforeNotices = slice.fallbackNotices.length;
-  const roSend = coordinator.handlePanelReturn(ledgerTarget, {
+  const roSend = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-send-canvas',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     report: {
       id: 'ro-snap',
       title: 'Read-only Snapshot',
@@ -875,9 +846,9 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
 
   // English success toast on handoff & PNG export + error ack on bad export filename
   state.readOnlyCanvas = false;
-  const okSend = coordinator.handlePanelReturn(ledgerTarget, {
+  const okSend = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-send-canvas',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     report: {
       id: 'en-snap',
       title: 'English Snapshot',
@@ -889,9 +860,9 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   assert.equal(state.notifications.at(-1)?.text, 'Sent report "English Snapshot" to canvas.');
   assert.equal(state.notifications.at(-1)?.actionLabel, 'View on Canvas');
 
-  const okExport = coordinator.handlePanelReturn(ledgerTarget, {
+  const okExport = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:stage-export-image',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     filename: 'figure.png',
     dataUrl: VALID_PNG_DATA_URL,
     mimeType: 'image/png',
@@ -914,7 +885,7 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
       origin: 'null',
       data: {
         type: 'phytory:stage-export-image',
-        panelId: 'ext-viewer',
+        panelId: PANEL_CARD.id,
         filename: 'fail.png',
         dataUrl: VALID_PNG_DATA_URL,
         mimeType: 'image/png',
@@ -922,17 +893,17 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
       },
     },
     {
-      panelId: 'ext-viewer',
+      panelId: PANEL_CARD.id,
       iframeWindow: fakeWin,
       expectedOrigin: 'http://localhost:3080',
       onReady: () => {},
-      onStageReturn: (raw, rejection) => coordinator.handlePanelReturn(ledgerTarget, raw, rejection),
+      onStageReturn: (raw, rejection) => coordinator.handlePanelReturn(stageTarget, raw, rejection),
     },
   );
   assert.equal(failExportDispatch.handled, true);
   assert.deepEqual(postedAcks[0], {
     type: 'phytory:export-image-result',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     ok: false,
     filename: 'fail.png',
     error: 'Download blocked',
@@ -941,12 +912,198 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   assert.equal(state.notifications.at(-1)?.kind, 'error');
   assert.equal(state.notifications.at(-1)?.text, 'Download blocked');
 
-  // Forbidden phytory:send-prompt fails closed on Extension Panel too
-  const forbiddenPrompt = coordinator.handlePanelReturn(ledgerTarget, {
+  // Forbidden phytory:send-prompt fails closed
+  const forbiddenPrompt = coordinator.handlePanelReturn(stageTarget, {
     type: 'phytory:send-prompt',
-    panelId: 'ext-viewer',
+    panelId: PANEL_CARD.id,
     prompt: 'auto run tool',
   });
   assert.equal(forbiddenPrompt.handled, false);
   assert.equal(forbiddenPrompt.rejected, true);
+});
+
+test('isolated-panel-coordinator: 3-theme CSS token injection, phytory:stage-prefill draft-only Push Right, and read-only phytory:stage-action-request', () => {
+  const { adapter, ensureSlice } = createFakeHost();
+  const wsId = 'ws-artifact-bridge';
+  const slice = ensureSlice(wsId);
+  slice.cards = [PANEL_CARD, SECONDARY_CARD];
+
+  const appliedActions: unknown[] = [];
+  const extendedAdapter: IsolatedPanelHostAdapter = {
+    ...adapter,
+    applyStageAction: (_wsId, action) => {
+      appliedActions.push(action);
+      return { applied: true };
+    },
+  };
+  const coordinator = createIsolatedPanelCoordinator(extendedAdapter, createPresentationModeStore());
+  const stageTarget = {
+    kind: 'stage' as const,
+    workspaceId: wsId,
+    card: PANEL_CARD,
+    sharedFilterDefs: SHARED_FILTER_DEFS,
+  };
+
+  // 1. 3-theme token maps injected on init and theme-changed when includeThemeTokens is enabled
+  const initWithTokens = buildIsolatedPanelInitMessage({
+    panelId: PANEL_CARD.id,
+    locale: 'zh',
+    theme: 'precision-dark',
+    projectId: 'proj-1',
+    payload: { readOnly: true },
+    includeThemeTokens: true,
+  });
+  assert.equal(initWithTokens.theme, 'precision-dark');
+  assert.equal(initWithTokens.themeTokens?.colorScheme, 'dark');
+  assert.ok(initWithTokens.themeTokens?.variables['--wb-surface']);
+  assert.deepEqual(
+    Object.keys(initWithTokens.allThemeTokens ?? {}),
+    ['archival-light', 'precision-dark', 'command-dark'],
+  );
+
+  const themeChangedWithTokens = buildIsolatedPanelThemeMessage(PANEL_CARD.id, 'command-dark', {
+    includeThemeTokens: true,
+  });
+  assert.equal(themeChangedWithTokens.theme, 'command-dark');
+  assert.equal(themeChangedWithTokens.themeTokens?.colorScheme, 'dark');
+  assert.ok(themeChangedWithTokens.themeTokens?.variables['--wb-accent']);
+
+  // 2. phytory:stage-prefill sets composer draft without citing or auto-submitting; rejects autoSend
+  const prefillRes = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-prefill',
+    panelId: PANEL_CARD.id,
+    draftPrompt: '请解释涡量峰值在 t=1.2s 处的突变原因',
+    readOnly: true,
+  });
+  assert.equal(prefillRes.handled, true);
+  assert.equal(slice.composerPrefillDraft?.text, '请解释涡量峰值在 t=1.2s 处的突变原因');
+  assert.equal(slice.composerPrefillDraft?.panelId, PANEL_CARD.id);
+  assert.equal(slice.citedReports.length, 0);
+
+  const autoSendAttempt = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-prefill',
+    panelId: PANEL_CARD.id,
+    draftPrompt: 'auto submit',
+    autoSend: true,
+  });
+  assert.equal(autoSendAttempt.handled, false);
+  assert.equal(autoSendAttempt.rejected, true);
+
+  // 3. phytory:stage-action-request executes validated read-only stage actions and rejects mutations
+  const actionRes = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-action-request',
+    panelId: PANEL_CARD.id,
+    stageAction: {
+      action: 'focus_report',
+      reportId: SECONDARY_CARD.id,
+    },
+    readOnly: true,
+  });
+  assert.equal(actionRes.handled, true);
+  assert.equal(appliedActions.length, 1);
+
+  const mutatingAction = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-action-request',
+    panelId: PANEL_CARD.id,
+    stageAction: {
+      action: 'focus_report',
+      reportId: SECONDARY_CARD.id,
+      writesTruth: true,
+    },
+  });
+  assert.equal(mutatingAction.handled, false);
+  assert.equal(mutatingAction.rejected, true);
+});
+
+test('isolated-panel-coordinator: phytory:stage-read-asset mediates confined workspace reads via parseConfinedAssetPathname and rejects traversal, ledgers, and non-whitelisted files', async () => {
+  const { adapter } = createFakeHost();
+  const coordinator = createIsolatedPanelCoordinator(adapter, createPresentationModeStore());
+  const replies: Array<Record<string, unknown>> = [];
+  const fetchedUrls: string[] = [];
+
+  const fakeWin = {
+    postMessage(msg: Record<string, unknown>) {
+      replies.push(msg);
+    },
+  } as unknown as Window;
+
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    return new Response('t,val\n0,1.25\n1,NA\n', {
+      status: 200,
+      headers: { 'content-type': 'text/csv; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  // 1. Valid confined CSV read succeeds and replies to pinned child WindowProxy
+  const okDispatch = coordinator.dispatchPanelMessage(
+    {
+      source: fakeWin,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-read-asset',
+        panelId: 'artifact-flow',
+        requestId: 'req-1',
+        relPath: 'datasets/flow.csv',
+        readOnly: true,
+      },
+    },
+    {
+      panelId: 'artifact-flow',
+      iframeWindow: fakeWin,
+      expectedOrigin: 'http://127.0.0.1:3080',
+      assetScopeId: 'ws-fluid',
+      artifactId: 'flow',
+      fetchAsset: fakeFetch,
+      onReady: () => {},
+    } as Parameters<typeof coordinator.dispatchPanelMessage>[1],
+  );
+  assert.equal(okDispatch.handled, true);
+  for (let i = 0; i < 10 && replies.length < 1; i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(fetchedUrls.length, 1);
+  assert.equal(fetchedUrls[0], 'http://127.0.0.1:3080/workspace-assets/ws-fluid/datasets/flow.csv');
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]?.type, 'phytory:stage-read-asset-result');
+  assert.equal(replies[0]?.ok, true);
+  assert.equal(replies[0]?.requestId, 'req-1');
+  assert.equal(replies[0]?.text, 't,val\n0,1.25\n1,NA\n');
+
+  // 2. Traversal, human ledgers, and non-whitelisted config.json fail closed BEFORE fetch
+  for (const [idx, forbiddenPath] of [
+    '../secret.csv',
+    '.phytory/human-records/rec-1.json',
+    'config.json',
+  ].entries()) {
+    const reqId = `bad-${idx}`;
+    coordinator.dispatchPanelMessage(
+      {
+        source: fakeWin,
+        origin: 'null',
+        data: {
+          type: 'phytory:stage-read-asset',
+          panelId: 'artifact-flow',
+          requestId: reqId,
+          relPath: forbiddenPath,
+          readOnly: true,
+        },
+      },
+      {
+        panelId: 'artifact-flow',
+        iframeWindow: fakeWin,
+        expectedOrigin: 'http://127.0.0.1:3080',
+        assetScopeId: 'ws-fluid',
+        artifactId: 'flow',
+        fetchAsset: fakeFetch,
+        onReady: () => {},
+      } as Parameters<typeof coordinator.dispatchPanelMessage>[1],
+    );
+  }
+  assert.equal(fetchedUrls.length, 1, 'Forbidden paths must be blocked by parseConfinedAssetPathname before fetch');
+  assert.equal(replies.length, 4);
+  assert.equal(replies[1]?.ok, false);
+  assert.equal(replies[2]?.ok, false);
+  assert.equal(replies[3]?.ok, false);
 });

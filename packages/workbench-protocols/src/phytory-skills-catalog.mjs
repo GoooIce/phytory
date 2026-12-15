@@ -1,9 +1,8 @@
 /**
- * Metadata-driven Phytory Skills catalog and invocation policy guard (Spec #33, Ticket #37).
+ * Metadata-driven Phytory Skills catalog and invocation policy guard (Spec #33, Ticket #37, ADR-0034).
  *
  * Single source of truth shared by:
  *   - Host skills discovery & invocation guard (`workbench/dsh/skills.mjs`)
- *   - Desktop domain-pack reserved-symbol checks (`apps/desktop/src/domain-packs/manifest-validator.mjs`)
  *   - Workbench `/` slash autocomplete & `/ask-phytory` pure router (`workbench/src/lib/canvas-slash-skills.ts`)
  *
  * Strictly enforces:
@@ -367,7 +366,7 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
 ]);
 
 /**
- * Base Research Action Skills (can be extended by domain packs).
+ * Base Research Action Skills (extensible via workspace `.dsh/skills/` and native Cordis plugins).
  */
 export const PHYTORY_RESEARCH_ACTION_SKILLS = Object.freeze([
   Object.freeze({
@@ -494,19 +493,23 @@ export function filterVisibleCatalogSkills(
 
 /**
  * Build the effective skills catalog combining base 24 methodology + 6 research-action
- * skills with domain pack registered extensions, enforcing base symbol protection and
- * workspace visibility signals.
+ * skills with workspace/user `.dsh/skills/` and native Cordis plugin extensions,
+ * enforcing base symbol protection and workspace visibility signals.
  */
 export function buildEffectiveSkillsCatalog({
   workspaceSignals = [],
+  extensionSkills = undefined,
   domainSkills = [],
   includeHidden = false,
 } = {}) {
   const combined = [...PHYTORY_SKILLS_CATALOG];
   const seen = new Set(combined.map((s) => s.name));
-  let domainOrder = 400;
+  let extensionOrder = 400;
+  const rawExtensions = Array.isArray(extensionSkills)
+    ? extensionSkills
+    : (Array.isArray(domainSkills) ? domainSkills : []);
 
-  for (const raw of Array.isArray(domainSkills) ? domainSkills : []) {
+  for (const raw of rawExtensions) {
     if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string') continue;
     const name = raw.name.trim().replace(/^\/+/, '');
     if (!name || seen.has(name) || EXCLUDED_UPSTREAM_MISC_SKILLS.includes(name) || RETIRED_SKILL_MESSAGES.has(name.toLowerCase())) continue;
@@ -517,12 +520,6 @@ export function buildEffectiveSkillsCatalog({
     const requiresWorkspaceSignals = Array.isArray(raw.requiresWorkspaceSignals)
       ? Object.freeze(raw.requiresWorkspaceSignals.map((s) => String(s).trim()).filter(Boolean))
       : undefined;
-    const requiredDatasetSlots = Array.isArray(raw.requiredDatasetSlots)
-      ? Object.freeze(raw.requiredDatasetSlots.map((s) => String(s).trim()).filter(Boolean))
-      : undefined;
-    const missingDatasetSlots = Array.isArray(raw.missingDatasetSlots)
-      ? Object.freeze(raw.missingDatasetSlots.map((s) => String(s).trim()).filter(Boolean))
-      : undefined;
     combined.push(
       Object.freeze({
         name,
@@ -532,23 +529,14 @@ export function buildEffectiveSkillsCatalog({
         titleZh: typeof raw.titleZh === 'string' && raw.titleZh.trim() ? raw.titleZh.trim() : name,
         description: typeof raw.description === 'string' && raw.description.trim()
           ? raw.description.trim()
-          : '领域包扩展科研技能',
-        order: typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : domainOrder++,
+          : '工作区或插件扩展科研技能',
+        order: typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : extensionOrder++,
         requiresInitializedWorkspace: raw.requiresInitializedWorkspace === true,
         workItemTargetKind: raw.workItemTargetKind ?? null,
         ...(requiresWorkspaceSignals?.length ? { requiresWorkspaceSignals } : {}),
-        ...(requiredDatasetSlots?.length ? { requiredDatasetSlots } : {}),
-        ...(typeof raw.datasetReady === 'boolean' ? { datasetReady: raw.datasetReady } : {}),
         ...(typeof raw.disabled === 'boolean' ? { disabled: raw.disabled } : {}),
-        ...(missingDatasetSlots?.length ? { missingDatasetSlots } : {}),
-        ...(typeof raw.guidanceRoute === 'string' && raw.guidanceRoute.trim()
-          ? { guidanceRoute: raw.guidanceRoute.trim() }
-          : {}),
-        ...(typeof raw.domainPackId === 'string' && raw.domainPackId.trim()
-          ? { domainPackId: raw.domainPackId.trim() }
-          : {}),
-        ...(typeof raw.presetId === 'string' && raw.presetId.trim()
-          ? { presetId: raw.presetId.trim() }
+        ...(typeof raw.source === 'string' && raw.source.trim()
+          ? { source: raw.source.trim() }
           : {}),
         ...(typeof raw.skillMounting === 'string' && raw.skillMounting.trim()
           ? { skillMounting: raw.skillMounting.trim() }

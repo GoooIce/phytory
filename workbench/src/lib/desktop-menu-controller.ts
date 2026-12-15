@@ -37,7 +37,6 @@ import {
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
 import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
-import { isLedgerWorkbenchRoute } from './ui-slice.ts';
 import {
   createWorkbenchPanelCoordinator,
   workbenchPanelCoordinator,
@@ -64,7 +63,7 @@ export interface DesktopMenuControllerOptions {
   presentationStore?: Pick<typeof defaultPresentationModeStore, 'getSnapshot' | 'subscribe'>;
   panelCoordinator?: Pick<
     IsolatedPanelCoordinator,
-    'enterStagePresentation' | 'enterLedgerPresentation' | 'exitPresentation'
+    'enterStagePresentation' | 'exitPresentation'
   >;
   hostAdapter?: DesktopMenuHostAdapter;
   hasOpenModal?: () => boolean;
@@ -82,10 +81,9 @@ export interface DesktopMenuController {
 }
 
 export function normalizeDesktopMenuRoute(route: unknown): DesktopMenuRoute {
-  if (route === 'canvas') return 'canvas';
   if (route === 'session' || route === 'sessions') return 'session';
   if (route === 'aux') return 'aux';
-  return 'ledger';
+  return 'canvas';
 }
 
 /**
@@ -273,12 +271,6 @@ export function createDesktopMenuController(
         env.events.emitOpenImportMaterials({ position: { x: 160, y: 120 } });
         return true;
       }
-      case 'import-domain-pack': {
-        exitTutorialIfNeeded({ preserveRoute: true });
-        openWorkbench();
-        store.getState().openSettingsSection('desktop-domain-packs');
-        return true;
-      }
       case 'export-canvas-json':
       case 'export-canvas-html': {
         if (!workbenchActive) {
@@ -372,11 +364,6 @@ export function createDesktopMenuController(
         if (menuState.route === 'session') {
           openWorkbench();
           return panelCoordinator.enterStagePresentation(state.sessionModeWorkspaceId);
-        }
-
-        if (isLedgerWorkbenchRoute(state.route)) {
-          openWorkbench();
-          return panelCoordinator.enterLedgerPresentation(state.route);
         }
 
         return false;

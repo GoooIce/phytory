@@ -13,7 +13,6 @@
 import { useSyncExternalStore } from 'react';
 import {
   BASE_STAGE_ACTIONS,
-  PACK_STAGE_ACTION_NAME_RE,
   containsUnsafeHtmlOrScript,
   validateIsolatedPanelReturnMessage,
   type FocusedEntityRef,
@@ -22,6 +21,26 @@ import {
   type ReportFilterValue,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
+  GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE,
+  GENERATIVE_ARTIFACT_READ_ASSET_TYPE,
+  MAX_BRIDGE_READ_ASSET_BYTES,
+  WORKBENCH_THEME_TOKEN_MAPS,
+  getWorkbenchThemeTokenMap,
+  isGenerativeArtifactExtraReturnType,
+  validateGenerativeArtifactReadAssetRequest,
+  validateGenerativeArtifactReturnMessage,
+  type GenerativeArtifactExtraReturnEvent,
+  type GenerativeWorkbenchThemeId,
+  type WorkbenchThemeTokenMap,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
+  CONFINED_ASSET_ROUTE_PREFIX,
+  CONFINED_RUNTIME_WORKSPACE_ID,
+  normalizeConfinedArtifactId,
+  normalizeConfinedWorkspaceId,
+  parseConfinedAssetPathname,
+} from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import {
   hasOpenModalDialog,
   type ModalDialogQueryRoot,
@@ -32,7 +51,6 @@ import {
   type WorkbenchTheme,
 } from './settings.ts';
 import {
-  isLedgerWorkbenchRoute,
   isWorkbenchRoute,
   type WorkbenchRoute,
 } from './ui-slice.ts';
@@ -97,6 +115,7 @@ export interface IsolatedPanelThemeChangedMessage {
   type: 'phytory:theme-changed';
   panelId: string;
   theme: WorkbenchTheme;
+  themeTokens?: WorkbenchThemeTokenMap;
   readOnly: true;
 }
 
@@ -105,6 +124,8 @@ export interface IsolatedPanelInitMessage {
   panelId: string;
   locale: WorkbenchLocale;
   theme: WorkbenchTheme;
+  themeTokens?: WorkbenchThemeTokenMap;
+  allThemeTokens?: Readonly<Record<GenerativeWorkbenchThemeId, WorkbenchThemeTokenMap>>;
   projectId: string | null;
   payload: unknown;
 }
@@ -136,10 +157,14 @@ export interface IsolatedPanelCanvasHandoffResult {
   error?: string;
 }
 
+export type IsolatedPanelReturnEvent =
+  | IsolatedPanelReadOnlyReturnEvent
+  | GenerativeArtifactExtraReturnEvent;
+
 export type IsolatedPanelReturnResult =
   | {
       handled: true;
-      event: IsolatedPanelReadOnlyReturnEvent;
+      event: IsolatedPanelReturnEvent;
       snapshotCard?: ReportStageCard;
       exportResult?: IsolatedPanelImageExportResult;
       handoff?: IsolatedPanelCanvasHandoffResult;
@@ -156,7 +181,7 @@ export type IsolatedPanelStageReturnHandler = (
   rawMessage: unknown,
   transportRejection?: IsolatedPanelReturnRejectedInfo,
 ) => (Pick<IsolatedPanelReturnResult, 'handled'> & {
-  event?: IsolatedPanelReadOnlyReturnEvent;
+  event?: IsolatedPanelReturnEvent;
   exportResult?: IsolatedPanelImageExportResult;
   error?: string;
 }) | void;
@@ -181,6 +206,9 @@ export interface IsolatedPanelMessageContext {
   panelId: string;
   iframeWindow: Window | null;
   expectedOrigin: string;
+  assetScopeId?: string | null;
+  artifactId?: string | null;
+  fetchAsset?: typeof fetch;
   pinnedOpaqueOriginRef?: { current: RuntimeOrigin | null };
   runtimeOriginCtor?: RuntimeOriginCtor | null;
   onReady: () => void;
@@ -193,8 +221,14 @@ export type IsolatedPanelDispatchResult =
   | {
       handled: true;
       event:
-        | IsolatedPanelReadOnlyReturnEvent
-        | { type: 'phytory:panel-ready' | 'phytory:navigate-route' | 'phytory:focus-node' };
+        | IsolatedPanelReturnEvent
+        | {
+            type:
+              | 'phytory:panel-ready'
+              | 'phytory:navigate-route'
+              | 'phytory:focus-node'
+              | 'phytory:stage-read-asset';
+          };
     }
   | { handled: false; ignored: true; rejected?: false; reason: string }
   | { handled: false; ignored?: false; rejected: true; error: string };
@@ -208,6 +242,9 @@ export interface IsolatedPanelBridgeOptions {
   expectedOrigin: string;
   getIframeWindow: () => Window | null;
   panelIdRef: { current: string };
+  assetScopeIdRef?: { current: string | null };
+  artifactIdRef?: { current: string | null };
+  fetchAsset?: typeof fetch;
   pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
   runtimeOriginCtor?: RuntimeOriginCtor | null;
   onReady: () => void;
@@ -238,7 +275,7 @@ export interface StagePresentationKeyOptions {
 
 // ── Presentation Mode State Machine ──────────────────────────────────────────
 
-export type PresentationContextKind = 'stage' | 'ledger';
+export type PresentationContextKind = 'stage';
 
 export interface PresentationModeState {
   readonly active: boolean;
@@ -291,9 +328,6 @@ export function isPresentationActiveForContext(
       && state.workspaceKey === stageWorkspaceKey(context.workspaceId ?? null)
     );
   }
-  if (state.kind === 'ledger') {
-    return isLedgerWorkbenchRoute(context.route) && state.route === context.route;
-  }
   return false;
 }
 
@@ -305,10 +339,6 @@ export interface PresentationModeStore {
     workspaceId: string | null,
     reportId: string,
     options?: { notice?: string | null },
-  ) => boolean;
-  enterLedger: (
-    route: string,
-    options?: { panelId?: string | null; notice?: string | null },
   ) => boolean;
   exit: () => boolean;
   reconcileContext: (context: { route: string; workspaceId?: string | null }) => boolean;
@@ -367,27 +397,6 @@ export function createPresentationModeStore(): PresentationModeStore {
         workspaceKey: wsKey,
         route: 'session',
         reportId: cleanReportId,
-        notice: nextNotice,
-      });
-      return true;
-    },
-    enterLedger: (route, options) => {
-      const cleanRoute = typeof route === 'string' ? route.trim() : '';
-      if (!isLedgerWorkbenchRoute(cleanRoute)) return false;
-      const cleanPanelId = typeof options?.panelId === 'string' && options.panelId.trim()
-        ? options.panelId.trim()
-        : cleanRoute;
-      const hasNoticeOption = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
-      const sameScope = snapshot.active && snapshot.kind === 'ledger' && snapshot.route === cleanRoute;
-      const nextNotice = hasNoticeOption
-        ? sanitizePresentationNotice(options?.notice)
-        : (sameScope ? snapshot.notice : null);
-      commit({
-        active: true,
-        kind: 'ledger',
-        workspaceKey: null,
-        route: cleanRoute,
-        reportId: cleanPanelId,
         notice: nextNotice,
       });
       return true;
@@ -659,7 +668,7 @@ export function isValidReadOnlyStageAction(
   if (!candidate || typeof candidate !== 'object') return false;
   const action = typeof candidate.action === 'string' ? candidate.action.trim() : '';
   if (!action) return false;
-  if (!ALLOWED_BASE_STAGE_ACTION_SET.has(action) && !PACK_STAGE_ACTION_NAME_RE.test(action)) {
+  if (!ALLOWED_BASE_STAGE_ACTION_SET.has(action)) {
     return false;
   }
   const params = candidate.params ?? {};
@@ -674,12 +683,20 @@ export function buildIsolatedPanelInitMessage(params: {
   theme: WorkbenchTheme;
   projectId: string | null;
   payload?: unknown;
+  includeThemeTokens?: boolean;
 }): IsolatedPanelInitMessage {
+  const normalizedTheme = normalizeWorkbenchTheme(params.theme);
   return {
     type: 'phytory:panel-init',
     panelId: params.panelId,
     locale: params.locale,
-    theme: normalizeWorkbenchTheme(params.theme),
+    theme: normalizedTheme,
+    ...(params.includeThemeTokens
+      ? {
+          themeTokens: getWorkbenchThemeTokenMap(normalizedTheme),
+          allThemeTokens: WORKBENCH_THEME_TOKEN_MAPS,
+        }
+      : {}),
     projectId: params.projectId,
     payload: params.payload ?? null,
   };
@@ -688,11 +705,16 @@ export function buildIsolatedPanelInitMessage(params: {
 export function buildIsolatedPanelThemeMessage(
   panelId: string,
   theme: WorkbenchTheme,
+  options?: { includeThemeTokens?: boolean },
 ): IsolatedPanelThemeChangedMessage {
+  const normalizedTheme = normalizeWorkbenchTheme(theme);
   return {
     type: 'phytory:theme-changed',
     panelId,
-    theme: normalizeWorkbenchTheme(theme),
+    theme: normalizedTheme,
+    ...(options?.includeThemeTokens
+      ? { themeTokens: getWorkbenchThemeTokenMap(normalizedTheme) }
+      : {}),
     readOnly: true,
   };
 }
@@ -830,6 +852,189 @@ function isAllowedSandboxedPanelOrigin(
   }
 }
 
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer === 'function') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return typeof btoa === 'function' ? btoa(binary) : '';
+}
+
+function isTextLikeConfinedMime(mimeType: string): boolean {
+  const lower = mimeType.toLowerCase();
+  return (
+    lower.startsWith('text/')
+    || lower.includes('json')
+    || lower.includes('xml')
+    || lower.startsWith('model/obj')
+    || lower.startsWith('chemical/x-pdb')
+  );
+}
+
+function executeConfinedBridgeAssetRead(
+  rawData: Record<string, unknown>,
+  context: IsolatedPanelMessageContext,
+): IsolatedPanelDispatchResult {
+  const iframeWindow = context.iframeWindow;
+  const replyToChild = (payload: Record<string, unknown>) => {
+    if (iframeWindow && typeof iframeWindow.postMessage === 'function') {
+      iframeWindow.postMessage(
+        {
+          type: GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE,
+          panelId: context.panelId,
+          readOnly: true,
+          ...payload,
+        },
+        '*',
+      );
+    }
+  };
+
+  const rawRequestId = typeof rawData.requestId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(rawData.requestId.trim())
+    ? rawData.requestId.trim()
+    : '';
+  const check = validateGenerativeArtifactReadAssetRequest(rawData, {
+    expectedPanelId: context.panelId,
+  });
+  if (!check.ok) {
+    if (rawRequestId) {
+      replyToChild({
+        requestId: rawRequestId,
+        ok: false,
+        status: 400,
+        error: check.error,
+      });
+    }
+    return { handled: false, rejected: true, error: check.error };
+  }
+
+  const req = check.request;
+  const cleanScopeId = normalizeConfinedWorkspaceId(
+    typeof context.assetScopeId === 'string' ? context.assetScopeId.trim() : '',
+  );
+  if (!cleanScopeId || cleanScopeId === CONFINED_RUNTIME_WORKSPACE_ID) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: 403,
+      error: 'workspace_scope_unavailable',
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  let candidatePathname: string;
+  if (req.scope === 'artifact') {
+    const cleanArtifactId = normalizeConfinedArtifactId(
+      typeof context.artifactId === 'string' ? context.artifactId.trim() : '',
+    );
+    if (!cleanArtifactId) {
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: false,
+        status: 404,
+        error: 'artifact_scope_unavailable',
+      });
+      return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+    }
+    candidatePathname = `${CONFINED_ASSET_ROUTE_PREFIX}${encodeURIComponent(cleanScopeId)}/.phytory/artifacts/${encodeURIComponent(cleanArtifactId)}/${req.relPath}`;
+  } else {
+    candidatePathname = `${CONFINED_ASSET_ROUTE_PREFIX}${encodeURIComponent(cleanScopeId)}/${req.relPath}`;
+  }
+
+  const parsed = parseConfinedAssetPathname(candidatePathname);
+  if (!parsed.ok || parsed.workspaceId !== cleanScopeId) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: parsed.ok ? 403 : parsed.status,
+      error: parsed.ok ? 'cross_workspace_forbidden' : parsed.reason,
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  const fetchFn = context.fetchAsset
+    ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchFn) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: 503,
+      error: 'fetch_unavailable',
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  const baseOrigin = context.expectedOrigin && context.expectedOrigin !== 'null'
+    ? context.expectedOrigin.replace(/\/+$/, '')
+    : '';
+  const fetchUrl = baseOrigin ? `${baseOrigin}${candidatePathname}` : candidatePathname;
+  const maxBytes = Math.min(parsed.maxBytes, MAX_BRIDGE_READ_ASSET_BYTES);
+
+  void (async () => {
+    try {
+      const response = await fetchFn(fetchUrl, {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        replyToChild({
+          panelId: req.panelId,
+          requestId: req.requestId,
+          ok: false,
+          status: response.status,
+          error: `http_${response.status}`,
+        });
+        return;
+      }
+      const ab = await response.arrayBuffer();
+      if (ab.byteLength > maxBytes) {
+        replyToChild({
+          panelId: req.panelId,
+          requestId: req.requestId,
+          ok: false,
+          status: 413,
+          error: 'payload_too_large',
+        });
+        return;
+      }
+      const bytes = new Uint8Array(ab);
+      const mimeType = response.headers.get('content-type') || parsed.mimeType;
+      const base64 = encodeBytesToBase64(bytes);
+      const text = isTextLikeConfinedMime(mimeType)
+        ? new TextDecoder('utf-8').decode(bytes)
+        : undefined;
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: true,
+        status: response.status,
+        mimeType,
+        ...(text !== undefined ? { text } : {}),
+        base64,
+      });
+    } catch (err) {
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: false,
+        status: 500,
+        error: err instanceof Error && err.message ? err.message.slice(0, 160) : 'asset_fetch_failed',
+      });
+    }
+  })();
+
+  return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+}
+
 /**
  * Fail-closed sandboxed iframe postMessage dispatcher for isolated domain panels (ADR-0016 / ADR-0020 / ADR-0022).
  * Enforces `event.source === iframeWindow` and opaque-or-same-origin pinning, handles host-shell
@@ -886,6 +1091,10 @@ export function dispatchIsolatedPanelMessage(
         return { handled: true, event: { type: 'phytory:focus-node' } };
       }
     }
+
+    if (type === GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
+      return executeConfinedBridgeAssetRead(msg, context);
+    }
   }
 
   if (!context.onStageReturn) {
@@ -941,6 +1150,9 @@ export function attachIsolatedPanelBridge(
       panelId: options.panelIdRef.current,
       iframeWindow: options.getIframeWindow(),
       expectedOrigin: options.expectedOrigin,
+      assetScopeId: options.assetScopeIdRef?.current ?? null,
+      artifactId: options.artifactIdRef?.current ?? null,
+      fetchAsset: options.fetchAsset,
       pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
       runtimeOriginCtor: options.runtimeOriginCtor,
       onReady: options.onReady,
@@ -1025,36 +1237,25 @@ export interface IsolatedPanelHostAdapter {
     deduplicated?: boolean;
   }) => void;
   readonly focusStageReport: (workspaceId: string | null, reportId: string | null) => void;
+  readonly applyStageAction?: (
+    workspaceId: string | null,
+    action: unknown,
+  ) => { applied: boolean; fallbackNotice?: string };
 }
 
-export type IsolatedPanelReturnTarget =
-  | {
-      readonly kind: 'stage';
-      readonly workspaceId: string | null;
-      readonly card: ReportStageCard;
-      readonly panelId?: string;
-      readonly locale?: WorkbenchLocale;
-      readonly sharedFilterDefs?: readonly ReportFilterDef[];
-      readonly refresh?: boolean;
-      readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
-      readonly onExportImage?: (
-        event: IsolatedPanelStageExportImageEvent,
-      ) => IsolatedPanelImageExportResult;
-    }
-  | {
-      readonly kind: 'ledger';
-      readonly route: string;
-      readonly panelId: string;
-      readonly title: string;
-      readonly workspaceId: string | null;
-      readonly locale?: WorkbenchLocale;
-      readonly sharedFilterDefs?: readonly ReportFilterDef[];
-      readonly refresh?: boolean;
-      readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
-      readonly onExportImage?: (
-        event: IsolatedPanelStageExportImageEvent,
-      ) => IsolatedPanelImageExportResult;
-    };
+export interface IsolatedPanelReturnTarget {
+  readonly kind: 'stage';
+  readonly workspaceId: string | null;
+  readonly card: ReportStageCard;
+  readonly panelId?: string;
+  readonly locale?: WorkbenchLocale;
+  readonly sharedFilterDefs?: readonly ReportFilterDef[];
+  readonly refresh?: boolean;
+  readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
+  readonly onExportImage?: (
+    event: IsolatedPanelStageExportImageEvent,
+  ) => IsolatedPanelImageExportResult;
+}
 
 export interface IsolatedPanelCoordinator {
   readonly presentationStore: PresentationModeStore;
@@ -1066,10 +1267,6 @@ export interface IsolatedPanelCoordinator {
   enterStagePresentation: (
     workspaceId: string | null,
     options?: { reportId?: string | null; notice?: string | null },
-  ) => boolean;
-  enterLedgerPresentation: (
-    route: string,
-    options?: { panelId?: string | null; notice?: string | null },
   ) => boolean;
   exitPresentation: () => boolean;
   toggleStagePresentation: (
@@ -1227,11 +1424,6 @@ export function createIsolatedPanelCoordinator(
     });
   };
 
-  const enterLedgerPresentation: IsolatedPanelCoordinator['enterLedgerPresentation'] = (
-    route,
-    options,
-  ) => presentationStore.enterLedger(route, options);
-
   const exitPresentation: IsolatedPanelCoordinator['exitPresentation'] = () => presentationStore.exit();
 
   const toggleStagePresentation: IsolatedPanelCoordinator['toggleStagePresentation'] = (
@@ -1303,9 +1495,7 @@ export function createIsolatedPanelCoordinator(
   ) => {
     const locale = resolveLocale(target.locale);
     const isEn = locale === 'en';
-    const expectedPanelId = target.kind === 'stage'
-      ? (target.panelId?.trim() || target.card.id)
-      : target.panelId.trim();
+    const expectedPanelId = target.panelId?.trim() || target.card.id;
     const noticePanelId = transportRejection?.panelId?.trim() || expectedPanelId;
 
     const rejectWithNotice = (
@@ -1338,14 +1528,58 @@ export function createIsolatedPanelCoordinator(
 
     if (transportRejection) {
       return rejectWithNotice(transportRejection.type, transportRejection.error, {
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
     const slice = adapter.getStageSlice(target.workspaceId);
     const effectiveSharedFilterDefs = target.sharedFilterDefs ?? resolveEffectiveSharedFilterDefs(slice);
 
-    // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed across BOTH modes.
+    const rawRec = asRecord(rawMessage);
+    if (rawRec && isGenerativeArtifactExtraReturnType(typeof rawRec.type === 'string' ? rawRec.type.trim() : '')) {
+      const artifactChecked = validateGenerativeArtifactReturnMessage(rawMessage, {
+        expectedPanelId,
+        sharedFilterDefs: effectiveSharedFilterDefs,
+      });
+      if (!artifactChecked.ok) {
+        const rawType = typeof rawRec.type === 'string' && rawRec.type.trim() ? rawRec.type.trim() : 'unknown';
+        return rejectWithNotice(rawType, artifactChecked.error, { notifyToast: false });
+      }
+      const artifactEvent = artifactChecked.event;
+      if (artifactEvent.type === 'phytory:stage-prefill') {
+        adapter.setComposerPrefillDraft(target.workspaceId, {
+          text: artifactEvent.draftPrompt,
+          panelId: artifactEvent.panelId,
+        });
+        return { handled: true, event: artifactEvent };
+      }
+      // phytory:stage-action-request
+      if (adapter.applyStageAction) {
+        const appliedRes = adapter.applyStageAction(target.workspaceId, artifactEvent.stageAction);
+        if (!appliedRes.applied) {
+          return rejectWithNotice(
+            artifactEvent.type,
+            appliedRes.fallbackNotice ?? 'Read-only Stage Action rejected',
+            { notifyToast: false },
+          );
+        }
+      } else if (artifactEvent.stageAction.action === 'focus_report') {
+        adapter.focusStageReport(target.workspaceId, artifactEvent.stageAction.reportId);
+      } else if (artifactEvent.stageAction.action === 'focus_entity') {
+        void adapter.setFocusedEntity(target.workspaceId, artifactEvent.stageAction.entity, {
+          debounceMs: 0,
+          refresh: target.refresh !== false,
+        });
+      } else if (artifactEvent.stageAction.action === 'set_shared_filters') {
+        void adapter.setSharedFilters(target.workspaceId, artifactEvent.stageAction.filters, {
+          debounceMs: 0,
+          refresh: target.refresh !== false,
+        });
+      }
+      return { handled: true, event: artifactEvent };
+    }
+
+    // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed.
     const checked = validateIsolatedPanelReturnMessage(rawMessage, {
       expectedPanelId,
       sharedFilterDefs: effectiveSharedFilterDefs,
@@ -1355,7 +1589,7 @@ export function createIsolatedPanelCoordinator(
       const rec = asRecord(rawMessage);
       const rawType = typeof rec?.type === 'string' && rec.type.trim() ? rec.type.trim() : 'unknown';
       return rejectWithNotice(rawType, checked.error, {
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
@@ -1380,9 +1614,7 @@ export function createIsolatedPanelCoordinator(
         });
       }
 
-      const shouldRefresh = target.kind === 'stage'
-        ? target.refresh !== false
-        : target.refresh === true;
+      const shouldRefresh = target.refresh !== false;
 
       if (shouldRefresh) {
         const afterSlice = adapter.getStageSlice(target.workspaceId);
@@ -1429,18 +1661,12 @@ export function createIsolatedPanelCoordinator(
 
     // 2. phytory:stage-cite — attaches citation chip + draft-only prefill (NEVER auto-submits)
     if (verified.type === 'phytory:stage-cite') {
-      const sourceMeta = target.kind === 'stage'
-        ? target.card
-        : { id: target.panelId, title: target.title, badge: isEn ? 'Extension Panel' : '扩展面板' };
-      adapter.citeReport(target.workspaceId, buildIsolatedPanelCitationChip(sourceMeta, verified));
+      adapter.citeReport(target.workspaceId, buildIsolatedPanelCitationChip(target.card, verified));
       if (verified.draftPrompt) {
         adapter.setComposerPrefillDraft(target.workspaceId, {
           text: verified.draftPrompt,
           panelId: verified.panelId,
         });
-      }
-      if (target.kind === 'ledger') {
-        adapter.enterSessionMode();
       }
       return { handled: true, event: verified };
     }
@@ -1448,17 +1674,10 @@ export function createIsolatedPanelCoordinator(
     // 3. phytory:stage-presentation — unified single Presentation Mode state machine
     if (verified.type === 'phytory:stage-presentation') {
       if (verified.active) {
-        if (target.kind === 'stage') {
-          enterStagePresentation(target.workspaceId, {
-            reportId: target.card.id,
-            notice: verified.notice ?? null,
-          });
-        } else {
-          enterLedgerPresentation(target.route, {
-            panelId: target.panelId,
-            notice: verified.notice ?? null,
-          });
-        }
+        enterStagePresentation(target.workspaceId, {
+          reportId: target.card.id,
+          notice: verified.notice ?? null,
+        });
       } else {
         exitPresentation();
       }
@@ -1477,15 +1696,8 @@ export function createIsolatedPanelCoordinator(
     }
 
     // 5. phytory:stage-send-canvas — protocol-normalized snapshot card + unified canvas handoff
-    const sourceCardMeta = target.kind === 'stage'
-      ? target.card
-      : {
-          id: target.panelId,
-          badge: isEn ? 'Extension Panel' : '扩展面板',
-          source: 'domain_pack' as const,
-        };
     const snapshotCard = buildCardFromIsolatedPanelSendCanvas(
-      sourceCardMeta,
+      target.card,
       verified,
       adapter.getStageSlice(target.workspaceId),
     );
@@ -1495,7 +1707,7 @@ export function createIsolatedPanelCoordinator(
         : `隔离微面板「${verified.panelId}」提交的画布快照未通过只读契约校验，已拦截。`;
       return rejectWithNotice(verified.type, 'Canvas snapshot failed read-only normalization', {
         customMessage: msg,
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
@@ -1552,7 +1764,6 @@ export function createIsolatedPanelCoordinator(
       });
     },
     enterStagePresentation,
-    enterLedgerPresentation,
     exitPresentation,
     toggleStagePresentation,
     reconcilePresentationContext,

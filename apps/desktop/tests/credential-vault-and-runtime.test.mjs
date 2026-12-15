@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
@@ -23,9 +24,8 @@ import {
   spawnManagedPython,
 } from '../src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
-import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import { clampWindowBounds } from '../src/window-state.mjs';
-import { buildDomainPackArchive, loadPreloadBridge, makeAesCryptoAdapter, makeTestPackDirs } from './test-helpers.mjs';
+import { loadPreloadBridge, makeAesCryptoAdapter } from './test-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -368,19 +368,17 @@ test('CredentialVault persists deepseek-account-platform grant/device records an
   }
 });
 
-test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanly', async () => {
+test('protocol-proxy routes shell, workspace-assets, and clamps window bounds cleanly', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-proto-'));
   try {
-    const panelDir = join(root, 'smoke-panel');
-    await mkdir(panelDir, { recursive: true });
-    await writeFile(join(panelDir, 'index.html'), '<h1>panel</h1>');
+    const wsDir = join(root, 'ws-demo');
+    await mkdir(join(wsDir, '.phytory', 'artifacts', 'micro-app-1'), { recursive: true });
+    await writeFile(join(wsDir, '.phytory', 'artifacts', 'micro-app-1', 'index.html'), '<h1>micro-app</h1>');
     await writeFile(join(root, 'loading.html'), '<html><body>loading</body></html>');
     const handler = createDesktopProtocolHandler({
       shellDir: root,
       getHostSession: () => null,
-      confinedAssetLookup: {
-        lookupPack: (packId) => (packId === 'smoke-fixture-pack' ? { panelRootDir: panelDir } : null),
-      },
+      resolveWorkspaceRootById: async (wsId) => (wsId === 'ws-demo' ? wsDir : null),
     });
     const shellRes = await handler(new Request('phytory-app://shell/loading.html'));
     assert.equal(shellRes.status, 200);
@@ -389,22 +387,30 @@ test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanl
     await symlink(outsideSecret, join(root, 'escape.txt'));
     const escapeRes = await handler(new Request('phytory-app://shell/escape.txt'));
     assert.equal(escapeRes.status, 403);
-    const packRes = await handler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'));
-    assert.equal(packRes.status, 200);
-    assert.equal(await packRes.text(), '<h1>panel</h1>');
+    const artifactRes = await handler(
+      new Request('phytory-app://app/workspace-assets/ws-demo/.phytory/artifacts/micro-app-1/index.html'),
+    );
+    assert.equal(artifactRes.status, 200);
+    assert.equal(await artifactRes.text(), '<h1>micro-app</h1>');
 
-    // Legacy resolveDomainPackAsset panel-only fallback is deleted: omitted lookup fails closed with 404 JSON
     const noLookupHandler = createDesktopProtocolHandler({
       shellDir: root,
       getHostSession: () => null,
-      resolveDomainPackAsset: async () => ({ body: Buffer.from('legacy'), mimeType: 'text/html' }),
     });
-    const missingRes = await noLookupHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'));
-    assert.equal(missingRes.status, 404);
-    assert.equal(missingRes.headers.get('content-type'), 'application/json; charset=utf-8');
-    assert.equal(missingRes.headers.get('cache-control'), 'no-store');
-    assert.equal(missingRes.headers.get('x-content-type-options'), 'nosniff');
-    assert.deepEqual(await missingRes.json(), { error: 'pack_not_found' });
+    const missingResolverRes = await noLookupHandler(
+      new Request('phytory-app://app/workspace-assets/ws-demo/.phytory/artifacts/micro-app-1/index.html'),
+    );
+    assert.equal(missingResolverRes.status, 403);
+    assert.equal(missingResolverRes.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(missingResolverRes.headers.get('cache-control'), 'no-store');
+    assert.equal(missingResolverRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await missingResolverRes.json(), { error: 'workspace_resolver_unavailable' });
+
+    const missingWsRes = await handler(
+      new Request('phytory-app://app/workspace-assets/ws-unknown/.phytory/artifacts/micro-app-1/index.html'),
+    );
+    assert.equal(missingWsRes.status, 404);
+    assert.deepEqual(await missingWsRes.json(), { error: 'workspace_not_found' });
 
     const bounds = clampWindowBounds({ width: 5000, height: 4000, x: 2000, y: 2000 }, { x: 0, y: 0, width: 1440, height: 900 });
     assert.equal(bounds.width, 1440);
@@ -512,59 +518,30 @@ test('authenticateHostSession and forwardToLoopbackHost inject __DSH_TRANSPORT__
   assert.ok(seenRequests.length >= 6);
 });
 
-test('Confined Asset Route serves extended MIME, validated dataset slots, and workspace media/scenes for Origin: null while failing closed without loopback fallthrough', async (t) => {
+test('Confined Workspace Asset Route serves artifact bundles, extended MIME types, and workspace media/scenes for Origin: null while failing closed without loopback fallthrough', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-confined-proto-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = makeTestPackDirs(root);
-
-  const manifest = {
-    packId: 'viewer-pack',
-    name: 'Viewer Pack',
-    version: '1.0.0',
-    compatibleHostContract: '^2.0.0',
-    isolatedPanels: [{ id: 'viewer-panel', entry: 'panel/index.html' }],
-    dataRequirements: [
-      { id: 'mesh-atlas', required: true, requiredFiles: ['catalog.json'] },
-      { id: 'optional-ext', required: false, requiredFiles: ['must-exist.txt'] },
-    ],
-  };
 
   const glbBytes = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]);
   const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const webpBytes = Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'binary');
-  const archivePath = join(root, 'viewer-1.0.0.phytorypack');
-  await writeFile(
-    archivePath,
-    buildDomainPackArchive(manifest, {
-      includeDefaultPlugin: false,
-      includeDefaultPanel: true,
-      extraFiles: {
-        'panel/models/sample.glb': glbBytes,
-        'panel/models/sample.gltf': '{"asset":{"version":"2.0"}}',
-        'panel/models/buffer.bin': Buffer.from([1, 2, 3, 4]),
-        'panel/runtime/decoder.wasm': wasmBytes,
-        'panel/media/preview.jpg': jpgBytes,
-        'panel/media/preview.jpeg': jpgBytes,
-        'panel/media/thumb.webp': webpBytes,
-      },
-    }),
-  );
 
-  // Valid required dataset slot
-  const validDatasetDir = join(root, 'dataset-atlas');
-  await mkdir(join(validDatasetDir, 'meshes'), { recursive: true });
-  await writeFile(join(validDatasetDir, 'catalog.json'), '{"count":1}\n', 'utf8');
-  await writeFile(join(validDatasetDir, 'meshes', 'part.glb'), glbBytes);
-  await writeFile(join(validDatasetDir, 'evil.html'), '<script>alert(1)</script>', 'utf8');
-
-  // Failed optional dataset slot (missing required file `must-exist.txt`)
-  const badOptionalDir = join(root, 'dataset-optional-bad');
-  await mkdir(badOptionalDir, { recursive: true });
-  await writeFile(join(badOptionalDir, 'unverified.glb'), glbBytes);
-
-  // Registered workspace directory with media, confined scene JSON, forbidden files, and ledgers
+  // Registered workspace directory with generative artifact bundle, media, confined scene JSON, forbidden files, and ledgers
   const wsDir = join(root, 'ws-case-01');
+  const artifactDir = join(wsDir, '.phytory', 'artifacts', 'viewer-app');
+  await mkdir(join(artifactDir, 'models'), { recursive: true });
+  await mkdir(join(artifactDir, 'runtime'), { recursive: true });
+  await mkdir(join(artifactDir, 'media'), { recursive: true });
+  await writeFile(join(artifactDir, 'index.html'), '<!doctype html><html><body>viewer</body></html>\n', 'utf8');
+  await writeFile(join(artifactDir, 'models', 'sample.glb'), glbBytes);
+  await writeFile(join(artifactDir, 'models', 'sample.gltf'), '{"asset":{"version":"2.0"}}', 'utf8');
+  await writeFile(join(artifactDir, 'models', 'buffer.bin'), Buffer.from([1, 2, 3, 4]));
+  await writeFile(join(artifactDir, 'runtime', 'decoder.wasm'), wasmBytes);
+  await writeFile(join(artifactDir, 'media', 'preview.jpg'), jpgBytes);
+  await writeFile(join(artifactDir, 'media', 'preview.jpeg'), jpgBytes);
+  await writeFile(join(artifactDir, 'media', 'thumb.webp'), webpBytes);
+
   await mkdir(join(wsDir, 'media'), { recursive: true });
   await mkdir(join(wsDir, '.phytory', 'scenes'), { recursive: true });
   await mkdir(join(wsDir, '.phytory', 'human-records'), { recursive: true });
@@ -580,28 +557,17 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   await writeFile(join(wsDir, 'page.html'), '<h1>nope</h1>', 'utf8');
   await writeFile(join(wsDir, 'node_modules', 'pkg', 'icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
-  // Plant symlink escapes in dataset and workspace
+  // Plant symlink escapes in artifact dir and workspace media
   const outsideSecret = join(root, 'outside.glb');
   await writeFile(outsideSecret, glbBytes);
-  await symlink(outsideSecret, join(validDatasetDir, 'meshes', 'symlink.glb'));
+  await symlink(outsideSecret, join(artifactDir, 'models', 'symlink.glb'));
   await symlink(outsideSecret, join(wsDir, 'media', 'symlink.glb'));
-
-  const ctrl = createDomainPackController({ dirs });
-  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
-  assert.equal((await ctrl.bindDataset({ packId: 'viewer-pack', requirementId: 'mesh-atlas', directoryPath: validDatasetDir })).ok, true);
-  // Write failed optional binding directly into bindings.json as if dataset broke before boot
-  const bindingsPath = join(dirs.packagesDir, 'bindings.json');
-  const bindingsState = JSON.parse(await readFile(bindingsPath, 'utf8'));
-  bindingsState.bindings['viewer-pack']['optional-ext'] = { directoryPath: badOptionalDir };
-  await writeFile(bindingsPath, JSON.stringify(bindingsState, null, 2), 'utf8');
-  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
 
   let upstreamForwarded = 0;
   const handler = createDesktopProtocolHandler({
     shellDir: root,
     getHostSession: () => ({ baseUrl: 'http://127.0.0.1:41999', cookie: 'dsh_session=tok' }),
-    confinedAssetLookup: ctrl.confinedAssetLookup,
+    isSafeMode: () => false,
     resolveWorkspaceRootById: async (wsId) => (wsId === 'ws-case-01' ? wsDir : null),
     fetchFn: async () => {
       upstreamForwarded += 1;
@@ -609,8 +575,9 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
     },
   });
 
-  // 1. Panel extended MIME types with Origin: null (opaque sandboxed iframe)
-  const expectedPanelAssets = [
+  // 1. Artifact bundle extended MIME types with Origin: null (opaque sandboxed iframe)
+  const expectedArtifactAssets = [
+    ['index.html', 'text/html; charset=utf-8'],
     ['models/sample.glb', 'model/gltf-binary'],
     ['models/sample.gltf', 'model/gltf+json'],
     ['models/buffer.bin', 'application/octet-stream'],
@@ -619,8 +586,8 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
     ['media/preview.jpeg', 'image/jpeg'],
     ['media/thumb.webp', 'image/webp'],
   ];
-  for (const [relPath, expectedMime] of expectedPanelAssets) {
-    const res = await handler(new Request(`phytory-app://app/domain-packs/viewer-pack/${relPath}`, {
+  for (const [relPath, expectedMime] of expectedArtifactAssets) {
+    const res = await handler(new Request(`phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/${relPath}`, {
       headers: { origin: 'null' },
     }));
     assert.equal(res.status, 200, `Expected 200 for ${relPath}`);
@@ -628,11 +595,19 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('cache-control'), 'no-store');
-    assert.equal(res.headers.get('content-security-policy'), null);
+    assert.equal(res.headers.get('content-security-policy'), CONFINED_ARTIFACT_OFFLINE_CSP);
   }
 
+  // Built-in offline runtime bridge route works over phytory-app://app/workspace-assets/__runtime__/...
+  const runtimeBridgeRes = await handler(new Request('phytory-app://app/workspace-assets/__runtime__/phytory-artifact-bridge.js', {
+    headers: { origin: 'null' },
+  }));
+  assert.equal(runtimeBridgeRes.status, 200);
+  assert.equal(runtimeBridgeRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.match(await runtimeBridgeRes.text(), /PhytoryArtifactBridge/);
+
   // HEAD returns 200 with empty body and content-length
-  const headRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/models/sample.glb', {
+  const headRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/models/sample.glb', {
     method: 'HEAD',
     headers: { origin: 'null' },
   }));
@@ -640,20 +615,8 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(headRes.headers.get('content-length'), String(glbBytes.length));
   assert.equal((await headRes.arrayBuffer()).byteLength, 0);
 
-  // 2. Validated dataset slot asset with sandbox CSP
-  const dsRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/datasets/mesh-atlas/meshes/part.glb', {
-    headers: { origin: 'null' },
-  }));
-  assert.equal(dsRes.status, 200);
-  assert.equal(dsRes.headers.get('content-type'), 'model/gltf-binary');
-  assert.equal(dsRes.headers.get('access-control-allow-origin'), '*');
-  assert.equal(dsRes.headers.get('x-content-type-options'), 'nosniff');
-  assert.equal(dsRes.headers.get('cache-control'), 'no-store');
-  assert.equal(dsRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
-  assert.deepEqual(Buffer.from(await dsRes.arrayBuffer()), glbBytes);
-
-  // 3. Workspace whitelisted media & confined `.phytory/scenes/*.json` with sandbox CSP
-  const wsMediaRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/workspace/ws-case-01/media/slice.webp', {
+  // 2. Workspace whitelisted media & confined `.phytory/scenes/*.json` with sandbox CSP
+  const wsMediaRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/media/slice.webp', {
     headers: { origin: 'null' },
   }));
   assert.equal(wsMediaRes.status, 200);
@@ -661,7 +624,7 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(wsMediaRes.headers.get('access-control-allow-origin'), '*');
   assert.equal(wsMediaRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
 
-  const wsSceneRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/workspace/ws-case-01/.phytory/scenes/view-1.json', {
+  const wsSceneRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/scenes/view-1.json', {
     headers: { origin: 'null' },
   }));
   assert.equal(wsSceneRes.status, 200);
@@ -669,9 +632,9 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(wsSceneRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
   assert.deepEqual(await wsSceneRes.json(), { camera: [0, 1, 2] });
 
-  // 4. Non-GET/HEAD -> 405 with uniform JSON error envelope
+  // 3. Non-GET/HEAD -> 405 with uniform JSON error envelope
   for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
-    const res = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/index.html', { method }));
+    const res = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/index.html', { method }));
     assert.equal(res.status, 405, `Expected 405 for ${method}`);
     assert.equal(res.headers.get('allow'), 'GET, HEAD');
     assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
@@ -680,8 +643,8 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
     assert.deepEqual(await res.json(), { error: 'method_not_allowed' });
   }
 
-  // 5. Third-party remote Origin -> 403 (JSON body on GET, empty body on HEAD)
-  const evilOriginRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/models/sample.glb', {
+  // 4. Third-party remote Origin -> 403 (JSON body on GET, empty body on HEAD)
+  const evilOriginRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/models/sample.glb', {
     headers: { origin: 'https://evil.example' },
   }));
   assert.equal(evilOriginRes.status, 403);
@@ -690,7 +653,7 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(evilOriginRes.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await evilOriginRes.json(), { error: 'untrusted_origin' });
 
-  const evilOriginHeadRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/models/sample.glb', {
+  const evilOriginHeadRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/models/sample.glb', {
     method: 'HEAD',
     headers: { origin: 'https://evil.example' },
   }));
@@ -699,23 +662,19 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(evilOriginHeadRes.headers.get('x-content-type-options'), 'nosniff');
   assert.equal((await evilOriginHeadRes.arrayBuffer()).byteLength, 0);
 
-  // 6. Undeclared slot, failed optional slot, disallowed types, ledgers, symlinks, traversal -> fail closed
+  // 5. Disallowed types, ledgers, symlinks, traversal, unknown workspace -> fail closed
   const forbiddenOrMissingPaths = [
-    ['/domain-packs/viewer-pack/datasets/undeclared-slot/catalog.json', 403],
-    ['/domain-packs/viewer-pack/datasets/optional-ext/unverified.glb', 403],
-    ['/domain-packs/viewer-pack/datasets/mesh-atlas/evil.html', 403],
-    ['/domain-packs/viewer-pack/datasets/mesh-atlas/meshes/symlink.glb', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/media/symlink.glb', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/config.json', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/.env', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/page.html', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/node_modules/pkg/icon.png', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/.phytory/human-records/rec.json', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-case-01/.phytory/human-decisions/dec.json', 403],
-    ['/domain-packs/viewer-pack/sub%2f..%2fmanifest.json', 403],
-    ['/domain-packs/viewer-pack/sub%5cindex.html', 403],
-    ['/domain-packs/viewer-pack/workspace/ws-unknown/media/slice.webp', 404],
-    ['/domain-packs/unknown-pack/index.html', 404],
+    ['/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/models/symlink.glb', 403],
+    ['/workspace-assets/ws-case-01/media/symlink.glb', 403],
+    ['/workspace-assets/ws-case-01/config.json', 403],
+    ['/workspace-assets/ws-case-01/.env', 403],
+    ['/workspace-assets/ws-case-01/page.html', 403],
+    ['/workspace-assets/ws-case-01/node_modules/pkg/icon.png', 403],
+    ['/workspace-assets/ws-case-01/.phytory/human-records/rec.json', 403],
+    ['/workspace-assets/ws-case-01/.phytory/human-decisions/dec.json', 403],
+    ['/workspace-assets/ws-case-01/sub%2f..%2fconfig.json', 403],
+    ['/workspace-assets/ws-case-01/sub%5cindex.html', 403],
+    ['/workspace-assets/ws-unknown/media/slice.webp', 404],
   ];
   for (const [pathname, expectedStatus] of forbiddenOrMissingPaths) {
     const res = await handler(new Request(`phytory-app://app${pathname}`, {
@@ -726,9 +685,9 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
 
   // Raw unnormalized `%2e%2e`, `..`, and `\` traversal probes (bypassing WHATWG Request normalization) -> 403
   for (const rawBadPath of [
-    '/domain-packs/viewer-pack/%2e%2e/manifest.json',
-    '/domain-packs/viewer-pack/sub/%2e%2e/index.html',
-    '/domain-packs/viewer-pack/sub\\index.html',
+    '/workspace-assets/ws-case-01/%2e%2e/outside.glb',
+    '/workspace-assets/ws-case-01/media/%2e%2e/config.json',
+    '/workspace-assets/ws-case-01/media\\slice.webp',
   ]) {
     const res = await handler({
       url: `phytory-app://app${rawBadPath}`,
@@ -738,11 +697,11 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
     assert.equal(res.status, 403, `Expected 403 for raw ${rawBadPath}, got ${res.status}`);
   }
   // WHATWG-normalized `new Request(.../%2e%2e/...)` still fails closed without loopback fallthrough
-  const normalizedEscapeRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/%2e%2e/manifest.json', {
+  const normalizedEscapeRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/%2e%2e/outside.glb', {
     headers: { origin: 'null' },
   }));
-  assert.ok(normalizedEscapeRes.status === 400 || normalizedEscapeRes.status === 403);
+  assert.ok([400, 403, 404].includes(normalizedEscapeRes.status));
 
-  // Zero requests under /domain-packs/* may ever fall through to loopback host
+  // Zero requests under /workspace-assets/* may ever fall through to loopback host
   assert.equal(upstreamForwarded, 0);
 });

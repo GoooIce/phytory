@@ -103,17 +103,3 @@ const { data } = await page.cdp('Page.captureScreenshot', {
 ```
 
 Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. When cleaning up, finish only the temporary verification script's printed `taskSpaceId` (`keep: []`) so existing user-retained preview spaces remain untouched, terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.
-
-## 5. Preview an external `.phytorypack` domain pack
-
-To visually verify an external `.phytorypack` (and optional read-only dataset slots) inside the live workbench without writing ad-hoc overlay scripts, build the workbench bundle (`npm --prefix workbench run build`) and launch the neutral preview runner as a background daemon (`WaitMsBeforeAsync: 5000`, `IsDaemon: true`):
-
-```bash
-rtk bypass node scripts/preview_domain_pack.mjs \
-  --pack /abs/path/to/dist/<packId>-<semver>.phytorypack \
-  --bind <slotId>=/abs/path/to/dataset-dir \
-  --default-model magpie:group/qwen4un \
-  --port 3095
-```
-
-Read the printed `dsh web: http://127.0.0.1:3095/?token=...` URL from the daemon log, clear stale loopback cookies via `Storage.clearDataForOrigin`, and navigate `ego-browser` to that exact URL. Stopping the daemon cleans up its temporary `PHYTORY_DATA_DIR` automatically (pass `--overlay-only` to inspect the generated overlay without starting `dsh`). Note that live embedded `<iframe src="/domain-packs/<packId>/*">` rendering requires a host build with ADR-0022 confined asset routes enabled; on hosts without those routes, preview covers preset/skills/quick-tasks while isolated-panel cards render blank.

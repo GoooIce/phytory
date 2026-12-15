@@ -741,6 +741,7 @@ export function CanvasRightDrawer({
                           receipt={latestReceipt}
                           cardArchived={node.data.archived}
                           canMutate={capabilities.canMutateNode}
+                          surfaceContext="drawer"
                         />
                       </div>
                     ) : (
@@ -1047,6 +1048,14 @@ export function CanvasRightDrawer({
                       mode: 'interactive',
                       isStreaming: node.data.dshTurnState === 'running',
                       readOnly: !capabilities.canMutateNode,
+                      workspaceId: effectiveWorkspaceId,
+                      sessionId:
+                        node.data.dshSessionId
+                        ?? node.data.importSessionId
+                        ?? node.data.researchSessionId
+                        ?? node.data.canvasAnswer?.sessionId
+                        ?? null,
+                      containerSurface: 'drawer',
                       onIntent: (intent) => {
                         if (intent.type === 'prefill_followup' && capabilities.canMutateNode) {
                           try {

@@ -4,19 +4,36 @@ import type {
   PhytoryUiBlockDescriptor,
   PhytoryUiStateBinding,
   PhytoryUiSurfaceIntent,
+  PhytoryUiWorkspaceDataBinding,
 } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import type { WorkbenchLocale } from '../settings.ts';
+import type { WorkspaceDataSliceResult } from '../workspace-reports-client.ts';
 
 export type SurfaceIntent =
   | PhytoryUiSurfaceIntent
   | { type: 'locate_source'; ref: string; kind: 'node' | 'evidence' | 'file' };
 
-export type { PhytoryUiStateBinding };
+export type { PhytoryUiStateBinding, PhytoryUiWorkspaceDataBinding };
+
+export type GenerativeContainerSurface =
+  | 'chat'
+  | 'stage'
+  | 'canvas-card'
+  | 'drawer'
+  | 'fullscreen';
 
 export interface SurfaceEnv<TContext = unknown> {
   readonly locale: WorkbenchLocale;
   readonly readOnly: boolean;
   readonly isStreaming: boolean;
+  readonly workspaceId?: string | null;
+  readonly containerSurface?: GenerativeContainerSurface;
+  readonly workspaceDataSlices?: Readonly<Record<string, WorkspaceDataSliceResult>>;
+  readonly loadWorkspaceDataSlice?: (
+    binding: PhytoryUiWorkspaceDataBinding,
+    workspaceId: string,
+    signal?: AbortSignal,
+  ) => Promise<WorkspaceDataSliceResult>;
   readonly canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   readonly hostContext?: TContext;
 }

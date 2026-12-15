@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -55,14 +54,8 @@ interface MockHostRes {
 
 type HostRouteHandler = (req: Readable & { method: string; url: string; headers: Record<string, string> }, res: MockHostRes) => Promise<void>;
 
-interface HostDomainPackRuntime {
-  loadCatalogSync: (exts?: unknown[]) => unknown[];
-  dispose: () => void;
-}
-
 interface HostModules {
   createWorkspaceReportsHandler: (ctx: unknown, config?: Record<string, unknown>) => HostRouteHandler;
-  createDomainPackHostRuntime: (config?: Record<string, unknown>) => HostDomainPackRuntime;
 }
 
 let hostModulesPromise: Promise<HostModules> | null = null;
@@ -72,12 +65,8 @@ async function loadHostModules(): Promise<HostModules> {
       const reportsMod = (await import(new URL('../../dsh/workspace-reports.mjs', import.meta.url).href)) as {
         createWorkspaceReportsHandler: HostModules['createWorkspaceReportsHandler'];
       };
-      const runtimeMod = (await import(new URL('../../dsh/domain-pack-runtime.mjs', import.meta.url).href)) as {
-        createDomainPackHostRuntime: HostModules['createDomainPackHostRuntime'];
-      };
       return {
         createWorkspaceReportsHandler: reportsMod.createWorkspaceReportsHandler,
-        createDomainPackHostRuntime: runtimeMod.createDomainPackHostRuntime,
       };
     })();
   }
@@ -761,13 +750,12 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
         id: 'hybrid-ranked-candidates',
         kind: 'preset',
         title: '跨表关联候选排序',
-        badge: '只读 Sidecar',
-        source: 'domain_pack',
-        packId: 'neutral-hybrid-pack',
+        badge: '只读预设',
+        source: 'workspace_local',
         span: 'wide',
         stageViewId: 'hybrid-linked-view',
         status: 'degraded',
-        statusReason: '领域包 sidecar 暂不可用，底座预设不受影响',
+        statusReason: '外部只读数据源暂不可用，其余预设不受影响',
         pinned: false,
         stale: false,
       },
@@ -825,7 +813,7 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   assert.match(rendered.archetypeACanvasDrawerDiffHtml, /data-drawer-replay-view=""/);
   assert.match(rendered.archetypeAReplayIndexChangedHtml, /data-stage-view-replay-banner="index_changed"/);
   assert.match(rendered.archetypeAReplayDegradedHtml, /data-stage-view-replay-banner="degraded"/);
-  assert.match(rendered.archetypeBSessionHtml, /领域包 sidecar 暂不可用/);
+  assert.match(rendered.archetypeBSessionHtml, /外部只读数据源暂不可用/);
   assert.match(rendered.archetypeBSessionHtml, /分桶散点密度分布/);
 
   for (const [name, html] of Object.entries(rendered)) {
@@ -833,10 +821,9 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   }
 });
 
-test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & read-only sidecar): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
+test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_candidates + isolated micro-panel): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
   const {
     createWorkspaceReportsHandler,
-    createDomainPackHostRuntime,
   } = await loadHostModules();
 
   const wsId = 'ws-archetype-b-fullstack';
@@ -892,112 +879,89 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     },
   ];
 
-  const domainRuntime = createDomainPackHostRuntime({
-    domainExtensions: [
-      {
-        id: 'neutral-hybrid-pack',
-        name: 'Neutral Hybrid Smoke Pack',
-        stageViews: [
-          {
-            id: 'hybrid-linked-view',
-            title: '混合联动探索视角',
-            order: 1,
-            focusEntityKey: 'feature_id',
-            sharedFilters: sharedFilterDefs,
-            cards: [
-              { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
-              { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
-              { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
-            ],
-            readOnly: true,
-          },
-        ],
-        reportPresets: [
-          {
-            id: 'hybrid-ranked-candidates',
-            title: '多表关联候选排序',
-            mode: 'sidecar',
-            endpoint: '/api/reports/ranked',
-            method: 'POST',
-            span: 'wide',
-            stageViewId: 'hybrid-linked-view',
-            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-            filters: [],
-            readOnly: true,
-          },
-          {
-            id: 'hybrid-topology-panel',
-            title: '关联拓扑微面板',
-            mode: 'isolated-panel',
-            panelId: 'hybrid-topology',
-            isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
-            span: 'compact',
-            stageViewId: 'hybrid-linked-view',
-            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-            filters: [],
-            readOnly: true,
-          },
-        ],
-      },
-    ],
-  });
-  t.after(() => domainRuntime.dispose());
-  domainRuntime.loadCatalogSync();
-
-  const sidecarServer = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const ch of req) chunks.push(Buffer.isBuffer(ch) ? ch : Buffer.from(String(ch)));
-    const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) : {};
-    const tier = (body.sharedFilters as Record<string, unknown> | undefined)?.tier ?? null;
-    const allItems = [
-      { id: 'FEAT-101', label: '特征 FEAT-101', badge: 'T1', scores: { effect: 0.92, confidence: 0.94 } },
-      { id: 'FEAT-102', label: '特征 FEAT-102', badge: 'T1', scores: { effect: 0.61, confidence: 0.88 } },
-      { id: 'FEAT-201', label: '特征 FEAT-201', badge: 'T2', scores: { effect: 0.85, confidence: 0.72 } },
-    ];
-    const items = tier ? allItems.filter((it) => it.badge === tier) : allItems;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({
-      title: '多表关联候选排序',
-      fingerprint: `hybrid-sidecar-fp-${String(tier || 'all')}`,
-      blocks: [
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'stage.json'),
+    JSON.stringify({
+      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+      stageViews: [
         {
-          id: 'ranked-candidates-1',
-          kind: 'ranked_candidates',
-          title: '候选特征加权排序',
-          payload: {
-            entityKey: 'feature_id',
-            minThreshold: 0.5,
-            maxThreshold: 1.0,
-            metrics: [
-              { key: 'effect', label: '效应量', weight: 70, direction: 'desc', min: 0, max: 1 },
-              { key: 'confidence', label: '置信度', weight: 30, direction: 'desc', min: 0, max: 1 },
-            ],
-            items,
-          },
+          id: 'hybrid-linked-view',
+          title: '混合联动探索视角',
+          order: 1,
+          focusEntityKey: 'feature_id',
+          sharedFilters: sharedFilterDefs,
+          cards: [
+            { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
+            { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
+            { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
+          ],
+          readOnly: true,
         },
       ],
-    }));
-  });
-  await new Promise<void>((resolveListen) => sidecarServer.listen(0, '127.0.0.1', resolveListen));
-  t.after(() => new Promise<void>((resolveClose) => sidecarServer.close(() => resolveClose())));
-  const addr = sidecarServer.address();
-  assert.ok(addr && typeof addr === 'object');
-  const sidecarUrl = `http://127.0.0.1:${addr.port}`;
+    }, null, 2),
+    'utf8',
+  );
 
-  const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }), {
-    domainRuntime,
-    sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
-  });
+  const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }));
   const bridge = createHostBridgeFetch(handler);
   const stageStore = createSessionStageStore(createHttpWorkspaceReportsTransport({ fetchImpl: bridge.fetchImpl }));
 
   const stage = stageStore.getState();
   await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
   const loadedSliceB = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(loadedSliceB.cards.filter((c) => c.source === 'domain_pack').length, 2);
   assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_local').length, 1);
 
-  await stage.queryReportCard(wsId, 'hybrid-ranked-candidates');
+  const allRankedItems = [
+    { id: 'FEAT-101', label: '特征 FEAT-101', badge: 'T1', scores: { effect: 0.92, confidence: 0.94 } },
+    { id: 'FEAT-102', label: '特征 FEAT-102', badge: 'T1', scores: { effect: 0.61, confidence: 0.88 } },
+    { id: 'FEAT-201', label: '特征 FEAT-201', badge: 'T2', scores: { effect: 0.85, confidence: 0.72 } },
+  ];
+  const rankedArtifactCard: ReportStageCard = {
+    id: 'hybrid-ranked-candidates',
+    kind: 'artifact',
+    title: '多表关联候选排序',
+    badge: '会话产物',
+    source: 'session_artifact',
+    span: 'wide',
+    stageViewId: 'hybrid-linked-view',
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    fingerprint: 'hybrid-ranked-fp-all',
+    blocks: [
+      {
+        id: 'ranked-candidates-1',
+        kind: 'ranked_candidates',
+        title: '候选特征加权排序',
+        payload: {
+          entityKey: 'feature_id',
+          minThreshold: 0.5,
+          maxThreshold: 1.0,
+          metrics: [
+            { key: 'effect', label: '效应量', weight: 70, direction: 'desc', min: 0, max: 1 },
+            { key: 'confidence', label: '置信度', weight: 30, direction: 'desc', min: 0, max: 1 },
+          ],
+          items: allRankedItems,
+        },
+      },
+    ],
+  };
+  const topologyPanelCard: ReportStageCard = {
+    id: 'hybrid-topology-panel',
+    kind: 'preset',
+    title: '关联拓扑微面板',
+    badge: 'WORKSPACE',
+    source: 'workspace_local',
+    span: 'compact',
+    stageViewId: 'hybrid-linked-view',
+    subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    isolatedPanelUrl: `/workspace-assets/${wsId}/panels/index.html`,
+  };
+  stage.seedCards(wsId, [rankedArtifactCard, topologyPanelCard, ...loadedSliceB.cards]);
+
   const rankedCard = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'hybrid-ranked-candidates');
   const rankedBlock = rankedCard?.blocks?.find((b) => b.kind === 'ranked_candidates');
   assert.ok(rankedBlock);

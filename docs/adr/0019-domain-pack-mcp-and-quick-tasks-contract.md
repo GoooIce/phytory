@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0034-generative-exploration-artifacts-and-domain-pack-retirement.md
 ---
 
 # 领域包 MCP 服务、受管运行时白名单与领域快捷任务契约

@@ -1,31 +1,33 @@
 /**
- * Host-side Domain Mode Dynamic Skill Mounting service, one-shot turn injection
- * staging, atomic `0o600` redacted JSONL audit log, and HTTP routes
+ * Generalized Host Dual-Driver Dynamic Skill Mounting service, one-shot turn
+ * injection staging, atomic `0o600` redacted JSONL audit log, and HTTP routes
  * (`POST /thoughtdag/api/domain-skills/mount`, `GET /thoughtdag/api/domain-skills/audit`)
- * (ADR-0018 / ADR-0019, Ticket #163).
+ * across built-in execution presets (`standard`, `ptc`, `minimal`, `cordis`)
+ * (ADR-0018 / ADR-0019 / ADR-0034, Ticket #248).
  *
  * Strict invariants:
+ *   - Discovers candidate skills from workspace/user `.dsh/skills/`, native Cordis
+ *     `ctx.skills` providers, and optional `config.dynamicSkills` without requiring any
+ *     `.phytorypack` or `Domain Mode` preset gate.
  *   - Routing precedence:
- *       1. Explicit `/<kebab-name>` -> 0ms skip decision engine
- *       2. Builtin general preset (`standard`, `ptc`, `minimal`, `cordis`) or non-dynamic pack -> 0ms skip
- *       3. Greeting / ultra-short acknowledgment -> 0ms local skip
- *       4. Active Domain Quick Task (`quickTaskId`) -> skip Stage-1, guarantee `entrySkill`,
- *          narrow-pool `conditionalSkills` decision (<= 2,500ms, total <= 3 skills, retain `entrySkill` on fail-open)
- *       5. Free-form domain prompt -> Stage-1 parallel flat batches (~120 items, 2,500ms) ->
+ *       1. Explicit `/<kebab-name>` -> 0ms local load (or 0ms passthrough for methodology slash workflows)
+ *       2. Greeting / ultra-short acknowledgment -> 0ms local skip
+ *       3. Empty eligible dynamic/research-action skill pool -> 0ms `none` (zero external calls)
+ *       4. Substantive free-form prompt -> Stage-1 parallel flat batches (~120 items, 2,500ms) ->
  *          Top-5 Stage-2 full description refinement (0–3 skills, 2,000ms), hard 4,500ms total budget
  *   - Reuses shared dual-driver client (`./dual-driver-decision.mjs`) with strict fail-open.
- *   - Zero-copy `SKILL.md` read via `readZeroCopyDomainSkill`, injected per-turn only via
- *     `agent/pre-step` `source: { kind: 'skill-invocation', ... }` without touching user prompt
- *     text, Output Citation truth source, or calling `ctx.skills.invalidate()`.
+ *   - Per-turn `<skill_content>` injection strictly via `agent/pre-step`
+ *     `source: { kind: 'skill-invocation', ... }` without mutating user prompt text,
+ *     Output Citation truth source, or calling `ctx.skills.invalidate()`.
  *   - Atomic `0o600` JSONL audit log strictly allowlisting 8 non-sensitive metadata fields.
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MAX_MOUNTED,
   DYNAMIC_SKILL_MOUNT_PATH,
-  DYNAMIC_SKILL_QUICK_TASK_MAX_INPUT_BYTES,
-  DYNAMIC_SKILL_QUICK_TASK_TIMEOUT_MS,
+  DYNAMIC_SKILL_NAME_RE,
   DYNAMIC_SKILL_STAGE1_BATCH_SIZE,
   DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
   DYNAMIC_SKILL_STAGE1_TIMEOUT_MS,
@@ -34,9 +36,6 @@ import {
   DYNAMIC_SKILL_STAGE2_TIMEOUT_MS,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
   aggregateStage1Candidates,
-  buildQuickTaskDecisionsRequest,
-  buildQuickTaskLlmPrompt,
-  buildQuickTaskSystemOneRequest,
   buildStage1DecisionsRequest,
   buildStage1LlmPrompt,
   buildStage1SystemOneRequest,
@@ -44,27 +43,28 @@ import {
   buildStage2LlmPrompt,
   buildStage2SystemOneRequest,
   extractExplicitSlashSkillNames,
-  isBuiltinGeneralPreset,
   isGreetingOrUltraShortAck,
-  parseQuickTaskConditionalResponse,
-  parseQuickTaskLlmResponse,
   parseStage1DecisionResponse,
   parseStage1LlmResponse,
   parseStage2DecisionResponse,
   parseStage2LlmResponse,
   partitionSkillCatalogIntoBatches,
   renderDynamicSkillContent,
-  renderQuickTaskGuidance,
   sanitizeDynamicSkillAuditEntry,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
 import {
-  DOMAIN_PACK_SKILL_PROVIDER_NAME,
-  detectGitWorkspaceSignals,
-  readZeroCopyDomainSkill,
-  resolveDomainPackHostRuntime,
-  resolvePackBindingsGetter,
-  resolveWorkspaceCwd,
-} from './domain-pack-runtime.mjs'
+  SYMLINK_POLICIES,
+  readConfinedFile,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
+import {
+  TURN_UI_HINT_SOURCE_KIND,
+  createTurnUiRoutingOrchestrator,
+} from './turn-ui-routing.mjs'
+import {
+  EXCLUDED_UPSTREAM_MISC_SKILLS,
+  RETIRED_SKILL_NAMES,
+  getPhytorySkillMetadata,
+} from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
 import {
   createDecisionBudget,
   createDualDriverDecisionClient,
@@ -72,9 +72,12 @@ import {
 } from './dual-driver-decision.mjs'
 import {
   createDualTransportHandlers,
+  detectGitWorkspaceSignals,
   failHostRoute as fail,
+  inferSkillSource,
   isPlainObject,
   mountDualTransportRoutes,
+  resolveWorkspaceCwd,
   safeService,
 } from './host-utils.mjs'
 import {
@@ -90,6 +93,11 @@ const DEFAULT_STAGING_TTL_MS = 120_000
 const DEFAULT_MAX_STAGED_ENTRIES = 512
 const DEFAULT_MAX_CONCURRENT = 8
 const DEFAULT_MAX_OUTPUT_TOKENS = 384
+
+const EXCLUDED_SKILL_NAMES = new Set([
+  ...EXCLUDED_UPSTREAM_MISC_SKILLS,
+  ...RETIRED_SKILL_NAMES,
+])
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -121,6 +129,15 @@ function hashPrompt(prompt) {
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
 }
 
+function stripYamlFrontmatter(rawText) {
+  if (typeof rawText !== 'string') return ''
+  const normalized = rawText.replace(/\r\n/g, '\n')
+  if (!normalized.startsWith('---\n')) return normalized.trim()
+  const closeIdx = normalized.indexOf('\n---\n', 4)
+  if (closeIdx === -1) return normalized.trim()
+  return normalized.slice(closeIdx + 5).trim()
+}
+
 function extractTextFromUserMessages(userMessages) {
   const parts = []
   for (const msg of userMessages) {
@@ -140,21 +157,58 @@ function extractTextFromUserMessages(userMessages) {
   return parts.join('\n').trim()
 }
 
+function matchesWorkspaceSignals(requiredSignals, availableSignals) {
+  if (!Array.isArray(requiredSignals) || requiredSignals.length === 0) return true
+  const available = new Set(
+    (Array.isArray(availableSignals) ? availableSignals : [])
+      .map((s) => String(s).trim().toLowerCase())
+      .filter(Boolean),
+  )
+  return requiredSignals.every((req) => available.has(String(req).trim().toLowerCase()))
+}
+
 function toMountedSkillSummary(skill) {
   const subdomain = (typeof skill.groupLabel === 'string' && skill.groupLabel.trim())
     ? skill.groupLabel.trim()
-    : (typeof skill.group === 'string' && skill.group.trim() ? skill.group.trim() : '')
+    : (typeof skill.group === 'string' && skill.group.trim()
+        ? skill.group.trim()
+        : (typeof skill.category === 'string' && skill.category.trim() ? skill.category.trim() : ''))
   const summary = (typeof skill.routeSummary === 'string' && skill.routeSummary.trim())
     ? skill.routeSummary.trim()
     : (typeof skill.description === 'string' ? skill.description.trim().slice(0, 240) : '')
   return {
     id: skill.name,
     subdomain,
-    packId: skill.packId,
+    ...(typeof skill.source === 'string' && skill.source.trim() ? { source: skill.source.trim() } : {}),
     summary,
     ...(typeof skill.group === 'string' && skill.group.trim() ? { group: skill.group.trim() } : {}),
     ...(typeof skill.titleZh === 'string' && skill.titleZh.trim() ? { titleZh: skill.titleZh.trim() } : {}),
   }
+}
+
+function resolveAgentPreset(ctx, agent) {
+  if (!agent || typeof agent !== 'object') return null
+  if (typeof agent.agentPreset === 'string' && agent.agentPreset.trim()) {
+    return agent.agentPreset.trim()
+  }
+  if (typeof agent.session?.preset === 'string' && agent.session.preset.trim()) {
+    return agent.session.preset.trim()
+  }
+  const agentPresets = safeService(ctx, 'agentPresets') ?? safeService(ctx?.root, 'agentPresets')
+  if (agentPresets && typeof agentPresets.composedPreset === 'function' && (agent.ctx ?? agent)) {
+    try {
+      const composed = agentPresets.composedPreset(agent.ctx ?? agent)
+      if (typeof composed === 'string' && composed.trim()) return composed.trim()
+    } catch { /* ignore */ }
+  }
+  const sessionProjections = safeService(ctx, 'sessionProjections') ?? safeService(ctx?.root, 'sessionProjections')
+  if (sessionProjections && typeof sessionProjections.stateOf === 'function' && agent.session) {
+    try {
+      const projected = sessionProjections.stateOf(agent.session, 'agentPreset')
+      if (typeof projected === 'string' && projected.trim()) return projected.trim()
+    } catch { /* ignore */ }
+  }
+  return null
 }
 
 // --- Atomic 0o600 redacted JSONL audit log ---
@@ -179,20 +233,46 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
     }
   }
 
+  function matchFromPool(pool, { sessionId, turnKey, promptHash }) {
+    if (pool.length === 0) return null
+    let matched = null
+    if (sessionId && turnKey) {
+      matched = pool.find((rec) => rec.sessionId === sessionId && rec.turnKey === turnKey) ?? null
+    }
+    if (!matched && turnKey) {
+      matched = pool.find((rec) => rec.sessionId === null && rec.turnKey === turnKey) ?? null
+    }
+    if (!matched && sessionId) {
+      matched = pool.find((rec) => (
+        rec.sessionId === sessionId
+        && rec.promptHash === promptHash
+        && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
+      )) ?? null
+    }
+    if (!matched) {
+      matched = pool.find((rec) => (
+        rec.sessionId === null
+        && rec.promptHash === promptHash
+        && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
+      )) ?? null
+    }
+    return matched
+  }
+
   return {
     size: () => entries.size,
-    stage({ presetId, sessionId, turnKey, promptHash, renderedSkills, quickTaskGuidance, result }) {
+    stage({ presetId, sessionId, turnKey, promptHash, renderedSkills, renderedTurnUiHint = null, result }) {
       const now = Date.now()
       prune(now)
       const token = randomUUID()
       const record = {
         token,
-        presetId,
+        presetId: presetId || 'standard',
         sessionId: sessionId || null,
         turnKey: turnKey || null,
         promptHash,
         renderedSkills,
-        quickTaskGuidance,
+        renderedTurnUiHint: typeof renderedTurnUiHint === 'string' && renderedTurnUiHint ? renderedTurnUiHint : null,
         result,
         createdAt: now,
         expiresAt: now + ttlMs,
@@ -200,39 +280,19 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
       entries.set(token, record)
       return token
     },
-    consume({ presetId, sessionId = null, turnKey = null, promptText = '' }) {
+    consume({ presetId = null, sessionId = null, turnKey = null, promptText = '' }) {
       const now = Date.now()
       prune(now)
-      const promptHash = hashPrompt(promptText)
-      const all = [...entries.values()].filter((rec) => rec.presetId === presetId)
-      if (all.length === 0) return null
+      const allValues = [...entries.values()]
+      if (allValues.length === 0) return null
 
-      let matched = null
-      // 1. Exact (presetId, sessionId, turnKey) match when both sides share turnKey.
-      if (sessionId && turnKey) {
-        matched = all.find((rec) => rec.sessionId === sessionId && rec.turnKey === turnKey) ?? null
-      }
-      // 2. Exact (presetId, turnKey) match when staged before sessionId existed.
-      if (!matched && turnKey) {
-        matched = all.find((rec) => rec.sessionId === null && rec.turnKey === turnKey) ?? null
-      }
-      // 3. Fallback by (presetId, sessionId, promptHash) when turnKey was omitted on /mount (rec.turnKey === null)
-      //    or absent in pre-step.
-      if (!matched && sessionId) {
-        matched = all.find((rec) => (
-          rec.sessionId === sessionId
-          && rec.promptHash === promptHash
-          && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
-        )) ?? null
-      }
-      // 4. Fallback for brand-new sessions created immediately after /mount (rec.sessionId === null)
-      //    matching (presetId, promptHash) when rec.turnKey === null (or absent in pre-step).
-      if (!matched) {
-        matched = all.find((rec) => (
-          rec.sessionId === null
-          && rec.promptHash === promptHash
-          && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
-        )) ?? null
+      const promptHash = hashPrompt(promptText)
+      const scopedPool = presetId
+        ? allValues.filter((rec) => rec.presetId === presetId)
+        : allValues
+      let matched = matchFromPool(scopedPool, { sessionId, turnKey, promptHash })
+      if (!matched && presetId && (sessionId || turnKey)) {
+        matched = matchFromPool(allValues, { sessionId, turnKey, promptHash })
       }
       if (!matched) return null
       entries.delete(matched.token)
@@ -252,7 +312,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const stage1TimeoutMs = toPositiveInt(config.stage1TimeoutMs, DYNAMIC_SKILL_STAGE1_TIMEOUT_MS, 30_000)
   const stage2TimeoutMs = toPositiveInt(config.stage2TimeoutMs, DYNAMIC_SKILL_STAGE2_TIMEOUT_MS, 30_000)
   const totalTimeoutMs = toPositiveInt(config.totalTimeoutMs, DYNAMIC_SKILL_TOTAL_TIMEOUT_MS, 60_000)
-  const quickTaskTimeoutMs = toPositiveInt(config.quickTaskTimeoutMs, DYNAMIC_SKILL_QUICK_TASK_TIMEOUT_MS, 30_000)
   const maxConcurrent = toPositiveInt(config.maxConcurrent, DEFAULT_MAX_CONCURRENT, 32)
   const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 1024)
   const maxAuditEvents = toPositiveInt(config.maxAuditEvents, DEFAULT_MAX_AUDIT_EVENTS, 2000)
@@ -264,6 +323,11 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const createUserMessageFn = typeof config.createUserMessage === 'function'
     ? config.createUserMessage
     : defaultCreateUserMessage
+  const turnUiRouter = createTurnUiRoutingOrchestrator(ctx, {
+    ...config,
+    stage1TimeoutMs,
+    maxOutputTokens,
+  })
 
   const decisionClient = config.decisionClient ?? createDualDriverDecisionClient(ctx, {
     maxInputBytes: DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
@@ -290,18 +354,251 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     maxEntries: DEFAULT_MAX_STAGED_ENTRIES,
   })
 
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
-  const getBindingsForPack = resolvePackBindingsGetter({
-    domainRuntime,
-    ctx,
-    domainPackBindings: config.domainPackBindings,
-    getBindingsForPack: config.getBindingsForPack,
-  })
+  function resolveSkillRegistry(sessionId = null) {
+    if (config.skillRegistry) return config.skillRegistry
+    const agents = safeService(ctx, 'agents')
+    const presets = safeService(ctx, 'agentPresets')
+    const live = sessionId && typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
+    if (live && typeof presets?.serviceFor === 'function') {
+      const scoped = presets.serviceFor(live, 'skills')
+      if (scoped) return scoped
+    }
+    return safeService(ctx, 'skills') ?? null
+  }
 
-  async function loadZeroCopyRenderedSkills(selectedNames, domainRecord, readySkillMap, signal) {
+  function resolveEffectiveCwd(request = {}) {
+    if (typeof request.cwd === 'string' && request.cwd.trim()) {
+      return request.cwd.trim()
+    }
+    return resolveWorkspaceCwd(ctx, {
+      sessionId: request.sessionId,
+      workspaceId: request.workspaceId,
+      defaultCwd: config.defaultCwd,
+      fallbackToProcessCwd: false,
+    })
+  }
+
+  function resolveEffectiveSignals(request, cwd) {
+    if (Array.isArray(request.workspaceSignals)) {
+      return request.workspaceSignals.map((s) => String(s).trim()).filter(Boolean)
+    }
+    if (typeof config.detectWorkspaceSignals === 'function') {
+      return config.detectWorkspaceSignals(cwd) ?? []
+    }
+    return detectGitWorkspaceSignals(cwd)
+  }
+
+  async function discoverCandidateSkills({ presetId, sessionId, cwd, workspaceSignals, signal }) {
+    const rawItems = []
+
+    const configuredDynamic = typeof config.dynamicSkills === 'function'
+      ? await config.dynamicSkills({ presetId, sessionId, cwd, workspaceSignals, signal })
+      : config.dynamicSkills
+    if (Array.isArray(configuredDynamic)) {
+      for (const item of configuredDynamic) {
+        if (item && typeof item === 'object') {
+          rawItems.push({ ...item, _fromExplicitDynamicConfig: true })
+        }
+      }
+    }
+
+    const registry = resolveSkillRegistry(sessionId)
+    if (registry && typeof registry.list === 'function') {
+      try {
+        const listOpts = {
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        }
+        const listed = await registry.list(listOpts)
+        const entries = Array.isArray(listed)
+          ? listed
+          : (Array.isArray(listed?.skills) ? listed.skills : [])
+        for (const item of entries) {
+          if (item && typeof item === 'object') {
+            rawItems.push(item)
+          }
+        }
+      } catch { /* fail open when registry listing fails */ }
+    }
+
+    const slashEligibleMap = new Map()
+    const routableSkills = []
+    const seen = new Set()
+
+    for (const raw of rawItems) {
+      const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+      if (!name || !DYNAMIC_SKILL_NAME_RE.test(name) || seen.has(name)) continue
+      if (EXCLUDED_SKILL_NAMES.has(name)) continue
+      if (raw.disabled === true) continue
+
+      const isExplicitDynamic = raw._fromExplicitDynamicConfig === true
+        || raw.skillMounting === 'dynamic'
+        || raw.metadata?.skillMounting === 'dynamic'
+
+      if (!isExplicitDynamic && (raw.userInvocable === false || raw.invocation?.userInvocable === false)) {
+        continue
+      }
+
+      const baseMeta = getPhytorySkillMetadata(name)
+      const requiredSignals = Array.isArray(raw.workspaceSignals)
+        ? raw.workspaceSignals
+        : (Array.isArray(baseMeta?.workspaceSignals) ? baseMeta.workspaceSignals : null)
+      if (!matchesWorkspaceSignals(requiredSignals, workspaceSignals)) {
+        continue
+      }
+
+      seen.add(name)
+
+      const role = typeof raw.role === 'string' && raw.role.trim()
+        ? raw.role.trim()
+        : (baseMeta?.role ?? 'research-action')
+      const isUserOnly = baseMeta?.invocationPolicy === 'user-only'
+        || raw.invocationPolicy === 'user-only'
+        || raw.disableModelInvocation === true
+        || (!isExplicitDynamic && (raw.invocation?.modelInvocable === false || raw.modelInvocable === false))
+
+      const rawPath = typeof raw.path === 'string' && raw.path.trim()
+        ? raw.path.trim()
+        : (raw.resourceBase?.kind === 'directory' && typeof raw.resourceBase.path === 'string'
+            ? raw.resourceBase.path.trim()
+            : undefined)
+      const source = typeof raw.source === 'string' && raw.source.trim()
+        ? raw.source.trim()
+        : (typeof raw.provider === 'string' && raw.provider.trim()
+            ? raw.provider.trim()
+            : inferSkillSource(rawPath))
+
+      const normalized = {
+        name,
+        role,
+        description: (typeof raw.description === 'string' && raw.description.trim())
+          ? raw.description.trim()
+          : (baseMeta?.description ?? ''),
+        routeSummary: (typeof raw.routeSummary === 'string' && raw.routeSummary.trim())
+          ? raw.routeSummary.trim()
+          : (typeof raw.metadata?.routeSummary === 'string' && raw.metadata.routeSummary.trim()
+              ? raw.metadata.routeSummary.trim()
+              : undefined),
+        group: (typeof raw.group === 'string' && raw.group.trim())
+          ? raw.group.trim()
+          : (typeof raw.metadata?.group === 'string' && raw.metadata.group.trim()
+              ? raw.metadata.group.trim()
+              : baseMeta?.category),
+        groupLabel: (typeof raw.groupLabel === 'string' && raw.groupLabel.trim())
+          ? raw.groupLabel.trim()
+          : (typeof raw.metadata?.groupLabel === 'string' && raw.metadata.groupLabel.trim()
+              ? raw.metadata.groupLabel.trim()
+              : undefined),
+        category: baseMeta?.category ?? raw.category,
+        titleZh: (typeof raw.titleZh === 'string' && raw.titleZh.trim())
+          ? raw.titleZh.trim()
+          : baseMeta?.titleZh,
+        invocationPolicy: isUserOnly ? 'user-only' : 'composable',
+        disableModelInvocation: isUserOnly,
+        source,
+        provider: typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : 'skills',
+        ...(rawPath ? { path: rawPath } : {}),
+        ...(typeof raw.rootDir === 'string' && raw.rootDir.trim() ? { rootDir: raw.rootDir.trim() } : {}),
+        ...(raw.resourceBase ? { resourceBase: raw.resourceBase } : {}),
+        ...(typeof raw.content === 'string' ? { content: raw.content } : {}),
+        ...(typeof raw.body === 'string' ? { body: raw.body } : {}),
+        isExplicitDynamic,
+      }
+
+      // Base methodology skills (/triage, /wayfinder, /grill-me, etc.) are workflow commands
+      // handled directly by dsh-tool-skill rather than dynamic research-action skill mounting.
+      if (role !== 'methodology' || isExplicitDynamic) {
+        slashEligibleMap.set(name, normalized)
+      }
+
+      if (role !== 'methodology' && !isUserOnly) {
+        routableSkills.push(normalized)
+      }
+    }
+
+    return { registry, slashEligibleMap, routableSkills }
+  }
+
+  async function loadSingleSkillPayload(indexed, { registry, cwd, signal }) {
+    if (typeof indexed.content === 'string' || typeof indexed.body === 'string') {
+      const content = stripYamlFrontmatter(indexed.content ?? indexed.body)
+      const resourceBase = indexed.resourceBase
+        ?? (typeof indexed.rootDir === 'string' && typeof indexed.path === 'string'
+          ? { kind: 'directory', path: dirname(resolve(indexed.rootDir, indexed.path)) }
+          : (typeof indexed.path === 'string' && isAbsolute(indexed.path)
+              ? { kind: 'directory', path: dirname(indexed.path) }
+              : undefined))
+      return {
+        name: indexed.name,
+        description: indexed.description,
+        provider: indexed.provider || 'skills',
+        ...(resourceBase ? { resourceBase } : {}),
+        ...(indexed.path ? { path: indexed.path } : {}),
+        content,
+      }
+    }
+
+    if (indexed.rootDir && indexed.path && !isAbsolute(indexed.path)) {
+      const confined = await readConfinedFile({
+        rootDir: indexed.rootDir,
+        relativePath: indexed.path,
+        symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+      })
+      if (!confined.ok || !confined.body) return null
+      const targetPath = confined.target || confined.targetReal || resolve(indexed.rootDir, indexed.path)
+      return {
+        name: indexed.name,
+        description: indexed.description,
+        provider: indexed.provider || 'skills',
+        resourceBase: { kind: 'directory', path: dirname(targetPath) },
+        path: targetPath,
+        content: stripYamlFrontmatter(confined.body.toString('utf8')),
+      }
+    }
+
+    if (registry && typeof registry.get === 'function') {
+      try {
+        const getOpts = {
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        }
+        const loaded = await registry.get(indexed.name, getOpts)
+        if (loaded && typeof loaded.content === 'string') {
+          return {
+            name: loaded.name || indexed.name,
+            description: loaded.description || indexed.description,
+            provider: loaded.provider || indexed.provider || 'skills',
+            ...(loaded.resourceBase ? { resourceBase: loaded.resourceBase } : {}),
+            ...(loaded.path ? { path: loaded.path } : {}),
+            content: loaded.content,
+          }
+        }
+      } catch { /* fall through to confined file check */ }
+    }
+
+    if (typeof indexed.path === 'string' && isAbsolute(indexed.path)) {
+      const absFile = indexed.path.endsWith('.md') ? indexed.path : resolve(indexed.path, 'SKILL.md')
+      const confined = await readConfinedFile({
+        rootDir: dirname(absFile),
+        relativePath: basename(absFile),
+        symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+      })
+      if (!confined.ok || !confined.body) return null
+      const targetPath = confined.targetReal || absFile
+      return {
+        name: indexed.name,
+        description: indexed.description,
+        provider: indexed.provider || 'skills',
+        resourceBase: { kind: 'directory', path: dirname(targetPath) },
+        path: targetPath,
+        content: stripYamlFrontmatter(confined.body.toString('utf8')),
+      }
+    }
+
+    return null
+  }
+
+  async function loadRenderedSkills(selectedNames, candidateMap, { registry, cwd, signal }) {
     const renderedSkills = []
     const mountedSummaries = []
     const seen = new Set()
@@ -310,34 +607,19 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       if (typeof rawName !== 'string') continue
       const name = rawName.trim()
       if (!name || seen.has(name)) continue
-      const indexed = readySkillMap.get(name)
+      const indexed = candidateMap.get(name)
       if (!indexed) continue
       seen.add(name)
 
-      const entryWithRoot = {
-        ...indexed,
-        packVersionDir: domainRecord.packVersionDir,
-      }
       let loaded
       try {
-        loaded = await readZeroCopyDomainSkill(entryWithRoot, { signal })
+        loaded = await loadSingleSkillPayload(indexed, { registry, cwd, signal })
       } catch {
-        loaded = undefined
+        loaded = null
       }
       if (!loaded) continue
 
-      const rendered = renderSkillFn({
-        name: loaded.name,
-        description: loaded.description,
-        provider: DOMAIN_PACK_SKILL_PROVIDER_NAME,
-        resourceBase: {
-          kind: 'directory',
-          path: loaded.resourceDir,
-        },
-        path: loaded.skillPath,
-        content: loaded.body,
-      })
-
+      const rendered = renderSkillFn(loaded)
       renderedSkills.push({ name: loaded.name, text: rendered })
       mountedSummaries.push(toMountedSkillSummary(indexed))
       if (mountedSummaries.length >= DYNAMIC_SKILL_MAX_MOUNTED) break
@@ -346,15 +628,25 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return { renderedSkills, mountedSummaries }
   }
 
-  function resolveEffectiveSignals(request) {
-    if (Array.isArray(request.workspaceSignals)) {
-      return request.workspaceSignals.map((s) => String(s).trim()).filter(Boolean)
+  async function isAnyDecisionDriverAvailable({ strategy, customEndpoint }) {
+    if (strategy === 'custom_systemone') {
+      return Boolean(customEndpoint)
     }
-    const cwd = resolveWorkspaceCwd(ctx, {
-      sessionId: request.sessionId,
-      workspaceId: request.workspaceId,
-    })
-    return detectGitWorkspaceSignals(cwd)
+    const hasProbeApis = typeof decisionClient?.resolveMagpieProfile === 'function'
+      || typeof decisionClient?.isLlmFallbackAvailable === 'function'
+    if (!hasProbeApis) return true
+    if (typeof decisionClient.resolveMagpieProfile === 'function') {
+      try {
+        const profile = await decisionClient.resolveMagpieProfile()
+        if (profile) return true
+      } catch { /* fall through */ }
+    }
+    if (strategy !== 'magpie_only' && typeof decisionClient.isLlmFallbackAvailable === 'function') {
+      try {
+        if (decisionClient.isLlmFallbackAvailable()) return true
+      } catch { /* fall through */ }
+    }
+    return false
   }
 
   async function finalizeOutcome({
@@ -365,36 +657,25 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     reasonCode,
     mountedSkills,
     renderedSkills = [],
-    deliverables = undefined,
-    stopConditions = undefined,
-    quickTaskId = undefined,
-    quickTaskTitle = undefined,
+    turnUiHint = null,
+    renderedTurnUiHint = null,
     startedAt,
+    forceZeroDuration = false,
     sessionId = null,
     turnKey = null,
     prompt = '',
     stage = true,
     recordAudit = true,
   }) {
-    const decisionDurationMs = routeKind === 'none' || routeKind === 'explicit_slash' || routeKind === 'local_skip'
+    const decisionDurationMs = (
+      forceZeroDuration
+      || routeKind === 'none'
+      || routeKind === 'explicit_slash'
+      || routeKind === 'local_skip'
+    )
       ? 0
       : Math.max(0, Date.now() - startedAt)
     const safeReason = sanitizeReasonCode(reasonCode, 'unknown')
-
-    let quickTaskGuidance = null
-    const cleanDeliverables = Array.isArray(deliverables) && deliverables.length > 0 ? [...deliverables] : undefined
-    const cleanStops = Array.isArray(stopConditions) && stopConditions.length > 0 ? [...stopConditions] : undefined
-    if (quickTaskId && (cleanDeliverables || cleanStops)) {
-      const guidanceText = renderQuickTaskGuidance({
-        quickTaskId,
-        title: quickTaskTitle,
-        deliverables: cleanDeliverables,
-        stopConditions: cleanStops,
-      })
-      if (guidanceText) {
-        quickTaskGuidance = { quickTaskId, text: guidanceText }
-      }
-    }
 
     const result = {
       ok: true,
@@ -402,12 +683,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       routeKind,
       agentPreset,
       mountedSkills,
-      ...(cleanDeliverables ? { deliverables: cleanDeliverables } : {}),
-      ...(cleanStops ? { stopConditions: cleanStops } : {}),
       decisionDurationMs,
       reasonCode: safeReason,
       driver,
-      ...(quickTaskId ? { quickTaskId } : {}),
+      ...(turnUiHint ? { turnUiHint } : {}),
     }
 
     let injectionToken
@@ -418,7 +697,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         turnKey,
         promptHash: hashPrompt(prompt),
         renderedSkills,
-        quickTaskGuidance,
+        renderedTurnUiHint,
         result,
       })
     }
@@ -441,7 +720,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return {
       result: publicResult,
       renderedSkills,
-      quickTaskGuidance,
+      renderedTurnUiHint,
+      turnUiHint,
     }
   }
 
@@ -454,60 +734,51 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     const prompt = typeof request.prompt === 'string' ? request.prompt : ''
     const sessionId = typeof request.sessionId === 'string' && request.sessionId.trim() ? request.sessionId.trim() : null
     const turnKey = typeof request.turnKey === 'string' && request.turnKey.trim() ? request.turnKey.trim() : null
-    const quickTaskId = typeof request.quickTaskId === 'string' && request.quickTaskId.trim() ? request.quickTaskId.trim() : null
     const strategy = typeof request.strategy === 'string' && request.strategy.trim() ? request.strategy.trim() : defaultStrategy
     const decisionModel = typeof request.decisionModel === 'string' && request.decisionModel.trim() ? request.decisionModel.trim() : undefined
     const customEndpoint = typeof request.customEndpoint === 'string' && request.customEndpoint.trim() ? request.customEndpoint.trim() : undefined
     const fallbackModelOverride = request.fallbackModelOverride
-    const parentSignal = request.signal ?? null
+    const parentSignal = request.signal ?? undefined
 
-    // --- Priority 2 scope gate: builtin general preset or non-dynamic pack -> 0ms skip ---
-    // Checked before domain-skill lookup so builtin presets can NEVER mount domain skills
-    // or trigger external requests (even if prompt has /domain-skill or quickTaskId).
-    const domainRecord = isBuiltinGeneralPreset(rawPreset)
-      ? null
-      : (domainRuntime ? domainRuntime.getDomainModeEntryByPresetId(rawPreset) : null)
-    if (!domainRecord || domainRecord.domainMode?.skillMounting !== 'dynamic') {
+    // --- Priority 1 (early fast check): Greeting / ultra-short acknowledgment -> 0ms local skip ---
+    const slashNames = extractExplicitSlashSkillNames(prompt)
+    if (slashNames.length === 0 && isGreetingOrUltraShortAck(prompt)) {
       return finalizeOutcome({
         agentPreset: rawPreset,
-        routeKind: 'none',
-        phase: 'idle',
+        routeKind: 'local_skip',
+        phase: 'skipped',
         driver: 'local',
-        reasonCode: isBuiltinGeneralPreset(rawPreset) ? 'builtin_preset' : 'non_dynamic_preset',
+        reasonCode: 'greeting_or_short_ack',
         mountedSkills: [],
         startedAt,
         sessionId,
         turnKey,
         prompt,
-        stage: false,
+        stage,
         recordAudit,
       })
     }
 
-    const workspaceSignals = resolveEffectiveSignals(request)
-    const readySkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
+    const cwd = resolveEffectiveCwd(request)
+    const workspaceSignals = resolveEffectiveSignals(request, cwd)
+    const { registry, slashEligibleMap, routableSkills } = await discoverCandidateSkills({
+      presetId: rawPreset,
+      sessionId,
+      cwd,
       workspaceSignals,
-      getBindingsForPack,
-      includeUnreadyDatasets: false,
+      signal: parentSignal,
     })
-    const allPresetSkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
-      workspaceSignals,
-      getBindingsForPack,
-      includeUnreadyDatasets: true,
-    })
-    const readySkillMap = new Map(readySkills.map((s) => [s.name, s]))
-    const allPresetSkillMap = new Map(allPresetSkills.map((s) => [s.name, s]))
 
-    // --- Priority 1: Explicit `/<kebab-name>` -> 0ms skip decision engine ---
-    const slashNames = extractExplicitSlashSkillNames(prompt)
+    // --- Priority 2: Explicit `/<kebab-name>` -> 0ms skip decision engine ---
     if (slashNames.length > 0) {
-      const matchedReadyNames = slashNames.filter((name) => readySkillMap.has(name)).slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
-      if (matchedReadyNames.length > 0) {
-        const { renderedSkills, mountedSummaries } = await loadZeroCopyRenderedSkills(
-          matchedReadyNames,
-          domainRecord,
-          readySkillMap,
-          parentSignal,
+      const matchedSlashNames = slashNames
+        .filter((name) => slashEligibleMap.has(name))
+        .slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
+      if (matchedSlashNames.length > 0) {
+        const { renderedSkills, mountedSummaries } = await loadRenderedSkills(
+          matchedSlashNames,
+          slashEligibleMap,
+          { registry, cwd, signal: parentSignal },
         )
         return finalizeOutcome({
           agentPreset: rawPreset,
@@ -526,16 +797,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         })
       }
 
-      const hasUnreadyMatch = slashNames.some((name) => {
-        const entry = allPresetSkillMap.get(name)
-        return Boolean(entry && entry.datasetReady === false)
-      })
       return finalizeOutcome({
         agentPreset: rawPreset,
         routeKind: 'explicit_slash',
         phase: 'skipped',
         driver: 'local',
-        reasonCode: hasUnreadyMatch ? 'explicit_slash_dataset_unready' : 'explicit_slash_passthrough',
+        reasonCode: 'explicit_slash_passthrough',
         mountedSkills: [],
         startedAt,
         sessionId,
@@ -546,189 +813,24 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       })
     }
 
-    // --- Priority 3: Greeting / ultra-short acknowledgment -> 0ms local skip ---
-    if (!quickTaskId && isGreetingOrUltraShortAck(prompt)) {
-      return finalizeOutcome({
-        agentPreset: rawPreset,
-        routeKind: 'local_skip',
-        phase: 'skipped',
-        driver: 'local',
-        reasonCode: 'greeting_or_short_ack',
-        mountedSkills: [],
-        startedAt,
-        sessionId,
-        turnKey,
-        prompt,
-        stage,
-        recordAudit,
-      })
-    }
+    // --- Priority 3: Prepare Turn UI context (including unbound session sandbox creation) & check decision driver ---
+    const turnUiContext = await turnUiRouter.prepareTurnContext({
+      ...request,
+      sessionId,
+    })
+    const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
 
-    // --- Priority 4: Active Domain Quick Task (`quickTaskId`) narrow-pool routing ---
-    if (quickTaskId) {
-      const quickTasks = domainRuntime.getQuickTasksForPreset(rawPreset)
-      const matchedTask = quickTasks.find((qt) => qt.id === quickTaskId) ?? null
-      if (matchedTask) {
-        const deliverables = Array.isArray(matchedTask.deliverables) ? matchedTask.deliverables : []
-        const stopConditions = Array.isArray(matchedTask.stopConditions) ? matchedTask.stopConditions : []
-        const entryName = typeof matchedTask.entrySkill === 'string' && readySkillMap.has(matchedTask.entrySkill)
-          ? matchedTask.entrySkill
-          : null
-        const maxAdditional = Math.max(0, DYNAMIC_SKILL_MAX_MOUNTED - (entryName ? 1 : 0))
-
-        const readyConditionals = (Array.isArray(matchedTask.conditionalSkills) ? matchedTask.conditionalSkills : [])
-          .filter((item) => (
-            item
-            && typeof item.skill === 'string'
-            && item.skill !== entryName
-            && readySkillMap.has(item.skill)
-            && readySkillMap.get(item.skill)?.invocationPolicy !== 'user-only'
-            && readySkillMap.get(item.skill)?.disableModelInvocation !== true
-          ))
-          .map((item) => {
-            const skillMeta = readySkillMap.get(item.skill)
-            return {
-              skill: item.skill,
-              when: item.when,
-              groupLabel: skillMeta?.groupLabel ?? skillMeta?.group ?? null,
-              description: skillMeta?.description ?? '',
-            }
-          })
-
-        if (readyConditionals.length === 0 || maxAdditional === 0) {
-          const baseNames = entryName ? [entryName] : []
-          const { renderedSkills, mountedSummaries } = await loadZeroCopyRenderedSkills(
-            baseNames,
-            domainRecord,
-            readySkillMap,
-            parentSignal,
-          )
-          return finalizeOutcome({
-            agentPreset: rawPreset,
-            routeKind: 'quick_task_narrow',
-            phase: mountedSummaries.length > 0 ? 'mounted' : 'none',
-            driver: 'local',
-            reasonCode: mountedSummaries.length > 0 ? 'quick_task_entry_only' : 'quick_task_no_ready_skills',
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            deliverables,
-            stopConditions,
-            quickTaskId: matchedTask.id,
-            quickTaskTitle: matchedTask.title,
-            startedAt,
-            sessionId,
-            turnKey,
-            prompt,
-            stage,
-            recordAudit,
-          })
-        }
-
-        const qtBudget = createDecisionBudget(quickTaskTimeoutMs, parentSignal)
-        let decisionRes
-        let qtTimedOut = false
-        try {
-          decisionRes = await decisionClient.decide({
-            strategy,
-            ...(decisionModel ? { decisionModel } : {}),
-            ...(customEndpoint ? { customEndpoint } : {}),
-            ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
-            totalTimeoutMs: Math.max(1, qtBudget.remainingMs()),
-            callTimeoutMs: Math.max(1, qtBudget.remainingMs()),
-            maxInputBytes: DYNAMIC_SKILL_QUICK_TASK_MAX_INPUT_BYTES,
-            maxOutputTokens,
-            signal: qtBudget.signal,
-            decisions: {
-              buildRequest: ({ model, maxInputBytes }) => buildQuickTaskDecisionsRequest({
-                model,
-                prompt,
-                quickTask: matchedTask,
-                conditionalSkills: readyConditionals,
-                maxInputBytes,
-              }),
-              validate: (payload) => parseQuickTaskConditionalResponse(payload, readyConditionals, maxAdditional),
-            },
-            systemone: {
-              buildRequest: ({ model, maxInputBytes }) => buildQuickTaskSystemOneRequest({
-                model,
-                prompt,
-                quickTask: matchedTask,
-                conditionalSkills: readyConditionals,
-                maxInputBytes,
-              }),
-              validate: (payload) => parseQuickTaskConditionalResponse(payload, readyConditionals, maxAdditional),
-            },
-            llm: {
-              buildPrompt: ({ maxInputBytes }) => buildQuickTaskLlmPrompt({
-                prompt,
-                quickTask: matchedTask,
-                conditionalSkills: readyConditionals,
-                maxAdditional,
-                maxInputBytes,
-              }),
-              validate: (parsedObj) => parseQuickTaskLlmResponse(parsedObj, readyConditionals, maxAdditional),
-            },
-          })
-          qtTimedOut = qtBudget.isTimedOut()
-        } finally {
-          qtBudget.dispose()
-        }
-
-        if (decisionRes.ok) {
-          const extraSkills = Array.isArray(decisionRes.value?.skills) ? decisionRes.value.skills : []
-          const combinedNames = [...(entryName ? [entryName] : []), ...extraSkills].slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
-          const { renderedSkills, mountedSummaries } = await loadZeroCopyRenderedSkills(
-            combinedNames,
-            domainRecord,
-            readySkillMap,
-            parentSignal,
-          )
-          return finalizeOutcome({
-            agentPreset: rawPreset,
-            routeKind: 'quick_task_narrow',
-            phase: mountedSummaries.length > 0 ? 'mounted' : 'none',
-            driver: decisionRes.driver,
-            reasonCode: 'ok',
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            deliverables,
-            stopConditions,
-            quickTaskId: matchedTask.id,
-            quickTaskTitle: matchedTask.title,
-            startedAt,
-            sessionId,
-            turnKey,
-            prompt,
-            stage,
-            recordAudit,
-          })
-        }
-
-        // Strict fail-open on Quick Task: retain guaranteed `entrySkill` + deliverables/stopConditions!
-        const retainedNames = entryName ? [entryName] : []
-        const { renderedSkills, mountedSummaries } = await loadZeroCopyRenderedSkills(
-          retainedNames,
-          domainRecord,
-          readySkillMap,
-          parentSignal,
-        )
-        const baseReason = qtTimedOut ? 'timeout' : sanitizeReasonCode(decisionRes.reason_code, 'fail_open')
-        const reasonCode = mountedSummaries.length > 0
-          ? (baseReason === 'timeout' ? 'quick_task_timeout_entry_retained' : 'quick_task_fallback_entry_retained')
-          : baseReason
+    if (!driverAvailable) {
+      if (routableSkills.length === 0) {
         return finalizeOutcome({
           agentPreset: rawPreset,
-          routeKind: 'quick_task_narrow',
-          phase: mountedSummaries.length > 0 ? 'mounted' : 'fail_open',
-          driver: 'fallback',
-          reasonCode,
-          mountedSkills: mountedSummaries,
-          renderedSkills,
-          deliverables,
-          stopConditions,
-          quickTaskId: matchedTask.id,
-          quickTaskTitle: matchedTask.title,
+          routeKind: 'two_stage',
+          phase: 'none',
+          driver: 'local',
+          reasonCode: 'no_ready_dynamic_skills',
+          mountedSkills: [],
           startedAt,
+          forceZeroDuration: true,
           sessionId,
           turnKey,
           prompt,
@@ -736,18 +838,15 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           recordAudit,
         })
       }
-    }
-
-    // Also guard empty/greeting when an unknown quickTaskId fell through
-    if (isGreetingOrUltraShortAck(prompt)) {
       return finalizeOutcome({
         agentPreset: rawPreset,
-        routeKind: 'local_skip',
-        phase: 'skipped',
-        driver: 'local',
-        reasonCode: 'greeting_or_short_ack',
+        routeKind: 'two_stage',
+        phase: 'fail_open',
+        driver: 'fallback',
+        reasonCode: strategy === 'magpie_only' ? 'magpie_not_configured' : 'llm_unavailable',
         mountedSkills: [],
         startedAt,
+        forceZeroDuration: true,
         sessionId,
         turnKey,
         prompt,
@@ -756,11 +855,20 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       })
     }
 
-    // --- Priority 5: Free-form Domain Natural Language Prompt (Two-Stage Parallel Batching) ---
-    const routableSkills = readySkills.filter(
-      (skill) => skill.invocationPolicy !== 'user-only' && skill.disableModelInvocation !== true,
-    )
+    // --- Priority 3b: Empty eligible dynamic skill pool -> run <= 2,500ms fail-open System One UI Router ---
     if (routableSkills.length === 0) {
+      const { turnUiHint, renderedTurnUiHint } = await turnUiRouter.decideStandalone({
+        decisionClient,
+        prompt,
+        turnContext: turnUiContext,
+        strategy,
+        decisionModel,
+        customEndpoint,
+        fallbackModelOverride,
+        totalTimeoutMs,
+        parentSignal,
+      })
+
       return finalizeOutcome({
         agentPreset: rawPreset,
         routeKind: 'two_stage',
@@ -768,7 +876,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         driver: 'local',
         reasonCode: 'no_ready_dynamic_skills',
         mountedSkills: [],
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
+        forceZeroDuration: true,
         sessionId,
         turnKey,
         prompt,
@@ -777,7 +888,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       })
     }
 
+    const routableSkillMap = new Map(routableSkills.map((s) => [s.name, s]))
+
+    // --- Priority 4: Free-form Natural Language Prompt (Parallel Stage-1 + System One Turn UI Routing) ---
     const totalBudget = createDecisionBudget(totalTimeoutMs, parentSignal)
+    let turnUiHint = null
+    let renderedTurnUiHint = null
     try {
       const batches = partitionSkillCatalogIntoBatches(routableSkills, stage1BatchSize)
       const stage1BudgetMs = Math.min(stage1TimeoutMs, totalBudget.remainingMs())
@@ -842,18 +958,37 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         }
       })
 
-      const stage1BatchRes = await decisionClient.decideBatch(stage1Requests, {
+      const turnUiReq = turnUiRouter.buildDecisionRequest({
+        prompt,
+        turnContext: turnUiContext,
+        strategy,
+        decisionModel,
+        customEndpoint,
+        fallbackModelOverride,
+        budgetMs: stage1BudgetMs,
+      })
+      const combinedRequests = turnUiReq ? [...stage1Requests, turnUiReq] : stage1Requests
+
+      const combinedBatchRes = await decisionClient.decideBatch(combinedRequests, {
         totalTimeoutMs: stage1BudgetMs,
         callTimeoutMs: stage1BudgetMs,
-        concurrency: Math.min(batches.length, maxConcurrent),
+        concurrency: Math.min(combinedRequests.length, maxConcurrent),
         signal: totalBudget.signal,
         warmDiscovery: true,
       })
 
-      if (stage1BatchRes.succeededCount === 0) {
-        const firstReason = stage1BatchRes.timedOut || totalBudget.isTimedOut()
+      const stage1Results = combinedBatchRes.results.slice(0, stage1Requests.length)
+      const stage1SucceededCount = stage1Results.filter((r) => r && r.ok).length
+      if (turnUiReq) {
+        const resolvedUi = turnUiRouter.resolveOutcome(combinedBatchRes.results[stage1Requests.length], turnUiContext)
+        turnUiHint = resolvedUi.turnUiHint
+        renderedTurnUiHint = resolvedUi.renderedTurnUiHint
+      }
+
+      if (stage1SucceededCount === 0) {
+        const firstReason = combinedBatchRes.timedOut || totalBudget.isTimedOut()
           ? 'timeout'
-          : (stage1BatchRes.results.find((r) => r && r.reason_code)?.reason_code ?? 'stage1_failed')
+          : (stage1Results.find((r) => r && r.reason_code)?.reason_code ?? 'stage1_failed')
         return finalizeOutcome({
           agentPreset: rawPreset,
           routeKind: 'two_stage',
@@ -861,6 +996,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: firstReason,
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -870,13 +1007,13 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         })
       }
 
-      const stage1Driver = stage1BatchRes.results.find((r) => r.ok)?.driver ?? 'decisions'
-      const candidateLists = stage1BatchRes.results.map((res) => (
+      const stage1Driver = stage1Results.find((r) => r.ok)?.driver ?? 'decisions'
+      const candidateLists = stage1Results.map((res) => (
         res.ok && Array.isArray(res.value?.candidates) ? res.value.candidates : []
       ))
       const topCandidates = aggregateStage1Candidates(candidateLists, stage1TopK)
       const topCandidateEntries = topCandidates
-        .map((c) => readySkillMap.get(c.name))
+        .map((c) => routableSkillMap.get(c.name))
         .filter(Boolean)
 
       if (topCandidateEntries.length === 0) {
@@ -887,6 +1024,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: stage1Driver,
           reasonCode: 'stage1_no_match',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -905,6 +1044,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: 'timeout',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -964,6 +1105,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: failReason,
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -983,6 +1126,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: hadHallucination ? 'fallback' : stage2Res.driver,
           reasonCode: hadHallucination ? 'hallucinated_skill_filtered' : 'no_relevant_skill',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -992,11 +1137,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         })
       }
 
-      const { renderedSkills, mountedSummaries } = await loadZeroCopyRenderedSkills(
+      const { renderedSkills, mountedSummaries } = await loadRenderedSkills(
         selectedNames,
-        domainRecord,
-        readySkillMap,
-        parentSignal,
+        routableSkillMap,
+        { registry, cwd, signal: parentSignal },
       )
       if (mountedSummaries.length === 0) {
         return finalizeOutcome({
@@ -1006,6 +1150,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: 'skill_content_unreadable',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -1023,6 +1169,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         reasonCode: 'ok',
         mountedSkills: mountedSummaries,
         renderedSkills,
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
         sessionId,
         turnKey,
@@ -1038,6 +1186,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         driver: 'fallback',
         reasonCode: totalBudget.isTimedOut() ? 'timeout' : 'internal_error',
         mountedSkills: [],
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
         sessionId,
         turnKey,
@@ -1072,13 +1222,14 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   }
 
   /**
-   * Build an `agent/pre-step` waterfall handler for a scoped Domain Mode preset.
+   * Build an `agent/pre-step` waterfall handler across standard/built-in presets.
    * Consumes one-shot staged turn injections when present (avoiding double-deciding)
    * or resolves dynamically on direct headless turns, injecting `<skill_content>`
    * messages strictly with `source: { kind: 'skill-invocation', ... }` without
    * mutating original user messages or calling `ctx.skills.invalidate()`.
    */
-  function createPreStepHandler({ presetId }) {
+  function createPreStepHandler({ presetId = null } = {}) {
+    const fixedPresetId = typeof presetId === 'string' && presetId.trim() ? presetId.trim() : null
     return async function handleDynamicSkillPreStep({ agent, messages, signal }, next) {
       const decision = await next()
       if (!decision || decision.kind === 'reject') return decision
@@ -1092,20 +1243,23 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         ? agent.session.id.trim()
         : (typeof agent?.id === 'string' && agent.id.trim() ? agent.id.trim() : null)
       const turnKey = userMessages.find((m) => typeof m?.source?.rpcId === 'string' && m.source.rpcId.trim())?.source?.rpcId?.trim() ?? null
+      const effectivePresetId = fixedPresetId ?? resolveAgentPreset(ctx, agent) ?? 'standard'
 
       let renderedSkills = []
-      let quickTaskGuidance = null
+      let renderedTurnUiHint = null
 
       try {
         const staged = stagingStore.consume({
-          presetId,
+          presetId: effectivePresetId,
           sessionId,
           turnKey,
           promptText,
         })
         if (staged) {
           renderedSkills = Array.isArray(staged.renderedSkills) ? staged.renderedSkills : []
-          quickTaskGuidance = staged.quickTaskGuidance ?? null
+          renderedTurnUiHint = typeof staged.renderedTurnUiHint === 'string' && staged.renderedTurnUiHint
+            ? staged.renderedTurnUiHint
+            : null
         } else {
           let cwd = null
           const workingDir = safeService(ctx, 'workingDirectory')
@@ -1119,17 +1273,18 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           const workspaceSignals = detectGitWorkspaceSignals(cwd)
           const outcome = await mountForTurnInternal(
             {
-              agentPreset: presetId,
+              agentPreset: effectivePresetId,
               prompt: promptText,
               sessionId,
               turnKey,
+              ...(cwd ? { cwd } : {}),
               workspaceSignals,
               signal,
             },
             { stage: false, recordAudit: true },
           )
           renderedSkills = outcome.renderedSkills
-          quickTaskGuidance = outcome.quickTaskGuidance
+          renderedTurnUiHint = outcome.renderedTurnUiHint ?? null
         }
       } catch {
         // Strict fail-open: never block step execution on dynamic mounting errors.
@@ -1141,6 +1296,9 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         existingMessages
           .filter((msg) => msg?.source?.kind === 'skill-invocation' && typeof msg?.source?.name === 'string')
           .map((msg) => msg.source.name),
+      )
+      const alreadyHasTurnUiHint = existingMessages.some(
+        (msg) => msg?.source?.kind === TURN_UI_HINT_SOURCE_KIND,
       )
 
       const injections = []
@@ -1157,19 +1315,14 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           },
         }))
       }
-
-      if (quickTaskGuidance && typeof quickTaskGuidance.text === 'string' && quickTaskGuidance.text) {
-        const guidanceName = `quick-task:${quickTaskGuidance.quickTaskId}`
-        if (!alreadyInjectedNames.has(guidanceName)) {
-          injections.push(createUserMessageFn({
-            content: [{ type: 'text', text: quickTaskGuidance.text }],
-            source: {
-              kind: 'skill-invocation',
-              name: guidanceName,
-              form: 'instructions',
-            },
-          }))
-        }
+      if (renderedTurnUiHint && !alreadyHasTurnUiHint) {
+        injections.push(createUserMessageFn({
+          content: [{ type: 'text', text: renderedTurnUiHint }],
+          source: {
+            kind: TURN_UI_HINT_SOURCE_KIND,
+            form: 'advisory',
+          },
+        }))
       }
 
       if (injections.length === 0) return decision
@@ -1202,9 +1355,6 @@ function validateMountPayload(body) {
   if (body.agentPreset !== undefined && typeof body.agentPreset !== 'string') {
     fail(400, 'agentPreset must be a string')
   }
-  if (body.quickTaskId !== undefined && body.quickTaskId !== null && typeof body.quickTaskId !== 'string') {
-    fail(400, 'quickTaskId must be a string')
-  }
   if (body.sessionId !== undefined && body.sessionId !== null && typeof body.sessionId !== 'string') {
     fail(400, 'sessionId must be a string')
   }
@@ -1217,14 +1367,23 @@ function validateMountPayload(body) {
   if (body.workspaceSignals !== undefined && !Array.isArray(body.workspaceSignals)) {
     fail(400, 'workspaceSignals must be an array of strings')
   }
+  if (body.activeStageViews !== undefined && body.activeStageViews !== null && !Array.isArray(body.activeStageViews)) {
+    fail(400, 'activeStageViews must be an array')
+  }
+  if (body.focusedStageViewId !== undefined && body.focusedStageViewId !== null && typeof body.focusedStageViewId !== 'string') {
+    fail(400, 'focusedStageViewId must be a string')
+  }
   return {
-    agentPreset: typeof body.agentPreset === 'string' ? body.agentPreset.trim() : 'standard',
+    agentPreset: typeof body.agentPreset === 'string' && body.agentPreset.trim() ? body.agentPreset.trim() : 'standard',
     prompt: typeof body.prompt === 'string' ? body.prompt : '',
-    ...(typeof body.quickTaskId === 'string' && body.quickTaskId.trim() ? { quickTaskId: body.quickTaskId.trim() } : {}),
     ...(typeof body.sessionId === 'string' && body.sessionId.trim() ? { sessionId: body.sessionId.trim() } : {}),
     ...(typeof body.turnKey === 'string' && body.turnKey.trim() ? { turnKey: body.turnKey.trim() } : {}),
     ...(typeof body.workspaceId === 'string' && body.workspaceId.trim() ? { workspaceId: body.workspaceId.trim() } : {}),
     ...(Array.isArray(body.workspaceSignals) ? { workspaceSignals: body.workspaceSignals } : {}),
+    ...(Array.isArray(body.activeStageViews) ? { activeStageViews: body.activeStageViews } : {}),
+    ...(typeof body.focusedStageViewId === 'string' && body.focusedStageViewId.trim()
+      ? { focusedStageViewId: body.focusedStageViewId.trim() }
+      : {}),
     ...(typeof body.strategy === 'string' ? { strategy: body.strategy } : {}),
     ...(typeof body.decisionModel === 'string' ? { decisionModel: body.decisionModel } : {}),
     ...(typeof body.customEndpoint === 'string' ? { customEndpoint: body.customEndpoint } : {}),
@@ -1241,7 +1400,7 @@ function buildDynamicSkillTransportOptions(service, config = {}) {
         path: DYNAMIC_SKILL_MOUNT_PATH,
         methods: ['POST'],
         requestBody: 'buffered',
-        label: 'domain skills: dynamic mount',
+        label: 'skills: dynamic mount',
         webServerLabel: 'workbench dynamic skill mounting',
         async handle({ readBody, signal }) {
           const rawBody = await readBody()
@@ -1252,7 +1411,7 @@ function buildDynamicSkillTransportOptions(service, config = {}) {
       {
         path: DYNAMIC_SKILL_AUDIT_PATH,
         methods: ['GET'],
-        label: 'domain skills: redacted audit',
+        label: 'skills: redacted audit',
         webServerLabel: 'workbench dynamic skill audit',
         async handle({ searchParams }) {
           const rawLimit = searchParams.get('limit')
@@ -1297,26 +1456,21 @@ export function createDynamicSkillMountingFetchHandler(ctx, config = {}, existin
 }
 
 /**
- * Register the host Dynamic Skill Mounting service & HTTP endpoints on `dsh`:
+ * Register the generalized host Dynamic Skill Mounting service, `agent/pre-step`
+ * one-shot `<skill_content>` injector, and HTTP endpoints on `dsh`:
  *   - `POST /thoughtdag/api/domain-skills/mount` (and `/api/domain-skills/mount`)
  *   - `GET  /thoughtdag/api/domain-skills/audit` (and `/api/domain-skills/audit`)
- * Publishes the service on `domainRuntime` so scoped `domain-mode-scope-plugin`
- * `agent/pre-step` hooks share the exact staging store, decision client, and audit log.
  */
 export function registerDynamicSkillMounting(ctx, config = {}) {
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
-  const service = createDynamicSkillMountingService(ctx, { ...config, domainRuntime })
-  domainRuntime?.setDynamicSkillMountingService(service)
+  const service = createDynamicSkillMountingService(ctx, config)
+  const offPreStep = typeof ctx?.on === 'function'
+    ? ctx.on('agent/pre-step', service.createPreStepHandler(), { prepend: true })
+    : () => {}
   return mountDualTransportRoutes(ctx, {
     ...buildDynamicSkillTransportOptions(service, config),
     extraDisposers: [
       () => {
-        if (domainRuntime?.getDynamicSkillMountingService() === service) {
-          domainRuntime.setDynamicSkillMountingService(null)
-        }
+        if (typeof offPreStep === 'function') offPreStep()
       },
     ],
   })

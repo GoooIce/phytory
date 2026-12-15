@@ -14,11 +14,11 @@ import {
   FILTER_KEY_RE,
   MAX_REPORT_QUERY_ROWS,
   MAX_STAGE_BLOCKS,
-  PACK_ID_RE,
   REPORT_CARD_KINDS,
   REPORT_CARD_STATUSES,
   REPORT_ID_RE,
   REPORT_STAGE_BLOCK_KINDS,
+  VIEW_SLUG_RE,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -795,6 +795,13 @@ export function normalizeReportStageCard(raw) {
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   if (!id || !REPORT_ID_RE.test(id)) return null;
 
+  let viewId;
+  if (raw.viewId !== undefined && raw.viewId !== null) {
+    const cleanViewId = typeof raw.viewId === 'string' ? raw.viewId.trim() : '';
+    if (!cleanViewId || cleanViewId.includes('..') || !VIEW_SLUG_RE.test(cleanViewId)) return null;
+    viewId = cleanViewId;
+  }
+
   const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
   if (!CARD_KIND_SET.has(kind)) return null;
 
@@ -808,13 +815,6 @@ export function normalizeReportStageCard(raw) {
 
   const source = cleanShortString(raw.source, 128);
   if (!source) return null;
-
-  let packId;
-  if (raw.packId !== undefined && raw.packId !== null) {
-    const cleanPack = typeof raw.packId === 'string' ? raw.packId.trim() : '';
-    if (!PACK_ID_RE.test(cleanPack)) return null;
-    packId = cleanPack;
-  }
 
   let subtitle;
   if (raw.subtitle !== undefined && raw.subtitle !== null) {
@@ -956,11 +956,11 @@ export function normalizeReportStageCard(raw) {
 
   return {
     id,
+    ...(viewId ? { viewId } : {}),
     kind,
     title,
     badge,
     source,
-    ...(packId ? { packId } : {}),
     ...(subtitle ? { subtitle } : {}),
     ...(description ? { description } : {}),
     ...(span ? { span } : {}),

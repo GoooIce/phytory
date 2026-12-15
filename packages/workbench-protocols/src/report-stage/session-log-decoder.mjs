@@ -9,9 +9,10 @@ import {
   extractAnalysisChartCandidates,
 } from '../analysis-chart-contract.mjs';
 import {
-  PACK_STAGE_ACTION_NAME_RE,
+  REPORT_ID_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
+  VIEW_SLUG_RE,
   isPlainObject,
 } from './constants.mjs';
 import { normalizeReportStageCard } from './blocks-and-cards.mjs';
@@ -89,15 +90,6 @@ export function unwrapStageActionEnvelope(raw) {
   }
   const copy = { ...raw };
   delete copy.schema_version;
-
-  // `emit_stage_action` echoes `packId` and `actionName` for validated namespaced pack actions;
-  // strip only if they strictly match the `<packId>:<actionName>` namespace in `copy.action`.
-  const actionStr = typeof copy.action === 'string' ? copy.action.trim() : '';
-  const packMatch = PACK_STAGE_ACTION_NAME_RE.exec(actionStr);
-  if (packMatch) {
-    if (copy.packId === packMatch[1]) delete copy.packId;
-    if (copy.actionName === packMatch[2]) delete copy.actionName;
-  }
   return copy;
 }
 
@@ -176,14 +168,23 @@ export function normalizeChartToComposedReportAction(chartPayload, meta = {}) {
  */
 export function buildComposedReportArtifactCard(report, meta = {}) {
   if (!isPlainObject(report)) return null;
-  const cardId = canonicalArtifactCardId(report.id, {
-    sessionId: meta?.sessionId ?? null,
-    kind: meta?.kind === 'chart' ? 'chart' : 'composed',
-    seq: meta?.seq ?? 1,
-  });
+  const explicitViewId = typeof report.viewId === 'string'
+    && report.viewId.trim()
+    && !report.viewId.includes('..')
+    && VIEW_SLUG_RE.test(report.viewId.trim())
+    ? report.viewId.trim()
+    : null;
+  const cardId = explicitViewId
+    ? (typeof report.id === 'string' && REPORT_ID_RE.test(report.id.trim()) ? report.id.trim() : explicitViewId)
+    : canonicalArtifactCardId(report.id, {
+        sessionId: meta?.sessionId ?? null,
+        kind: meta?.kind === 'chart' ? 'chart' : 'composed',
+        seq: meta?.seq ?? 1,
+      });
   const baseProvenance = isPlainObject(report.provenance) ? report.provenance : {};
   const mergedProvenance = {
     ...baseProvenance,
+    ...(explicitViewId ? { viewId: explicitViewId } : {}),
     ...(meta?.sessionId ? { sessionId: meta.sessionId } : {}),
     ...(meta?.toolName ? { toolName: meta.toolName } : {}),
     ...(meta?.seq !== undefined ? { seq: meta.seq } : {}),
@@ -191,6 +192,8 @@ export function buildComposedReportArtifactCard(report, meta = {}) {
 
   return normalizeReportStageCard({
     id: cardId,
+    ...(explicitViewId ? { viewId: explicitViewId } : {}),
+    ...(report.span ? { span: report.span } : {}),
     kind: 'artifact',
     title: report.title,
     ...(report.subtitle ? { subtitle: report.subtitle } : {}),

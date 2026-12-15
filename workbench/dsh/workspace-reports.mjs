@@ -9,8 +9,7 @@
  *
  * Guarantees:
  *   - Strictly read-only execution (`PRAGMA query_only = ON` + `immutable=1`/WAL snapshot for SQLite;
- *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV;
- *     loopback read-only forwarding with fail-closed normalization for domain pack sidecars).
+ *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV).
  *   - Hard row cap `<= 500`, timeout cap `<= 10s`, zero shell execution (`shell: false`).
  *   - Non-blocking staleness detection via data file fingerprint (`mtimeMs:size`) without auto-rerunning queries.
  *   - Isolated from append-only ledgers (ADR-0002) and strictly domain-neutral (ADR-0008).
@@ -20,6 +19,15 @@ import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
+import {
+  WORKSPACE_DATA_ALLOWED_EXTENSIONS,
+  validateWorkspaceDataBinding,
+} from '../../packages/workbench-protocols/src/phytory-ui-contract.mjs'
+import {
+  GENERATIVE_ARTIFACT_EXTENSION_TYPE,
+  GENERATIVE_ARTIFACT_REVISIONS_DIRNAME,
+  buildGenerativeArtifactEntryUrl,
+} from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
 import {
   DEFAULT_REPORT_QUERY_ROWS,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
@@ -40,18 +48,14 @@ import {
   validateSharedFiltersMap,
   validateStageViewDef,
   validateVariableDictionary,
+  validateViewSlug,
   validateWorkspaceLocalReportPreset,
+  validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
-  collectInlineDomainReportPresets,
-  collectInlineDomainStageViews,
-  detectGitWorkspaceSignals,
-  resolveDomainPackHostRuntime,
-  resolvePackBindingsGetter,
-} from './domain-pack-runtime.mjs'
-import {
   HostRouteError,
+  detectGitWorkspaceSignals,
   failHostRoute as fail,
   fence,
   normalizeMountPrefix,
@@ -80,6 +84,9 @@ const MAX_STAGE_CONFIG_BYTES = 256 * 1024
 const MAX_ANALYSIS_INDEX_BYTES = 512 * 1024
 const MAX_VARIABLE_DICTIONARY_BYTES = 8 * 1024 * 1024
 const MAX_SOURCE_HASH_BYTES = 32 * 1024 * 1024
+const MAX_DATA_SLICE_TEXT_BYTES = 32 * 1024 * 1024
+const MAX_DATA_SLICE_JSON_BYTES = 16 * 1024 * 1024
+const MAX_DATA_SLICE_SCAN_ROWS = 250_000
 const MAX_LOCAL_PRESETS = 50
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const RESERVED_REPORT_CONFIG_FILES = new Set([
@@ -114,7 +121,6 @@ const DISCOVERY_SKIP_DIRS = new Set([
 ])
 
 const PROBE_EXTENSIONS = new Set(DB_PROBE_EXTENSIONS)
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
 
@@ -191,6 +197,404 @@ async function loadWorkspaceLocalPresets(workspacePath) {
   }
 
   return { presets, warnings }
+}
+
+/**
+ * Load and validate workspace `.phytory/views/*.json` saved generative exploration views
+ * alongside `.phytory/reports/*.json` strictly read-only.
+ */
+async function loadWorkspaceSavedViews(workspacePath) {
+  const views = []
+  const warnings = []
+  const wsReal = await realpath(workspacePath).catch(() => null)
+  if (!wsReal) return { views, warnings }
+
+  const phytoryDir = join(wsReal, '.phytory')
+  const phytoryLst = await lstat(phytoryDir).catch(() => null)
+  if (!phytoryLst || phytoryLst.isSymbolicLink() || !phytoryLst.isDirectory()) {
+    return { views, warnings }
+  }
+
+  const viewsDir = join(phytoryDir, 'views')
+  const viewsLst = await lstat(viewsDir).catch(() => null)
+  if (!viewsLst || viewsLst.isSymbolicLink() || !viewsLst.isDirectory()) {
+    return { views, warnings }
+  }
+
+  const entries = await readdir(viewsDir, { withFileTypes: true }).catch(() => [])
+  const jsonFiles = entries
+    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json'))
+    .map((e) => e.name)
+    .sort()
+    .slice(0, MAX_LOCAL_PRESETS)
+
+  const seenIds = new Set()
+  for (const fileName of jsonFiles) {
+    const absPath = join(viewsDir, fileName)
+    const relPath = `.phytory/views/${fileName}`
+    const st = await lstat(absPath).catch(() => null)
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_PRESET_FILE_BYTES) {
+      warnings.push(`跳过无效或过大的工作区视图配置：${relPath}`)
+      continue
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(await readFile(absPath, 'utf8'))
+    } catch {
+      warnings.push(`工作区视图 JSON 解析失败：${relPath}`)
+      continue
+    }
+    const slugFallback = fileName.slice(0, -'.json'.length)
+    const candidate = isPlainObject(parsed) && !parsed.viewId && !parsed.id
+      ? { ...parsed, viewId: slugFallback }
+      : parsed
+    const check = validateWorkspaceSavedView(candidate)
+    if (!check.ok) {
+      warnings.push(`工作区视图未通过校验（${relPath}）：${check.error}`)
+      continue
+    }
+    if (seenIds.has(check.view.viewId)) {
+      warnings.push(`重复的工作区视图 ID（${relPath}）：${check.view.viewId}`)
+      continue
+    }
+    seenIds.add(check.view.viewId)
+    views.push({
+      ...check.view,
+      viewPath: relPath,
+      fingerprint: `${Math.trunc(st.mtimeMs)}:${st.size}`,
+    })
+  }
+
+  return { views, warnings }
+}
+
+const STRICT_NUMERIC_LITERAL_RE = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/
+
+function coerceTabularScalar(rawText, wasQuoted = false) {
+  if (typeof rawText !== 'string') return null
+  if (!wasQuoted && rawText === '') return null
+  const trimmed = rawText.trim()
+  if (!wasQuoted && trimmed === '') return null
+  if (!wasQuoted) {
+    const lower = trimmed.toLowerCase()
+    if (lower === 'true') return true
+    if (lower === 'false') return false
+    if (lower === 'null' || lower === 'na' || lower === 'nan') return null
+    if (STRICT_NUMERIC_LITERAL_RE.test(trimmed)) {
+      const num = Number(trimmed)
+      if (Number.isFinite(num)) {
+        if (!trimmed.includes('.') && !trimmed.includes('e') && !trimmed.includes('E') && !Number.isSafeInteger(num)) {
+          return rawText
+        }
+        return num
+      }
+    }
+  }
+  return rawText
+}
+
+function sanitizeJsonCellValue(val) {
+  if (val === null || val === undefined) return null
+  if (typeof val === 'boolean' || typeof val === 'string') return val
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null
+  try {
+    return JSON.stringify(val)
+  } catch {
+    return String(val)
+  }
+}
+
+function createSchemaAccumulator(columns) {
+  return columns.map((name) => ({
+    name,
+    nullable: false,
+    seenNumber: false,
+    seenBoolean: false,
+    seenString: false,
+    min: Infinity,
+    max: -Infinity,
+  }))
+}
+
+function observeRowForSchema(accumulators, rowObj) {
+  for (let i = 0; i < accumulators.length; i += 1) {
+    const acc = accumulators[i]
+    const v = rowObj[acc.name]
+    if (v === null || v === undefined || v === '') {
+      acc.nullable = true
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      acc.seenNumber = true
+      if (v < acc.min) acc.min = v
+      if (v > acc.max) acc.max = v
+    } else if (typeof v === 'boolean') {
+      acc.seenBoolean = true
+    } else {
+      acc.seenString = true
+    }
+  }
+}
+
+function finalizeSchemaAccumulator(accumulators) {
+  return accumulators.map((acc) => {
+    let type = 'null'
+    if (acc.seenString || (acc.seenNumber && acc.seenBoolean)) type = 'string'
+    else if (acc.seenNumber) type = 'number'
+    else if (acc.seenBoolean) type = 'boolean'
+    return {
+      name: acc.name,
+      type,
+      nullable: acc.nullable,
+      ...(type === 'number' && Number.isFinite(acc.min) && Number.isFinite(acc.max)
+        ? { min: acc.min, max: acc.max }
+        : {}),
+    }
+  })
+}
+
+function rowMatchesBindingFilter(rowObj, filterColumn, filterValue) {
+  if (!filterColumn || filterValue === undefined || filterValue === null || filterValue === '') {
+    return true
+  }
+  if (!Object.hasOwn(rowObj, filterColumn)) return false
+  const cell = rowObj[filterColumn]
+  if (cell === filterValue) return true
+  return String(cell ?? '') === String(filterValue)
+}
+
+function parseDelimitedTextSlice(rawText, delimiter, options = {}) {
+  const {
+    requestedColumns = null,
+    limit = 200,
+    offset = 0,
+    filterColumn = null,
+    filterValue = undefined,
+  } = options
+  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText
+  const warnings = []
+  const len = text.length
+
+  let pos = 0
+  const readNextRecord = () => {
+    if (pos >= len) return null
+    const fields = []
+    let field = ''
+    let inQuotes = false
+    let wasQuoted = false
+    let atFieldStart = true
+
+    while (pos < len) {
+      const ch = text[pos]
+      if (inQuotes) {
+        if (ch === '"') {
+          if (pos + 1 < len && text[pos + 1] === '"') {
+            field += '"'
+            pos += 2
+            continue
+          }
+          inQuotes = false
+          pos += 1
+          continue
+        }
+        field += ch
+        pos += 1
+        continue
+      }
+
+      if (atFieldStart && ch === '"') {
+        inQuotes = true
+        wasQuoted = true
+        atFieldStart = false
+        pos += 1
+        continue
+      }
+      if (ch === delimiter) {
+        fields.push({ raw: field, quoted: wasQuoted })
+        field = ''
+        wasQuoted = false
+        atFieldStart = true
+        pos += 1
+        continue
+      }
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && pos + 1 < len && text[pos + 1] === '\n') pos += 2
+        else pos += 1
+        fields.push({ raw: field, quoted: wasQuoted })
+        return fields
+      }
+      field += ch
+      atFieldStart = false
+      pos += 1
+    }
+    fields.push({ raw: field, quoted: wasQuoted })
+    return fields
+  }
+
+  // Skip leading blank lines
+  let headerRecord = null
+  while (pos < len) {
+    const rec = readNextRecord()
+    if (!rec) break
+    if (rec.length === 1 && rec[0].raw.trim() === '' && !rec[0].quoted) continue
+    headerRecord = rec
+    break
+  }
+  if (!headerRecord || headerRecord.length === 0) {
+    return {
+      columns: [],
+      schema: [],
+      rows: [],
+      totalRows: 0,
+      truncated: false,
+      warnings,
+    }
+  }
+
+  const allColumns = headerRecord.map((cell, idx) => {
+    const clean = cell.raw.trim()
+    return clean || `col_${idx + 1}`
+  })
+  const projectedColumns = Array.isArray(requestedColumns) && requestedColumns.length > 0
+    ? requestedColumns.filter((col) => allColumns.includes(col))
+    : allColumns
+  if (Array.isArray(requestedColumns) && projectedColumns.length < requestedColumns.length) {
+    const missing = requestedColumns.filter((col) => !allColumns.includes(col))
+    warnings.push(`部分请求字段在数据源中不存在：${missing.join(', ')}`)
+  }
+  const effectiveColumns = projectedColumns.length > 0 ? projectedColumns : allColumns
+  const schemaAcc = createSchemaAccumulator(effectiveColumns)
+
+  const rows = []
+  let matchedRows = 0
+  let scannedRows = 0
+  let scanCapped = false
+
+  while (pos < len) {
+    if (scannedRows >= MAX_DATA_SLICE_SCAN_ROWS) {
+      scanCapped = true
+      warnings.push(`数据文件超过 ${MAX_DATA_SLICE_SCAN_ROWS} 行扫描上限，统计结果按前 ${MAX_DATA_SLICE_SCAN_ROWS} 行截断`)
+      break
+    }
+    const rec = readNextRecord()
+    if (!rec) break
+    if (rec.length === 1 && rec[0].raw === '' && !rec[0].quoted) continue
+    scannedRows += 1
+
+    const fullRow = {}
+    for (let c = 0; c < allColumns.length; c += 1) {
+      const cell = rec[c]
+      fullRow[allColumns[c]] = cell ? coerceTabularScalar(cell.raw, cell.quoted) : null
+    }
+    if (!rowMatchesBindingFilter(fullRow, filterColumn, filterValue)) {
+      continue
+    }
+
+    const projectedRow = {}
+    for (const col of effectiveColumns) {
+      projectedRow[col] = Object.hasOwn(fullRow, col) ? fullRow[col] : null
+    }
+    observeRowForSchema(schemaAcc, projectedRow)
+
+    if (matchedRows >= offset && rows.length < limit) {
+      rows.push(projectedRow)
+    }
+    matchedRows += 1
+  }
+
+  const truncated = scanCapped || (offset + rows.length) < matchedRows
+  return {
+    columns: effectiveColumns,
+    schema: finalizeSchemaAccumulator(schemaAcc),
+    rows,
+    totalRows: matchedRows,
+    truncated,
+    warnings,
+  }
+}
+
+function parseJsonDataSlice(parsedJson, options = {}) {
+  const {
+    requestedColumns = null,
+    limit = 200,
+    offset = 0,
+    filterColumn = null,
+    filterValue = undefined,
+    recordsKey = null,
+  } = options
+  const warnings = []
+
+  let rawRecords = null
+  if (Array.isArray(parsedJson)) {
+    rawRecords = parsedJson
+  } else if (isPlainObject(parsedJson)) {
+    const candidateKeys = [
+      ...(recordsKey ? [recordsKey] : []),
+      'rows',
+      'data',
+      'items',
+      'records',
+      'values',
+    ]
+    for (const key of candidateKeys) {
+      if (Array.isArray(parsedJson[key])) {
+        rawRecords = parsedJson[key]
+        break
+      }
+    }
+  }
+
+  if (!Array.isArray(rawRecords)) {
+    fail(422, 'JSON data source must be an array of records or an object containing a rows/data/items array')
+  }
+
+  const discoveredCols = []
+  const seenCols = new Set()
+  const maxInspect = Math.min(rawRecords.length, MAX_DATA_SLICE_SCAN_ROWS)
+  for (let i = 0; i < Math.min(maxInspect, 200); i += 1) {
+    const item = rawRecords[i]
+    if (isPlainObject(item)) {
+      for (const k of Object.keys(item)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (!seenCols.has(k) && discoveredCols.length < 128) {
+          seenCols.add(k)
+          discoveredCols.push(k)
+        }
+      }
+    }
+  }
+
+  const effectiveColumns = Array.isArray(requestedColumns) && requestedColumns.length > 0
+    ? requestedColumns.filter((col) => seenCols.size === 0 || seenCols.has(col))
+    : discoveredCols
+  const finalColumns = effectiveColumns.length > 0 ? effectiveColumns : discoveredCols
+  const schemaAcc = createSchemaAccumulator(finalColumns)
+
+  const rows = []
+  let matchedRows = 0
+  for (let i = 0; i < maxInspect; i += 1) {
+    const item = rawRecords[i]
+    if (!isPlainObject(item)) continue
+    if (!rowMatchesBindingFilter(item, filterColumn, filterValue)) continue
+    const projectedRow = {}
+    for (const col of finalColumns) {
+      projectedRow[col] = sanitizeJsonCellValue(item[col])
+    }
+    observeRowForSchema(schemaAcc, projectedRow)
+    if (matchedRows >= offset && rows.length < limit) {
+      rows.push(projectedRow)
+    }
+    matchedRows += 1
+  }
+
+  const scanCapped = rawRecords.length > MAX_DATA_SLICE_SCAN_ROWS
+  const truncated = scanCapped || (offset + rows.length) < matchedRows
+  return {
+    columns: finalColumns,
+    schema: finalizeSchemaAccumulator(schemaAcc),
+    rows,
+    totalRows: matchedRows,
+    truncated,
+    warnings,
+  }
 }
 
 async function readStrictWorkspaceJsonFile(workspacePath, relPath, maxBytes, label) {
@@ -495,18 +899,6 @@ function collectMissingCodesByColumn(dictionaries, preset) {
     }
   }
   return out
-}
-
-function mergeStageViewsWithDomainViews(workspaceStageViews, domainStageViews, workspaceSignals) {
-  const merged = [...(workspaceStageViews ?? [])]
-  const seenIds = new Set(merged.map((v) => v.id))
-  for (const packView of domainStageViews ?? []) {
-    if (!matchesPresetWorkspaceSignals(packView, workspaceSignals)) continue
-    if (seenIds.has(packView.id)) continue
-    seenIds.add(packView.id)
-    merged.push(packView)
-  }
-  return merged
 }
 
 function collectAllSharedFilterDefs(stageConfig, stageViews) {
@@ -996,262 +1388,12 @@ function buildFlintChartFromQueryResult(preset, queryResult) {
   }
 }
 
-function isLoopbackBaseUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false
-  try {
-    const parsed = new URL(rawUrl)
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-      && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-  } catch {
-    return false
-  }
-}
-
-function buildDegradedDomainCard(preset, status, statusReason, extraProvenance = null) {
-  return normalizeReportStageCard({
-    id: preset.id,
-    kind: 'preset',
-    title: preset.title,
-    ...(preset.description ? { description: preset.description } : {}),
-    badge: preset.badge || preset.packId || '领域包报表',
-    source: 'domain_pack',
-    ...(preset.packId ? { packId: preset.packId } : {}),
-    ...(preset.span ? { span: preset.span } : {}),
-    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-    status,
-    statusReason,
-    stale: false,
-    filters: preset.filters,
-    ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-    ...(extraProvenance
-      ? {
-          provenance: {
-            mode: preset.mode,
-            ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-            ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-            ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
-            ...extraProvenance,
-          },
-        }
-      : {}),
-  })
-}
-
-function describeNonReadySidecar(packId, epStatus) {
-  if (epStatus === 'degraded' || epStatus === 'circuit_open') {
-    return {
-      status: 'degraded',
-      reason: `领域包 sidecar（${packId}）已降级/熔断，当前报表暂不可用`,
-    }
-  }
-  if (epStatus === 'restarting') {
-    return {
-      status: 'degraded',
-      reason: `领域包 sidecar（${packId}）正在退避重启，请稍候重试`,
-    }
-  }
-  if (epStatus === 'starting') {
-    return {
-      status: 'unavailable',
-      reason: `领域包 sidecar（${packId}）正在启动中，请稍候`,
-    }
-  }
-  return {
-    status: 'unavailable',
-    reason: `领域包 sidecar（${packId}）未启动或已停止`,
-  }
-}
-
-function matchesPresetWorkspaceSignals(preset, workspaceSignals) {
-  if (!Array.isArray(preset.workspaceSignals) || preset.workspaceSignals.length === 0) {
-    return true
-  }
-  const available = new Set(
-    (Array.isArray(workspaceSignals) ? workspaceSignals : [])
-      .map((s) => String(s).trim().toLowerCase())
-      .filter(Boolean),
-  )
-  return preset.workspaceSignals.every((req) => available.has(String(req).trim().toLowerCase()))
-}
-
-function findMissingPresetDatasetRequirements(preset, packBindings) {
-  if (!Array.isArray(preset.datasetRequirements) || preset.datasetRequirements.length === 0) {
-    return []
-  }
-  const bindingsObj = isPlainObject(packBindings) ? packBindings : {}
-  return preset.datasetRequirements.filter((slotId) => !bindingsObj[slotId])
-}
-
-async function queryDomainSidecarPreset(preset, {
-  workspaceId,
-  workspacePath,
-  filters,
-  sharedFilters = {},
-  focusedEntity = null,
-  excludeSemanticMissing = true,
-  sidecarEndpoints,
-  fetchFn,
-}) {
-  const ep = sidecarEndpoints?.get?.(preset.packId)
-  const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
-
-  if (!baseUrl || epStatus !== 'ready' || !isLoopbackBaseUrl(baseUrl)) {
-    const { status, reason } = describeNonReadySidecar(preset.packId, epStatus)
-    return {
-      ok: false,
-      degraded: true,
-      status,
-      error: reason,
-      card: buildDegradedDomainCard(preset, status, reason),
-    }
-  }
-
-  const cleanBase = baseUrl.replace(/\/+$/, '')
-  const method = preset.method === 'GET' ? 'GET' : 'POST'
-  let targetUrl = `${cleanBase}${preset.endpoint}`
-  if (method === 'GET') {
-    const u = new URL(targetUrl)
-    u.searchParams.set('readOnly', '1')
-    u.searchParams.set('reportId', preset.id)
-    u.searchParams.set('excludeSemanticMissing', excludeSemanticMissing ? '1' : '0')
-    if (workspaceId) u.searchParams.set('workspaceId', workspaceId)
-    if (focusedEntity) {
-      u.searchParams.set('focusedEntityKey', focusedEntity.key)
-      u.searchParams.set('focusedEntityValue', focusedEntity.value)
-    }
-    for (const [k, v] of Object.entries(filters)) {
-      u.searchParams.set(`filter_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
-    }
-    for (const [k, v] of Object.entries(sharedFilters)) {
-      u.searchParams.set(`shared_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
-    }
-    targetUrl = u.toString()
-  }
-
-  const timeoutMs = Math.min(30_000, Number.isFinite(preset.timeoutMs) ? preset.timeoutMs : 10_000)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-  try {
-    const res = await fetchFn(targetUrl, {
-      method,
-      signal: controller.signal,
-      headers: {
-        'x-phytory-report-readonly': '1',
-        ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(method === 'POST'
-        ? {
-            body: JSON.stringify({
-              readOnly: true,
-              reportId: preset.id,
-              workspaceId: workspaceId ?? null,
-              workspacePath: workspacePath ?? null,
-              filters,
-              sharedFilters,
-              focusedEntity,
-              excludeSemanticMissing,
-            }),
-          }
-        : {}),
-    })
-
-    const rawBody = await res.json().catch(() => null)
-    if (!res.ok) {
-      const reason = `sidecar 返回 HTTP ${res.status}`
-      return {
-        ok: false,
-        degraded: true,
-        status: 'degraded',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'degraded', reason),
-      }
-    }
-
-    if (!isPlainObject(rawBody)) {
-      const reason = 'sidecar 返回的报表载荷格式非法'
-      return {
-        ok: false,
-        degraded: true,
-        status: 'error',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'error', reason),
-      }
-    }
-
-    const candidateCard = normalizeReportStageCard({
-      id: preset.id,
-      kind: 'preset',
-      title: typeof rawBody.title === 'string' && rawBody.title.trim() ? rawBody.title : preset.title,
-      ...(typeof rawBody.subtitle === 'string' ? { subtitle: rawBody.subtitle } : {}),
-      ...(preset.description ? { description: preset.description } : {}),
-      badge: typeof rawBody.badge === 'string' ? rawBody.badge : (preset.badge || preset.packId || '领域包报表'),
-      source: 'domain_pack',
-      ...(preset.packId ? { packId: preset.packId } : {}),
-      ...(preset.span ? { span: preset.span } : {}),
-      ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-      ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-      excludeSemanticMissing,
-      ...(focusedEntity !== undefined ? { focusedEntity } : {}),
-      status: 'ready',
-      stale: false,
-      ...(rawBody.fingerprint !== undefined ? { fingerprint: rawBody.fingerprint } : {}),
-      filters: preset.filters,
-      activeFilters: filters,
-      ...(Array.isArray(rawBody.blocks) ? { blocks: rawBody.blocks } : {}),
-      ...(isPlainObject(rawBody.chart) ? { chart: rawBody.chart } : {}),
-      ...(isPlainObject(rawBody.table) ? { table: rawBody.table } : {}),
-      ...(isPlainObject(rawBody.provenance) ? { provenance: rawBody.provenance } : {}),
-    })
-
-    if (!candidateCard) {
-      const reason = 'sidecar 返回的报表内容未通过安全校验（已按 fail-closed 拦截）'
-      return {
-        ok: false,
-        degraded: true,
-        status: 'error',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'error', reason),
-      }
-    }
-
-    return {
-      ok: true,
-      degraded: false,
-      status: 'ready',
-      cached: false,
-      stale: false,
-      fingerprint: candidateCard.fingerprint ?? null,
-      card: candidateCard,
-      ...(candidateCard.table ? { table: candidateCard.table } : {}),
-      ...(candidateCard.chart ? { chart: candidateCard.chart } : {}),
-      warnings: [],
-    }
-  } catch (error) {
-    const msg = error?.name === 'AbortError'
-      ? `sidecar 报表查询超时（>${timeoutMs}ms）`
-      : `sidecar 不可达：${error instanceof Error ? error.message : String(error)}`
-    return {
-      ok: false,
-      degraded: true,
-      status: 'degraded',
-      error: msg,
-      card: buildDegradedDomainCard(preset, 'degraded', msg),
-    }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 /**
  * Create the host HTTP handler for `/thoughtdag/api/workbench/reports/*`.
  */
 export function createWorkspaceReportsHandler(ctx, config = {}) {
   const prefix = `${normalizeMountPrefix(config.mountPrefix)}/api/workbench/reports`
   const trusted = trustedHostSet(config.trustedHosts)
-  const fetchFn = typeof config.fetchFn === 'function' ? config.fetchFn : globalThis.fetch
   const cacheTtlMs = Number.isFinite(config.cacheTtlMs) && config.cacheTtlMs >= 0
     ? config.cacheTtlMs
     : DEFAULT_CACHE_TTL_MS
@@ -1262,54 +1404,13 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
   // Latest queried fingerprint per `(workspaceId, reportId)` for non-blocking `stale: true` detection on `/list`
   const lastQueriedByReport = new Map()
 
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
   const phytoryHub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const packBindingsGetter = resolvePackBindingsGetter({
-    domainRuntime,
-    ctx,
-    domainPackBindings: config.domainPackBindings,
-    getBindingsForPack: config.getBindingsForPack,
-  })
-
-  function getSidecarEndpoints() {
-    if (config.sidecarEndpoints) return config.sidecarEndpoints
-    if (domainRuntime) return domainRuntime.getSidecarEndpointsView()
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    if (sidecarsSvc && typeof sidecarsSvc.getEndpoint === 'function') {
-      return { get: (packId) => sidecarsSvc.getEndpoint(packId) }
-    }
-    return null
-  }
-
-  function getPackBindings(packId) {
-    if (!packId) return {}
-    return packBindingsGetter(packId)
-  }
 
   function detectSignalsForWorkspace(workspacePath) {
     if (typeof config.detectWorkspaceSignals === 'function') {
       return config.detectWorkspaceSignals(workspacePath) ?? []
     }
     return detectGitWorkspaceSignals(workspacePath)
-  }
-
-  function getDomainPresets() {
-    if (typeof config.getDomainReportPresets === 'function') {
-      return config.getDomainReportPresets() ?? []
-    }
-    if (domainRuntime) return domainRuntime.getReportPresets(config.domainExtensions)
-    return collectInlineDomainReportPresets(config.domainExtensions)
-  }
-
-  function getDomainStageViews() {
-    if (typeof config.getDomainStageViews === 'function') {
-      return config.getDomainStageViews() ?? []
-    }
-    if (domainRuntime) return domainRuntime.getStageViews(config.domainExtensions)
-    return collectInlineDomainStageViews(config.domainExtensions)
   }
 
   function cacheKey(workspaceId, reportId, canonicalScope) {
@@ -1355,63 +1456,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
     const warnings = []
     const cards = []
-    const sidecarEndpoints = getSidecarEndpoints()
     const workspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
 
-    // 1. Installed domain-pack reportPresets
-    const domainPresets = getDomainPresets()
-    let visibleDomainPackCount = 0
-    for (const preset of domainPresets) {
-      if (!matchesPresetWorkspaceSignals(preset, workspaceSignals)) {
-        continue
-      }
-      visibleDomainPackCount += 1
-      let status = 'ready'
-      let statusReason
-      const missingSlots = findMissingPresetDatasetRequirements(preset, getPackBindings(preset.packId))
-      if (missingSlots.length > 0) {
-        status = 'unavailable'
-        statusReason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
-      } else if (preset.mode === 'sidecar') {
-        const ep = sidecarEndpoints?.get?.(preset.packId)
-        const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-        const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
-        if (!baseUrl || epStatus !== 'ready') {
-          const desc = describeNonReadySidecar(preset.packId, epStatus)
-          status = desc.status
-          statusReason = desc.reason
-        }
-      }
-      const card = normalizeReportStageCard({
-        id: preset.id,
-        kind: 'preset',
-        title: preset.title,
-        ...(preset.description ? { description: preset.description } : {}),
-        badge: preset.badge || preset.packName || preset.packId || '领域包报表',
-        source: 'domain_pack',
-        ...(preset.packId ? { packId: preset.packId } : {}),
-        ...(preset.span ? { span: preset.span } : {}),
-        ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-        ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-        status,
-        ...(statusReason ? { statusReason } : {}),
-        stale: false,
-        filters: preset.filters,
-        ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-        provenance: {
-          mode: preset.mode,
-          ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-          ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-          ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
-          ...(missingSlots.length > 0
-            ? { missingDatasetRequirements: missingSlots, guidanceRoute: 'settings' }
-            : {}),
-        },
-      })
-      if (card) cards.push(card)
-    }
-
-    // 2. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
+    // 1. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
     let localPresetCount = 0
     let stageConfig = null
     let workspaceStageViews = []
@@ -1456,7 +1503,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
       const { presets: localPresets, warnings: localWarnings } = await loadWorkspaceLocalPresets(workspace.path)
       warnings.push(...localWarnings)
-      localPresetCount = localPresets.length
+      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path)
+      warnings.push(...savedViewWarnings)
+      const seenCardIds = new Set()
+      let loadedPresetCardCount = 0
 
       for (const preset of localPresets) {
         let status = 'ready'
@@ -1509,8 +1559,165 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
             ...(linkedIndex ? { analysisIndexId: linkedIndex.id, analysisIndexFingerprint: linkedIndex.effectiveFingerprint } : {}),
           },
         })
-        if (card) cards.push(card)
+        if (card) {
+          seenCardIds.add(card.id)
+          loadedPresetCardCount += 1
+          cards.push(card)
+        }
       }
+
+      for (const savedView of savedViews) {
+        if (seenCardIds.has(savedView.viewId)) {
+          warnings.push(`跳过与既有预设报表同名的工作区视图（${savedView.viewPath}）：${savedView.viewId}`)
+          continue
+        }
+
+        if (savedView.kind === 'generative_artifact' && savedView.artifactId) {
+          const entry = savedView.entry || 'index.html'
+          let status = 'ready'
+          let statusReason
+          let diskRevision = null
+
+          const artifactsDir = join(workspace.path, '.phytory', 'artifacts')
+          const artifactDir = join(artifactsDir, savedView.artifactId)
+          const entryAbs = join(artifactDir, ...entry.split('/'))
+          const artifactsSt = await lstat(artifactsDir).catch(() => null)
+          const artifactDirSt = await lstat(artifactDir).catch(() => null)
+          const entrySt = await lstat(entryAbs).catch(() => null)
+          if (
+            !artifactsSt
+            || artifactsSt.isSymbolicLink()
+            || !artifactsSt.isDirectory()
+            || !artifactDirSt
+            || artifactDirSt.isSymbolicLink()
+            || !artifactDirSt.isDirectory()
+            || !entrySt
+            || entrySt.isSymbolicLink()
+            || !entrySt.isFile()
+          ) {
+            status = 'unavailable'
+            statusReason = `微应用入口文件不可用：${savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`}`
+          } else {
+            const manifestPath = join(artifactDir, GENERATIVE_ARTIFACT_REVISIONS_DIRNAME, 'manifest.json')
+            const manifestSt = await lstat(manifestPath).catch(() => null)
+            if (manifestSt && !manifestSt.isSymbolicLink() && manifestSt.isFile()) {
+              try {
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+                if (typeof manifest?.currentRevision === 'number' && Number.isInteger(manifest.currentRevision) && manifest.currentRevision >= 1) {
+                  diskRevision = manifest.currentRevision
+                }
+              } catch {
+                /* ignore malformed manifest on read-only list */
+              }
+            }
+          }
+
+          const revision = diskRevision ?? savedView.savedRevision ?? 1
+          const entryUrl = buildGenerativeArtifactEntryUrl({
+            scopeId: workspaceId,
+            artifactId: savedView.artifactId,
+            entry,
+            revision,
+          })
+          const summaryMarkdown = savedView.description
+            || savedView.subtitle
+            || `离线生成式微应用：\`${savedView.artifactId}/${entry}\``
+          const artifactPayload = {
+            schemaVersion: 'generative-artifact/1',
+            artifactId: savedView.artifactId,
+            scopeId: workspaceId,
+            viewId: savedView.viewId,
+            title: savedView.title,
+            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
+            ...(savedView.description ? { description: savedView.description } : {}),
+            entry,
+            revision,
+            ...(entryUrl ? { entryUrl, panelUrl: entryUrl } : {}),
+            ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
+          }
+
+          const card = normalizeReportStageCard({
+            id: savedView.viewId,
+            viewId: savedView.viewId,
+            kind: 'artifact',
+            title: savedView.title,
+            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
+            ...(savedView.description ? { description: savedView.description } : {}),
+            badge: savedView.badge || '生成式微应用',
+            source: 'workspace_view',
+            span: savedView.span || 'full',
+            ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
+            status,
+            ...(statusReason ? { statusReason } : {}),
+            stale: false,
+            fingerprint: savedView.fingerprint || `generative-artifact:${workspaceId}:${savedView.artifactId}:rev-${revision}`,
+            ...(entryUrl ? { isolatedPanelUrl: entryUrl } : {}),
+            blocks: [
+              {
+                id: 'artifact-1',
+                kind: 'extension',
+                extensionType: GENERATIVE_ARTIFACT_EXTENSION_TYPE,
+                title: savedView.title,
+                markdown: summaryMarkdown,
+                payload: artifactPayload,
+              },
+            ],
+            provenance: {
+              ...(savedView.provenance ?? {}),
+              generativeArtifact: true,
+              artifactId: savedView.artifactId,
+              scopeId: workspaceId,
+              viewId: savedView.viewId,
+              viewPath: savedView.viewPath,
+              entry,
+              artifactPath: savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`,
+              revision,
+              ...(entryUrl ? { panelUrl: entryUrl, entryUrl } : {}),
+              ...(savedView.savedRevision !== undefined ? { savedRevision: savedView.savedRevision } : {}),
+              ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
+              ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
+            },
+          })
+          if (card) {
+            seenCardIds.add(card.id)
+            loadedPresetCardCount += 1
+            cards.push(card)
+          }
+          continue
+        }
+
+        const card = normalizeReportStageCard({
+          id: savedView.viewId,
+          viewId: savedView.viewId,
+          kind: 'preset',
+          title: savedView.title,
+          ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
+          ...(savedView.description ? { description: savedView.description } : {}),
+          badge: savedView.badge || '工作区探索视图',
+          source: 'workspace_view',
+          ...(savedView.span ? { span: savedView.span } : {}),
+          ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
+          status: 'ready',
+          stale: false,
+          ...(savedView.fingerprint ? { fingerprint: savedView.fingerprint } : {}),
+          ...(savedView.blocks ? { blocks: savedView.blocks } : {}),
+          ...(savedView.chart ? { chart: savedView.chart } : {}),
+          ...(savedView.table ? { table: savedView.table } : {}),
+          ...(savedView.isolatedPanelUrl ? { isolatedPanelUrl: savedView.isolatedPanelUrl } : {}),
+          provenance: {
+            ...(savedView.provenance ?? {}),
+            viewId: savedView.viewId,
+            viewPath: savedView.viewPath,
+            ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
+          },
+        })
+        if (card) {
+          seenCardIds.add(card.id)
+          loadedPresetCardCount += 1
+          cards.push(card)
+        }
+      }
+      localPresetCount = loadedPresetCardCount
 
       // 3. Auto-discovered read-only db-probe summary cards ONLY when no local presets and no Analysis Index exist
       if (localPresetCount === 0 && evaluatedIndexes.length === 0) {
@@ -1523,15 +1730,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       if (progressCard) cards.push(progressCard)
     }
 
-    // Merge workspace stageViews + signal-matched domain-pack stageViews
-    const mergedStageViews = mergeStageViewsWithDomainViews(
-      workspaceStageViews,
-      getDomainStageViews(),
-      workspaceSignals,
-    )
-    const sharedFilters = collectAllSharedFilterDefs(stageConfig, mergedStageViews)
+    const sharedFilters = collectAllSharedFilterDefs(stageConfig, workspaceStageViews)
 
-    // 5. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
+    // 4. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
     const artifactCards = await extractHistoricalSessionArtifacts(ctx, workspace?.path ?? null, config)
     cards.push(...artifactCards)
 
@@ -1541,12 +1742,11 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       workspaceBound: Boolean(workspace),
       cards,
       presets: {
-        domainPackCount: visibleDomainPackCount,
         workspaceLocalCount: localPresetCount,
       },
       workspaceSignals,
-      stageViews: mergedStageViews,
-      defaultStageViewId: stageConfig?.defaultViewId ?? mergedStageViews[0]?.id ?? null,
+      stageViews: workspaceStageViews,
+      defaultStageViewId: stageConfig?.defaultViewId ?? workspaceStageViews[0]?.id ?? null,
       sharedFilters,
       focusEntityKey: stageConfig?.focusEntityKey ?? null,
       excludeSemanticMissingDefault: stageConfig?.excludeSemanticMissingDefault ?? true,
@@ -1603,16 +1803,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
-    const workspaceSignals = workspace ? await detectSignalsForWorkspace(workspace.path) : []
     const stageAssets = workspace
       ? await loadWorkspaceStageAssets(workspace.path)
       : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }
-    const mergedStageViews = mergeStageViewsWithDomainViews(
-      stageAssets.stageViews,
-      getDomainStageViews(),
-      workspaceSignals,
-    )
-    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, mergedStageViews)
+    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, stageAssets.stageViews)
     const sharedFilterCheck = validateQuerySharedFilters(body.sharedFilters, allSharedFilterDefs)
     if (!sharedFilterCheck.ok) {
       fail(400, sharedFilterCheck.error)
@@ -1767,92 +1961,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       return send(res, 200, response)
     }
 
-    // Domain-pack preset lookup
-    const domainPreset = getDomainPresets().find((p) => p.id === reportId)
-    if (!domainPreset) {
-      fail(404, `report preset not found: ${reportId}`)
-    }
-
-    const filterCheck = validateReportFilterValues(domainPreset.filters, body.filters)
-    if (!filterCheck.ok) {
-      fail(400, filterCheck.error)
-    }
-
-    const queryWorkspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
-    if (!matchesPresetWorkspaceSignals(domainPreset, queryWorkspaceSignals)) {
-      const reason = `当前工作区未满足该预设报表所需信号（${domainPreset.workspaceSignals.join('、')}）`
-      return send(res, 200, {
-        ok: false,
-        degraded: true,
-        status: 'unavailable',
-        error: reason,
-        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason),
-      })
-    }
-
-    const missingSlots = findMissingPresetDatasetRequirements(domainPreset, getPackBindings(domainPreset.packId))
-    if (missingSlots.length > 0) {
-      const reason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
-      return send(res, 200, {
-        ok: false,
-        degraded: true,
-        status: 'unavailable',
-        error: reason,
-        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason, {
-          missingDatasetRequirements: missingSlots,
-          guidanceRoute: 'settings',
-        }),
-      })
-    }
-
-    const domainExcludeMissing = domainPreset.subscribesTo?.respectsSemanticMissing === false
-      ? false
-      : requestedExcludeMissing
-    const {
-      subscribedSharedFilters: domainSharedFilters,
-      effectiveFocusedEntity: domainFocusedEntity,
-    } = buildEffectiveQueryParams(
-      domainPreset,
-      filterCheck.values,
-      sharedFilterCheck.values,
-      focusedEntityCheck.entity,
-      domainExcludeMissing,
-    )
-
-    if (domainPreset.mode === 'isolated-panel') {
-      const card = normalizeReportStageCard({
-        id: domainPreset.id,
-        kind: 'preset',
-        title: domainPreset.title,
-        ...(domainPreset.description ? { description: domainPreset.description } : {}),
-        badge: domainPreset.badge || domainPreset.packId || '领域包微面板',
-        source: 'domain_pack',
-        ...(domainPreset.packId ? { packId: domainPreset.packId } : {}),
-        ...(domainPreset.span ? { span: domainPreset.span } : {}),
-        ...(domainPreset.stageViewId ? { stageViewId: domainPreset.stageViewId } : {}),
-        ...(domainPreset.subscribesTo ? { subscribesTo: domainPreset.subscribesTo } : {}),
-        excludeSemanticMissing: domainExcludeMissing,
-        ...(domainFocusedEntity !== null ? { focusedEntity: domainFocusedEntity } : {}),
-        status: 'ready',
-        stale: false,
-        filters: domainPreset.filters,
-        activeFilters: { ...domainSharedFilters, ...filterCheck.values },
-        isolatedPanelUrl: domainPreset.isolatedPanelUrl,
-      })
-      return send(res, 200, { ok: true, cached: false, stale: false, card, warnings: [] })
-    }
-
-    const sidecarResult = await queryDomainSidecarPreset(domainPreset, {
-      workspaceId,
-      workspacePath: workspace?.path ?? null,
-      filters: filterCheck.values,
-      sharedFilters: domainSharedFilters,
-      focusedEntity: domainFocusedEntity,
-      excludeSemanticMissing: domainExcludeMissing,
-      sidecarEndpoints: getSidecarEndpoints(),
-      fetchFn,
-    })
-    return send(res, 200, sidecarResult)
+    fail(404, `report preset not found: ${reportId}`)
   }
 
   async function handleSavePreset(req, res) {
@@ -1931,6 +2040,257 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     })
   }
 
+  async function handleDataSlice(req, res) {
+    const body = await readHostJsonBody(req, {
+      maxBytes: MAX_QUERY_BODY_BYTES,
+      allowEmpty: false,
+      allowedFields: [
+        'workspaceId',
+        'path',
+        'analysisIndexId',
+        'indexId',
+        'table',
+        'columns',
+        'limit',
+        'offset',
+        'filterColumn',
+        'filterValue',
+        'recordsKey',
+        'excludeSemanticMissing',
+      ],
+      messages: {
+        tooLarge: 'request body too large',
+        invalidJson: 'invalid JSON',
+        objectRequired: 'JSON object required',
+        unknownField: 'unknown field',
+      },
+    })
+
+    const workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
+    const workspace = resolveWorkspace(ctx, workspaceId, {
+      registryUnavailableMessage: 'workspace registry unavailable',
+      notFoundMessage: 'workspace not found',
+    })
+
+    const rawSource = body.path !== undefined && body.path !== null && body.path !== ''
+      ? body.path
+      : (body.analysisIndexId || body.indexId ? `analysis-index:${String(body.analysisIndexId ?? body.indexId)}` : '')
+    const bindingCheck = validateWorkspaceDataBinding(rawSource, {
+      ...(body.columns !== undefined ? { columns: body.columns } : {}),
+      ...(body.limit !== undefined ? { limit: body.limit } : {}),
+      ...(body.offset !== undefined ? { offset: body.offset } : {}),
+      ...(body.table !== undefined ? { table: body.table } : {}),
+      ...(body.analysisIndexId !== undefined ? { analysisIndexId: body.analysisIndexId } : {}),
+      ...(body.indexId !== undefined ? { indexId: body.indexId } : {}),
+      ...(body.filterColumn !== undefined ? { filterColumn: body.filterColumn } : {}),
+      ...(body.filterValue !== undefined ? { filterValue: body.filterValue } : {}),
+      ...(body.recordsKey !== undefined ? { recordsKey: body.recordsKey } : {}),
+    })
+    if (!bindingCheck.ok) {
+      fail(bindingCheck.securityError ? 403 : 400, bindingCheck.error)
+    }
+    const binding = bindingCheck.binding
+
+    if (binding.sourceKind === 'file') {
+      const resolved = await resolveStrictWorkspaceFile(workspace.path, binding.path, {
+        allowedExtensions: WORKSPACE_DATA_ALLOWED_EXTENSIONS,
+      })
+      const maxBytes = binding.format === 'json' ? MAX_DATA_SLICE_JSON_BYTES : MAX_DATA_SLICE_TEXT_BYTES
+      if (resolved.fileStat.size > maxBytes) {
+        fail(413, `data file exceeds read-only slice limit (${maxBytes} bytes)`)
+      }
+      const fingerprint = `${Math.trunc(resolved.fileStat.mtimeMs)}:${resolved.fileStat.size}`
+      const rawText = await readFile(resolved.targetReal, 'utf8')
+
+      let sliced
+      if (binding.format === 'json') {
+        let parsedJson
+        try {
+          parsedJson = JSON.parse(rawText)
+        } catch {
+          fail(422, 'invalid JSON in workspace data file')
+        }
+        sliced = parseJsonDataSlice(parsedJson, {
+          requestedColumns: binding.columns ?? null,
+          limit: binding.limit,
+          offset: binding.offset,
+          filterColumn: binding.filterColumn ?? null,
+          filterValue: binding.filterValue,
+          recordsKey: binding.recordsKey ?? null,
+        })
+      } else {
+        const delimiter = binding.format === 'tsv' ? '\t' : ','
+        sliced = parseDelimitedTextSlice(rawText, delimiter, {
+          requestedColumns: binding.columns ?? null,
+          limit: binding.limit,
+          offset: binding.offset,
+          filterColumn: binding.filterColumn ?? null,
+          filterValue: binding.filterValue,
+        })
+      }
+
+      return send(res, 200, {
+        ok: true,
+        sourceKind: 'file',
+        path: binding.path,
+        format: binding.format,
+        fingerprint,
+        columns: sliced.columns,
+        schema: sliced.schema,
+        rows: sliced.rows,
+        totalRows: sliced.totalRows,
+        returnedRows: sliced.rows.length,
+        offset: binding.offset,
+        limit: binding.limit,
+        truncated: sliced.truncated,
+        warnings: sliced.warnings,
+      })
+    }
+
+    // `sourceKind === 'analysis_index'`
+    const stageAssets = await loadWorkspaceStageAssets(workspace.path)
+    const indexDef = stageAssets.analysisIndexes.find((idx) => idx.id === binding.analysisIndexId) ?? null
+    if (!indexDef) {
+      fail(404, `Analysis Index not found: ${binding.analysisIndexId}`)
+    }
+    const targetTable = binding.table ?? indexDef.tables?.[0]?.name ?? ''
+    if (!targetTable || !SAFE_SQL_IDENT_RE.test(targetTable)) {
+      fail(400, 'Analysis Index data slice requires a valid table identifier')
+    }
+    if (Array.isArray(indexDef.tables) && indexDef.tables.length > 0) {
+      const declared = indexDef.tables.some((t) => t.name === targetTable)
+      if (!declared) {
+        fail(403, `table "${targetTable}" is not declared in Analysis Index "${indexDef.id}"`)
+      }
+    }
+    if (binding.columns) {
+      for (const col of binding.columns) {
+        if (!SAFE_SQL_IDENT_RE.test(col)) {
+          fail(400, `invalid Analysis Index column identifier "${col}"`)
+        }
+      }
+    }
+    if (binding.filterColumn && !SAFE_SQL_IDENT_RE.test(binding.filterColumn)) {
+      fail(400, `invalid Analysis Index filterColumn "${binding.filterColumn}"`)
+    }
+
+    const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, indexDef.indexPath, {
+      allowedExtensions: REPORT_DATA_EXTENSIONS,
+    })
+    const evaluatedIndex = await evaluateAnalysisIndex(workspace.path, indexDef)
+    const selectClause = binding.columns && binding.columns.length > 0
+      ? binding.columns.map((c) => `"${c}"`).join(', ')
+      : '*'
+    const hasFilter = Boolean(binding.filterColumn && binding.filterValue !== undefined)
+    const whereClause = hasFilter ? ` WHERE "${binding.filterColumn}" = :filter_val` : ''
+    const fetchLimit = Math.min(MAX_REPORT_QUERY_ROWS, binding.limit)
+    const sql = `SELECT ${selectClause} FROM "${targetTable}"${whereClause} LIMIT ${fetchLimit + 1} OFFSET ${binding.offset}`
+    const params = hasFilter ? { filter_val: binding.filterValue } : {}
+    const effectiveExcludeMissing = body.excludeSemanticMissing !== false
+    const missingCodesByCol = effectiveExcludeMissing
+      ? collectMissingCodesByColumn(stageAssets.variableDictionaries, null)
+      : {}
+
+    const queryResult = await queryLocalDataFile(
+      indexDef.engine,
+      targetReal,
+      sql,
+      params,
+      fetchLimit,
+      config,
+      missingCodesByCol,
+    )
+
+    const schemaAcc = createSchemaAccumulator(queryResult.columns)
+    for (const row of queryResult.rows) {
+      if (isPlainObject(row)) observeRowForSchema(schemaAcc, row)
+    }
+
+    return send(res, 200, {
+      ok: true,
+      sourceKind: 'analysis_index',
+      analysisIndexId: indexDef.id,
+      table: targetTable,
+      format: 'analysis_index',
+      fingerprint: evaluatedIndex.effectiveFingerprint,
+      columns: queryResult.columns,
+      schema: finalizeSchemaAccumulator(schemaAcc),
+      rows: queryResult.rows,
+      totalRows: binding.offset + queryResult.rows.length + (queryResult.truncated ? 1 : 0),
+      returnedRows: queryResult.rows.length,
+      offset: binding.offset,
+      limit: fetchLimit,
+      truncated: queryResult.truncated,
+      warnings: queryResult.warnings,
+    })
+  }
+
+  async function handleSaveView(req, res) {
+    const body = await readHostJsonBody(req, {
+      maxBytes: MAX_SAVE_BODY_BYTES,
+      allowEmpty: false,
+      allowedFields: ['workspaceId', 'viewId', 'slug', 'view', 'confirmed'],
+      messages: {
+        tooLarge: 'request body too large',
+        invalidJson: 'invalid JSON',
+        objectRequired: 'JSON object required',
+        unknownField: 'unknown field',
+      },
+    })
+
+    if (body.confirmed !== true) {
+      fail(400, 'explicit confirmation (confirmed: true) is required to save a workspace view')
+    }
+
+    const workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
+    const workspace = resolveWorkspace(ctx, workspaceId, {
+      registryUnavailableMessage: 'workspace registry unavailable',
+      notFoundMessage: 'workspace not found',
+    })
+
+    const rawSlug = body.viewId !== undefined ? body.viewId : body.slug
+    const slugCheck = validateViewSlug(rawSlug)
+    if (!slugCheck.ok) {
+      fail(400, slugCheck.error)
+    }
+    if (RESERVED_REPORT_SLUGS.has(slugCheck.slug.toLowerCase())) {
+      fail(400, `viewId "${slugCheck.slug}" is reserved for workspace stage configuration`)
+    }
+
+    if (!isPlainObject(body.view)) {
+      fail(400, 'view must be a JSON object')
+    }
+
+    const nowIso = new Date(nowFn()).toISOString()
+    const viewCandidate = {
+      ...body.view,
+      viewId: slugCheck.slug,
+      id: slugCheck.slug,
+      savedAt: body.view.savedAt ?? body.view.updatedAt ?? nowIso,
+    }
+    const viewCheck = validateWorkspaceSavedView(viewCandidate)
+    if (!viewCheck.ok) {
+      fail(400, viewCheck.error)
+    }
+
+    const toPersist = {
+      ...viewCheck.view,
+      savedAt: viewCheck.view.savedAt ?? nowIso,
+      readOnly: true,
+    }
+
+    const relativeParts = ['.phytory', 'views', `${slugCheck.slug}.json`]
+    await atomicWriteText(workspace.path, relativeParts, `${JSON.stringify(toPersist, null, 2)}\n`)
+    invalidateReportCache(workspaceId, viewCheck.view.viewId)
+
+    return send(res, 201, {
+      ok: true,
+      viewId: slugCheck.slug,
+      relativePath: relativeParts.join('/'),
+      view: viewCheck.view,
+    })
+  }
+
   return async function handleWorkspaceReports(req, res) {
     try {
       fence(req, trusted, {
@@ -1957,6 +2317,12 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       }
       if (req.method === 'POST' && subpath === '/save-preset') {
         return await handleSavePreset(req, res)
+      }
+      if (req.method === 'POST' && subpath === '/data-slice') {
+        return await handleDataSlice(req, res)
+      }
+      if (req.method === 'POST' && subpath === '/save-view') {
+        return await handleSaveView(req, res)
       }
 
       fail(404, 'report route not found')

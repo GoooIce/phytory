@@ -15,6 +15,8 @@ import {
   normalizeVariableDictionarySlice,
   validateReportFilterDefs,
   validateStageViewDef,
+  validateViewSlug,
+  validateWorkspaceSavedView,
   type AnalysisIndexTableDef,
   type FocusedEntityRef,
   type LocalReportEngine,
@@ -26,6 +28,7 @@ import {
   type StageViewDef,
   type VariableDictionarySlice,
   type WorkspaceLocalReportPresetDef,
+  type WorkspaceSavedViewDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 
 export type { VariableDictionarySlice };
@@ -34,14 +37,10 @@ const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export interface WorkspaceReportsPresetCounts {
-  domainPackCount: number;
   workspaceLocalCount: number;
 }
 
-export type HydratedStageViewDef = StageViewDef & {
-  packId?: string;
-  packName?: string;
-};
+export type HydratedStageViewDef = StageViewDef;
 
 export interface AnalysisIndexSourceCheck {
   path: string;
@@ -143,6 +142,65 @@ export interface WorkspaceReportSavePresetResult {
   error?: string;
 }
 
+export interface WorkspaceDataColumnSchema {
+  name: string;
+  type: 'number' | 'string' | 'boolean' | 'null';
+  nullable: boolean;
+  min?: number;
+  max?: number;
+}
+
+export interface WorkspaceDataSliceRequest {
+  workspaceId: string | null;
+  path?: string;
+  analysisIndexId?: string;
+  table?: string;
+  columns?: readonly string[];
+  limit?: number;
+  offset?: number;
+  filterColumn?: string;
+  filterValue?: string | number | boolean;
+  recordsKey?: string;
+  excludeSemanticMissing?: boolean;
+}
+
+export interface WorkspaceDataSliceResult {
+  ok: boolean;
+  status?: number;
+  sourceKind?: 'file' | 'analysis_index';
+  path?: string;
+  analysisIndexId?: string;
+  table?: string;
+  format?: string;
+  fingerprint: string | null;
+  columns: string[];
+  schema: WorkspaceDataColumnSchema[];
+  rows: Array<Record<string, unknown>>;
+  totalRows: number;
+  returnedRows: number;
+  offset: number;
+  limit: number;
+  truncated: boolean;
+  warnings: string[];
+  error?: string;
+}
+
+export interface WorkspaceReportSaveViewRequest {
+  workspaceId: string;
+  viewId: string;
+  view: Record<string, unknown>;
+  confirmed: boolean;
+}
+
+export interface WorkspaceReportSaveViewResult {
+  ok: boolean;
+  status?: number;
+  viewId?: string;
+  relativePath?: string;
+  view?: WorkspaceSavedViewDef;
+  error?: string;
+}
+
 export interface WorkspaceReportsListOptions {
   signal?: AbortSignal;
   dictQuery?: string;
@@ -164,6 +222,14 @@ export interface WorkspaceReportsTransport {
     request: WorkspaceReportSavePresetRequest,
     options?: { signal?: AbortSignal },
   ): Promise<WorkspaceReportSavePresetResult>;
+  fetchDataSlice?(
+    request: WorkspaceDataSliceRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<WorkspaceDataSliceResult>;
+  saveView?(
+    request: WorkspaceReportSaveViewRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<WorkspaceReportSaveViewResult>;
 }
 
 export interface HttpWorkspaceReportsTransportOptions {
@@ -184,6 +250,14 @@ export interface MemoryWorkspaceReportsTransportHandlers {
     request: WorkspaceReportSavePresetRequest,
     options: { signal?: AbortSignal },
   ) => Partial<WorkspaceReportSavePresetResult> | Promise<Partial<WorkspaceReportSavePresetResult>>;
+  fetchDataSlice?: (
+    request: WorkspaceDataSliceRequest,
+    options: { signal?: AbortSignal },
+  ) => Partial<WorkspaceDataSliceResult> | Promise<Partial<WorkspaceDataSliceResult>>;
+  saveView?: (
+    request: WorkspaceReportSaveViewRequest,
+    options: { signal?: AbortSignal },
+  ) => Partial<WorkspaceReportSaveViewResult> | Promise<Partial<WorkspaceReportSaveViewResult>>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -204,15 +278,10 @@ function normalizeStageViewsList(raw: unknown): HydratedStageViewDef[] {
   for (const item of raw) {
     const rec = asRecord(item);
     if (!rec) continue;
-    const { packId, packName, ...rest } = rec;
-    const checked = validateStageViewDef(rest);
+    const checked = validateStageViewDef(rec);
     if (!checked.ok || seen.has(checked.stageView.id)) continue;
     seen.add(checked.stageView.id);
-    out.push({
-      ...checked.stageView,
-      ...(typeof packId === 'string' && packId.trim() ? { packId: packId.trim() } : {}),
-      ...(typeof packName === 'string' && packName.trim() ? { packName: packName.trim() } : {}),
-    });
+    out.push(checked.stageView);
   }
   return out;
 }
@@ -319,7 +388,7 @@ export function createEmptyWorkspaceReportsListResult(
     workspaceId: normalizedWsId,
     workspaceBound: normalizedWsId !== null,
     cards: [],
-    presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+    presets: { workspaceLocalCount: 0 },
     stageViews: [],
     defaultStageViewId: null,
     sharedFilters: [],
@@ -414,7 +483,6 @@ export function createHttpWorkspaceReportsTransport(
 
       const rawPresets = asRecord(payload.presets);
       const presets: WorkspaceReportsPresetCounts = {
-        domainPackCount: typeof rawPresets?.domainPackCount === 'number' ? rawPresets.domainPackCount : 0,
         workspaceLocalCount: typeof rawPresets?.workspaceLocalCount === 'number' ? rawPresets.workspaceLocalCount : 0,
       };
       const workspaceBound = typeof payload.workspaceBound === 'boolean'
@@ -710,6 +778,201 @@ export function createHttpWorkspaceReportsTransport(
         ...(asRecord(payload.preset) ? { preset: payload.preset as unknown as WorkspaceLocalReportPresetDef } : {}),
       };
     },
+
+    async fetchDataSlice(request, sliceOptions = {}): Promise<WorkspaceDataSliceResult> {
+      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
+      const emptyFail = (status: number, error: string): WorkspaceDataSliceResult => ({
+        ok: false,
+        status,
+        fingerprint: null,
+        columns: [],
+        schema: [],
+        rows: [],
+        totalRows: 0,
+        returnedRows: 0,
+        offset: request.offset ?? 0,
+        limit: request.limit ?? 200,
+        truncated: false,
+        warnings: [],
+        error,
+      });
+
+      if (!normalizedWsId) {
+        return emptyFail(400, '读取工作区数据切片需要已绑定的本地工作区');
+      }
+      const fetchFn = resolveFetch();
+      if (typeof fetchFn !== 'function') {
+        return emptyFail(0, '当前运行环境不可访问只读工作区数据切片服务');
+      }
+
+      let response: Response;
+      try {
+        response = await fetchFn(`${apiBase}/data-slice`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: normalizedWsId,
+            ...(request.path ? { path: request.path } : {}),
+            ...(request.analysisIndexId ? { analysisIndexId: request.analysisIndexId } : {}),
+            ...(request.table ? { table: request.table } : {}),
+            ...(request.columns && request.columns.length > 0 ? { columns: [...request.columns] } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+            ...(request.offset !== undefined ? { offset: request.offset } : {}),
+            ...(request.filterColumn ? { filterColumn: request.filterColumn } : {}),
+            ...(request.filterValue !== undefined ? { filterValue: request.filterValue } : {}),
+            ...(request.recordsKey ? { recordsKey: request.recordsKey } : {}),
+            ...(request.excludeSemanticMissing !== undefined
+              ? { excludeSemanticMissing: request.excludeSemanticMissing }
+              : {}),
+          }),
+          ...(sliceOptions.signal ? { signal: sliceOptions.signal } : {}),
+        });
+      } catch (error) {
+        return emptyFail(0, error instanceof Error && error.message ? error.message : '只读工作区数据切片请求失败');
+      }
+
+      const rawPayload = await response.json().catch(() => null);
+      const payload = asRecord(rawPayload);
+      if (!response.ok || !payload || payload.ok === false) {
+        return emptyFail(
+          response.status,
+          typeof payload?.error === 'string' && payload.error
+            ? payload.error
+            : `读取工作区只读数据切片失败（HTTP ${response.status}）`,
+        );
+      }
+
+      if (containsUnsafeHtmlOrScript({ columns: payload.columns, schema: payload.schema })) {
+        return emptyFail(422, '数据切片列定义未通过安全校验（已按 fail-closed 拦截）');
+      }
+
+      const columns = Array.isArray(payload.columns)
+        ? payload.columns.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+        : [];
+      const rows = Array.isArray(payload.rows)
+        ? payload.rows.flatMap((row) => {
+            const rec = asRecord(row);
+            return rec ? [rec] : [];
+          })
+        : [];
+      const schema: WorkspaceDataColumnSchema[] = Array.isArray(payload.schema)
+        ? payload.schema.flatMap((item): WorkspaceDataColumnSchema[] => {
+            const s = asRecord(item);
+            if (!s || typeof s.name !== 'string' || !s.name.trim()) return [];
+            const colType: WorkspaceDataColumnSchema['type'] =
+              s.type === 'number' || s.type === 'boolean' || s.type === 'null' ? s.type : 'string';
+            return [{
+              name: s.name.trim(),
+              type: colType,
+              nullable: s.nullable === true,
+              ...(typeof s.min === 'number' && Number.isFinite(s.min) ? { min: s.min } : {}),
+              ...(typeof s.max === 'number' && Number.isFinite(s.max) ? { max: s.max } : {}),
+            }];
+          })
+        : [];
+      const warnings = Array.isArray(payload.warnings)
+        ? payload.warnings.filter((w): w is string => typeof w === 'string' && w.trim() !== '')
+        : [];
+
+      return {
+        ok: true,
+        status: response.status,
+        sourceKind: payload.sourceKind === 'analysis_index' ? 'analysis_index' : 'file',
+        ...(typeof payload.path === 'string' ? { path: payload.path } : {}),
+        ...(typeof payload.analysisIndexId === 'string' ? { analysisIndexId: payload.analysisIndexId } : {}),
+        ...(typeof payload.table === 'string' ? { table: payload.table } : {}),
+        ...(typeof payload.format === 'string' ? { format: payload.format } : {}),
+        fingerprint: typeof payload.fingerprint === 'string' ? payload.fingerprint : null,
+        columns,
+        schema,
+        rows,
+        totalRows: typeof payload.totalRows === 'number' && Number.isFinite(payload.totalRows)
+          ? payload.totalRows
+          : rows.length,
+        returnedRows: rows.length,
+        offset: typeof payload.offset === 'number' && Number.isFinite(payload.offset) ? payload.offset : 0,
+        limit: typeof payload.limit === 'number' && Number.isFinite(payload.limit) ? payload.limit : 200,
+        truncated: payload.truncated === true,
+        warnings,
+      };
+    },
+
+    async saveView(request, saveOptions = {}): Promise<WorkspaceReportSaveViewResult> {
+      if (request.confirmed !== true) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存工作区视图需要人工显式确认（confirmed: true）',
+        };
+      }
+      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
+      if (!normalizedWsId) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存工作区视图需要已绑定的本地工作区',
+        };
+      }
+      const viewId = typeof request.viewId === 'string' ? request.viewId.trim() : '';
+      if (!viewId) {
+        return {
+          ok: false,
+          status: 400,
+          error: '缺少有效的工作区视图标识（viewId）',
+        };
+      }
+      const fetchFn = resolveFetch();
+      if (typeof fetchFn !== 'function') {
+        return {
+          ok: false,
+          status: 0,
+          error: '当前运行环境不可访问工作区视图保存服务',
+        };
+      }
+
+      let response: Response;
+      try {
+        response = await fetchFn(`${apiBase}/save-view`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: normalizedWsId,
+            viewId,
+            view: request.view,
+            confirmed: true,
+          }),
+          ...(saveOptions.signal ? { signal: saveOptions.signal } : {}),
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          status: 0,
+          error: error instanceof Error && error.message ? error.message : '保存工作区视图失败',
+        };
+      }
+
+      const rawPayload = await response.json().catch(() => null);
+      const payload = asRecord(rawPayload);
+      if (!response.ok || !payload || payload.ok === false) {
+        return {
+          ok: false,
+          status: response.status,
+          error: typeof payload?.error === 'string' && payload.error
+            ? payload.error
+            : `保存工作区视图失败（HTTP ${response.status}）`,
+        };
+      }
+
+      return {
+        ok: true,
+        status: response.status,
+        ...(typeof payload.viewId === 'string' ? { viewId: payload.viewId } : { viewId }),
+        ...(typeof payload.relativePath === 'string' ? { relativePath: payload.relativePath } : {}),
+        ...(asRecord(payload.view) ? { view: payload.view as unknown as WorkspaceSavedViewDef } : {}),
+      };
+    },
   };
 }
 
@@ -798,6 +1061,125 @@ export function createMemoryWorkspaceReportsTransport(
         status: 201,
         slug: request.slug,
         relativePath: `.phytory/reports/${request.slug}.json`,
+      };
+    },
+
+    async fetchDataSlice(request, sliceOptions = {}): Promise<WorkspaceDataSliceResult> {
+      if (!handlers.fetchDataSlice) {
+        return {
+          ok: false,
+          status: 404,
+          fingerprint: null,
+          columns: [],
+          schema: [],
+          rows: [],
+          totalRows: 0,
+          returnedRows: 0,
+          offset: request.offset ?? 0,
+          limit: request.limit ?? 200,
+          truncated: false,
+          warnings: [],
+          error: `No in-memory data-slice handler for "${request.path ?? request.analysisIndexId ?? ''}"`,
+        };
+      }
+      const partial = await handlers.fetchDataSlice(request, sliceOptions);
+      const rows = partial.rows ?? [];
+      const ok = partial.ok ?? true;
+      return {
+        ok,
+        status: partial.status ?? (ok ? 200 : 400),
+        sourceKind: partial.sourceKind ?? (request.analysisIndexId ? 'analysis_index' : 'file'),
+        ...(partial.path ?? request.path ? { path: partial.path ?? request.path } : {}),
+        ...(partial.analysisIndexId ?? request.analysisIndexId
+          ? { analysisIndexId: partial.analysisIndexId ?? request.analysisIndexId }
+          : {}),
+        ...(partial.table ?? request.table ? { table: partial.table ?? request.table } : {}),
+        ...(partial.format ? { format: partial.format } : {}),
+        fingerprint: partial.fingerprint ?? null,
+        columns: partial.columns ?? (rows[0] ? Object.keys(rows[0]) : []),
+        schema: partial.schema ?? [],
+        rows,
+        totalRows: partial.totalRows ?? rows.length,
+        returnedRows: partial.returnedRows ?? rows.length,
+        offset: partial.offset ?? request.offset ?? 0,
+        limit: partial.limit ?? request.limit ?? 200,
+        truncated: partial.truncated ?? false,
+        warnings: partial.warnings ?? [],
+        ...(partial.error ? { error: partial.error } : {}),
+      };
+    },
+
+    async saveView(request, saveOptions = {}): Promise<WorkspaceReportSaveViewResult> {
+      if (request.confirmed !== true) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存工作区视图需要人工显式确认（confirmed: true）',
+        };
+      }
+      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
+      if (!normalizedWsId) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存工作区视图需要已绑定的本地工作区',
+        };
+      }
+      const slugCheck = validateViewSlug(request.viewId);
+      if (!slugCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: slugCheck.error,
+        };
+      }
+      const rawView = asRecord(request.view);
+      if (!rawView) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'view must be a JSON object',
+        };
+      }
+      const viewCheck = validateWorkspaceSavedView({
+        ...rawView,
+        viewId: slugCheck.slug,
+        id: slugCheck.slug,
+        savedAt: rawView.savedAt ?? rawView.updatedAt ?? new Date().toISOString(),
+      });
+      if (!viewCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: viewCheck.error,
+        };
+      }
+      if (handlers.saveView) {
+        const partial = await handlers.saveView(
+          {
+            ...request,
+            viewId: slugCheck.slug,
+            view: viewCheck.view as unknown as Record<string, unknown>,
+          },
+          saveOptions,
+        );
+        return {
+          ok: partial.ok ?? true,
+          status: partial.status ?? (partial.ok === false ? 400 : 201),
+          ...(partial.viewId ? { viewId: partial.viewId } : { viewId: slugCheck.slug }),
+          ...(partial.relativePath
+            ? { relativePath: partial.relativePath }
+            : { relativePath: `.phytory/views/${slugCheck.slug}.json` }),
+          ...(partial.view ? { view: partial.view } : { view: viewCheck.view }),
+          ...(partial.error ? { error: partial.error } : {}),
+        };
+      }
+      return {
+        ok: true,
+        status: 201,
+        viewId: slugCheck.slug,
+        relativePath: `.phytory/views/${slugCheck.slug}.json`,
+        view: viewCheck.view,
       };
     },
   };

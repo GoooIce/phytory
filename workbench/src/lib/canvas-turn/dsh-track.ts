@@ -1,7 +1,6 @@
 import { useWorkbench } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
-import { isScientificPreset } from '../domain-extensions.ts';
 import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
@@ -18,10 +17,6 @@ import {
   nextTurnPollDelayMs,
   runDynamicSkillMountForTurn,
 } from '../host-turn-runtime.ts';
-import {
-  evaluateRedactionDispatchPreflight,
-  sealLocalRedactionDispatchEnvelope,
-} from '../local-redaction-policy.ts';
 import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
 import {
   parseSessionJsonl,
@@ -32,7 +27,7 @@ import {
 import type { WorkbenchLocale } from '../settings.ts';
 import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
-import { finalizeDshTurnCompletion } from './finalize.ts';
+import { collectCanvasStageRoutingSummary, finalizeDshTurnCompletion } from './finalize.ts';
 import { answerTurnLiveQuestion, cancelTurnLiveQuestion } from './interactions.ts';
 import {
   applyPreparedMaterialPatches,
@@ -49,7 +44,6 @@ import {
   updateLiveQaForNode,
 } from './state.ts';
 import {
-  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
   SessionCarryBlockedError,
@@ -60,7 +54,7 @@ import {
   type TurnLifecyclePorts,
 } from './types.ts';
 
-export { FALLBACK_DSH_PRESETS, getFallbackDshPresets, isScientificPreset };
+export { FALLBACK_DSH_PRESETS, getFallbackDshPresets };
 
 const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();
@@ -328,27 +322,9 @@ export async function executeDshTurnInternal(
     throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
   }
 
-  const effectivePreset = (options?.preset ?? node.data.dshPreset ?? ctx.agentPreset ?? DEFAULT_DSH_PRESET).trim()
-    || DEFAULT_DSH_PRESET;
   const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
     .filter(edge => edge.target === nodeId && isContextEdge(edge))
     .map(edge => edge.source));
-  // Defense-in-depth fail-closed guard via unified Local Redaction Gate policy BEFORE
-  // prepareThoughtTurnInternal, createSession, Dynamic Skill Mounting, or observer.submit (ADR-0022).
-  const redactionPreflight = evaluateRedactionDispatchPreflight({
-    agentPreset: effectivePreset,
-    quickTaskId: options?.quickTaskId,
-    redactionGate: options?.redactionGate,
-    rawText: rawQuestion,
-    attachments: [],
-    canvasContext: {
-      nodes: ctx.nodes,
-      edges: ctx.edges,
-      sourceNodeIds,
-      nodeId,
-    },
-  });
-  const excludeSourceNodeIds = [...redactionPreflight.blockedSourceNodeIds];
 
   inFlightTurns.add(turnKey);
   try {
@@ -361,7 +337,6 @@ export async function executeDshTurnInternal(
           nodeId,
           rawQuestion,
           sourceNodeIds,
-          ...(excludeSourceNodeIds.length > 0 ? { excludeSourceNodeIds } : {}),
           preset: options?.preset,
           model: options?.model,
           reasoningEffort: options?.reasoningEffort,
@@ -391,26 +366,11 @@ export async function executeDshTurnInternal(
       preset,
       model,
       reasoningEffort,
-      promptText: preparedPromptText,
-      displayQuestion: preparedDisplayQuestion,
+      promptText,
+      displayQuestion,
       turnProvenance,
       researchSendSnapshot,
     } = prepared;
-
-    // Final fail-closed sealed dispatch envelope: idempotent scrub on promptText &
-    // displayQuestion and strict empty attachments before Dynamic Skill Mounting & observer.submit.
-    const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
-      agentPreset: preset,
-      quickTaskId: options?.quickTaskId,
-      redactionGate: redactionPreflight.gate,
-      promptText: preparedPromptText,
-      displayQuestion: preparedDisplayQuestion,
-      confirmedTextToVerify: rawQuestion,
-      attachments: [],
-      attachmentPolicy: 'strip',
-    });
-    const promptText = sealedEnvelope.promptText;
-    const displayQuestion = sealedEnvelope.displayQuestion;
 
     // Fast in-memory patch for 60fps streaming deltas (#118 TOCTOU guarded in port).
     const patchNodeLive = (patch: Partial<WorkbenchNode['data']>) => {
@@ -594,22 +554,31 @@ export async function executeDshTurnInternal(
       }
       updateLiveQaForNode(nodeId, { projectId, sessionId, observer });
 
-      // ADR-0018/0019: Per-turn Domain Mode dynamic skill mounting (strictly fail-open;
-      // builtin presets skip with 0ms and zero network calls).
+      // ADR-0018/0019/0034: Per-turn Dual-Driver dynamic skill mounting (strictly fail-open).
       const abortOnUnwritableMountPatch = async () => {
         if (createdFreshSession) {
           try { await ports.host.cancelSession?.(sessionId); } catch { /* best-effort */ }
         }
         throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
       };
+      const canvasStageSummary = collectCanvasStageRoutingSummary({
+        nodes: ctx.nodes,
+        candidateNodeIds: [
+          ...(isResumingSession ? [nodeId] : []),
+          ...sourceNodeIds,
+        ],
+        workspaceId,
+      });
+
       await runDynamicSkillMountForTurn({
         agentPreset: preset,
         displayPrompt: displayQuestion,
         mountPrompt: promptText,
         sessionId,
-        quickTaskId: options?.quickTaskId,
         workspaceId,
         workspaceSignals: options?.workspaceSignals,
+        activeStageViews: canvasStageSummary.activeStageViews,
+        focusedStageViewId: canvasStageSummary.focusedStageViewId,
         preserveOnFailOpen: isResumingSession ? node.data.dynamicSkillMount : undefined,
         host: ports.host,
         checkAbort: abortIfNotWritable,

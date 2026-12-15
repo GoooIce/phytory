@@ -15,14 +15,6 @@ import {
 } from '../canvas-drafts.ts';
 import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import {
-  LocalRedactionGateError,
-  assertQueuedRedactionTextUnchanged,
-  excludeBlockedCanvasSources,
-  prepareQueuedRedactionGate,
-  restoreQueuedRedactionGate,
-  verifyQueuedRedactionGateForDispatch,
-} from '../local-redaction-policy.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
@@ -43,10 +35,8 @@ import {
   executeStructuredTurnInternal,
 } from './structured-track.ts';
 import {
-  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
-  type CanvasRedactionGateOptions,
   type PreparedThoughtTurn,
   type QueueSourceEvaluation,
   type RequestBranchSendOptions,
@@ -164,37 +154,8 @@ export async function requestBranchSend(
     throw new Error(evaluation.revertReason ?? '来源轮不可用，请核对后再发送');
   }
 
-  const effectivePreset = (
-    options.preset
-    ?? node?.data.dshPreset
-    ?? state.agentPreset
-    ?? DEFAULT_DSH_PRESET
-  ).trim() || DEFAULT_DSH_PRESET;
-  const confirmedDraftText = (draft.branchDraftText ?? draft.question).trim();
-  // Fail closed via unified policy BEFORE gating reference sources or persisting a waiting intent (ADR-0022).
-  const preparedRedaction = prepareQueuedRedactionGate({
-    agentPreset: effectivePreset,
-    quickTaskId: options.quickTaskId,
-    redactionGate: options.redactionGate,
-    draftText: confirmedDraftText,
-    canvasContext: {
-      nodes: state.nodes,
-      edges: state.edges,
-      sourceNodeIds: draft.sourceNodeIds,
-      nodeId,
-    },
-  });
-  const persistedRedactionGate = preparedRedaction.persistedGate;
-  const normalizedInMemoryRedactionGate = preparedRedaction.inMemoryGate;
-
   const waiting = evaluation.status === 'waiting';
   if (waiting) {
-    const excluded = excludeBlockedCanvasSources({
-      sourceNodeIds: draft.sourceNodeIds,
-      edges: state.edges,
-      nodeId,
-      blockedSourceNodeIds: preparedRedaction.blockedSourceNodeIds,
-    });
     const effectiveWorkspaceId = draft.workspaceId
       ?? inheritedCanvasWorkspace(projectId, draft.sourceNodeIds, state.nodes)
       ?? (state.phytoryWorkspaceId || undefined);
@@ -202,9 +163,9 @@ export async function requestBranchSend(
       {
         projectId,
         nodeId,
-        sourceNodeIds: excluded.sourceNodeIds,
+        sourceNodeIds: draft.sourceNodeIds,
         nodes: state.nodes,
-        edges: excluded.edges,
+        edges: state.edges,
         workspaceId: effectiveWorkspaceId,
       },
       ports,
@@ -212,9 +173,6 @@ export async function requestBranchSend(
   }
   await ports.graph.persistActiveCanvas();
   const id = crypto.randomUUID();
-  const normalizedQuickTaskId = typeof options.quickTaskId === 'string' && options.quickTaskId.trim()
-    ? options.quickTaskId.trim()
-    : undefined;
   const normalizedWorkspaceSignals = Array.isArray(options.workspaceSignals)
     ? options.workspaceSignals.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : [];
@@ -227,13 +185,11 @@ export async function requestBranchSend(
         : node?.data.dshReasoningEffort
           ? { reasoningEffort: node.data.dshReasoningEffort }
           : {}),
-      ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
       ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
     }
-    : (normalizedQuickTaskId || normalizedWorkspaceSignals.length > 0)
+    : normalizedWorkspaceSignals.length > 0
       ? {
-        ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
-        ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
+        workspaceSignals: normalizedWorkspaceSignals,
       }
       : undefined;
   let stored = false;
@@ -254,7 +210,6 @@ export async function requestBranchSend(
       basis: JSON.stringify(cleanDraft),
       dispatchMode,
       ...(dshOptions && Object.keys(dshOptions).length > 0 ? { dshOptions } : {}),
-      ...(persistedRedactionGate ? { redactionGate: persistedRedactionGate } : {}),
     };
     stored = true;
     return {
@@ -271,14 +226,12 @@ export async function requestBranchSend(
     projectId,
     nodeId,
     ...((options.ports || options.materialsHost) ? { ports } : {}),
-    ...(normalizedInMemoryRedactionGate ? { redactionGate: normalizedInMemoryRedactionGate } : {}),
   });
   if (waiting) {
     schedule();
     return 'waiting';
   }
   const outcome = await runOne(projectId, nodeId, ports);
-  if (outcome?.redactionError) throw outcome.redactionError;
   if (outcome?.gateError) throw outcome.gateError;
   const view = useBranchSendState.getState().views[executionKey(projectId, nodeId)];
   if (view?.state === 'error') throw new Error(view.error ?? '发送失败');
@@ -371,12 +324,11 @@ async function releaseDispatchingClaim(
   });
 }
 
-type RunOutcome = { gateError?: ReferenceSourceGateError; redactionError?: LocalRedactionGateError };
+type RunOutcome = { gateError?: ReferenceSourceGateError };
 const pending = new Map<string, {
   projectId: string;
   nodeId: string;
   ports?: TurnLifecyclePorts;
-  redactionGate?: CanvasRedactionGateOptions;
 }>();
 const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
@@ -510,41 +462,12 @@ async function executeWaiting(
       return {};
     }
 
-    const pendingEntry = pending.get(key);
-    const effectivePreset = (
-      node!.data.dshPreset
-      ?? intent.dshOptions?.preset
-      ?? active.agentPreset
-      ?? DEFAULT_DSH_PRESET
-    ).trim() || DEFAULT_DSH_PRESET;
-    const redactionCheck = verifyQueuedRedactionGateForDispatch({
-      persistedGate: intent.redactionGate,
-      inMemoryGate: pendingEntry?.redactionGate,
-      draftText,
-      agentPreset: effectivePreset,
-      quickTaskId: intent.dshOptions?.quickTaskId,
-    });
-    if (redactionCheck.required && !redactionCheck.valid) {
-      await revertQueuedDraft(projectId, nodeId, intent.id, QUEUE_REVERT_REASONS.redactionReconfirmRequired, [], ports);
-      return {
-        redactionError: new LocalRedactionGateError(
-          'LOCAL_REDACTION_GATE_UNCONFIRMED',
-          QUEUE_REVERT_REASONS.redactionReconfirmRequired,
-        ),
-      };
-    }
-    const queuedRedactionGate = redactionCheck.required && redactionCheck.valid ? redactionCheck.gate : undefined;
-    const queuedExpectedTextHash = redactionCheck.required && redactionCheck.valid ? redactionCheck.expectedHash : undefined;
-
     if (dispatchMode === 'dsh') {
       // Native dsh turns execute on the active workbench project.
       if (!isActiveProject || !isTurnTargetWritable(active, projectId, nodeId)) {
         publishBranchSendView(projectId, nodeId, { state: 'waiting' });
         return {};
       }
-      const excludeSourceNodeIds = queuedRedactionGate?.confirmed && queuedRedactionGate.blockedSourceNodeIds?.length
-        ? queuedRedactionGate.blockedSourceNodeIds
-        : undefined;
       return await claimAndDispatchQueuedTurn<{
         text: string;
         preset?: string;
@@ -563,7 +486,6 @@ async function executeWaiting(
             nodeId,
             rawQuestion: draftText,
             sourceNodeIds: draft.sourceNodeIds,
-            ...(excludeSourceNodeIds ? { excludeSourceNodeIds } : {}),
             nodes: graph.nodes,
             edges: graph.edges,
             draft,
@@ -587,11 +509,6 @@ async function executeWaiting(
             if (recheck.status !== 'ready') return null;
             const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
             if (!currentText) return null;
-            assertQueuedRedactionTextUnchanged(
-              currentText,
-              queuedExpectedTextHash,
-              QUEUE_REVERT_REASONS.redactionReconfirmRequired,
-            );
             const clean = stripTransientQueueFields(currentDraft);
             const next = prepareCanvasDraft({
               ...clean,
@@ -627,9 +544,7 @@ async function executeWaiting(
             ...(claimed.preset ? { preset: claimed.preset } : {}),
             ...(claimed.model ? { model: claimed.model } : {}),
             ...(claimed.reasoningEffort ? { reasoningEffort: claimed.reasoningEffort } : {}),
-            ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
             ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
-            ...(queuedRedactionGate ? { redactionGate: queuedRedactionGate } : {}),
             ports,
           },
           claimed.text === draftText
@@ -672,12 +587,8 @@ async function executeWaiting(
     }
     const preInspection = inspectCanvasDraft(candidateDraft, { projectId, requestId: nodeId, nodes: graph.nodes, edges: graph.edges });
     if (preInspection.reconciliation.length) throw new Error(preInspection.reconciliation.join('\n'));
-    const branchExcludeIds = queuedRedactionGate?.confirmed && queuedRedactionGate.blockedSourceNodeIds?.length
-      ? queuedRedactionGate.blockedSourceNodeIds
-      : [];
-    const branchExcludeSet = new Set(branchExcludeIds);
     const candidateMaterialIds = preInspection.compilation.sources
-      .filter(src => src.layer === 'material' && !branchExcludeSet.has(src.nodeId))
+      .filter(src => src.layer === 'material')
       .map(src => src.nodeId);
     const candidateMaterialNodes = graph.nodes.filter(item => candidateMaterialIds.includes(item.id));
 
@@ -694,15 +605,12 @@ async function executeWaiting(
           nodeId,
           rawQuestion: candidateDraft.contextText,
           sourceNodeIds: candidateDraft.sourceNodeIds,
-          ...(branchExcludeIds.length > 0 ? { excludeSourceNodeIds: branchExcludeIds } : {}),
           nodes: graph.nodes,
           edges: graph.edges,
           otherProject: !isActiveProject,
           draft: candidateDraft,
           workspaceId: candidateDraft.workspaceId,
-          compiledSourceIds: preInspection.compilation.sources
-            .map(src => src.nodeId)
-            .filter(id => !branchExcludeSet.has(id)),
+          compiledSourceIds: preInspection.compilation.sources.map(src => src.nodeId),
           initialMaterialSnapshot: candidateMaterialNodes,
         },
         ports,
@@ -718,12 +626,6 @@ async function executeWaiting(
           if (!basisMatches(currentDraft, intent.basis)) throw new Error('等待期间草稿已变化，请取消等待并重新核对。');
           const recheck = evaluateQueueSources(currentDraft, current.nodes, 'branch');
           if (recheck.status !== 'ready') return null;
-          const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
-          assertQueuedRedactionTextUnchanged(
-            currentText,
-            queuedExpectedTextHash,
-            QUEUE_REVERT_REASONS.redactionReconfirmRequired,
-          );
           const clean = stripTransientQueueFields(currentDraft);
           const next = prepareCanvasDraft({
             ...clean,
@@ -755,8 +657,6 @@ async function executeWaiting(
         projectId,
         {
           ports,
-          ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
-          ...(queuedRedactionGate ? { redactionGate: queuedRedactionGate } : {}),
         },
         claimedDraft.contextText === candidateDraft.contextText
           ? { prepared }
@@ -817,13 +717,10 @@ export async function restoreBranchSendQueue(
       const intent = (node.data.questionDraft as BranchDraft | undefined)?.branchSendIntent;
       const key = executionKey(project.id, node.id);
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
-        const existingPending = pending.get(key);
-        const restoredRedactionGate = restoreQueuedRedactionGate(intent.redactionGate, existingPending?.redactionGate);
         pending.set(key, {
           projectId: project.id,
           nodeId: node.id,
           ports,
-          ...(restoredRedactionGate ? { redactionGate: restoredRedactionGate } : {}),
         });
         publishBranchSendView(project.id, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
@@ -854,12 +751,10 @@ export function startBranchSendQueue(): void {
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
         activeWaitingKeys.add(key);
         const existingPending = pending.get(key);
-        const restoredRedactionGate = restoreQueuedRedactionGate(intent.redactionGate, existingPending?.redactionGate);
         pending.set(key, {
           projectId: ctx.projectId,
           nodeId: node.id,
           ...(existingPending?.ports ? { ports: existingPending.ports } : {}),
-          ...(restoredRedactionGate ? { redactionGate: restoredRedactionGate } : {}),
         });
         publishBranchSendView(ctx.projectId, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
