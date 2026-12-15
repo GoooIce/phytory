@@ -78,7 +78,9 @@ export {
 } from './interactions.ts';
 
 export {
+  reconcileAndGateReferenceSources,
   resolveTurnSessionStrategy,
+  type ReconcileAndGateReferenceSourcesInput,
 } from './prepare.ts';
 
 export {

@@ -2,7 +2,7 @@ import type { WorkbenchStoreInstance } from '../../store.ts';
 import { showBranchCompletion } from '../branch-notification.ts';
 import { readCanvasViewReceipts } from '../canvas-composed-view.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, type CanvasQuestionDraft } from '../canvas-drafts.ts';
-import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
+import { assertExampleReadyForDispatch } from '../research-canvas-examples.ts';
 import type {
   CanvasAssociationRepairIdentity,
   CanvasExecution,

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { defaultWorkbench, type WorkbenchStoreInstance } from '../../store.ts';
+import { registerDraftPassModeChangeListener } from '../canvas-drafts.ts';
 import { decodeCanvasExecution, type CanvasExecution, type ResearchQuestionReply } from '../canvas-execution-state.ts';
 import type { CanvasHostObserver, CanvasHostSnapshot } from '../host-bridge.ts';
 import type { StorageLike } from '../host-environment-port.ts';
@@ -370,6 +371,10 @@ export function subscribeSessionCarryBlock(listener: () => void): () => void {
   carryBlockListeners.add(listener);
   return () => { carryBlockListeners.delete(listener); };
 }
+
+registerDraftPassModeChangeListener((projectId, nodeId) => {
+  clearSessionCarryBlock(nodeId, projectId);
+});
 
 // 2. Live Q&A state
 export interface LiveQaEntry {

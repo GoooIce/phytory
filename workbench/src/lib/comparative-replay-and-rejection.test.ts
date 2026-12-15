@@ -9,7 +9,11 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { decodeGraph, encodeGraph, isContextEdge } from './model.ts';
 import { reopenFailedDshDraft } from './canvas-turn/index.ts';
 import { retryThoughtNodeRequest } from './canvas-turn/index.ts';
-import { isCompletedThoughtNode, openComparativeReplayDraft, setNodeRejectedExploration } from './canvas-draft-store.ts';
+import { isCompletedThoughtNode, openComparativeReplayDraft } from './canvas-draft-store.ts';
+const setNodeRejectedExploration = (nodeId: string, rejected: boolean, reason?: string) => {
+  useWorkbench.getState().setNodeRejectedExploration(nodeId, rejected, reason);
+  return useWorkbench.getState().nodes.find((n) => n.id === nodeId)?.data.rejectedExploration;
+};
 import { compileExecutionContext } from './execution-context.ts';
 import { supersedingNodeIds } from './graph.ts';
 

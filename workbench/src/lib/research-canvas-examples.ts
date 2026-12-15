@@ -1,7 +1,7 @@
 import { defaultWorkbench, useWorkbench, placeCanvasNodes, type WorkbenchStoreInstance } from '../store.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
-import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { datasetVersion } from './host-bridge.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './structured-research/index.ts';
@@ -36,6 +36,17 @@ export type ResearchCanvasSourceReturn = DomainCanvasExampleSourceReturn;
 function findDomainExample(id: string | undefined): DomainCanvasExampleDescriptor | undefined {
   if (!id) return undefined;
   return getDomainCanvasExamples().find((entry) => entry.id === id);
+}
+
+/** An example may enter the real host only after an explicit version choice. */
+export function assertExampleReadyForDispatch(node: WorkbenchNode, draft: CanvasQuestionDraft): void {
+  const example = node.data.researchCanvasExample as { fixture?: unknown; native?: unknown } | undefined;
+  if (example?.fixture !== true) return;
+  const version = typeof draft.composition.datasetVersion === 'string' ? draft.composition.datasetVersion.trim() : '';
+  if (example.native !== true || draft.exampleVersionRequired !== true || !version || version === 'not_recorded'
+    || draft.exampleConfirmedDatasetVersion !== version) {
+    throw new Error('请先准备实际研究并确认实际数据版本，再发送追问。');
+  }
 }
 
 export function researchCanvasExample(node: Pick<WorkbenchNode, 'data'> | undefined): ResearchCanvasExample | null {

@@ -13,7 +13,7 @@ import {
   type CanvasQuestionDraft,
   type SourceRunStatus,
 } from '../canvas-drafts.ts';
-import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
+import { assertExampleReadyForDispatch } from '../research-canvas-examples.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';

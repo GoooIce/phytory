@@ -15,12 +15,36 @@ import {
 import { compileExecutionContext, canvasDraftSource, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
 export type { CanvasDraftSource } from './execution-context.ts';
 import { decodeGraph, isCompletedThoughtNode, isContentKind, isContextEdge, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { connectionProblem } from './graph.ts';
 import { buildCanvasContextTopology } from './canvas-context-topology.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import type { TurnDispatchOptions } from './canvas-turn/types.ts';
 
 export type CanvasDraftOrigin = 'thought' | 'branch' | 'fan-in' | 'panel-revision' | 'replay';
+
+type DraftPassModeChangeListener = (projectId: string | undefined, nodeId: string) => void;
+const draftPassModeChangeListeners = new Set<DraftPassModeChangeListener>();
+
+/** Register an observer invoked when an unsent draft toggles its `contextPassMode`. */
+export function registerDraftPassModeChangeListener(
+  listener: DraftPassModeChangeListener,
+): () => void {
+  draftPassModeChangeListeners.add(listener);
+  return () => {
+    draftPassModeChangeListeners.delete(listener);
+  };
+}
+
+export function notifyDraftPassModeChanged(projectId: string | undefined, nodeId: string): void {
+  for (const listener of draftPassModeChangeListeners) {
+    try {
+      listener(projectId, nodeId);
+    } catch {
+      /* listener owns its own errors */
+    }
+  }
+}
 
 /** True when a node can serve as a native Session Carry parent (non-archived thought node, not content/excerpt). */
 export function isCarryableThoughtNode<T extends Pick<WorkbenchNode, 'data'>>(
@@ -598,6 +622,26 @@ export type CanvasDraftCommand =
       mode: ContextPassMode;
     }
   | {
+      type: 'add-reference';
+      nodeId: string;
+      sourceId: string;
+      allowRemovePinnedParent?: boolean;
+      silentOnRejected?: boolean;
+    }
+  | {
+      type: 'remove-reference';
+      nodeId: string;
+      sourceId: string;
+      allowRemovePinnedParent?: boolean;
+      silentOnRejected?: boolean;
+    }
+  | {
+      type: 'wire-follow-up';
+      targetCardId: string;
+      sourceId: string;
+      draftId?: string;
+    }
+  | {
       type: 'update-text';
       nodeId: string;
       text: string;
@@ -634,6 +678,45 @@ export interface DraftTransitionResult {
   selectedEdgeId?: string | null;
   focusDraftInput?: boolean;
   noOp?: boolean;
+  wireStatus?: 'duplicate' | 'attached';
+}
+
+function redirectRequestToAnswerSource(
+  rawSourceId: string,
+  nodes: readonly WorkbenchNode[],
+): { ok: true; sourceId: string; source: WorkbenchNode | undefined } | { ok: false; error: string } {
+  let source = nodes.find(item => item.id === rawSourceId);
+  if (source?.data.canvasExecution && !source.data.canvasAnswer && !isContentKind(source.data.kind)) {
+    const answer = nodes.find(
+      item => item.id === source!.data.answeredByNodeId && item.data.canvasAnswer?.requestNodeId === rawSourceId,
+    );
+    if (!answer) {
+      return { ok: false, error: '回答尚未出现，请在回答出现后引用' };
+    }
+    source = answer;
+    return { ok: true, sourceId: answer.id, source };
+  }
+  return { ok: true, sourceId: rawSourceId, source };
+}
+
+function isUsableDraftReferenceSource(source: WorkbenchNode | undefined): source is WorkbenchNode {
+  if (!source || source.data.archived || source.data.kind === 'frame' || source.data.canvasResearchView !== undefined) {
+    return false;
+  }
+  const material = isContentKind(source.data.kind)
+    && Boolean(
+      source.data.question.trim()
+      || source.data.linkUrl?.trim()
+      || source.data.researchFile
+      || source.data.researchExcerpt
+      || source.data.attachmentNames.length,
+    );
+  const isRunningDshSource = source.data.dshTurnState === 'running' || source.data.dshTurnState === 'waiting';
+  return Boolean(source.data.response)
+    || Boolean(source.data.canvasAnswer)
+    || Boolean(source.data.record)
+    || material
+    || isRunningDshSource;
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -1211,6 +1294,137 @@ export function applyCanvasDraftCommand(
       });
     }
 
+    case 'add-reference': {
+      const node = graph.nodes.find(item => item.id === command.nodeId);
+      const draft = node?.data.questionDraft;
+      if (!draft || !node) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error('草稿已不存在');
+      }
+      if (draft.projectId !== graph.projectId || node.data.archived || node.data.canvasExecution || node.data.researchDelivery) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error('只能修改当前画布中尚未发送的草稿');
+      }
+      const wireRejection = draftWireRejectionReason(draft);
+      if (wireRejection) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error(wireRejection);
+      }
+      const redirected = redirectRequestToAnswerSource(command.sourceId, graph.nodes);
+      if (!redirected.ok) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error(redirected.error);
+      }
+      const resolvedSourceId = redirected.sourceId;
+      if (draft.sourceNodeIds.includes(resolvedSourceId)) {
+        return { graph, draftId: node.id, noOp: true };
+      }
+      if (!isUsableDraftReferenceSource(redirected.source)) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error('请选择可读引用资料或已有回答的来源');
+      }
+      const issue = connectionProblem({ source: resolvedSourceId, target: node.id }, nodes, edges);
+      if (issue) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error(issue);
+      }
+      const reconciled = applyCanvasDraftCommand(
+        graph,
+        {
+          type: 'reconcile-sources',
+          nodeId: node.id,
+          sourceNodeIds: [...draft.sourceNodeIds, resolvedSourceId],
+          allowRemovePinnedParent: command.allowRemovePinnedParent ?? false,
+          silentOnRejected: command.silentOnRejected,
+        },
+        options,
+      );
+      if (reconciled.noOp) return reconciled;
+      const addedEdgeId = reconciled.graph.edges.find(
+        edge => edge.target === draft.requestId && edge.source === resolvedSourceId && isContextEdge(edge),
+      )?.id ?? `${draft.requestId}:context:${resolvedSourceId}`;
+      return {
+        ...reconciled,
+        selectedEdgeId: addedEdgeId,
+      };
+    }
+
+    case 'remove-reference': {
+      const node = graph.nodes.find(item => item.id === command.nodeId);
+      const draft = node?.data.questionDraft;
+      if (!draft || !draft.sourceNodeIds.includes(command.sourceId)) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error('待发送的引用已不存在');
+      }
+      if (!node || draft.projectId !== graph.projectId || node.data.archived || node.data.canvasExecution || node.data.researchDelivery) {
+        if (command.silentOnRejected) return { graph, draftId: null, noOp: true };
+        throw new Error('只能修改当前画布中尚未发送的草稿');
+      }
+      return applyCanvasDraftCommand(
+        graph,
+        {
+          type: 'reconcile-sources',
+          nodeId: command.nodeId,
+          sourceNodeIds: draft.sourceNodeIds.filter(id => id !== command.sourceId),
+          allowRemovePinnedParent: command.allowRemovePinnedParent ?? false,
+          silentOnRejected: command.silentOnRejected,
+        },
+        options,
+      );
+    }
+
+    case 'wire-follow-up': {
+      const redirected = redirectRequestToAnswerSource(command.sourceId, graph.nodes);
+      if (!redirected.ok) {
+        throw new Error(redirected.error);
+      }
+      const resolvedSourceId = redirected.sourceId;
+      const existing = graph.nodes.find(node =>
+        !node.data.archived
+        && !node.data.canvasExecution
+        && !node.data.researchDelivery
+        && node.data.questionDraft?.branchParentNodeId === command.targetCardId,
+      );
+      const existingIsOutputCitation = existing?.data.questionDraft?.contextPassMode === 'output-citation';
+      if (!existingIsOutputCitation && hasAncestorContext(resolvedSourceId, command.targetCardId, graph.nodes, graph.edges)) {
+        return { graph, draftId: existing?.id ?? null, noOp: true, wireStatus: 'duplicate' };
+      }
+      if (!isUsableDraftReferenceSource(redirected.source)) {
+        throw new Error('请选择可读引用资料或已有回答的来源');
+      }
+      if (existing) {
+        const attached = applyCanvasDraftCommand(
+          graph,
+          { type: 'add-reference', nodeId: existing.id, sourceId: resolvedSourceId },
+          options,
+        );
+        return {
+          ...attached,
+          draftId: existing.id,
+          wireStatus: 'attached',
+        };
+      }
+      const created = applyCanvasDraftCommand(
+        graph,
+        { type: 'create-branch', sourceId: command.targetCardId, draftId: command.draftId },
+        options,
+      );
+      const draftId = created.draftId!;
+      const attached = applyCanvasDraftCommand(
+        created.graph,
+        { type: 'add-reference', nodeId: draftId, sourceId: resolvedSourceId },
+        options,
+      );
+      return {
+        graph: attached.graph,
+        draftId,
+        selectedEdgeId: attached.selectedEdgeId ?? created.selectedEdgeId ?? null,
+        focusDraftInput: true,
+        noOp: false,
+        wireStatus: 'attached',
+      };
+    }
+
     case 'reconcile-sources': {
       const node = graph.nodes.find(item => item.id === command.nodeId);
       const draft = node?.data.questionDraft;
@@ -1743,36 +1957,14 @@ export function wireReferenceToFollowUpInGraph(
   sourceId: string,
   options: DraftTransitionOptions = {},
 ): { graph: CanvasDraftGraphState; status: 'duplicate' | 'attached'; draftId?: string } {
-  const existing = graph.nodes.find(node =>
-    !node.data.archived
-    && !node.data.canvasExecution
-    && !node.data.researchDelivery
-    && node.data.questionDraft?.branchParentNodeId === targetCardId,
-  );
-  const existingIsOutputCitation = existing?.data.questionDraft?.contextPassMode === 'output-citation';
-  if (!existingIsOutputCitation && hasAncestorContext(sourceId, targetCardId, graph.nodes, graph.edges)) {
-    return { graph, status: 'duplicate' };
-  }
-  let workingGraph = graph;
-  let draftId = existing?.id;
-  if (!draftId) {
-    const created = applyCanvasDraftCommand(workingGraph, { type: 'create-branch', sourceId: targetCardId }, options);
-    workingGraph = created.graph;
-    draftId = created.draftId!;
-  }
-  const targetDraft = workingGraph.nodes.find(item => item.id === draftId)?.data.questionDraft;
-  if (!targetDraft || targetDraft.sourceNodeIds.includes(sourceId)) {
-    return { graph: workingGraph, status: 'attached', draftId };
-  }
-  const attached = applyCanvasDraftCommand(
-    workingGraph,
-    {
-      type: 'reconcile-sources',
-      nodeId: draftId,
-      sourceNodeIds: [...targetDraft.sourceNodeIds, sourceId],
-      allowRemovePinnedParent: false,
-    },
+  const result = applyCanvasDraftCommand(
+    graph,
+    { type: 'wire-follow-up', targetCardId, sourceId },
     options,
   );
-  return { graph: attached.graph, status: 'attached', draftId };
+  return {
+    graph: result.graph,
+    status: result.wireStatus ?? 'attached',
+    ...(result.draftId ? { draftId: result.draftId } : {}),
+  };
 }
