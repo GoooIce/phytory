@@ -1,9 +1,6 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { z } from 'zod';
+import { useEffect, useMemo, useState } from 'react';
 import {
   GenerativeSurface,
-  createBlockCatalog,
-  defineBlockSpec,
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
@@ -56,24 +53,23 @@ import {
   StageVariableDictionaryBlockView,
 } from '../session/stage-blocks.tsx';
 
-const catalogId = 'urn:genieyumi:canvas-composed-view:1';
-const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewReading', answer: 'ViewAnswer',
-  source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset',
-  summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist',
-  delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
-  variable_dictionary: 'ViewVariableDictionary', generative_layout: 'ViewGenerativeLayout', extension: 'ViewExtension' } as Record<string, string>;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
 export type ComposedSurfaceContext = 'canvas-card' | 'drawer' | 'fullscreen';
 
-const Owner = createContext<{
+interface ComposedOwner {
   nodeId: string;
   view: SavedCanvasView;
   receipt: CanvasViewReceipt;
-  cardArchived?: boolean;
+  cardArchived: boolean;
   canMutate: boolean;
   surfaceContext: ComposedSurfaceContext;
   onCloseFullscreen?: () => void;
-} | null>(null);
+}
+
+interface ComposedPairState {
+  selected: CanvasViewPairSelection | null;
+  choose: (choice: CanvasViewPairSelection | null) => void;
+}
 
 export function dispatchComposedViewGenerativeIntent(
   intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
@@ -98,21 +94,29 @@ export function dispatchComposedViewGenerativeIntent(
   }
   return { status: 'ignored' };
 }
-const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
-function usePairChoice(component: CanvasViewComponent, record: EvidenceRecord | undefined) {
-  const choice = useContext(PairChoice);
-  const selected = choice?.selected;
+
+function resolvePairChoice(
+  pairState: ComposedPairState,
+  component: CanvasViewComponent,
+  record: EvidenceRecord | undefined,
+) {
+  const selected = pairState.selected;
   const index = record && selected?.recordId === record.id && selected.raw === record.raw ? selected.index : undefined;
-  return { index, choose: (index: number) => {
-    if (record?.kind === 'entity_relations') choice?.choose({ componentId: component.id, recordId: record.id, raw: record.raw, index });
-  }, clear: () => choice?.choose(null) };
+  return {
+    index,
+    choose: (nextIndex: number) => {
+      if (record?.kind === 'entity_relations') {
+        pairState.choose({ componentId: component.id, recordId: record.id, raw: record.raw, index: nextIndex });
+      }
+    },
+    clear: () => pairState.choose(null),
+  };
 }
 function allows(component: CanvasViewComponent, action: CanvasViewAction) {
   return component.actions === undefined || component.actions.includes(action);
 }
 
-function MaterialSource({ component, material }: Slot) {
-  const owner = useContext(Owner)!;
+function MaterialSource({ component, material, owner }: Slot & { owner: ComposedOwner }) {
   const locale = useWorkbench((state) => state.locale);
   const copy = getCanvasCopy(locale);
   const { nodeId, requestNodeId } = material;
@@ -135,12 +139,24 @@ function MaterialSource({ component, material }: Slot) {
 }
 
 /** Small read unit shares the original anatomy and row identity. */
-function PairReading({ record, nodeId, component, selectPair = true }: { record: EvidenceRecord; nodeId?: string; component: CanvasViewComponent; selectPair?: boolean }) {
+function PairReading({
+  record,
+  nodeId,
+  component,
+  pairState,
+  selectPair = true,
+}: {
+  record: EvidenceRecord;
+  nodeId?: string;
+  component: CanvasViewComponent;
+  pairState: ComposedPairState;
+  selectPair?: boolean;
+}) {
   const projectId = useWorkbench(state => state.projectId);
   const source = useWorkbench(state => state.source ?? 'unavailable');
   const switchingProject = useWorkbench(state => state.switchingProject);
   const { index, choose } = useCurrentRelationReading(record, { projectId, nodeId, source, switchingProject });
-  const pairChoice = usePairChoice(component, record);
+  const pairChoice = resolvePairChoice(pairState, component, record);
   const selectedIndex = pairChoice.index ?? index;
   const anatomy = useMemo(() => evidenceAnatomy(record, selectedIndex), [record, selectedIndex]);
   const primary = anatomy.primary;
@@ -169,11 +185,20 @@ function PairReading({ record, nodeId, component, selectPair = true }: { record:
   </div>;
 }
 
-function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
-  const owner = useContext(Owner)!;
+function QuoteReading({
+  slot,
+  ownerKey,
+  owner,
+  pairState,
+}: {
+  slot: Slot;
+  ownerKey: string;
+  owner: ComposedOwner;
+  pairState: ComposedPairState;
+}) {
   const { material, component } = slot;
   const quote = material.quote!;
-  const pairChoice = useContext(PairChoice);
+  const pairChoice = pairState;
   const nodes = useWorkbench(state => state.nodes);
   const projectId = useWorkbench(state => state.projectId);
   const writable = useWorkbench(state => !owner.cardArchived
@@ -213,7 +238,7 @@ function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
   };
   return <>
     {material.record?.kind === 'entity_relations' && allows(component, 'select_pair')
-      && <PairReading component={component} record={material.record} nodeId={material.nodeId} />}
+      && <PairReading component={component} record={material.record} nodeId={material.nodeId} pairState={pairState} />}
     <CriterionExcerptAction.Provider value={writable && allows(component, 'quote') ? pick : null}>
       <CanvasResearchSurface owner={ownerKey} value={{ kind: 'criterionSource', text: quote.text, source: quote.attribution }} />
     </CriterionExcerptAction.Provider>
@@ -232,11 +257,20 @@ function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
 
 /** The declaration chooses a named native preset. Its data still belongs to
  * the resolved request and the original successful native receipts. */
-function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
+function PresetReading({
+  slot,
+  ownerKey,
+  owner,
+  pairState,
+}: {
+  slot: Slot;
+  ownerKey: string;
+  owner: ComposedOwner;
+  pairState: ComposedPairState;
+}) {
   const { component, material } = slot;
-  const owner = useContext(Owner)!;
   const nodes = useWorkbench(state => state.nodes);
-  const pairChoice = usePairChoice(component, material.record);
+  const pairChoice = resolvePairChoice(pairState, component, material.record);
   const native = useCanvasExecutions(state => material.requestNodeId
     ? state.views[executionKey(owner.view.projectId, material.requestNodeId)] : undefined);
   const preset = component.kind === 'preset' ? component.preset : undefined;
@@ -399,30 +433,33 @@ function GenericChecklistBlock({ markdown, payload }: { markdown?: string; paylo
   return <p role="status">暂无清单项。</p>;
 }
 
-function ExtensionBlock({ component, material }: { component: Extract<CanvasViewComponent, { kind: 'extension' }>; material: CanvasViewMaterial }) {
+function ExtensionBlock({
+  component,
+  material,
+  owner,
+}: {
+  component: Extract<CanvasViewComponent, { kind: 'extension' }>;
+  material: CanvasViewMaterial;
+  owner: ComposedOwner;
+}) {
   const blocks = useDomainComposedViewBlocks();
-  const owner = useContext(Owner);
   useWorkbench(state => state.readOnly);
   useWorkbench(state => state.recordPresentation);
   useWorkbench(state => state.switchingProject);
   useWorkbench(state => state.projectRecovery);
   useWorkbench(state => state.phytoryWorkspaceId);
   useWorkbench(state => state.sessionModeWorkspaceId);
-  const ctxMode = owner?.surfaceContext ?? 'canvas-card';
-  const hostBinding = owner
-    ? resolveGenerativeSurfaceHostBinding({
-        kind: 'canvas-composed',
-        nodeId: owner.nodeId,
-        handoffWorkspaceId: owner.view.handoffProvenance?.workspaceId ?? null,
-        containerSurface: ctxMode,
-        canMutate: owner.canMutate,
-        cardArchived: owner.cardArchived,
-        onCloseFullscreen: owner.onCloseFullscreen,
-      })
-    : null;
-  const extensionReadOnly = hostBinding
-    ? hostBinding.readOnly
-    : !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok;
+  const ctxMode = owner.surfaceContext;
+  const hostBinding = resolveGenerativeSurfaceHostBinding({
+    kind: 'canvas-composed',
+    nodeId: owner.nodeId,
+    handoffWorkspaceId: owner.view.handoffProvenance?.workspaceId ?? null,
+    containerSurface: ctxMode,
+    canMutate: owner.canMutate,
+    cardArchived: owner.cardArchived,
+    onCloseFullscreen: owner.onCloseFullscreen,
+  });
+  const extensionReadOnly = hostBinding.readOnly;
   if (component.extension_type === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
     const artifactRef = extractGenerativeArtifactRefFromPayload(component.payload ?? material.payload);
     if (artifactRef) {
@@ -431,34 +468,26 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
           <GenerativeArtifactSurface
             artifactId={artifactRef.artifactId}
             scopeId={artifactRef.scopeId}
-            workspaceId={hostBinding?.workspaceId ?? null}
+            workspaceId={hostBinding.workspaceId}
             viewId={artifactRef.viewId}
             title={component.title ?? material.title ?? artifactRef.title}
             subtitle={artifactRef.subtitle}
             description={artifactRef.description}
             entry={artifactRef.entry}
             revision={artifactRef.revision ?? null}
-            readOnly={hostBinding ? hostBinding.readOnly : true}
+            readOnly={hostBinding.readOnly}
             chromeMode={ctxMode === 'canvas-card' ? 'compact-canvas-card' : 'embedded-controls'}
             compact={ctxMode === 'drawer'}
             presentationMode={ctxMode === 'fullscreen'}
-            onPrefillFollowup={hostBinding?.onArtifactPrefillFollowup}
-            onCite={hostBinding?.onArtifactCite}
-            onOpenDetails={
-              owner
-                ? () => {
-                    useWorkbench.getState().select(owner.nodeId);
-                    emitOpenDrawer({ nodeId: owner.nodeId, tab: 'content' });
-                  }
-                : undefined
-            }
-            onOpenFullscreen={
-              owner
-                ? () => {
-                    defaultInspectorShell.openCardFullscreen(owner.nodeId);
-                  }
-                : undefined
-            }
+            onPrefillFollowup={hostBinding.onArtifactPrefillFollowup}
+            onCite={hostBinding.onArtifactCite}
+            onOpenDetails={() => {
+              useWorkbench.getState().select(owner.nodeId);
+              emitOpenDrawer({ nodeId: owner.nodeId, tab: 'content' });
+            }}
+            onOpenFullscreen={() => {
+              defaultInspectorShell.openCardFullscreen(owner.nodeId);
+            }}
           />
         </div>
       );
@@ -487,9 +516,16 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
   );
 }
 
-function MaterialReading({ slot }: { slot: Slot }) {
+function MaterialReading({
+  slot,
+  owner,
+  pairState,
+}: {
+  slot: Slot;
+  owner: ComposedOwner;
+  pairState: ComposedPairState;
+}) {
   const { component, material } = slot;
-  const owner = useContext(Owner)!;
   const locale = useWorkbench(state => state.locale);
   if (material.issue) return <p role="status" data-view-material-issue="">{material.issue}</p>;
   const key = JSON.stringify([owner.view.projectId, owner.view.viewId, owner.receipt.callId, component.id, material.nodeId]);
@@ -598,25 +634,25 @@ function MaterialReading({ slot }: { slot: Slot }) {
       );
     }
     case 'extension':
-      return <ExtensionBlock component={component} material={material} />;
+      return <ExtensionBlock component={component} material={material} owner={owner} />;
     case 'criterion':
     case 'quote':
-      return material.quote ? <QuoteReading key={key} slot={slot} ownerKey={key} />
+      return material.quote ? <QuoteReading key={key} slot={slot} ownerKey={key} owner={owner} pairState={pairState} />
         : <p role="status">{material.status ?? '尚无可核对的原文。'}</p>;
     case 'reading':
-      return material.record ? <PairReading record={material.record} nodeId={material.nodeId} component={component} selectPair={allows(component, 'select_pair')} />
+      return material.record ? <PairReading record={material.record} nodeId={material.nodeId} component={component} pairState={pairState} selectPair={allows(component, 'select_pair')} />
         : <p role="status">{material.status ?? '尚无可核对的配对读数。'}</p>;
     case 'answer':
       return material.quote ? <CanvasResearchSurface owner={key} value={{ kind: 'interpretation', text: material.quote.text }} />
         : <p role="status">{material.status ?? '尚无已接收的判读原文。'}</p>;
     case 'preset':
-      return <PresetReading slot={slot} ownerKey={key} />;
+      return <PresetReading slot={slot} ownerKey={key} owner={owner} pairState={pairState} />;
     case 'figure': {
       if (!material.record) return <p role="status">{material.status ?? '尚无可核对的图形记录。'}</p>;
       const figure = canvasViewFigure(material.record);
       return <>{'plot' in figure && figure.plot ? <ForestPlot rows={figure.plot.rows} title={figure.plot.title} />
         : <><p role="status" data-view-figure-issue="">{figure.issue}</p>
-          <PairReading record={material.record} nodeId={material.nodeId} component={component} selectPair={allows(component, 'select_pair')} /></>}</>;
+          <PairReading record={material.record} nodeId={material.nodeId} component={component} pairState={pairState} selectPair={allows(component, 'select_pair')} /></>}</>;
     }
     case 'source':
       return component.markdown || material.markdown
@@ -634,8 +670,15 @@ function MaterialReading({ slot }: { slot: Slot }) {
   }
 }
 
-function SlotReading({ slot }: { slot: Slot }) {
-  const owner = useContext(Owner)!;
+function SlotReading({
+  slot,
+  owner,
+  pairState,
+}: {
+  slot: Slot;
+  owner: ComposedOwner;
+  pairState: ComposedPairState;
+}) {
   const nodes = useWorkbench(state => state.nodes);
   const locale = useWorkbench(state => state.locale);
   const label = slot.component.title
@@ -649,10 +692,15 @@ function SlotReading({ slot }: { slot: Slot }) {
     data-view-material-node={slot.material.nodeId} data-view-material-record={slot.material.record?.id}
     aria-label={label}>
     <h3>{label}</h3>
-    <MaterialReading slot={slot} />
+    <MaterialReading slot={slot} owner={owner} pairState={pairState} />
     {slot.material.quote && !['quote', 'criterion'].includes(slot.component.kind) && slot.component.actions?.includes('quote')
       ? <details data-view-material-quote=""><summary>引用当前来源原文</summary>
-        <QuoteReading slot={slot} ownerKey={JSON.stringify([owner.view.projectId, owner.receipt.callId, slot.component.id, 'quote-action'])} />
+        <QuoteReading
+          slot={slot}
+          ownerKey={JSON.stringify([owner.view.projectId, owner.receipt.callId, slot.component.id, 'quote-action'])}
+          owner={owner}
+          pairState={pairState}
+        />
       </details> : null}
     {slot.material.history?.length ? <details data-view-quote-history=""><summary>历史预测原文（{slot.material.history.length}）</summary>
       {slot.material.history.map(item => <section key={item.predictionCallId} data-view-history-prediction={item.predictionCallId}>
@@ -676,7 +724,7 @@ function SlotReading({ slot }: { slot: Slot }) {
         </li>;
       })}</ol>
     </details> : null}
-    {!slot.material.issue && <MaterialSource {...slot} />}
+    {!slot.material.issue && <MaterialSource {...slot} owner={owner} />}
   </section>;
 }
 
@@ -700,27 +748,6 @@ function DeclarationHistory({
     {open && <ComposedSurface nodeId={nodeId} view={view} receipt={receipt} cardArchived={cardArchived} canMutate={canMutate} />}
   </details>;
 }
-
-const catalog = createBlockCatalog(catalogId, [
-  ...(['row', 'column'] as const).map(direction =>
-    defineBlockSpec({
-      name: direction === 'row' ? 'ViewRow' : 'ViewColumn',
-      schema: z.object({ children: z.array(z.string().min(1)) }).strict(),
-      render: ({ props, renderChildren }) => (
-        <div className="wb-composed-layout" data-composed-layout={direction}>
-          {props.children.map(id => <div key={id}>{renderChildren([id])}</div>)}
-        </div>
-      ),
-    }),
-  ),
-  ...Object.entries(names).map(([kind, name]) =>
-    defineBlockSpec({
-      name,
-      schema: z.object({ slot: z.custom<Slot>((v) => Boolean(v && typeof v === 'object')) }).strict(),
-      render: ({ props }) => (props.slot?.component.kind === kind ? <SlotReading slot={props.slot} /> : null),
-    }),
-  ),
-]);
 
 export function ComposedSurface({
   nodeId,
@@ -746,44 +773,37 @@ export function ComposedSurface({
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
-  const structuredSource = useMemo(() => {
-    const slotIds = components.map((_, index) => `slot${index}`);
-    return {
-      kind: 'structured-blocks' as const,
-      rootIds: ['root'],
-      blocks: [
-        {
-          id: 'root',
-          blockName: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',
-          props: { children: slotIds },
-          children: slotIds,
-        },
-        ...components.map((component, index) => ({
-          id: `slot${index}`,
-          blockName: names[component.kind] ?? 'ViewSummary',
-          props: {
-            slot: {
-              component,
-              material: resolveCanvasViewMaterial(nodes, view, receipt, component),
-            },
-          },
-        })),
-      ],
-    };
-  }, [components, nodes, receipt, view]);
+  const slots = useMemo<Slot[]>(
+    () => components.map((component) => ({
+      component,
+      material: resolveCanvasViewMaterial(nodes, view, receipt, component),
+    })),
+    [components, nodes, receipt, view],
+  );
+  const owner: ComposedOwner = {
+    nodeId,
+    view,
+    receipt,
+    cardArchived: Boolean(cardArchived),
+    canMutate,
+    surfaceContext: resolvedSurfaceContext,
+    onCloseFullscreen,
+  };
+  const pairState: ComposedPairState = { selected: selectedPair, choose: choosePair };
+  const direction = receipt.declaration.layout === 'row' ? 'row' : 'column';
 
-  return <div data-composed-runtime={components.length > 0 ? 'surface' : 'unavailable'}>
-    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, surfaceContext: resolvedSurfaceContext, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
-      {components.length > 0 ? (
-        <GenerativeSurface
-          source={structuredSource}
-          catalog={catalog}
-          fallback={() => <p role="status">组合视图已回退为可读摘要，可从原请求查阅来源。</p>}
-        />
-      ) : (
-        <p role="status">组合视图已回退为可读摘要，可从原请求查阅来源。</p>
-      )}
-    </PairChoice.Provider></Owner.Provider>
+  return <div data-composed-runtime={slots.length > 0 ? 'surface' : 'unavailable'}>
+    {slots.length > 0 ? (
+      <div className="wb-composed-layout" data-composed-layout={direction}>
+        {slots.map((slot, index) => (
+          <div key={slot.component.id || `slot-${index}`}>
+            <SlotReading slot={slot} owner={owner} pairState={pairState} />
+          </div>
+        ))}
+      </div>
+    ) : (
+      <p role="status">组合视图已回退为可读摘要，可从原请求查阅来源。</p>
+    )}
   </div>;
 }
 

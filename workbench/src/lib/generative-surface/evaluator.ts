@@ -10,7 +10,6 @@ import type {
   BlockSpec,
   EvaluatedSurfaceNode,
   GenerativeSurfaceSource,
-  StructuredBlockInput,
   SurfaceEvaluation,
 } from './types.ts';
 
@@ -68,153 +67,6 @@ export function createBlockCatalog<TContext = unknown>(
     has: (name: string) => byName.has(name),
     toProtocolSpecs,
     toSystemPromptSlice,
-  };
-}
-
-function evaluateStructuredBlocks<TContext>(
-  blocks: readonly StructuredBlockInput[],
-  explicitRootIds: readonly string[] | undefined,
-  catalog: BlockCatalog<TContext>,
-  maxBlocks: number,
-): SurfaceEvaluation {
-  if (blocks.length === 0) {
-    return {
-      status: 'ready',
-      adapter: 'structured-blocks',
-      securityRejected: false,
-      rootIds: [],
-      nodes: new Map(),
-      unresolvedRefs: [],
-      initialState: {},
-      state: {},
-      diagnostics: [],
-    };
-  }
-
-  if (blocks.length > maxBlocks) {
-    return {
-      status: 'failed',
-      adapter: 'structured-blocks',
-      securityRejected: false,
-      rootIds: [],
-      nodes: new Map(),
-      unresolvedRefs: [],
-      initialState: {},
-      state: {},
-      diagnostics: [`Structured surface exceeds maximum of ${maxBlocks} blocks (got ${blocks.length})`],
-    };
-  }
-
-  const diagnostics: string[] = [];
-  const nodes = new Map<string, EvaluatedSurfaceNode>();
-  const referencedAsChild = new Set<string>();
-
-  for (const item of blocks) {
-    if (!item.id || typeof item.id !== 'string') {
-      diagnostics.push('Structured block is missing a valid id');
-      continue;
-    }
-    if (nodes.has(item.id)) {
-      diagnostics.push(`Duplicate structured block id "${item.id}"`);
-      continue;
-    }
-    const spec = catalog.get(item.blockName);
-    if (!spec) {
-      diagnostics.push(`Unregistered structured block "${item.blockName}" (#${item.id})`);
-      continue;
-    }
-    const parsedProps = spec.schema.safeParse(item.props);
-    if (!parsedProps.success) {
-      const issue = parsedProps.error.issues[0];
-      const pathLabel = issue && issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
-      diagnostics.push(`Block "${item.blockName}" (#${item.id}) invalid props: ${pathLabel}${issue?.message ?? 'schema mismatch'}`);
-      continue;
-    }
-    const children = item.children ? [...item.children] : [];
-    for (const childId of children) {
-      referencedAsChild.add(childId);
-    }
-    nodes.set(item.id, {
-      id: item.id,
-      blockName: item.blockName,
-      props: parsedProps.data,
-      children,
-    });
-  }
-
-  if (diagnostics.length > 0) {
-    return {
-      status: 'failed',
-      adapter: 'structured-blocks',
-      securityRejected: false,
-      rootIds: [],
-      nodes: new Map(),
-      unresolvedRefs: [],
-      initialState: {},
-      state: {},
-      diagnostics,
-    };
-  }
-
-  // Verify child references exist and form a DAG
-  const visitState = new Map<string, 1 | 2>();
-  const checkCycle = (id: string, trail: readonly string[]): void => {
-    const st = visitState.get(id);
-    if (st === 2) return;
-    if (st === 1) {
-      diagnostics.push(`Cyclic structured block reference: ${[...trail, id].join(' -> ')}`);
-      return;
-    }
-    const node = nodes.get(id);
-    if (!node) {
-      diagnostics.push(`Missing structured child block "${id}"`);
-      return;
-    }
-    visitState.set(id, 1);
-    for (const c of node.children) {
-      checkCycle(c, [...trail, id]);
-    }
-    visitState.set(id, 2);
-  };
-
-  for (const id of nodes.keys()) {
-    checkCycle(id, []);
-  }
-
-  const rootIds = explicitRootIds && explicitRootIds.length > 0
-    ? [...explicitRootIds]
-    : blocks.map((b) => b.id).filter((id) => !referencedAsChild.has(id));
-
-  for (const rId of rootIds) {
-    if (!nodes.has(rId)) {
-      diagnostics.push(`Missing structured root block "${rId}"`);
-    }
-  }
-
-  if (diagnostics.length > 0) {
-    return {
-      status: 'failed',
-      adapter: 'structured-blocks',
-      securityRejected: false,
-      rootIds: [],
-      nodes: new Map(),
-      unresolvedRefs: [],
-      initialState: {},
-      state: {},
-      diagnostics,
-    };
-  }
-
-  return {
-    status: 'ready',
-    adapter: 'structured-blocks',
-    securityRejected: false,
-    rootIds,
-    nodes,
-    unresolvedRefs: [],
-    initialState: {},
-    state: {},
-    diagnostics: [],
   };
 }
 
@@ -367,7 +219,8 @@ function evaluateOpenUiLang<TContext>(
 }
 
 /**
- * Pure zero-DOM evaluation entry point across both `StructuredBlocksAdapter` and `OpenUILangStreamAdapter`.
+ * Pure zero-DOM evaluation entry point for streaming `phytory-ui` Generative Exploration Blocks
+ * (ADR-0032, Clause 2 revised post-ADR-0034).
  */
 export function evaluateSurface<TContext = unknown>(
   source: GenerativeSurfaceSource,
@@ -378,9 +231,6 @@ export function evaluateSurface<TContext = unknown>(
   },
 ): SurfaceEvaluation {
   const maxBlocks = options?.maxBlocks ?? MAX_PHYTORY_UI_NODES;
-  if (source.kind === 'structured-blocks') {
-    return evaluateStructuredBlocks(source.blocks, source.rootIds, catalog, maxBlocks);
-  }
   return evaluateOpenUiLang(
     source.code,
     source.isStreaming,
