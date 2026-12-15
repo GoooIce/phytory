@@ -26,7 +26,7 @@ import { isCitable } from './evidence/record.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 import { evidenceForTurn, parseSessionJsonl } from './session-turns.ts';
-import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
+import { createTestCanvasTurnEnv } from './test-adapters.ts';
 
 const AT = '2026-11-01T00:00:00Z';
 const SAMPLE_ANSWER = {
@@ -319,7 +319,7 @@ test('Runtime Host Approval: submitted decision persists across vanished pending
   ]);
 
   let failFirstAnswer = false;
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => sessionId,
       resolveRpcId: () => requestId,
@@ -341,7 +341,7 @@ test('Runtime Host Approval: submitted decision persists across vanished pending
     await flushRefresh(projectId, nodeId);
   });
 
-  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
   await flushRefresh(projectId, nodeId);
 
   const pendingInteraction = {
@@ -454,7 +454,7 @@ test('Native ask_user_question: enforces exact log ownership, validates scope/le
   ];
   const q1Call = { type: 'tool/call', seq: 4, data: { callId: 'c1', name: 'ask_user_question', arguments: JSON.stringify({ questions: q1 }) } };
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => sessionId,
       resolveRpcId: () => requestId,
@@ -470,7 +470,7 @@ test('Native ask_user_question: enforces exact log ownership, validates scope/le
     await flushRefresh(projectId, nodeId);
   });
 
-  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
   await flushRefresh(projectId, nodeId);
 
   const openQ1 = {
@@ -654,7 +654,7 @@ test('structured projection: clarification prose cannot supply evidence, validat
     { type: 'user/message', seq: 3, data: { id: 'user-a', source: { kind: 'user', rpcId: requestId }, content: 'Identical question' } },
   ]);
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => sessionId,
       resolveRpcId: () => requestId,
@@ -663,7 +663,7 @@ test('structured projection: clarification prose cannot supply evidence, validat
     graph: { projectId, nodes: decoded.nodes, edges: [] },
   });
 
-  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
   await refreshCanvasExecution(projectId, nodeId);
   assert.equal(env.graph.getProjectGraph(projectId)!.nodes.length, 1, 'admission without output waits before projecting answer card');
 
@@ -815,7 +815,7 @@ test('structured projection reuses an earlier session import only by exact userM
     edges: [],
   })!.nodes;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => sessionId,
       resolveRpcId: () => requestId,
@@ -824,7 +824,7 @@ test('structured projection reuses an earlier session import only by exact userM
     graph: { projectId, nodes: [node, ...preNodes], edges: [] },
   });
 
-  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
   await refreshCanvasExecution(projectId, nodeId);
 
   const after = env.graph.getProjectGraph(projectId)!;

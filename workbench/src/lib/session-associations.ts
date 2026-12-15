@@ -1,5 +1,6 @@
 /** Browser-local navigation references. Never a native workspace or evidence ledger. */
 import type { CanvasAssociationRepairIdentity, CanvasExecution } from './canvas-execution-state.ts';
+import type { StorageLike } from './host-environment-port.ts';
 import { journalCanvasExecution, listCanvasExecutions } from './canvas-turn/index.ts';
 import {
   WORKBENCH_STATE_PATHS,
@@ -134,8 +135,8 @@ function parseStoreRaw(raw: string | null): AssociationStore {
   }) };
 }
 
-function readStore(): AssociationStore {
-  return parseStoreRaw(globalThis.localStorage.getItem(STORAGE_KEY));
+function readStore(storage: StorageLike = globalThis.localStorage): AssociationStore {
+  return parseStoreRaw(storage.getItem(STORAGE_KEY));
 }
 
 /** Read durable data every time, including after reload. Storage errors propagate. */
@@ -157,14 +158,14 @@ function syncStoreToHost(store: AssociationStore): void {
   }).catch(() => {});
 }
 
-function persistLocalStore(store: AssociationStore): void {
-  globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+function persistLocalStore(store: AssociationStore, storage: StorageLike = globalThis.localStorage): void {
+  storage.setItem(STORAGE_KEY, JSON.stringify(store));
   // A subscriber's render failure cannot undo an acknowledged durable write.
   for (const listener of listeners) { try { listener(); } catch { /* subscriber owns its read/render error */ } }
 }
 
-function writeStore(store: AssociationStore): void {
-  persistLocalStore(store);
+function writeStore(store: AssociationStore, storage: StorageLike = globalThis.localStorage): void {
+  persistLocalStore(store, storage);
   syncStoreToHost(store);
 }
 
@@ -212,8 +213,8 @@ export function referenceCanvasSession(projectId: string, projectName: string, s
 }
 
 /** 先保存链接，再确认执行回执。如果第二步失败，重试只补写回执。 */
-export function recordCanvasSession(execution: CanvasExecution): CanvasExecution {
-  const store = readStore();
+export function recordCanvasSession(execution: CanvasExecution, storage?: StorageLike): CanvasExecution {
+  const store = readStore(storage);
   const index = store.associations.findIndex(item => item.projectId === execution.projectId && item.sessionId === execution.sessionId);
   const decision = resolveExecutionAssociation(execution, store.associations[index]);
   if (decision.state === 'unavailable') throw new Error('没有可修复的精确会话关联');
@@ -222,9 +223,9 @@ export function recordCanvasSession(execution: CanvasExecution): CanvasExecution
   if (decision.writeRequired) {
     if (index < 0) store.associations.push(decision.association);
     else store.associations[index] = decision.association;
-    writeStore(store);
+    writeStore(store, storage);
   }
   const recorded: CanvasExecution = { ...execution, associationIntent: { version: 1, projectName: decision.association.projectName, state: 'recorded' } };
-  journalCanvasExecution(recorded);
+  journalCanvasExecution(recorded, storage);
   return recorded;
 }

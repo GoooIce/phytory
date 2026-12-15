@@ -20,8 +20,7 @@ import {
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
-import { runSessionModeTurn } from './host-turn-runtime.ts';
-import { createInMemoryTurnExecutionPort } from './thought-turn-test-adapters.ts';
+import { createInMemoryHostTurnPort, runSessionModeTurn } from './host-turn-runtime.ts';
 import {
   replayNodeViewInPresentationMode,
   replayNodeViewInSessionMode,
@@ -942,7 +941,7 @@ test('ADR-0034 Clauses 2 & 5 × ADR-0022 E2E (3): built-in preset dispatches fre
   try {
     const rawPrompt = '机构：北辰实验中心\n姓名：张明，手机号：13812345678，参考影像 @scans/raw-01.png 与三维文件 @models/specimen.glb 及表格 @data/summary.csv';
 
-    const directHost = createInMemoryTurnExecutionPort({
+    const directHost = createInMemoryHostTurnPort({
       available: true,
       onCreateSession: async () => 'sess-smoke-direct',
       onMountDynamicDomainSkills: async (req) => ({

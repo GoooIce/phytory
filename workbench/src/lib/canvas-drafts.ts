@@ -18,6 +18,7 @@ import { decodeGraph, isCompletedThoughtNode, isContentKind, isContextEdge, reso
 import { buildCanvasContextTopology } from './canvas-context-topology.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import type { TurnDispatchOptions } from './canvas-turn/types.ts';
 
 export type CanvasDraftOrigin = 'thought' | 'branch' | 'fan-in' | 'panel-revision' | 'replay';
 
@@ -184,13 +185,8 @@ export interface BranchSendIntent {
   basis: string;
   /** Execution path to invoke once upstream sources finish. Defaults to 'branch'. */
   dispatchMode?: BranchDispatchMode;
-  /** Native dsh turn options captured when queuing an inline follow-up. */
-  dshOptions?: {
-    preset?: string;
-    model?: string;
-    reasoningEffort?: string;
-    workspaceSignals?: string[];
-  };
+  /** Canonical per-turn dispatch options captured when queuing an inline or branch follow-up. */
+  dispatchOptions?: TurnDispatchOptions;
 }
 
 export interface CanvasQuestionDraft {

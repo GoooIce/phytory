@@ -1,3 +1,5 @@
+import type { WorkbenchStoreInstance } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
@@ -6,6 +8,11 @@ import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel } from '../execution-channel.ts';
 import { compileExecutionContext } from '../execution-context.ts';
+import {
+  runDynamicSkillMountForTurn,
+  toDynamicSkillMountRecord,
+  type DynamicSkillMountRecord,
+} from '../pre-turn-routing.ts';
 import { appendShortCodeLegendToPrompt } from '../inline-citations.ts';
 import { markUsedReferenceEdges } from '../materials/context-summary.ts';
 import {
@@ -17,14 +24,17 @@ import {
   inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
 } from '../materials/reference-submission-gate.ts';
+import { flushPendingImportedCopiesForProject } from '../materials/workspace-reference.ts';
 import {
   isCompletedThoughtNode,
   isContextEdge,
   resolveEdgeContextPassMode,
   type ContextPassMode,
   type WorkbenchEdge,
+  type WorkbenchGraph,
   type WorkbenchNode,
 } from '../model.ts';
+import { flushPendingExcerptsForProject } from '../pending-excerpts.ts';
 import {
   prepareResearchSubmission,
   type ResearchSubmissionAttachment,
@@ -34,15 +44,18 @@ import {
   buildTurnProvenanceSnapshot,
   type DispatchableTurnStrategy,
 } from '../turn-provenance.ts';
+import { readWorkspaceConvention } from '../workspace-conventions.ts';
+import { collectCanvasStageRoutingSummary } from './finalize.ts';
 import {
   DEFAULT_DSH_PRESET,
   isTurnContextWritable,
+  isTurnTargetWritable,
   SessionCarryBlockedError,
+  type CanvasTurnDeps,
   type InternalPrepareThoughtTurnInput,
   type PreparedThoughtTurn,
   type PreparedUsedEdgePlan,
   type ReconciledReferencesSnapshot,
-  type TurnLifecyclePorts,
   type TurnSessionStrategy,
 } from './types.ts';
 
@@ -61,7 +74,7 @@ import {
 export function resolveTurnSessionStrategy(input: {
   nodeId: string;
   targetPreset: string;
-  sourceNodeIds: string[];
+  sourceNodeIds: readonly string[];
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   forceFork?: boolean;
@@ -196,6 +209,39 @@ export function resolveTurnSessionStrategy(input: {
 }
 
 // ---------------------------------------------------------------------------
+// Guarded in-memory live node patch on an injected WorkbenchStoreInstance
+// ---------------------------------------------------------------------------
+
+export function patchTurnNodeLive(
+  store: WorkbenchStoreInstance,
+  projectId: string,
+  nodeId: string,
+  patch: Partial<WorkbenchNode['data']>,
+): boolean {
+  const tx = store.store.getState().transactGraph(
+    'graph-edit',
+    {
+      projectId,
+      requireReady: true,
+      requireProject: true,
+      targetNodeIds: [nodeId],
+    },
+    (current) => {
+      const target = current.nodes.find(item => item.id === nodeId);
+      if (!target || target.data.archived) return null;
+      return {
+        nodes: current.nodes.map(item => (item.id === nodeId
+          ? { ...item, data: { ...item.data, ...patch, modifiedAt: new Date().toISOString() } }
+          : item)),
+        markDirty: false,
+        bumpRevision: true,
+      };
+    },
+  );
+  return tx.ok && tx.changed;
+}
+
+// ---------------------------------------------------------------------------
 // Single canonical excerpt normalizer & material TOCTOU guard
 // ---------------------------------------------------------------------------
 
@@ -247,7 +293,7 @@ export interface ReconcileAndGateReferenceSourcesInput {
 
 export async function reconcileAndGateReferenceSources(
   input: ReconcileAndGateReferenceSourcesInput,
-  ports: Pick<TurnLifecyclePorts, 'materials' | 'graph'>,
+  deps: Pick<CanvasTurnDeps, 'store' | 'materials'>,
 ): Promise<ReconciledReferencesSnapshot> {
   const wiredIds = collectWiredReferenceNodeIds(input.nodes, input.sourceNodeIds, input.edges, input.nodeId);
   const prepTargetIds = [...new Set([...input.sourceNodeIds, ...wiredIds])];
@@ -258,11 +304,20 @@ export async function reconcileAndGateReferenceSources(
 
   if (input.workspaceId && prepTargetIds.length > 0) {
     didAsyncPrep = true;
-    const flushedExcerpts = await ports.graph.flushPendingExcerpts(
+    const shouldContinue = () => canWriteGraph(deps.store.store.getState(), 'graph-edit').ok;
+    const commitPatch = ({ projectId, nodeId, patch }: { projectId: string; nodeId: string; patch: Partial<WorkbenchNode['data']> }) => {
+      patchTurnNodeLive(deps.store, projectId, nodeId, patch);
+    };
+
+    const flushedExcerpts = await flushPendingExcerptsForProject(
       input.projectId,
       input.workspaceId,
-      effectiveNodes,
-      ports.materials,
+      {
+        nodes: effectiveNodes,
+        host: deps.materials,
+        shouldContinue,
+        commitPatch,
+      },
     );
     if (flushedExcerpts.size > 0) {
       effectiveNodes = effectiveNodes.map(node => {
@@ -284,9 +339,20 @@ export async function reconcileAndGateReferenceSources(
     }
 
     const wiredNodes = effectiveNodes.filter(node => prepTargetSet.has(node.id));
-    const { flushed: flushedImports, patches: flushedPatches } = await ports.graph
-      .flushPendingImportedCopies(input.projectId, input.workspaceId, wiredNodes, ports.materials)
-      .catch(() => ({ flushed: new Map<string, string>(), patches: new Map<string, Partial<WorkbenchNode['data']>>() }));
+    const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
+    const flushedImports = await flushPendingImportedCopiesForProject(
+      input.projectId,
+      input.workspaceId,
+      {
+        nodes: wiredNodes,
+        host: deps.materials,
+        shouldContinue,
+        onNodeUpdated: (updatedId, patch) => {
+          flushedPatches.set(updatedId, patch);
+        },
+        commitPatch,
+      },
+    ).catch(() => new Map<string, string>());
     if (flushedImports.size > 0) {
       effectiveNodes = effectiveNodes.map(node => {
         const relativePath = flushedImports.get(node.id);
@@ -312,7 +378,7 @@ export async function reconcileAndGateReferenceSources(
       targetNodeIds: prepTargetIds,
       includeHash: true,
       refreshFolders: false,
-      host: ports.materials,
+      host: deps.materials,
     });
     if (reconciled.ok) {
       effectiveNodes = reconciled.updatedNodes;
@@ -324,14 +390,14 @@ export async function reconcileAndGateReferenceSources(
 
   if (didAsyncPrep) {
     const workingByIdPreGate = new Map(input.nodes.map(item => [item.id, item]));
-    const activeAfterPrep = ports.graph.getActiveContext();
+    const activeAfterPrep = deps.store.store.getState();
     if (activeAfterPrep.source === 'project' && activeAfterPrep.projectId === input.projectId) {
       for (const updated of effectiveNodes) {
         const orig = workingByIdPreGate.get(updated.id);
         if (!orig) continue;
         const patch = diffReferenceSourceNodePatch(orig, updated);
         if (Object.keys(patch).length > 0) {
-          ports.graph.patchNodeDataLive(input.projectId, updated.id, patch);
+          patchTurnNodeLive(deps.store, input.projectId, updated.id, patch);
         }
       }
     }
@@ -351,11 +417,11 @@ export async function reconcileAndGateReferenceSources(
 }
 
 function assertPostAwaitTargetWritable(
-  ports: TurnLifecyclePorts,
+  store: WorkbenchStoreInstance,
   input: InternalPrepareThoughtTurnInput,
   expectedNodes?: readonly WorkbenchNode[],
 ): void {
-  const latestCtx = ports.graph.getActiveContext();
+  const latestCtx = store.store.getState();
   const isTargetActive = latestCtx.source === 'project' && latestCtx.projectId === input.projectId;
   if (!isTurnContextWritable(latestCtx, {
     targetProjectId: input.projectId,
@@ -379,10 +445,10 @@ function assertPostAwaitTargetWritable(
 
 export async function prepareThoughtTurnInternal(
   input: InternalPrepareThoughtTurnInput,
-  ports: TurnLifecyclePorts,
+  deps: CanvasTurnDeps,
   internalReconciled?: ReconciledReferencesSnapshot,
 ): Promise<PreparedThoughtTurn> {
-  const ctx = ports.graph.getActiveContext();
+  const ctx = deps.store.store.getState();
   const allowOffscreen = Boolean(input.otherProject);
   if (!isTurnContextWritable(ctx, { targetProjectId: input.projectId, allowOffscreenProject: allowOffscreen })) {
     throw new Error(input.track === 'structured' ? '请在原画布中保存并选择问题草稿' : '请先打开可编辑画布');
@@ -470,7 +536,7 @@ export async function prepareThoughtTurnInternal(
       passMode: allSourceIds.length > 0 ? 'output-citation' : 'root',
     };
   } else if (!isResumingSession) {
-      const resolved = resolveTurnSessionStrategy({
+    const resolved = resolveTurnSessionStrategy({
       nodeId: input.nodeId,
       targetPreset: preset,
       sourceNodeIds: effectiveSourceNodeIds,
@@ -524,14 +590,14 @@ export async function prepareThoughtTurnInternal(
         edges: effectiveEdges,
         workspaceId,
       },
-      ports,
+      deps,
     );
     reconciledNodes = reconciled.effectiveNodes;
     driftedNodeIds = reconciled.driftedNodeIds;
     didAsyncPrep = reconciled.didAsyncPrep;
   }
   if (didAsyncPrep) {
-    assertPostAwaitTargetWritable(ports, input, reconciledNodes);
+    assertPostAwaitTargetWritable(deps.store, input, reconciledNodes);
   }
   let effectiveNodes = reconciledNodes;
 
@@ -540,24 +606,29 @@ export async function prepareThoughtTurnInternal(
   let attachments: ResearchSubmissionAttachment[] = [];
   let consumedSourceIds: string[] = [];
 
-  if (input.track === 'structured') {
-    const draft = input.draft!;
-    const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
+  const applyResearchPrep = async (
+    basePrompt: string,
+    materialNodes: WorkbenchNode[],
+    materialIds: string[],
+    protocol?: 'investigation.v1',
+    includeConvention = true,
+  ) => {
     const prepared = await prepareResearchSubmission(
-      promptText,
+      basePrompt,
       materialNodes,
-      structuredMaterialIds,
+      materialIds,
       workspaceId,
-      draft.researchGoal?.protocol,
+      protocol,
       {
         projectId: input.projectId,
-        host: ports.materials,
+        includeConvention,
+        host: deps.materials,
         edges: effectiveEdges,
         requestId: input.nodeId,
         skipFlushAndReconcile: true,
         skipGate: true,
         driftedNodeIds,
-        readConvention: id => ports.graph.readWorkspaceConvention(id),
+        readConvention: readWorkspaceConvention,
       },
     );
     promptText = prepared.text;
@@ -567,7 +638,13 @@ export async function prepareThoughtTurnInternal(
       const byId = new Map(prepared.updatedNodes.map(item => [item.id, item]));
       effectiveNodes = effectiveNodes.map(item => byId.get(item.id) ?? item);
     }
-    assertPostAwaitTargetWritable(ports, input, effectiveNodes);
+    assertPostAwaitTargetWritable(deps.store, input, effectiveNodes);
+  };
+
+  if (input.track === 'structured') {
+    const draft = input.draft!;
+    const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
+    await applyResearchPrep(promptText, materialNodes, structuredMaterialIds, draft.researchGoal?.protocol, true);
     consumedSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
   } else if (!isResumingSession && strategy) {
     if (strategy.kind === 'create' && strategy.compileContext && effectiveSourceNodeIds.length > 0) {
@@ -588,24 +665,7 @@ export async function prepareThoughtTurnInternal(
         .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0 || workspaceId) {
-        const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, {
-          projectId: input.projectId,
-          host: ports.materials,
-          edges: effectiveEdges,
-          requestId: input.nodeId,
-          skipFlushAndReconcile: true,
-          skipGate: true,
-          driftedNodeIds,
-          readConvention: id => ports.graph.readWorkspaceConvention(id),
-        });
-        promptText = prepared.text;
-        researchSendSnapshot = prepared.snapshot;
-        attachments = prepared.attachments;
-        if (prepared.updatedNodes.length > 0) {
-          const byId = new Map(prepared.updatedNodes.map(item => [item.id, item]));
-          effectiveNodes = effectiveNodes.map(item => byId.get(item.id) ?? item);
-        }
-        assertPostAwaitTargetWritable(ports, input, effectiveNodes);
+        await applyResearchPrep(promptText, materialNodes, materialIds, undefined, true);
       }
     } else if ((strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
       const extraIds = [...strategy.extraSourceIds];
@@ -627,38 +687,10 @@ export async function prepareThoughtTurnInternal(
         .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0) {
-        const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, {
-          projectId: input.projectId,
-          includeConvention: false,
-          host: ports.materials,
-          edges: effectiveEdges,
-          requestId: input.nodeId,
-          skipFlushAndReconcile: true,
-          skipGate: true,
-          driftedNodeIds,
-          readConvention: id => ports.graph.readWorkspaceConvention(id),
-        });
-        promptText = prepared.text;
-        researchSendSnapshot = prepared.snapshot;
-        attachments = prepared.attachments;
-        if (prepared.updatedNodes.length > 0) {
-          const byId = new Map(prepared.updatedNodes.map(item => [item.id, item]));
-          effectiveNodes = effectiveNodes.map(item => byId.get(item.id) ?? item);
-        }
-        assertPostAwaitTargetWritable(ports, input, effectiveNodes);
+        await applyResearchPrep(promptText, materialNodes, materialIds, undefined, false);
       }
     } else if (workspaceId && strategy.kind === 'create') {
-      const prepared = await prepareResearchSubmission(promptText, [], [], workspaceId, undefined, {
-        projectId: input.projectId,
-        host: ports.materials,
-        skipFlushAndReconcile: true,
-        skipGate: true,
-        readConvention: id => ports.graph.readWorkspaceConvention(id),
-      });
-      promptText = prepared.text;
-      researchSendSnapshot = prepared.snapshot;
-      attachments = prepared.attachments;
-      assertPostAwaitTargetWritable(ports, input, effectiveNodes);
+      await applyResearchPrep(promptText, [], [], undefined, true);
     }
   }
 
@@ -821,4 +853,115 @@ export function applyPreparedUsedEdgePlan(
     plan.consumedSourceIds,
     plan.mainParentTurnId,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Unified pre-submit graph mutation & Dynamic Skill Mounting pipeline
+// (shared by `dsh-track.ts` and `structured-track.ts`)
+// ---------------------------------------------------------------------------
+
+export async function commitPreparedTurnGraphPatch(
+  deps: Pick<CanvasTurnDeps, 'store'>,
+  params: {
+    projectId: string;
+    nodeId: string;
+    prepared: PreparedThoughtTurn;
+    nodePatch: Partial<WorkbenchNode['data']>;
+    applyMaterialPatches?: boolean;
+    markEdges?: boolean;
+    stampModifiedAt?: boolean;
+    guardAnchor?: (anchor: WorkbenchNode) => boolean;
+    beforeCommit?: (graph: WorkbenchGraph) => void;
+  },
+): Promise<boolean> {
+  return deps.store.updateCanvasProject(params.projectId, graph => {
+    const target = graph.nodes.find(item => item.id === params.nodeId);
+    if (!target || target.data.archived) return null;
+    if (params.guardAnchor && !params.guardAnchor(target)) return null;
+    params.beforeCommit?.(graph);
+    let nextNodes = params.applyMaterialPatches && params.prepared.materialNodePatches.size > 0
+      ? applyPreparedMaterialPatches(graph.nodes, params.prepared.materialNodePatches)
+      : graph.nodes;
+    const stamp = params.stampModifiedAt ? { modifiedAt: new Date().toISOString() } : {};
+    nextNodes = nextNodes.map(item => (item.id === params.nodeId
+      ? { ...item, data: { ...item.data, ...params.nodePatch, ...stamp } }
+      : item));
+    const nextEdges = params.markEdges
+      ? applyPreparedUsedEdgePlan(graph.edges, nextNodes, params.nodeId, params.prepared.usedEdgePlan)
+      : graph.edges;
+    return {
+      ...graph,
+      nodes: nextNodes,
+      edges: nextEdges,
+    };
+  });
+}
+
+export async function mountPreparedTurnDynamicSkills(
+  deps: Pick<CanvasTurnDeps, 'store' | 'host'>,
+  params: {
+    prepared: PreparedThoughtTurn;
+    sessionId: string;
+    contextNodes: readonly WorkbenchNode[];
+    sourceNodeIds: readonly string[];
+    workspaceSignals?: readonly string[];
+    preserveOnFailOpen?: DynamicSkillMountRecord;
+    allowOffscreenProject?: boolean;
+    guardAnchor?: (anchor: WorkbenchNode) => boolean;
+    onUnwritableAbort: () => Promise<never>;
+    onPatchRejected?: () => Promise<never>;
+  },
+): Promise<void> {
+  const { prepared } = params;
+  const stageSummary = collectCanvasStageRoutingSummary({
+    nodes: params.contextNodes,
+    candidateNodeIds: [
+      ...(prepared.isResumingSession ? [prepared.nodeId] : []),
+      ...params.sourceNodeIds,
+    ],
+    workspaceId: prepared.workspaceId,
+  });
+
+  await runDynamicSkillMountForTurn({
+    agentPreset: prepared.preset,
+    displayPrompt: prepared.displayQuestion,
+    mountPrompt: prepared.promptText,
+    sessionId: params.sessionId,
+    workspaceId: prepared.workspaceId,
+    workspaceSignals: params.workspaceSignals,
+    activeStageViews: stageSummary.activeStageViews,
+    focusedStageViewId: stageSummary.focusedStageViewId,
+    preserveOnFailOpen: params.preserveOnFailOpen,
+    host: deps.host,
+    checkAbort: async () => {
+      if (
+        !isTurnTargetWritable(deps.store.store.getState(), prepared.projectId, prepared.nodeId, {
+          allowOffscreenProject: params.allowOffscreenProject,
+        })
+      ) {
+        await params.onUnwritableAbort();
+      }
+    },
+    onStateChange: async (mountState, { stage }) => {
+      const record = toDynamicSkillMountRecord(mountState);
+      if (stage === 'deciding') {
+        patchTurnNodeLive(deps.store, prepared.projectId, prepared.nodeId, { dynamicSkillMount: record });
+        return;
+      }
+      const patched = await commitPreparedTurnGraphPatch(deps, {
+        projectId: prepared.projectId,
+        nodeId: prepared.nodeId,
+        prepared,
+        nodePatch: { dynamicSkillMount: record },
+        stampModifiedAt: prepared.track === 'dsh',
+        guardAnchor: params.guardAnchor,
+      });
+      if (!patched) {
+        if (params.onPatchRejected) {
+          await params.onPatchRejected();
+        }
+        await params.onUnwritableAbort();
+      }
+    },
+  });
 }

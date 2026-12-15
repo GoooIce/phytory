@@ -11,16 +11,17 @@
 
 export {
   DEFAULT_DSH_PRESET,
+  extractTurnDispatchOptions,
   SessionCarryBlockedError,
   type BranchSendView,
   type CanvasApprovalCard,
   type CanvasApprovalDecision,
   type CanvasExecutionView,
+  type CanvasTurnDeps,
   type CanvasTurnStateSnapshot,
   type CommitComposerDraftOptions,
   type CommitComposerDraftResult,
   type ComposerCommitMode,
-  type DispatchCanvasRequestOptions,
   type DraftSubmitExecutionResult,
   type ExecuteDraftSubmitWithGatesInput,
   type InlineRetryResult,
@@ -31,16 +32,14 @@ export {
   type ResearchQuestionAnswer,
   type ResearchQuestionReply,
   type RunningTurnTrailEntry,
-  type SendDshTurnOptions,
   type SessionCarryBlockedInfo,
   type SessionCarryBlockReasonCode,
   type StopCanvasTurnForDeletionInput,
   type SubmitInlineCanvasDraftOptions,
   type SubmitInlineCanvasDraftResult,
-  type TurnExecutionHostPort,
+  type TurnDispatchOptions,
+  type TurnExecutionOptions,
   type TurnGraphContextSnapshot,
-  type TurnGraphPersistencePort,
-  type TurnLifecyclePorts,
   type TurnSessionStrategy,
 } from './types.ts';
 
@@ -66,11 +65,13 @@ export {
 } from './state.ts';
 
 export {
-  createDefaultTurnLifecyclePorts,
   readSessionExecutionLog,
+  resolveCanvasTurnDeps,
 } from './adapters.ts';
 
 export {
+  answerLiveSessionQuestion,
+  cancelLiveSessionQuestion,
   canvasApprovalCard,
   canvasQuestionCard,
   researchQuestionReplyLimit,
@@ -81,10 +82,8 @@ export {
 } from './prepare.ts';
 
 export {
-  answerLiveSessionQuestion,
   canCancelDshTurn,
   cancelDshTurn,
-  cancelLiveSessionQuestion,
   DSH_RESUME_SESSION_PROMPT,
   extractRunningTurnTrail,
   extractRunningTurnTrailFromTurn,

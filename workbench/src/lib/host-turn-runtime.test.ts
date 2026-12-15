@@ -4,6 +4,7 @@ import { getHostDriftState, resetHostDriftForTests } from './dsh-host-drift.ts';
 import type { DynamicSkillMountRecord } from './pre-turn-routing.ts';
 import {
   answerRuntimeApproval,
+  createInMemoryHostTurnPort,
   createIncrementalSessionPoller,
   createProductionHostTurnPort,
   createSkillCatalogCache,
@@ -19,7 +20,6 @@ import {
   type AgentApproval,
   type SessionTurnController,
 } from './host-turn-runtime.ts';
-import { createInMemoryTurnExecutionPort } from './thought-turn-test-adapters.ts';
 
 const originalFetch = globalThis.fetch;
 const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 test('runDynamicSkillMountForTurn skips greetings and methodology workflow slash commands in 0ms with zero host calls', async () => {
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     onMountDynamicDomainSkills: async () => {
       throw new Error('must not call host mount');
     },
@@ -78,7 +78,7 @@ test('runDynamicSkillMountForTurn skips greetings and methodology workflow slash
 
 test('runDynamicSkillMountForTurn performs explicit-slash optimistic mount then reconciles host outcome', async () => {
   for (const hostPhase of ['mounted', 'skipped', 'none'] as const) {
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: hostPhase,
@@ -124,7 +124,7 @@ test('runDynamicSkillMountForTurn performs explicit-slash optimistic mount then 
 test('runDynamicSkillMountForTurn handles free-form two-stage mounting under built-in presets, fail-open offline/timeout, resume preservation, and mid-flight abort guard', async () => {
   // 1) Two-stage dynamic skill mounting under built-in presets
   {
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
@@ -165,7 +165,7 @@ test('runDynamicSkillMountForTurn handles free-form two-stage mounting under bui
     };
     const timeoutErr = new Error('timed out');
     timeoutErr.name = 'TimeoutError';
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       onMountDynamicDomainSkills: async () => { throw timeoutErr; },
     });
 
@@ -191,7 +191,7 @@ test('runDynamicSkillMountForTurn handles free-form two-stage mounting under bui
   // 3) Mid-flight unwritable/abort guard blocks resolved commit
   {
     let writable = true;
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       onMountDynamicDomainSkills: async (req) => {
         writable = false;
         return {
@@ -225,7 +225,7 @@ test('runDynamicSkillMountForTurn handles free-form two-stage mounting under bui
 
 test('runSessionModeTurn drives native observer transport with incremental readSessionEventsSince polling, reasoningEffort, and observer approvals', async () => {
   let controllerRef: SessionTurnController | null = null;
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     available: true,
     onCreateSession: async () => 'sess-obs-1',
     onMountDynamicDomainSkills: async (req) => ({
@@ -338,7 +338,7 @@ test('runSessionModeTurn supports mid-flight cancellation during dynamic mount a
   // 1) Cancel while async dynamic skill mount is in flight
   {
     let ctrl: SessionTurnController | null = null;
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       available: true,
       onCreateSession: async () => 'sess-cancel-mount',
       onMountDynamicDomainSkills: async (req) => {
@@ -372,7 +372,7 @@ test('runSessionModeTurn supports mid-flight cancellation during dynamic mount a
   // 2) Cancel while observer is running
   {
     let ctrl: SessionTurnController | null = null;
-    const host = createInMemoryTurnExecutionPort({
+    const host = createInMemoryHostTurnPort({
       available: true,
       onCreateSession: async () => 'sess-cancel-stream',
       onSubmitPrompt: async ({ sessionId }) => {
@@ -415,7 +415,7 @@ test('runSessionModeTurn /stream fallback forwards ADR-0010 reasoningEffort, can
   ].map((line) => JSON.stringify(line)).join('\n');
 
   let ctrl: SessionTurnController | null = null;
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     available: false,
     sessionLogs: { 'sess-stream-fb': completedLog },
     onStreamTurnFallback: async (req) => {
@@ -510,7 +510,7 @@ test('production host adapter streamTurnFallback sends reasoningEffort & agentPr
 });
 
 test('createIncrementalSessionPoller advances cursor incrementally and falls back cleanly to full log read on 404', async () => {
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     sessionEvents: {
       'sess-inc': [
         { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -543,7 +543,7 @@ test('createIncrementalSessionPoller advances cursor incrementally and falls bac
   ]);
 
   // Fallback path when incremental endpoint returns 404
-  const fullOnlyHost = createInMemoryTurnExecutionPort({
+  const fullOnlyHost = createInMemoryHostTurnPort({
     sessionLogs: {
       'sess-disk': [
         { type: 'session', id: 'sess-disk', cwd: '/repo' },
@@ -565,7 +565,7 @@ test('createSkillCatalogCache enforces 30s TTL, forceRefresh, stale-on-unavailab
   let clock = 10_000;
   let fetchCount = 0;
   let nextUnavailable = false;
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     skills: () => {
       fetchCount += 1;
       if (nextUnavailable) {
@@ -648,7 +648,7 @@ test('createSkillCatalogCache enforces 30s TTL, forceRefresh, stale-on-unavailab
 });
 
 test('runtime helpers coordinate fork fallback, session rename, log-with-meta, approvals, and preset/model catalogs', async () => {
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     supportsFork: false,
     presets: [
       { id: 'neutral-lab-mode', name: '中性模式' },
@@ -672,7 +672,7 @@ test('runtime helpers coordinate fork fallback, session rename, log-with-meta, a
   assert.deepEqual(host.renameCalls, [{ sessionId: 's-meta', title: 'Renamed' }]);
 
   const loaded = await loadSessionLogWithMeta('s-meta', host);
-  assert.equal(loaded.session?.title, 'My Session');
+  assert.equal(loaded.session?.title, 'Renamed');
   const parsed = parseSessionEventsFromLogText(loaded.logText, 's-meta');
   assert.equal(parsed.events.length, 1);
   assert.equal(parsed.parsed.cwd, '/ws');
@@ -708,7 +708,7 @@ test('runtime helpers coordinate fork fallback, session rename, log-with-meta, a
 
 test('ADR-0034 Clause 2 Session Mode: runSessionModeTurn dispatches prompts and @ references directly without pre-send redaction gate interception', async () => {
   const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
-  const directHost = createInMemoryTurnExecutionPort({
+  const directHost = createInMemoryHostTurnPort({
     available: true,
     onCreateSession: async () => 'sess-direct-ok',
     onMountDynamicDomainSkills: async (req) => ({
@@ -770,7 +770,7 @@ test('ADR-0034 Clause 2 Session Mode: runSessionModeTurn dispatches prompts and 
   assert.equal(directHost.submittedPrompts[0]?.prompt, rawText);
 
   // Stream fallback path also forwards the prompt verbatim without pre-send scrubbing
-  const streamHost = createInMemoryTurnExecutionPort({
+  const streamHost = createInMemoryHostTurnPort({
     available: false,
     onMountDynamicDomainSkills: async (req) => ({
       ok: true,
@@ -829,7 +829,7 @@ test('SessionTurnRegistry forwards workspace activeStageViews (phytory_ui & arti
     focus: true,
   });
 
-  const host = createInMemoryTurnExecutionPort({
+  const host = createInMemoryHostTurnPort({
     available: false,
     onMountDynamicDomainSkills: async (req) => ({
       ok: true,

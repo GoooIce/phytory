@@ -7,6 +7,7 @@ const conventions = createAdaptiveIdbStore('genieyumi-workspace-conventions', 'w
 
 export async function readWorkspaceConvention(workspaceId: string): Promise<WorkspaceConvention | null> {
   if (!workspaceId) throw new Error('缺少工作区身份');
+  if (typeof globalThis.indexedDB === 'undefined') return null;
   const value = await get<WorkspaceConvention>(workspaceId, conventions);
   if (value === undefined) return null;
   if (!value || value.workspaceId !== workspaceId || !Number.isSafeInteger(value.version) || value.version < 1 || typeof value.text !== 'string') {

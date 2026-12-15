@@ -1,16 +1,16 @@
 /**
- * Cross-track per-turn send-option parity matrix (CODING_STANDARDS.md):
- * Verifies that per-turn options (`workspaceSignals`) survive across:
- *   1. Immediate Canvas DSH dispatch (`executeDraftSubmitWithGates` -> `submitInlineCanvasDraft`)
- *   2. Structured Canvas draft dispatch (`shouldUseStructuredDraftDispatch` -> `dispatchCanvasRequest`)
- *   3. Queued Canvas branch follow-up (`requestBranchSend` across store ticks -> auto-dispatch)
- *   4. Session Mode error-retry recovery (`ComposerInteractionEngine.recoverAfterError`)
+ * Cross-track per-turn `TurnDispatchOptions` parity matrix:
+ * Verifies that `TurnDispatchOptions` (`workspaceSignals`, `preset`, `model`, `reasoningEffort`)
+ * flows unchanged across all four canvas turn execution paths without global IndexedDB or
+ * localStorage monkey-patching, plus Session Mode error-retry recovery:
+ *   1. Immediate Canvas `dsh` dispatch (`executeDraftSubmitWithGates` -> `submitInlineCanvasDraft` -> `sendDshTurn`)
+ *   2. Immediate Canvas `structured` dispatch (`executeDraftSubmitWithGates` -> `submitInlineCanvasDraft` -> `dispatchCanvasRequest`)
+ *   3. Queued Canvas `dsh` branch follow-up (`requestBranchSend` -> store tick -> `executeWaiting` -> `sendDshTurn`)
+ *   4. Queued Canvas `structured` branch follow-up (`submitInlineCanvasDraft` -> `requestBranchSend` -> parent completion -> `executeWaiting` -> `executeStructuredTurnInternal`)
+ *   5. Session Mode error-retry recovery (`ComposerInteractionEngine.recoverAfterError`)
  */
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
-import { emptyHistory } from './history.ts';
-import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
-import { decodeGraph } from './model.ts';
+import { test } from 'node:test';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import {
   openBranchDraft,
@@ -19,189 +19,42 @@ import {
   setDraftContextPassMode,
 } from './canvas-draft-store.ts';
 import {
-  canvasExecutionReading,
   executeDraftSubmitWithGates,
+  executionKey,
   refreshCanvasExecution,
   requestBranchSend,
   shouldUseStructuredDraftDispatch,
-  startBranchSendQueue,
   submitInlineCanvasDraft,
+  useCanvasExecutions,
 } from './canvas-turn/index.ts';
-import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
-import { clearDomainExtensions } from './domain-extensions.ts';
 import { createComposerInteractionEngine } from './composer-interaction-engine.ts';
-import { updateCanvasProject, useWorkbench } from '../store.ts';
+import { decodeGraph } from './model.ts';
+import { createTestCanvasTurnEnv } from './test-adapters.ts';
 
-const database = new Map<IDBValidKey, unknown>();
-const local = new Map<string, string>();
-let databaseQueue: Promise<void> = Promise.resolve();
-const originalGlobals = ['indexedDB', 'localStorage', 'window', 'fetch'].map(
-  (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
-);
-
-Object.defineProperty(globalThis, 'indexedDB', {
-  configurable: true,
-  value: {
-    open: () => {
-      const request = {
-        result: {
-          createObjectStore: () => {},
-          transaction: () => {
-            const writes = new Map<IDBValidKey, unknown>();
-            const deleted = new Set<IDBValidKey>();
-            let active = false;
-            const requests: Array<() => void> = [];
-            const tx = {
-              error: new Error('IndexedDB error'),
-              oncomplete: undefined as (() => void) | undefined,
-              onabort: undefined as (() => void) | undefined,
-              onerror: undefined as (() => void) | undefined,
-              abort: () => {},
-              objectStore: () => ({
-                transaction: tx,
-                get: (key: IDBValidKey) => {
-                  const read = {
-                    result: undefined as unknown,
-                    onsuccess: undefined as (() => void) | undefined,
-                    onerror: undefined as (() => void) | undefined,
-                  };
-                  const run = () => {
-                    read.result = structuredClone(database.get(key));
-                    read.onsuccess?.();
-                  };
-                  if (active) queueMicrotask(run);
-                  else requests.push(run);
-                  return read;
-                },
-                put: (value: unknown, key: IDBValidKey) => {
-                  writes.set(key, structuredClone(value));
-                  return {};
-                },
-                delete: (key: IDBValidKey) => {
-                  deleted.add(key);
-                  return {};
-                },
-                getAllKeys: () => {
-                  const read = {
-                    result: undefined as unknown,
-                    onsuccess: undefined as (() => void) | undefined,
-                    onerror: undefined as (() => void) | undefined,
-                  };
-                  const run = () => {
-                    read.result = [...database.keys()];
-                    read.onsuccess?.();
-                  };
-                  if (active) queueMicrotask(run);
-                  else requests.push(run);
-                  return read;
-                },
-              }),
-            };
-            databaseQueue = databaseQueue.then(() => new Promise<void>((done) => {
-              active = true;
-              for (const fn of requests) queueMicrotask(fn);
-              setImmediate(() => {
-                for (const [k, v] of writes) database.set(k, v);
-                for (const k of deleted) database.delete(k);
-                tx.oncomplete?.();
-                active = false;
-                done();
-              });
-            }));
-            return tx;
-          },
-        },
-        onsuccess: undefined as (() => void) | undefined,
-        onupgradeneeded: undefined as (() => void) | undefined,
-        onerror: undefined as (() => void) | undefined,
-      };
-      queueMicrotask(() => {
-        request.onupgradeneeded?.();
-        request.onsuccess?.();
-      });
-      return request;
-    },
-  },
-});
-
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true,
-  value: {
-    getItem: (key: string) => local.get(key) ?? null,
-    setItem: (key: string, value: string) => { local.set(key, String(value)); },
-    removeItem: (key: string) => { local.delete(key); },
-    clear: () => { local.clear(); },
-  },
-});
-
-after(() => {
-  clearDomainExtensions();
-  for (const [key, descriptor] of originalGlobals) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else delete (globalThis as Record<string, unknown>)[key];
-  }
-});
-
-async function waitFor(predicate: () => boolean, timeoutMs = 2500): Promise<void> {
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
-    await new Promise((r) => setTimeout(r, 15));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
   assert.fail(`Timed out after ${timeoutMs}ms waiting for condition`);
 }
 
-beforeEach(() => {
-  database.clear();
-  local.clear();
-  clearDomainExtensions();
-  useWorkbench.setState({
-    ready: true,
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    source: 'project',
-    projectId: null,
-    projectName: null,
-    nodes: [],
-    edges: [],
-    selectedIds: [],
-    selectedId: null,
-    selectedEdgeId: null,
-    history: emptyHistory(),
-    toasts: [],
-    confirmRequest: null,
-    deleteBoundaryConfirm: null,
-    agentPreset: 'standard',
-    phytoryWorkspaceId: 'ws-parity',
-    phytorySnapshot: {
-      schemaVersion: 1,
-      workspaceId: 'ws-parity',
-      workspacePath: '/tmp/ws-parity',
-      initialized: true,
-      isGitRepo: true,
-      gitHead: 'abc1234',
-      hasGlossary: true,
-      hasAdrDir: true,
-      revision: 1,
-      workItems: [],
-      dependencyEdges: [],
-      blockedMap: {},
-      frontierIds: [],
-      attentionIds: [],
-      wikiPages: [],
-      artifacts: [],
-      outOfScope: [],
-      parseErrors: [],
-      activeLeases: {},
-      recoverableIds: [],
-    },
-  });
-});
+function buildCompletedLog(sessionId: string, requestId: string, answerText: string): string {
+  return [
+    { type: 'session', seq: 1, id: sessionId, cwd: '/ws' },
+    { type: 'turn/start', seq: 2, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, data: { id: `u-${sessionId}`, source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'q' }] } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: `a-${sessionId}`, role: 'assistant', content: [{ type: 'text', text: answerText }] } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((ev) => JSON.stringify(ev)).join('\n');
+}
 
-test('cross-track send-option parity: immediate DSH and queued branch follow-up both thread workspaceSignals to /domain-skills/mount under standard preset', async () => {
-  const projectId = await createWorkbenchProject('跨轨道选项校验');
+test('TurnDispatchOptions parity: immediate dsh and queued dsh branch sends preserve workspaceSignals, preset, model, and reasoningEffort on isolated createWorkbenchStore', async (t) => {
+  assert.equal(typeof globalThis.indexedDB, 'undefined', 'test must run without global indexedDB monkeypatch');
+  assert.equal(typeof globalThis.localStorage, 'undefined', 'test must run without global localStorage monkeypatch');
+
+  const projectId = 'proj-dsh-option-parity';
   const decoded = decodeGraph({
     nodes: [
       {
@@ -216,105 +69,83 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
           canvasAnswerLive: true,
         },
       },
-      {
-        id: 'draft-immediate',
-        data: {
-          kind: 'thought',
-          question: '',
-          response: '',
-          dshPreset: 'standard',
-        },
-      },
     ],
     edges: [],
   })!;
-  const graph = {
-    source: 'project' as const,
-    projectId,
-    projectName: '跨轨道选项校验',
-    nodes: decoded.nodes,
-    edges: decoded.edges,
-  };
-  await saveWorkbenchGraph(graph, decoded);
-  useWorkbench.setState({ ...graph, ready: true, readOnly: false, switchingProject: false, projectRecovery: null });
 
-  const immediateDraftId = openThoughtDraft({ initialText: '对当前数据执行基线核查并汇总结果。' });
-
-  const mountPayloads: Array<Record<string, unknown>> = [];
-  let createdSessions = 0;
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      __dshThoughtDagHost: {
-        canvasExecution: {
-          create: async () => `sess-parity-${++createdSessions}`,
-          observe: async (sessionId: string) => ({
-            release() {},
-            submit: async (_text: string, before: (id: string) => Promise<void>) => {
-              await before(`rpc-${sessionId}`);
-              return { accepted: true };
-            },
-          }),
-        },
-      },
+  let sessionSeq = 0;
+  const env = createTestCanvasTurnEnv({
+    graph: {
+      projectId,
+      projectName: 'DSH 选项一致性校验',
+      phytoryWorkspaceId: 'ws-parity-dsh',
+      nodes: decoded.nodes,
+      edges: decoded.edges,
     },
-  });
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.includes('/dynamic-skills/mount') || url.includes('/domain-skills/mount')) {
-      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-      mountPayloads.push(body);
-      return Response.json({
+    host: {
+      onCreateSession: async () => {
+        const sid = `sess-dsh-parity-${++sessionSeq}`;
+        env.host.setSessionLog(sid, buildCompletedLog(sid, `rpc-${sid}`, `回答 ${sid}`));
+        return sid;
+      },
+      resolveRpcId: (sessionId) => `rpc-${sessionId}`,
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
         phase: 'mounted',
         routeKind: 'two_stage',
-        decisionDurationMs: 12,
-        mountedSkills: [{ id: 'neutral-qc-skill', subdomain: '质量核查' }],
-      });
-    }
-    const sidMatch = /sess-parity-\d+/.exec(url);
-    const sid = sidMatch ? sidMatch[0] : 'sess-parity-1';
-    return new Response([
-      { type: 'session', id: sid },
-      { type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'user/message', seq: 2, data: { id: `u-${sid}`, source: { kind: 'user', rpcId: `rpc-${sid}` }, content: [{ type: 'text', text: 'q' }] } },
-      { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: '完成' }] } } },
-      { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
-    ].map((ev) => JSON.stringify(ev)).join('\n'));
-  }) as typeof fetch;
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'neutral-qc-skill', subdomain: '质量核查', source: 'workspace', summary: '质量核查' }],
+        decisionDurationMs: 8,
+        reasonCode: 'ok',
+        driver: 'local',
+      }),
+    },
+  });
+  t.after(() => env.dispose());
 
-  // Track 1: Immediate Canvas DSH dispatch
+  // 1. Immediate Canvas DSH dispatch via executeDraftSubmitWithGates -> submitInlineCanvasDraft
+  const immediateDraftId = openThoughtDraft({
+    initialText: '对当前数据执行基线核查并汇总结果。',
+    store: env.store,
+  });
+
   const immediateRes = await executeDraftSubmitWithGates({
     nodeId: immediateDraftId,
     text: '对当前数据执行基线核查并汇总结果。',
     preset: 'standard',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'medium',
     workspaceSignals: ['tabular_present', 'images_present'],
+    ...env.deps,
   });
   assert.equal(immediateRes.status, 'dispatched');
-  assert.equal(mountPayloads.length, 1);
-  assert.equal(mountPayloads[0]?.agentPreset, 'standard');
-  assert.deepEqual(mountPayloads[0]?.workspaceSignals, ['tabular_present', 'images_present']);
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  assert.equal(env.host.mountSkillCalls[0]?.agentPreset, 'standard');
+  assert.deepEqual(env.host.mountSkillCalls[0]?.workspaceSignals, ['tabular_present', 'images_present']);
+  assert.equal(env.host.submittedPrompts[0]?.options?.reasoningEffort, 'medium');
 
-  // Track 2: Queued Canvas follow-up while parent is running -> survives store ticks -> auto-dispatches with options
-  startBranchSendQueue();
-  const queuedChildId = openBranchDraft('parent-running');
-  saveBranchQuestionText(queuedChildId, '追问排队：对当前数据执行基线核查并汇总结果。');
-  setDraftContextPassMode(queuedChildId, 'output-citation');
+  // 2. Queued Canvas DSH follow-up while parent is running -> survives unrelated store ticks -> auto-dispatches
+  const queuedChildId = openBranchDraft('parent-running', { store: env.store });
+  saveBranchQuestionText(queuedChildId, '追问排队：对当前数据执行基线核查并汇总结果。', { store: env.store });
+  setDraftContextPassMode(queuedChildId, 'output-citation', { store: env.store });
 
   const queueState = await requestBranchSend(queuedChildId, {
     dispatchMode: 'dsh',
     preset: 'standard',
+    reasoningEffort: 'low',
     workspaceSignals: ['tabular_present'],
+    ...env.deps,
   });
   assert.equal(queueState, 'waiting');
 
-  const queuedDraft = useWorkbench.getState().nodes.find((n) => n.id === queuedChildId)?.data.questionDraft;
-  assert.deepEqual(queuedDraft?.branchSendIntent?.dshOptions?.workspaceSignals, ['tabular_present']);
+  const queuedDraft = env.store.store.getState().nodes.find((n) => n.id === queuedChildId)?.data.questionDraft;
+  assert.deepEqual(queuedDraft?.branchSendIntent?.dispatchOptions?.workspaceSignals, ['tabular_present']);
+  assert.equal(queuedDraft?.branchSendIntent?.dispatchOptions?.reasoningEffort, 'low');
 
-  // Trigger unrelated store tick before parent finishes to ensure intent options are never clobbered
-  useWorkbench.setState({ selectedId: 'parent-running' });
+  // Unrelated UI selection tick must not clobber stored dispatchOptions
+  env.store.store.setState({ selectedId: 'parent-running' });
 
-  await updateCanvasProject(projectId, (current) => ({
+  await env.store.updateCanvasProject(projectId, (current) => ({
     ...current,
     nodes: current.nodes.map((node) => (node.id !== 'parent-running' ? node : {
       ...node,
@@ -327,26 +158,27 @@ test('cross-track send-option parity: immediate DSH and queued branch follow-up 
     })),
   }));
 
-  await waitFor(() => mountPayloads.length >= 2);
-  assert.equal(mountPayloads[1]?.agentPreset, 'standard');
-  assert.deepEqual(mountPayloads[1]?.workspaceSignals, ['tabular_present']);
+  await waitFor(() => env.host.mountSkillCalls.length >= 2);
+  assert.equal(env.host.mountSkillCalls[1]?.agentPreset, 'standard');
+  assert.deepEqual(env.host.mountSkillCalls[1]?.workspaceSignals, ['tabular_present']);
+  assert.equal(env.host.submittedPrompts[1]?.options?.reasoningEffort, 'low');
+
   await waitFor(
     () =>
-      useWorkbench.getState().nodes.find((n) => n.id === immediateDraftId)?.data.dshTurnState === 'completed'
-      && useWorkbench.getState().nodes.find((n) => n.id === queuedChildId)?.data.dshTurnState === 'completed',
+      env.store.store.getState().nodes.find((n) => n.id === immediateDraftId)?.data.dshTurnState === 'completed'
+      && env.store.store.getState().nodes.find((n) => n.id === queuedChildId)?.data.dshTurnState === 'completed',
   );
 });
 
-test('cross-track send-option parity: structured draft detection routes cleanly and Session Mode error recovery restores draft + pendingQuickTaskId', async () => {
-  // Track 3: Structured Canvas draft routes through structured-track cleanly via in-memory lifecycle ports
-  const projectId = 'proj-structured-parity';
-  const nodeId = 'draft-structured';
-  const sessionId = 'sess-struct-1';
-  const requestId = 'rpc-struct-1';
+test('TurnDispatchOptions parity: immediate structured gate dispatch and queued structured branch follow-up both thread workspaceSignals without drops', async (t) => {
+  const projectId = 'proj-structured-option-parity';
+  const immediateNodeId = 'draft-structured-immediate';
+  const parentNodeId = 'parent-for-structured';
+  const queuedBranchId = 'draft-structured-queued';
 
-  const structuredDraft = prepareCanvasDraft({
+  const immediateDraft = prepareCanvasDraft({
     projectId,
-    requestId: nodeId,
+    requestId: immediateNodeId,
     intent: 'root',
     sourceNodeIds: [],
     nodes: [],
@@ -354,54 +186,186 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
     now: '2026-12-07T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
     researchGoal: {
-      text: '对比两组基线指标差异',
+      text: '对两组实验样本执行结构化差异核查并汇总指标。',
       protocol: 'investigation.v1',
       maxCalls: 4,
       deadlineMs: 30_000,
     },
   });
-  const structuredNode = decodeGraph({
-    nodes: [{
-      id: nodeId,
-      data: {
-        question: structuredDraft.question,
-        dshPreset: 'standard',
-        questionDraft: structuredDraft,
+
+  const baseNodes = decodeGraph({
+    nodes: [
+      {
+        id: immediateNodeId,
+        data: {
+          kind: 'thought',
+          question: immediateDraft.question,
+          dshPreset: 'standard',
+          questionDraft: immediateDraft,
+        },
       },
-    }],
+      {
+        id: parentNodeId,
+        data: {
+          kind: 'thought',
+          question: '父轮运行中',
+          dshPreset: 'standard',
+          dshSessionId: 'sess-parent-struct',
+          dshTurnState: 'running',
+        },
+      },
+    ],
     edges: [],
-  })!.nodes[0]!;
-  assert.equal(shouldUseStructuredDraftDispatch(structuredNode.data.questionDraft), true);
+  })!.nodes;
 
-  const completedLog = [
-    { type: 'session', seq: 1, id: sessionId },
-    { type: 'turn/start', seq: 2, data: { turn: 1 } },
-    { type: 'user/message', seq: 3, data: { id: 'u-s1', source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'q' }] } },
-    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-s1', role: 'assistant', content: [{ type: 'text', text: '结构化完成' }] } } },
-    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
-  ].map((ev) => JSON.stringify(ev)).join('\n');
-
-  const env = createInMemoryTurnLifecycleEnv({
-    host: {
-      onCreateSession: async () => sessionId,
-      resolveRpcId: () => requestId,
-      sessionLogs: { [sessionId]: completedLog },
+  const queuedBranchDraft = prepareCanvasDraft({
+    projectId,
+    requestId: queuedBranchId,
+    intent: 'branch',
+    sourceNodeIds: [parentNodeId],
+    branchParentNodeId: parentNodeId,
+    contextPassMode: 'output-citation',
+    nodes: baseNodes,
+    edges: [],
+    now: '2026-12-07T00:02:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    researchGoal: {
+      text: '排队结构化追问：结合上游结果复核图像与表格一致性。',
+      protocol: 'investigation.v1',
+      maxCalls: 4,
+      deadlineMs: 30_000,
     },
-    graph: { projectId, nodes: [structuredNode], edges: [] },
   });
 
-  const structRes = await submitInlineCanvasDraft(nodeId, {
-    fetchVersion: async () => 'v1',
-    ports: env.ports,
-  });
-  assert.equal(structRes.status, 'sent');
-  for (let i = 0; i < 40 && canvasExecutionReading(projectId, nodeId); i += 1) {
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  await refreshCanvasExecution(projectId, nodeId);
-  assert.equal(env.host.submittedPrompts.length, 1);
+  const fullGraph = decodeGraph({
+    nodes: [
+      ...baseNodes,
+      {
+        id: queuedBranchId,
+        data: {
+          kind: 'thought',
+          question: queuedBranchDraft.question,
+          dshPreset: 'standard',
+          questionDraft: queuedBranchDraft,
+        },
+      },
+    ],
+    edges: [
+      {
+        id: `${queuedBranchId}:context:${parentNodeId}`,
+        source: parentNodeId,
+        target: queuedBranchId,
+        data: { edgeRole: 'thought', contextPassMode: 'output-citation' },
+      },
+    ],
+  })!;
 
-  // Track 4: Session Mode error-retry recovery restores draft without clobbering new typing
+  assert.equal(shouldUseStructuredDraftDispatch(immediateDraft), true);
+  assert.equal(shouldUseStructuredDraftDispatch(queuedBranchDraft), true);
+
+  let sessionSeq = 0;
+  const env = createTestCanvasTurnEnv({
+    graph: {
+      projectId,
+      projectName: '结构化选项一致性校验',
+      phytoryWorkspaceId: 'ws-parity-structured',
+      nodes: fullGraph.nodes,
+      edges: fullGraph.edges,
+    },
+    host: {
+      onCreateSession: async () => {
+        const sid = `sess-struct-parity-${++sessionSeq}`;
+        env.host.setSessionLog(sid, buildCompletedLog(sid, `rpc-${sid}`, `结构化回答 ${sid}`));
+        return sid;
+      },
+      resolveRpcId: (sessionId) => `rpc-${sessionId}`,
+      onReadResearchTaskStatus: async (taskId, sessionId) => ({
+        taskId,
+        sessionId,
+        requestId: `rpc-${sessionId}`,
+        status: 'finished',
+      }),
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'structured-qc-skill', subdomain: '结构化核查', source: 'workspace', summary: '结构化核查' }],
+        decisionDurationMs: 9,
+        reasonCode: 'ok',
+        driver: 'local',
+      }),
+    },
+  });
+  t.after(() => env.dispose());
+
+  // 1. Immediate structured send through executeDraftSubmitWithGates -> submitInlineCanvasDraft -> dispatchCanvasRequest (Drop #1 fix)
+  const immediateStructRes = await executeDraftSubmitWithGates({
+    nodeId: immediateNodeId,
+    text: immediateDraft.question,
+    preset: 'standard',
+    reasoningEffort: 'medium',
+    workspaceSignals: ['tabular_present', 'protocol_present'],
+    ...env.deps,
+  });
+  assert.equal(immediateStructRes.status, 'dispatched');
+  await refreshCanvasExecution(projectId, immediateNodeId);
+
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  assert.equal(env.host.mountSkillCalls[0]?.sessionId, 'sess-struct-parity-1');
+  assert.deepEqual(
+    env.host.mountSkillCalls[0]?.workspaceSignals,
+    ['tabular_present', 'protocol_present'],
+    'immediate structured draft send must preserve workspaceSignals through submitInlineCanvasDraft -> dispatchCanvasRequest',
+  );
+  assert.equal(env.host.submittedPrompts[0]?.options?.reasoningEffort, 'medium');
+
+  // 2. Queue child structured branch while parent Thought Node is running (Drop #2 fix)
+  const queuedStructRes = await submitInlineCanvasDraft(queuedBranchId, {
+    preset: 'standard',
+    reasoningEffort: 'low',
+    workspaceSignals: ['images_present', 'tabular_present'],
+    ...env.deps,
+  });
+  assert.equal(queuedStructRes.status, 'waiting');
+
+  const storedQueuedDraft = env.store.store.getState().nodes.find((n) => n.id === queuedBranchId)?.data.questionDraft;
+  assert.equal(storedQueuedDraft?.branchSendIntent?.dispatchMode, 'branch');
+  assert.deepEqual(
+    storedQueuedDraft?.branchSendIntent?.dispatchOptions?.workspaceSignals,
+    ['images_present', 'tabular_present'],
+  );
+  assert.equal(storedQueuedDraft?.branchSendIntent?.dispatchOptions?.reasoningEffort, 'low');
+
+  // Complete parent Thought Node so startBranchSendQueue auto-dequeues the structured branch via executeWaiting
+  await env.store.updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => (node.id !== parentNodeId ? node : {
+      ...node,
+      data: {
+        ...node.data,
+        dshTurnState: 'completed',
+        response: '父调查结论已完成。',
+        canvasAnswerLive: false,
+      },
+    })),
+  }));
+
+  await waitFor(() => env.host.mountSkillCalls.length >= 2);
+  assert.equal(env.host.mountSkillCalls[1]?.sessionId, 'sess-struct-parity-2');
+  assert.deepEqual(
+    env.host.mountSkillCalls[1]?.workspaceSignals,
+    ['images_present', 'tabular_present'],
+    'queued structured branch dequeue must preserve workspaceSignals through executeWaiting -> executeStructuredTurnInternal',
+  );
+  assert.equal(env.host.submittedPrompts[1]?.options?.reasoningEffort, 'low');
+
+  await waitFor(
+    () => useCanvasExecutions.getState().views[executionKey(projectId, queuedBranchId)]?.observation?.status === 'completed',
+  );
+});
+
+test('Session Mode error-retry recovery restores draft without clobbering new typing', () => {
   const composerEngine = createComposerInteractionEngine({
     initialContext: {
       draftText: '',
@@ -416,7 +380,6 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
   });
   assert.equal(recovered.draft, '对当前数据执行基线核查并汇总结果。');
 
-  // If the user already typed a brand-new draft while the failed request settled, do not clobber it
   const preservedNewTyping = composerEngine.recoverAfterError({
     currentDraft: '用户已重新输入的新问题',
     restoreDraftOnError: '旧问题',

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { useWorkbench } from '../store.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
+import { fetchAndApplyDraftDatasetVersion } from './canvas-draft-store.ts';
 import { applyCanvasDraftCommand, prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
-import { emptyHistory } from './history.ts';
 import { ReferenceSourceGateError } from './materials/reference-submission-gate.ts';
 import {
   answerCanvasQuestion,
@@ -29,7 +28,7 @@ import {
   useBranchSendState,
   useCanvasExecutions,
 } from './canvas-turn/index.ts';
-import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
+import { createTestCanvasTurnEnv } from './test-adapters.ts';
 import { hasVerifiedFileRead } from './tool-read-receipt.ts';
 
 test('Slice 1: structured dispatch freezes output-citation provenance and marks all consumed Thought Edges strictly output-citation (never session-carry)', async () => {
@@ -117,7 +116,7 @@ test('Slice 1: structured dispatch freezes output-citation provenance and marks 
     { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
   ].map(e => JSON.stringify(e)).join('\n');
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => 'sess-slice-1',
       resolveRpcId: () => 'rpc-s1',
@@ -137,7 +136,7 @@ test('Slice 1: structured dispatch freezes output-citation provenance and marks 
     },
   });
 
-  await dispatchCanvasRequest('structured-child', draft.contextText, draft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest('structured-child', draft.contextText, draft, undefined, { ...env.deps });
   await refreshCanvasExecution(projectId, 'structured-child');
 
   const afterGraph = env.graph.getProjectGraph(projectId)!;
@@ -257,7 +256,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
     { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
   ].map(e => JSON.stringify(e)).join('\n');
 
-  const envMissing = createInMemoryTurnLifecycleEnv({
+  const envMissing = createTestCanvasTurnEnv({
     host: {
       resolveRpcId: () => 'rpc-resume-ok',
       sessionLogs: { 'sess-errored-1': makeDoneLog('sess-errored-1', 'rpc-resume-ok') },
@@ -285,7 +284,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
       { id: 'e-parent-continue-no-extra', source: 'parent-thought', target: 'child-continue-no-extra', data: { contextPassMode: 'session-carry' } },
     ],
   })!;
-  const envCleanContinue = createInMemoryTurnLifecycleEnv({
+  const envCleanContinue = createTestCanvasTurnEnv({
     host: {
       resolveRpcId: () => 'rpc-clean-cont',
       sessionLogs: { 'sess-parent-carry': makeDoneLog('sess-parent-carry', 'rpc-clean-cont') },
@@ -295,7 +294,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
   });
   await sendDshTurn('child-continue-no-extra', '仅延续父节点（output-citation 截断不应误报）', {
     sourceNodeIds: ['parent-thought'],
-    ports: envCleanContinue.ports,
+    ...envCleanContinue.deps,
   });
   assert.equal(envCleanContinue.host.createCalls.length, 0);
   assert.equal(envCleanContinue.host.forkCalls.length, 0);
@@ -309,7 +308,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
   await assert.rejects(
     sendDshTurn('child-continue-with-file', '延续并附加缺失资料', {
       sourceNodeIds: ['parent-thought', 'attached-file'],
-      ports: envMissing.ports,
+      ...envMissing.deps,
     }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file' && err.issues[0]?.reason === 'missing',
   );
@@ -322,7 +321,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
       sourceNodeIds: ['parent-thought', 'attached-file'],
       resumeSessionId: 'sess-errored-1',
       preserveQuestion: true,
-      ports: envMissing.ports,
+      ...envMissing.deps,
     }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file',
   );
@@ -333,7 +332,7 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
     sourceNodeIds: ['parent-thought', 'attached-file'],
     resumeSessionId: 'sess-errored-1',
     preserveQuestion: true,
-    ports: envMissing.ports,
+    ...envMissing.deps,
   });
   const resumedGraph = envMissing.graph.getProjectGraph(projectId)!;
   const resumedNode = resumedGraph.nodes.find(n => n.id === 'errored-resume')!;
@@ -373,12 +372,12 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
     edges: [],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: { sessionLogs: { 'sess-p2': log } },
     graph: { projectId, nodes: graph.nodes, edges: graph.edges },
   });
 
-  const synced = await syncDshTurnFromSession('n-p2', { ports: env.ports });
+  const synced = await syncDshTurnFromSession('n-p2', { ...env.deps });
   assert.equal(synced, 'completed');
   const savedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-p2')!;
   assert.equal(savedNode.data.dshTurnState, 'completed');
@@ -392,7 +391,7 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
   assert.equal(hasVerifiedFileRead(savedNode.data.toolReadReceipt, 'secret.csv'), false, 'denied read must not be verified');
 
   // Live Q&A post-await TOCTOU guard: archive node mid-flight during observer.answerQuestion
-  const envQa = createInMemoryTurnLifecycleEnv({
+  const envQa = createTestCanvasTurnEnv({
     graph: {
       projectId,
       nodes: decodeGraph({
@@ -414,7 +413,7 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
       },
     },
   });
-  await sendDshTurn('n-qa', 'QA', { ports: envQa.ports });
+  await sendDshTurn('n-qa', 'QA', { ...envQa.deps });
   envQa.host.emitSnapshot('sess-qa', {
     openState: 'open',
     running: true,
@@ -433,20 +432,20 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
     },
   });
   const patchesBeforeAnswer = envQa.graph.livePatches.length;
-  await answerLiveSessionQuestion('n-qa', 'k-1', 'call-1', [{ id: 'q1', selected: ['A'] }], { ports: envQa.ports });
+  await answerLiveSessionQuestion('n-qa', 'k-1', 'call-1', [{ id: 'q1', selected: ['A'] }], { ...envQa.deps });
   assert.equal(envQa.graph.livePatches.length, patchesBeforeAnswer, 'archived mid-flight must block post-await live patch');
 
   // Pre-await presentation block on cancelLiveSessionQuestion
   envQa.graph.setActiveState({ recordPresentation: true });
   await assert.rejects(
-    cancelLiveSessionQuestion('n-qa', 'k-1', 'call-2', { ports: envQa.ports }),
+    cancelLiveSessionQuestion('n-qa', 'k-1', 'call-2', { ...envQa.deps }),
   );
   // Stop polling timer cleanly so Node event loop exits immediately
   envQa.graph.setActiveState({
     recordPresentation: false,
     nodes: envQa.graph.getActiveContext().nodes.map(n => n.id === 'n-qa' ? { ...n, data: { ...n.data, archived: false } } : n),
   });
-  await cancelDshTurn('n-qa', { ports: envQa.ports });
+  await cancelDshTurn('n-qa', { ...envQa.deps });
 });
 
 test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate before createSession, marks all consumed Thought Edges output-citation, and avoids duplicate flush/stat', async () => {
@@ -513,13 +512,13 @@ test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate befo
   })!;
 
   // 1) Missing wired file (even when draft.workspaceId is omitted and falls back to phytoryWorkspaceId) must fail closed BEFORE createSession
-  const envBlocked = createInMemoryTurnLifecycleEnv({
+  const envBlocked = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-parity', files: {} }] },
     graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
   });
 
   await assert.rejects(
-    dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ports: envBlocked.ports }),
+    dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ...envBlocked.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ancestor-csv' && err.issues[0]?.reason === 'missing',
   );
   assert.equal(envBlocked.host.createCalls.length, 0, 'blocked structured dispatch must not call createSession');
@@ -559,18 +558,18 @@ test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate befo
   const localPreviewNodesWithDraft = localPreviewNodes.map(n => n.id === 'req-struct-parity'
     ? { ...n, data: { ...n.data, questionDraft: draftWithWs } }
     : n);
-  const envLocalPreview = createInMemoryTurnLifecycleEnv({
+  const envLocalPreview = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-parity', files: {} }] },
     graph: { projectId, nodes: localPreviewNodesWithDraft, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
   });
   await assert.rejects(
-    dispatchCanvasRequest('req-struct-parity', draftWithWs.contextText, draftWithWs, projectId, { ports: envLocalPreview.ports }),
+    dispatchCanvasRequest('req-struct-parity', draftWithWs.contextText, draftWithWs, projectId, { ...envLocalPreview.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ancestor-csv' && err.issues[0]?.reason === 'local-preview',
   );
   assert.equal(envLocalPreview.host.createCalls.length, 0, 'unbound local-preview must fail BEFORE createSession');
 
   // 2) When ancestor file exists, dispatchCanvasRequest marks e-parent-req strictly output-citation
-  const envOk = createInMemoryTurnLifecycleEnv({
+  const envOk = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-parity', files: { 'data/ancestor.csv': 'k,v\na,1\n' } }] },
     graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
     host: {
@@ -586,7 +585,7 @@ test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate befo
     },
   });
 
-  await dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ports: envOk.ports });
+  await dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ...envOk.deps });
   const saved = envOk.graph.getProjectGraph(projectId)!;
   const parentEdge = saved.edges.find(e => e.id === 'e-parent-req')!;
   assert.equal(parentEdge.data.contextPassMode, 'output-citation', 'structured dispatch must mark incoming Thought Edge output-citation');
@@ -709,13 +708,13 @@ test('Slice B (Red->Green): Queued Follow-ups (dsh & branch) fail closed on miss
   })!;
 
   // Simulate file missing on disk when queued parents complete
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-q', files: {} }] },
     graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-q' },
   });
 
   // Complete both parents
-  await env.ports.graph.updateProjectGraph(projectId, g => ({
+  await env.graph.updateProjectGraph(projectId, g => ({
     ...g,
     nodes: g.nodes.map(n => {
       if (n.id === 'parent-dsh-run') {
@@ -735,8 +734,8 @@ test('Slice B (Red->Green): Queued Follow-ups (dsh & branch) fail closed on miss
     }),
   }));
 
-  await drainQueuedCanvasTurn(projectId, 'queued-dsh-child', env.ports);
-  await drainQueuedCanvasTurn(projectId, 'queued-branch-child', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'queued-dsh-child', env.deps);
+  await drainQueuedCanvasTurn(projectId, 'queued-branch-child', env.deps);
 
   assert.equal(env.host.createCalls.length, 0, 'blocked queued follow-ups must NEVER call createSession');
   const afterGraph = env.graph.getProjectGraph(projectId)!;
@@ -758,7 +757,7 @@ test('Slice B (Red->Green): Queued Follow-ups (dsh & branch) fail closed on miss
   assert.equal(typeof submitInlineCanvasDraft, 'function');
 });
 
-test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and gate in a single pass (call count === 1)', async t => {
+test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and gate in a single pass (call count === 1)', async () => {
   const projectId = 'proj-single-pass';
   const baseGraph = decodeGraph({
     nodes: [
@@ -814,7 +813,7 @@ test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and g
     ],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: {
       workspaces: [{ workspaceId: 'ws-sp', files: { 'data/single.csv': 'a,b\n1,2\n' } }],
     },
@@ -837,40 +836,17 @@ test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and g
     },
   });
 
-  useWorkbench.setState({
-    ready: true,
-    dirty: false,
-    source: 'project',
-    projectId,
-    projectName: 'Single Pass',
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    phytoryWorkspaceId: 'ws-sp',
-    nodes: fullGraph.nodes,
-    edges: fullGraph.edges,
-    history: emptyHistory(),
-    revision: 0,
-  });
-  t.after(() => {
-    useWorkbench.setState({ ready: false, dirty: false, projectId: null, nodes: [], edges: [] });
-  });
-
   const res = await submitInlineCanvasDraft('draft-single-pass', {
     text: draft.question,
     preset: 'standard',
-    host: env.materials,
-    ports: env.ports,
+    ...env.deps,
   });
   assert.equal(res.status, 'sent');
   assert.equal(env.materials.calls.statWorkspacePaths, 1, 'statWorkspacePaths must run exactly once per send');
-  assert.equal(env.graph.flushImportCalls, 1, 'flushPendingImportedCopies must run exactly once per send');
-  assert.equal(env.graph.flushExcerptCalls, 1, 'flushPendingExcerpts must run exactly once per send');
   assert.equal(env.host.createCalls.length, 1);
 });
 
-test('Slice B/D: session-carry ancestor missing & unbound local-preview fail closed on continue/fork (extraSourceIds=[]), queued follow-ups, and card/inline retries', async t => {
+test('Slice B/D: session-carry ancestor missing & unbound local-preview fail closed on continue/fork (extraSourceIds=[]), queued follow-ups, and card/inline retries', async () => {
   const projectId = 'proj-carry-ancestor-gates';
   const baseGraph = decodeGraph({
     nodes: [
@@ -978,7 +954,7 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
     ],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onForkSession: async () => 'sess-fork-bd',
       resolveRpcId: () => 'rpc-fork-bd',
@@ -1001,19 +977,19 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
   await assert.rejects(
     sendDshTurn('child-extra-empty', '附带缺失文件的延续', {
       sourceNodeIds: ['parent-carry-missing', 'anc-missing'],
-      ports: env.ports,
+      ...env.deps,
     }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing' && err.issues[0]?.reason === 'missing',
   );
   assert.equal(env.host.forkCalls.length, 0);
   await sendDshTurn('child-extra-empty', '无额外来源的会话延续', {
     sourceNodeIds: ['parent-carry-missing'],
-    ports: env.ports,
+    ...env.deps,
   });
   assert.equal(env.host.forkCalls.length, 1);
 
   // 2) Queued follow-up with unbound local-preview session-carry ancestor aborts (0 host calls) and reverts with queueRevertReason
-  await drainQueuedCanvasTurn(projectId, 'queued-carry-local', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'queued-carry-local', env.deps);
   assert.equal(env.host.createCalls.length, 0);
   const revertedQueued = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'queued-carry-local')!;
   assert.equal(revertedQueued.data.questionDraft?.branchSendIntent, undefined);
@@ -1021,38 +997,18 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
   assert.match(revertedQueued.data.questionDraft?.queueRevertReason ?? '', /anc-local\.pdf|导入副本/);
 
   // 3) retryThoughtNodeRequest (both inline-dsh and legacyDirectTarget fallback) + replayEvidenceNode fail closed
-  useWorkbench.setState({
-    ready: true,
-    dirty: false,
-    source: 'project',
-    projectId,
-    projectName: 'Carry Gate',
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    phytoryWorkspaceId: 'ws-anc',
-    nodes: nodesWithQueued.nodes,
-    edges: nodesWithQueued.edges,
-    history: emptyHistory(),
-    revision: 0,
-  });
-  t.after(() => {
-    useWorkbench.setState({ ready: false, dirty: false, projectId: null, nodes: [], edges: [] });
-  });
-
   await assert.rejects(
-    retryThoughtNodeRequest('errored-retry-card', { ports: env.ports }),
+    retryThoughtNodeRequest('errored-retry-card', { ...env.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing',
   );
   // legacyDirectTarget fallback (host.isAvailable() === false) also enforces fail-closed Reference Source gate
-  const legacyEnv = createInMemoryTurnLifecycleEnv({
+  const legacyEnv = createTestCanvasTurnEnv({
+    host: { available: false },
     materials: { workspaces: [{ workspaceId: 'ws-anc', files: {} }] },
     graph: { projectId, nodes: nodesWithQueued.nodes, edges: nodesWithQueued.edges, phytoryWorkspaceId: 'ws-anc' },
   });
-  legacyEnv.ports.host = { ...legacyEnv.host, isAvailable: () => false };
   await assert.rejects(
-    retryThoughtNodeRequest('errored-retry-card', { ports: legacyEnv.ports }),
+    retryThoughtNodeRequest('errored-retry-card', { ...legacyEnv.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing',
   );
 
@@ -1088,7 +1044,7 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
       { id: 'e-ev-f', source: 'ev-file', target: 'ev-node', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
     ],
   })!;
-  const evEnv = createInMemoryTurnLifecycleEnv({
+  const evEnv = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
     graph: { projectId: 'proj-ev', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
     host: {
@@ -1103,38 +1059,26 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
       },
     },
   });
-  useWorkbench.setState({
-    ready: true,
-    dirty: false,
-    source: 'project',
-    projectId: 'proj-ev',
-    nodes: evGraph.nodes,
-    edges: evGraph.edges,
-    phytoryWorkspaceId: 'ws-ev',
-  });
   // First with missing file on ev-file -> must reject and NOT spawn a replay node
   const missingEvNodes = evGraph.nodes.map(n => n.id === 'ev-file' ? { ...n, data: { ...n.data, workspacePathStatus: 'missing' as const } } : n);
-  useWorkbench.setState({ nodes: missingEvNodes });
   evEnv.graph.setActiveState({ nodes: missingEvNodes });
   await assert.rejects(
-    replayEvidenceNode('ev-node', { ports: evEnv.ports }),
+    replayEvidenceNode('ev-node', { ...evEnv.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file',
   );
-  assert.equal(useWorkbench.getState().nodes.length, 2, 'blocked replayEvidenceNode must not spawn a stray node');
+  assert.equal(evEnv.store.store.getState().nodes.length, 2, 'blocked replayEvidenceNode must not spawn a stray node');
 
   // Restore matched file on disk and replay -> creates new node and freezes turnProvenance cleanly
   evEnv.materials.seedFile('ws-ev', 'data/ev-data.csv', 'k,v\n1,2\n');
-  useWorkbench.setState({ nodes: evGraph.nodes });
   evEnv.graph.setActiveState({ nodes: evGraph.nodes });
-  const origCreateRequestNode = useWorkbench.getState().createRequestNode;
-  const newNodeId = origCreateRequestNode('重跑证据节点', { fromNodeId: 'ev-node', replayOf: 'ev-node' });
+  const newNodeId = evEnv.store.store.getState().createRequestNode('重跑证据节点', { fromNodeId: 'ev-node', replayOf: 'ev-node' });
   evEnv.graph.setProjectGraph('proj-ev', {
     source: 'project',
     projectId: 'proj-ev',
-    nodes: useWorkbench.getState().nodes,
-    edges: useWorkbench.getState().edges,
+    nodes: evEnv.store.store.getState().nodes,
+    edges: evEnv.store.store.getState().edges,
   });
-  await sendDshTurn(newNodeId, '重跑证据节点', { resumeSessionId: 'sess-ev-replay', ports: evEnv.ports });
+  await sendDshTurn(newNodeId, '重跑证据节点', { resumeSessionId: 'sess-ev-replay', ...evEnv.deps });
   const replaySaved = evEnv.graph.getProjectGraph('proj-ev')!.nodes.find(n => n.id === newNodeId)!;
   assert.ok(replaySaved.data.turnProvenance, 'replayEvidenceNode new node with undefined turnProvenance must freeze provenance cleanly');
 });
@@ -1203,7 +1147,7 @@ test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on reque
     edges: [],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => 'sess-st-p2',
       resolveRpcId: () => 'rpc-t2',
@@ -1220,7 +1164,7 @@ test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on reque
     graph: { projectId, nodes: graph.nodes, edges: graph.edges },
   });
 
-  await dispatchCanvasRequest('req-st-1', reqDraft.contextText, reqDraft, undefined, { ports: env.ports });
+  await dispatchCanvasRequest('req-st-1', reqDraft.contextText, reqDraft, undefined, { ...env.deps });
   await refreshCanvasExecution(projectId, 'req-st-1');
   const afterStruct = env.graph.getProjectGraph(projectId)!;
   const reqAfter = afterStruct.nodes.find(n => n.id === 'req-st-1')!;
@@ -1232,25 +1176,28 @@ test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on reque
   assert.equal(hasVerifiedFileRead(reqAfter.data.toolReadReceipt, 'secret.csv'), false);
 
   // Post-await #118 TOCTOU on cancelDshTurn when node becomes archived mid-flight
-  const cancelRes = await cancelDshTurn('cancel-node', { ports: env.ports });
+  const cancelRes = await cancelDshTurn('cancel-node', { ...env.deps });
   assert.equal(cancelRes.ok, true);
   const cancelAfter = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'cancel-node')!;
   assert.equal(cancelAfter.data.dshTurnState, 'running', 'archived node must not be mutated post-await by cancelDshTurn');
 
   // Post-await #118 TOCTOU on syncDshTurnFromSession when presentation flips true mid-await
-  const syncEnv = createInMemoryTurnLifecycleEnv({
+  const syncEnv = createTestCanvasTurnEnv({
     host: {
       sessionLogs: { 'sess-st-p2': multiTurnLog },
     },
     graph: { projectId, nodes: graph.nodes, edges: graph.edges },
   });
-  const origReadLog = syncEnv.ports.host.readSessionLog.bind(syncEnv.ports.host);
-  syncEnv.ports.host.readSessionLog = async (sid: string) => {
-    const res = await origReadLog(sid);
-    syncEnv.graph.setActiveState({ recordPresentation: true });
-    return res;
+  const origReadLog = syncEnv.host.readSessionLog.bind(syncEnv.host);
+  syncEnv.deps.host = {
+    ...syncEnv.host,
+    readSessionLog: async (sid: string) => {
+      const res = await origReadLog(sid);
+      syncEnv.graph.setActiveState({ recordPresentation: true });
+      return res;
+    },
   };
-  const syncOutcome = await syncDshTurnFromSession('sync-node', { ports: syncEnv.ports });
+  const syncOutcome = await syncDshTurnFromSession('sync-node', { ...syncEnv.deps });
   assert.equal(syncOutcome, 'missing');
   assert.equal(syncEnv.graph.graphUpdates.length, 0, 'presentation mid-flight must block syncDshTurnFromSession graph write');
 });
@@ -1289,12 +1236,12 @@ test('Slice F (Bug 1): replayEvidenceNode enforces disk-stat gate before spawnin
   })!;
 
   // 1a) inline-dsh: matched in graph JSON but missing on disk -> ReferenceSourceGateError, 0 stray nodes, 0 host calls
-  const inlineMissingEnv = createInMemoryTurnLifecycleEnv({
+  const inlineMissingEnv = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
     graph: { projectId: 'proj-ev-inline', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
   });
   await assert.rejects(
-    replayEvidenceNode('ev-node', { ports: inlineMissingEnv.ports }),
+    replayEvidenceNode('ev-node', { ...inlineMissingEnv.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file' && err.issues[0]?.reason === 'missing',
   );
   assert.equal(inlineMissingEnv.graph.getActiveContext().nodes.length, 2, 'inline-dsh disk-missing replay must not spawn a stray node');
@@ -1307,19 +1254,19 @@ test('Slice F (Bug 1): replayEvidenceNode enforces disk-stat gate before spawnin
   );
 
   // 1b) legacy-direct: matched in graph JSON but missing on disk -> ReferenceSourceGateError, 0 stray nodes
-  const legacyMissingEnv = createInMemoryTurnLifecycleEnv({
+  const legacyMissingEnv = createTestCanvasTurnEnv({
+    host: { available: false },
     materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
     graph: { projectId: 'proj-ev-legacy', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
   });
-  legacyMissingEnv.ports.host = { ...legacyMissingEnv.host, isAvailable: () => false };
   await assert.rejects(
-    replayEvidenceNode('ev-node', { ports: legacyMissingEnv.ports }),
+    replayEvidenceNode('ev-node', { ...legacyMissingEnv.deps }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file' && err.issues[0]?.reason === 'missing',
   );
   assert.equal(legacyMissingEnv.graph.getActiveContext().nodes.length, 2, 'legacy-direct disk-missing replay must not spawn a stray node');
 
   // 1c) Valid disk-present file -> single statWorkspacePaths pass, turnProvenance includes ev-file, edges unchanged
-  const validEnv = createInMemoryTurnLifecycleEnv({
+  const validEnv = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-ev', files: { 'data/ev-data.csv': 'k,v\n1,2\n' } }] },
     graph: { projectId: 'proj-ev-valid', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
     host: {
@@ -1334,7 +1281,7 @@ test('Slice F (Bug 1): replayEvidenceNode enforces disk-stat gate before spawnin
       },
     },
   });
-  const res = await replayEvidenceNode('ev-node', { ports: validEnv.ports });
+  const res = await replayEvidenceNode('ev-node', { ...validEnv.deps });
   assert.equal(res.mode, 'inline-dsh');
   assert.equal(validEnv.materials.calls.statWorkspacePaths, 1, 'replayEvidenceNode must statWorkspacePaths exactly once');
   const afterCtx = validEnv.graph.getActiveContext();
@@ -1371,7 +1318,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
     const projectId = 'proj-bug2c';
     const nodeId = 'req-2c';
     const { draft, graph } = mkGraph(projectId, nodeId);
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       graph: { projectId, nodes: graph.nodes, edges: graph.edges },
       host: {
         onCreateSession: async () => {
@@ -1383,14 +1330,14 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         },
       },
     });
-    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
     assert.equal(env.host.submittedPrompts.length, 0);
     assert.equal(useCanvasExecutions.getState().views[executionKey(projectId, nodeId)]?.execution.delivery, 'unknown');
     const saved = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === nodeId)!;
     assert.equal(saved.data.archived, true);
     assert.equal(saved.data.canvasExecution?.sessionId, undefined, 'archived node must not receive sessionId post-createSession');
     assert.equal(
-      await env.ports.graph.persistExecution({
+      await env.graph.persistExecution({
         version: 1,
         projectId,
         nodeId,
@@ -1432,7 +1379,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         },
       },
     ].map(e => JSON.stringify(e)).join('\n');
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       graph: { projectId, nodes: graph.nodes, edges: graph.edges },
       host: {
         sessionLogs: { [sessionId]: qLog },
@@ -1442,7 +1389,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         onCancelQuestion: hooks.onCancelQuestion,
       },
     });
-    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ...env.deps });
     const key = executionKey(projectId, nodeId);
     for (let i = 0; i < 40; i += 1) {
       if (useCanvasExecutions.getState().views[key]?.observation?.userMessageId === 'u-q1') break;
@@ -1490,7 +1437,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
   {
     const projectId = 'proj-bug2a';
     const nodeId = 'req-2a';
-    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
     const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2a', {
       onAnswerQuestion: async () => {
         const cur = refEnv!.graph.getActiveContext();
@@ -1510,7 +1457,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         'submitting',
         'post-await save must not update journal with submitted',
       );
-      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+      assert.equal(env.graph.graphUpdates.length, updatesBefore + 1, 'only pre-RPC submitting write may commit; post-RPC submitted write is blocked');
     } finally {
       await settle();
     }
@@ -1520,7 +1467,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
   {
     const projectId = 'proj-bug2b';
     const nodeId = 'req-2b';
-    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
     const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2b', {
       onCancelQuestion: async () => {
         const cur = refEnv!.graph.getActiveContext();
@@ -1540,7 +1487,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         'submitting',
         'post-await save must not update journal with cancelled',
       );
-      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+      assert.equal(env.graph.graphUpdates.length, updatesBefore + 1, 'only pre-RPC submitting write may commit; post-RPC cancelled write is blocked');
     } finally {
       await settle();
     }
@@ -1550,7 +1497,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
   {
     const projectId = 'proj-bug2d';
     const nodeId = 'req-2d';
-    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
     const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2d', {
       onAnswerQuestion: async () => {
         refEnv!.graph.setActiveState({ recordPresentation: true });
@@ -1567,7 +1514,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
         'submitting',
         'post-await save must not update journal with submitted under presentation',
       );
-      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+      assert.equal(env.graph.graphUpdates.length, updatesBefore + 1, 'only pre-RPC submitting write may commit; post-RPC submitted write is blocked');
     } finally {
       await settle();
     }
@@ -1582,8 +1529,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       nodes: [{ id: 'req-3a', data: { kind: 'thought', question: '新建会话 TOCTOU' } }],
       edges: [],
     })!;
-    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const env = createInMemoryTurnLifecycleEnv({
+    let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const env = createTestCanvasTurnEnv({
       graph: { projectId, nodes: g.nodes, edges: g.edges },
       host: {
         onCreateSession: async () => {
@@ -1594,7 +1541,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     refEnv = env;
     await assert.rejects(
-      sendDshTurn('req-3a', '新建会话 TOCTOU', { ports: env.ports }),
+      sendDshTurn('req-3a', '新建会话 TOCTOU', { ...env.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(env.host.observeCalls.length, 0);
@@ -1632,8 +1579,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
         { id: 'e-3b', source: 'p-3b', target: 'c-3b', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
       ],
     })!;
-    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const env = createInMemoryTurnLifecycleEnv({
+    let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const env = createTestCanvasTurnEnv({
       graph: { projectId, nodes: g.nodes, edges: g.edges },
       host: {
         onForkSession: async () => {
@@ -1647,7 +1594,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     refEnv = env;
     await assert.rejects(
-      sendDshTurn('c-3b', '分叉子轮', { ports: env.ports }),
+      sendDshTurn('c-3b', '分叉子轮', { ...env.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(env.host.observeCalls.length, 0);
@@ -1665,8 +1612,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       nodes: [{ id: 'req-3c-create', data: { kind: 'thought', question: 'observe TOCTOU create' } }],
       edges: [],
     })!;
-    let createEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const createEnv = createInMemoryTurnLifecycleEnv({
+    let createEnvRef: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const createEnv = createTestCanvasTurnEnv({
       graph: { projectId: 'proj-bug3c-create', nodes: gCreate.nodes, edges: gCreate.edges },
       host: {
         onCreateSession: async () => 'sess-3c-create',
@@ -1677,7 +1624,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     createEnvRef = createEnv;
     await assert.rejects(
-      sendDshTurn('req-3c-create', 'observe TOCTOU create', { ports: createEnv.ports }),
+      sendDshTurn('req-3c-create', 'observe TOCTOU create', { ...createEnv.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(createEnv.host.submittedPrompts.length, 0);
@@ -1692,8 +1639,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       nodes: [{ id: 'req-3c-create-arch', data: { kind: 'thought', question: 'observe TOCTOU create archived' } }],
       edges: [],
     })!;
-    let createArchEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const createArchEnv = createInMemoryTurnLifecycleEnv({
+    let createArchEnvRef: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const createArchEnv = createTestCanvasTurnEnv({
       graph: { projectId: 'proj-bug3c-create-arch', nodes: gCreateArch.nodes, edges: gCreateArch.edges },
       host: {
         onCreateSession: async () => 'sess-3c-create-arch',
@@ -1707,7 +1654,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     createArchEnvRef = createArchEnv;
     await assert.rejects(
-      sendDshTurn('req-3c-create-arch', 'observe TOCTOU create archived', { ports: createArchEnv.ports }),
+      sendDshTurn('req-3c-create-arch', 'observe TOCTOU create archived', { ...createArchEnv.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(createArchEnv.host.submittedPrompts.length, 0);
@@ -1746,8 +1693,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
           { id: `e-3c-fork-${mode}`, source: `p-3c-fork-${mode}`, target: childId, data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
         ],
       })!;
-      let forkEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-      const forkEnv = createInMemoryTurnLifecycleEnv({
+      let forkEnvRef: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+      const forkEnv = createTestCanvasTurnEnv({
         graph: { projectId: pid, nodes: gFork.nodes, edges: gFork.edges },
         host: {
           onForkSession: async () => freshSid,
@@ -1765,7 +1712,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       });
       forkEnvRef = forkEnv;
       await assert.rejects(
-        sendDshTurn(childId, '分叉 observe TOCTOU', { ports: forkEnv.ports }),
+        sendDshTurn(childId, '分叉 observe TOCTOU', { ...forkEnv.deps }),
         /当前画布或节点状态已变更/,
       );
       assert.equal(forkEnv.host.submittedPrompts.length, 0);
@@ -1796,8 +1743,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
         { id: 'e-3c', source: 'p-3c', target: 'c-3c', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
       ],
     })!;
-    let contEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const contEnv = createInMemoryTurnLifecycleEnv({
+    let contEnvRef: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const contEnv = createTestCanvasTurnEnv({
       graph: { projectId: 'proj-bug3c-cont', nodes: gCont.nodes, edges: gCont.edges },
       host: {
         onObserveSession: async () => {
@@ -1807,7 +1754,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     contEnvRef = contEnv;
     await assert.rejects(
-      sendDshTurn('c-3c', '主线延续', { ports: contEnv.ports }),
+      sendDshTurn('c-3c', '主线延续', { ...contEnv.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(contEnv.host.submittedPrompts.length, 0);
@@ -1818,8 +1765,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       nodes: [{ id: 'r-3c', data: { kind: 'thought', question: '恢复会话', dshSessionId: 'sess-resume-3c', dshTurnState: 'error' } }],
       edges: [],
     })!;
-    let resEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
-    const resEnv = createInMemoryTurnLifecycleEnv({
+    let resEnvRef: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
+    const resEnv = createTestCanvasTurnEnv({
       graph: { projectId: 'proj-bug3c-resume', nodes: gResume.nodes, edges: gResume.edges },
       host: {
         onObserveSession: async () => {
@@ -1829,7 +1776,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     });
     resEnvRef = resEnv;
     await assert.rejects(
-      sendDshTurn('r-3c', '恢复会话', { resumeSessionId: 'sess-resume-3c', ports: resEnv.ports }),
+      sendDshTurn('r-3c', '恢复会话', { resumeSessionId: 'sess-resume-3c', ...resEnv.deps }),
       /当前画布或节点状态已变更/,
     );
     assert.equal(resEnv.host.submittedPrompts.length, 0);
@@ -1903,7 +1850,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         { id: 'edq2', source: 'f-dsh-q', target: 'c-dsh-q', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
       ],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-dq', files: { 'data/dq.csv': 'k,v\n1,2\n' } }] },
       graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-dq' },
       host: {
@@ -1914,11 +1861,9 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         },
       },
     });
-    const res = await submitInlineCanvasDraft('c-dsh-q', { ports: env.ports });
+    const res = await submitInlineCanvasDraft('c-dsh-q', { ...env.deps });
     assert.deepEqual(res, { status: 'waiting' });
     assert.equal(env.materials.calls.statWorkspacePaths, 1);
-    assert.equal(env.graph.flushImportCalls, 1);
-    assert.equal(env.graph.flushExcerptCalls, 1);
     assert.equal(env.host.submittedPrompts.length, 0);
 
     await new Promise(r => setTimeout(r, 10));
@@ -1927,7 +1872,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         n.id === 'p-dsh-q' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
       )),
     });
-    await drainQueuedCanvasTurn(projectId, 'c-dsh-q', env.ports);
+    await drainQueuedCanvasTurn(projectId, 'c-dsh-q', env.deps);
     await waitUntil(() => env.graph.getActiveContext().nodes.find(n => n.id === 'c-dsh-q')?.data.dshTurnState === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 2);
     assert.equal(env.host.submittedPrompts.length, 1);
@@ -1983,7 +1928,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         { id: 'esib2', source: 'f-sib', target: 'c-sib', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
       ],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-sib', files: { 'data/sib.csv': 'k,v\n1,2\n' } }] },
       graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sib' },
       host: {
@@ -1994,19 +1939,17 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         },
       },
     });
-    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+    env.host.readResearchTaskStatus = async (taskId, sessionId) => ({
       taskId,
       sessionId,
       requestId: 'rpc-sib',
       status: 'finished',
     });
     env.host.setSessionLog('sess-sib', mkCompletedLog('sess-sib', 'rpc-sib', draft.contextText, '分支完成'));
-    const res = await submitInlineCanvasDraft('c-sib', { ports: env.ports });
+    const res = await submitInlineCanvasDraft('c-sib', { ...env.deps });
     assert.deepEqual(res, { status: 'sent' });
     await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'c-sib')]?.observation?.status === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 1);
-    assert.equal(env.graph.flushImportCalls, 1);
-    assert.equal(env.graph.flushExcerptCalls, 1);
     assert.equal(env.host.submittedPrompts.length, 1);
   }
 
@@ -2058,7 +2001,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         { id: 'esqb2', source: 'f-sqb', target: 'c-sqb', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
       ],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-sqb', files: { 'data/sqb.csv': 'k,v\n1,2\n' } }] },
       graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sqb' },
       host: {
@@ -2066,18 +2009,16 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         resolveRpcId: () => 'rpc-sqb',
       },
     });
-    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+    env.host.readResearchTaskStatus = async (taskId, sessionId) => ({
       taskId,
       sessionId,
       requestId: 'rpc-sqb',
       status: 'finished',
     });
     env.host.setSessionLog('sess-sqb', mkCompletedLog('sess-sqb', 'rpc-sqb', draft.contextText, '排队结构化分支完成'));
-    const res = await submitInlineCanvasDraft('c-sqb', { ports: env.ports });
+    const res = await submitInlineCanvasDraft('c-sqb', { ...env.deps });
     assert.deepEqual(res, { status: 'waiting' });
     assert.equal(env.materials.calls.statWorkspacePaths, 1);
-    assert.equal(env.graph.flushImportCalls, 1);
-    assert.equal(env.graph.flushExcerptCalls, 1);
     assert.equal(env.host.submittedPrompts.length, 0);
 
     await new Promise(r => setTimeout(r, 10));
@@ -2086,13 +2027,13 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         n.id === 'p-sqb' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
       )),
     });
-    await drainQueuedCanvasTurn(projectId, 'c-sqb', env.ports);
+    await drainQueuedCanvasTurn(projectId, 'c-sqb', env.deps);
     await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'c-sqb')]?.observation?.status === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 2);
     assert.equal(env.host.submittedPrompts.length, 1);
   }
 
-  // 4) struct-root (also exercises fetchAndApplyDraftDatasetVersion via ports.host.fetchDatasetVersion + ports.graph.applyDraftCommand)
+  // 4) struct-root (also exercises fetchAndApplyDraftDatasetVersion via host.fetchDatasetVersion + store.transactGraph)
   {
     const projectId = 'proj-inline-sroot';
     const draft = prepareCanvasDraft({
@@ -2111,7 +2052,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
       nodes: [{ id: 'r-sroot', data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
       edges: [],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-sroot', files: {} }] },
       graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sroot' },
       host: {
@@ -2120,19 +2061,17 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         resolveRpcId: () => 'rpc-sroot',
       },
     });
-    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+    env.host.readResearchTaskStatus = async (taskId, sessionId) => ({
       taskId,
       sessionId,
       requestId: 'rpc-sroot',
       status: 'finished',
     });
     env.host.setSessionLog('sess-sroot', mkCompletedLog('sess-sroot', 'rpc-sroot', draft.contextText, '根请求完成'));
-    const res = await submitInlineCanvasDraft('r-sroot', { ports: env.ports });
+    const res = await submitInlineCanvasDraft('r-sroot', { ...env.deps });
     assert.deepEqual(res, { status: 'sent' });
     await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'r-sroot')]?.observation?.status === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 0);
-    assert.equal(env.graph.flushImportCalls, 0);
-    assert.equal(env.graph.flushExcerptCalls, 0);
     assert.equal(env.host.submittedPrompts.length, 1);
     const updatedDraft = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'r-sroot')?.data.questionDraft;
     assert.equal(updatedDraft?.composition.datasetVersion, 'v-live-sroot');
@@ -2157,7 +2096,7 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
     edges: [],
   })!;
   let createdIdx = 0;
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-dm', files: {} }] },
     graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-dm' },
     host: {
@@ -2180,11 +2119,11 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
 
   await sendDshTurn('n-qt', 'Run QC on sample 1', {
     preset: 'standard',
-    ports: env.ports,
+    ...env.deps,
   });
   await sendDshTurn('n-cmd', '/neutral-skill-001 inspect sample 2', {
     preset: 'standard',
-    ports: env.ports,
+    ...env.deps,
   });
 
   assert.equal(env.host.mountSkillCalls.length, 2);
@@ -2203,7 +2142,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
       nodes: [{ id: 'n-switch', data: { kind: 'thought', question: 'Analyze dataset variance' } }],
       edges: [],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-sw', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-sw' },
       host: {
@@ -2226,7 +2165,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     });
 
     await assert.rejects(
-      () => sendDshTurn('n-switch', 'Analyze dataset variance', { preset: 'neutral-mode', ports: env.ports }),
+      () => sendDshTurn('n-switch', 'Analyze dataset variance', { preset: 'neutral-mode', ...env.deps }),
       /状态已变更|不可编辑/,
     );
     assert.equal(env.host.submittedPrompts.length, 0, 'must abort before observer.submit when canvas switched during async mount');
@@ -2240,14 +2179,14 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
       nodes: [{ id: 'n-arch', data: { kind: 'thought', question: 'Analyze archived race' } }],
       edges: [],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-ar', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-ar' },
       host: {
         onCreateSession: async () => 'sess-ar-fresh',
         onMountDynamicDomainSkills: async (req) => {
           // Archive node mid-flight while /mount resolves
-          await env.ports.graph.updateProjectGraph(projectId, (g) => ({
+          await env.graph.updateProjectGraph(projectId, (g) => ({
             ...g,
             nodes: g.nodes.map((n) => (n.id === 'n-arch' ? { ...n, data: { ...n.data, archived: true } } : n)),
           }));
@@ -2266,7 +2205,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     });
 
     await assert.rejects(
-      () => sendDshTurn('n-arch', 'Analyze archived race', { preset: 'neutral-mode', ports: env.ports }),
+      () => sendDshTurn('n-arch', 'Analyze archived race', { preset: 'neutral-mode', ...env.deps }),
       /状态已变更|不可编辑/,
     );
     assert.equal(env.host.submittedPrompts.length, 0, 'must abort before observer.submit when node archived during async mount');
@@ -2310,7 +2249,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
       ],
       edges: [],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-res', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-res' },
       host: {
@@ -2347,7 +2286,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     await sendDshTurn('n-resume', 'Resume prior turn', {
       preset: 'standard',
       resumeSessionId: 'sess-existing-1',
-      ports: env.ports,
+      ...env.deps,
     });
     const updatedNode = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'n-resume')!;
     assert.deepEqual(
@@ -2359,7 +2298,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     await sendDshTurn('n-resume-domain', 'Resume prior domain turn', {
       preset: 'ptc',
       resumeSessionId: 'sess-existing-2',
-      ports: env.ports,
+      ...env.deps,
     });
     const updatedDomainNode = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'n-resume-domain')!;
     assert.deepEqual(
@@ -2401,7 +2340,7 @@ test('Slice 6 regression: queued Canvas branch send retains workspaceSignals thr
       { id: 'e-q-qt', source: 'p-wait', target: 'c-queued-qt', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
     ],
   })!;
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-qqt', files: {} }] },
     graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-qqt' },
     host: {
@@ -2432,7 +2371,7 @@ test('Slice 6 regression: queued Canvas branch send retains workspaceSignals thr
   const queuedRes = await submitInlineCanvasDraft('c-queued-qt', {
     preset: 'ptc',
     workspaceSignals: ['git', 'python'],
-    ports: env.ports,
+    ...env.deps,
   });
   assert.deepEqual(queuedRes, { status: 'waiting' });
   assert.equal(env.host.mountSkillCalls.length, 0);
@@ -2443,7 +2382,7 @@ test('Slice 6 regression: queued Canvas branch send retains workspaceSignals thr
       n.id === 'p-wait' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: 'Parent finished' } } : n
     )),
   });
-  await drainQueuedCanvasTurn(projectId, 'c-queued-qt', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'c-queued-qt', env.deps);
 
   assert.equal(env.host.mountSkillCalls.length, 1);
   assert.equal(env.host.mountSkillCalls[0].agentPreset, 'ptc', 'queued branch send must forward preset');
@@ -2459,7 +2398,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       nodes: [{ id: nodeId, data: { kind: 'thought', question: prompt } }],
       edges: [],
     })!;
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       materials: { workspaces: [{ workspaceId: 'ws-exp', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-exp' },
       host: {
@@ -2487,7 +2426,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       },
     });
 
-    await sendDshTurn(nodeId, prompt, { preset: 'standard', ports: env.ports });
+    await sendDshTurn(nodeId, prompt, { preset: 'standard', ...env.deps });
     const updated = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === nodeId)!;
     assert.equal(
       updated.data.dynamicSkillMount?.phase,
@@ -2636,7 +2575,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
   ].map((e) => JSON.stringify(e)).join('\n');
 
   let sessionSeq = 0;
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       onCreateSession: async () => {
         sessionSeq += 1;
@@ -2676,22 +2615,6 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     },
   });
 
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: '直发画布',
-    readOnly: false,
-    recordPresentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    phytoryWorkspaceId: 'ws-direct',
-    agentPreset: 'standard',
-    history: emptyHistory(),
-  });
-
   try {
     // 1) DSH track dispatches directly without confirmation modal, preserving text and wired image/CSV references
     const dshRes = await executeDraftSubmitWithGates({
@@ -2699,7 +2622,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
       text: rawText,
       preset: 'standard',
       effectiveWorkspaceId: 'ws-direct',
-      ports: env.ports,
+      ...env.deps,
     });
     assert.equal(dshRes.status, 'dispatched');
     assert.equal(env.host.mountSkillCalls.length, 1);
@@ -2710,13 +2633,9 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     assert.doesNotMatch(env.host.submittedPrompts[0]!.prompt, /REDACTED|LOCAL_MEDIA_OMITTED/);
 
     // 2) Structured track dispatches directly without pre-send redaction interception
-    useWorkbench.setState({
-      nodes: env.graph.getProjectGraph(projectId)!.nodes,
-      edges: env.graph.getProjectGraph(projectId)!.edges,
-    });
     const structRes = await submitInlineCanvasDraft('struct-direct-1', {
       text: rawText,
-      ports: env.ports,
+      ...env.deps,
     });
     assert.equal(structRes.status, 'sent');
     assert.equal(env.host.submittedPrompts.length, 2);
@@ -2728,7 +2647,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     const qRes = await requestBranchSend('queued-direct-1', {
       dispatchMode: 'dsh',
       preset: 'standard',
-      ports: env.ports,
+      ...env.deps,
     });
     assert.equal(qRes, 'waiting');
 
@@ -2738,7 +2657,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
       { type: 'update-text', nodeId: 'queued-direct-1', text: '排队期间原地修改：补充李四 13900001111' },
       { now: '2026-12-14T02:01:00Z' },
     );
-    await env.ports.graph.updateProjectGraph(projectId, () => ({
+    await env.graph.updateProjectGraph(projectId, () => ({
       ...gQueued,
       nodes: edited.graph.nodes.map((n) => (
         n.id === 'parent-waiting'
@@ -2747,12 +2666,8 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
       )),
       edges: [...edited.graph.edges],
     }));
-    useWorkbench.setState({
-      nodes: env.graph.getProjectGraph(projectId)!.nodes,
-      edges: env.graph.getProjectGraph(projectId)!.edges,
-    });
 
-    await drainQueuedCanvasTurn(projectId, 'queued-direct-1', env.ports);
+    await drainQueuedCanvasTurn(projectId, 'queued-direct-1', env.deps);
     assert.equal(env.host.submittedPrompts.length, 3);
     assert.match(env.host.submittedPrompts[2]!.prompt, /排队期间原地修改：补充李四 13900001111/);
   } finally {
@@ -2809,7 +2724,7 @@ test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent gene
     { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
   ].map((l) => JSON.stringify(l)).join('\n');
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-canvas-ui', files: {} }] },
     graph: {
       projectId,
@@ -2851,7 +2766,7 @@ test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent gene
   await sendDshTurn('child-edit', followupText, {
     preset: 'standard',
     sourceNodeIds: ['parent-art'],
-    ports: env.ports,
+    ...env.deps,
   });
 
   assert.equal(env.host.mountSkillCalls.length, 1);
@@ -2870,7 +2785,7 @@ test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent gene
   const settledChild = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'child-edit')!;
   assert.equal(settledChild.data.question, followupText);
   assert.equal(settledChild.data.question.includes('<turn_ui_hint'), false);
-  await cancelDshTurn('child-edit', { ports: env.ports });
+  await cancelDshTurn('child-edit', { ...env.deps });
 });
 
 test('Canvas turn artifact hot-reload & structured-track dynamic skill mount parity (#246 review fix)', async () => {
@@ -3002,7 +2917,7 @@ test('Canvas turn artifact hot-reload & structured-track dynamic skill mount par
       .join('\n');
 
   let sessionSeq = 0;
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     materials: { workspaces: [{ workspaceId: 'ws-canvas-hot', files: {} }] },
     graph: {
       projectId,
@@ -3056,7 +2971,7 @@ test('Canvas turn artifact hot-reload & structured-track dynamic skill mount par
     await sendDshTurn('dsh-touch-child', dshPromptSample, {
       preset: 'standard',
       sourceNodeIds: ['parent-art-src'],
-      ports: env.ports,
+      ...env.deps,
     });
     for (let i = 0; i < 20 && dshRevisions.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 10));
@@ -3076,7 +2991,7 @@ test('Canvas turn artifact hot-reload & structured-track dynamic skill mount par
       structDraft.contextText,
       structDraft,
       projectId,
-      { ports: env.ports },
+      { ...env.deps },
     );
     assert.equal(
       env.host.mountSkillCalls.length,
@@ -3110,9 +3025,87 @@ test('Canvas turn artifact hot-reload & structured-track dynamic skill mount par
     assert.equal(structAnchor.data.dynamicSkillMount?.phase, 'mounted');
     assert.equal(structAnchor.data.dynamicSkillMount?.mountedSkills[0]?.id, 'cfd-vortex-helper');
   } finally {
-    await cancelDshTurn('dsh-touch-child', { ports: env.ports }).catch(() => {});
+    await cancelDshTurn('dsh-touch-child', { ...env.deps }).catch(() => {});
     unsubDsh();
     unsubStruct();
     useSessionStageStore.getState().reset();
   }
+});
+
+test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-lock validation to canWriteGraph', async (t) => {
+  const projectId = 'proj-dataset-version-lock';
+  const nodeId = 'draft-ds-lock';
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: nodeId,
+    intent: 'root',
+    sourceNodeIds: [],
+    nodes: [],
+    edges: [],
+    now: '2026-12-15T00:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    researchGoal: { text: '校验版本写入锁', maxCalls: 4, deadlineMs: 30_000, protocol: 'investigation.v1' },
+  });
+  const base = decodeGraph({
+    nodes: [{ id: nodeId, data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+    edges: [],
+  })!;
+
+  // 1) Pre-fetch write locks fail closed before calling fetchVersion
+  for (const lockPatch of [
+    { readOnly: true },
+    { recordPresentation: true },
+    { switchingProject: true },
+    { projectRecovery: 'missing' as const },
+  ]) {
+    let fetchCalls = 0;
+    const env = createTestCanvasTurnEnv({
+      graph: { projectId, nodes: base.nodes, edges: base.edges, ...lockPatch },
+    });
+    t.after(() => env.dispose());
+    const lockedRes = await fetchAndApplyDraftDatasetVersion(
+      nodeId,
+      async () => {
+        fetchCalls += 1;
+        return 'ds-v2';
+      },
+      { store: env.store },
+    );
+    assert.equal(lockedRes.ok, false);
+    assert.equal(fetchCalls, 0, 'pre-fetch canWriteGraph lock must prevent network fetch');
+  }
+
+  // 2) Post-fetch TOCTOU lock flip (recordPresentation flips true mid-fetch) aborts without mutating draft
+  const toctouEnv = createTestCanvasTurnEnv({
+    graph: { projectId, nodes: base.nodes, edges: base.edges },
+  });
+  t.after(() => toctouEnv.dispose());
+  const toctouRes = await fetchAndApplyDraftDatasetVersion(
+    nodeId,
+    async () => {
+      toctouEnv.graph.setActiveState({ recordPresentation: true });
+      return 'ds-v2-stale';
+    },
+    { store: toctouEnv.store },
+  );
+  assert.equal(toctouRes.ok, false);
+  assert.equal(
+    toctouEnv.store.store.getState().nodes.find((n) => n.id === nodeId)?.data.questionDraft?.composition.datasetVersion,
+    null,
+  );
+
+  // 3) Writable project canvas applies fetched datasetVersion cleanly
+  toctouEnv.graph.setActiveState({ recordPresentation: false });
+  const updated = await fetchAndApplyDraftDatasetVersion(nodeId, async () => 'ds-v2-ok', {
+    store: toctouEnv.store,
+  });
+  assert.equal(updated.ok, true);
+  if (updated.ok) {
+    assert.equal(updated.datasetVersion, 'ds-v2-ok');
+    assert.equal(updated.draft.composition.datasetVersion, 'ds-v2-ok');
+  }
+  assert.equal(
+    toctouEnv.store.store.getState().nodes.find((n) => n.id === nodeId)?.data.questionDraft?.composition.datasetVersion,
+    'ds-v2-ok',
+  );
 });

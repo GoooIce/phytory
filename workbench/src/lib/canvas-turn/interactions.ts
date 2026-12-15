@@ -4,15 +4,17 @@ import type {
   ResearchQuestionReply,
 } from '../canvas-execution-state.ts';
 import type { ExecutionObservation } from '../structured-research/index.ts';
-import type { CanvasHostSnapshot } from '../host-bridge.ts';
-import { extractSessionQaRounds, type SessionQaRound } from '../session-qa-rounds.ts';
+import type { CanvasHostObserver, CanvasHostSnapshot } from '../host-bridge.ts';
+import { parseSessionJsonl, type ParsedSession } from '../session-turns.ts';
+import { resolveCanvasTurnDeps } from './adapters.ts';
+import { patchTurnNodeLive } from './prepare.ts';
+import { getLiveQaEntry, updateLiveQaForNode } from './state.ts';
 import {
   isTurnTargetWritable,
   type CanvasApprovalCard,
   type CanvasApprovalDecision,
   type CanvasExecutionView,
-  type LiveQuestionTarget,
-  type TurnLifecyclePorts,
+  type CanvasTurnDeps,
 } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -119,8 +121,68 @@ export function prepareApprovalDecision(
 }
 
 // ---------------------------------------------------------------------------
-// Native ask_user_question card & reconciliation (absorbed from canvas-question.ts)
+// Native ask_user_question card & reconciliation (structured ParsedSession)
 // ---------------------------------------------------------------------------
+
+function resolveObservedSession(view: CanvasExecutionView): ParsedSession | null {
+  if (typeof view.log === 'string') {
+    if (view.log.trim() === '') return null;
+    if (view.observation?.session && view.observation.rawLog === view.log) {
+      return view.observation.session;
+    }
+    return parseSessionJsonl(view.log);
+  }
+  return view.observation?.session ?? null;
+}
+
+function isSeqWithinTurn(seq: number | undefined, startSeq: number, endSeq?: number): seq is number {
+  return typeof seq === 'number' && seq >= startSeq && (endSeq === undefined || seq <= endSeq);
+}
+
+function canonicalAnswersEqual(
+  left: readonly ResearchQuestionAnswer[],
+  right: readonly ResearchQuestionAnswer[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (!a || !b || a.id !== b.id || !Array.isArray(a.selected) || !Array.isArray(b.selected)) return false;
+    if (a.selected.length !== b.selected.length) return false;
+    for (let j = 0; j < a.selected.length; j += 1) {
+      if (a.selected[j] !== b.selected[j]) return false;
+    }
+    const customA = a.custom?.trim() ? a.custom : undefined;
+    const customB = b.custom?.trim() ? b.custom : undefined;
+    if (customA !== customB) return false;
+  }
+  return true;
+}
+
+function questionListsMatch(
+  logged: readonly ResearchQuestion[],
+  pending: readonly ResearchQuestion[],
+): boolean {
+  if (logged.length !== pending.length) return false;
+  for (let i = 0; i < logged.length; i += 1) {
+    const a = logged[i];
+    const b = pending[i];
+    if (!a || !b || a.id !== b.id || a.question !== b.question) return false;
+    if (Boolean(a.multiSelect) !== Boolean(b.multiSelect)) return false;
+    if ((a.options === undefined) !== (b.options === undefined)) return false;
+    if (a.options && b.options) {
+      if (a.options.length !== b.options.length) return false;
+      for (let j = 0; j < a.options.length; j += 1) {
+        const optA = a.options[j];
+        const optB = b.options[j];
+        if (!optA || !optB || optA.label !== optB.label || optA.description !== optB.description) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 export function listExecutionQuestionReplies(execution: CanvasExecutionView['execution']): ResearchQuestionReply[] {
   const list = Array.isArray(execution.questionReplies) ? [...execution.questionReplies] : [];
@@ -149,44 +211,39 @@ function reconcileSingleReply(view: CanvasExecutionView, reply: ResearchQuestion
   if (view.observation?.sessionId !== reply.sessionId || turn?.requestId !== reply.requestId || turn.startSeq === undefined) {
     return reply;
   }
-  const calls: { seq: number; name: string }[] = [];
-  const results: { seq: number; message: any }[] = [];
-  for (const line of (view.log ?? '').split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (typeof event.seq !== 'number' || event.seq < turn.startSeq
-        || (turn.endSeq !== undefined && event.seq > turn.endSeq)) continue;
-      if (event.type === 'tool/call' && event.data?.callId === reply.callId) {
-        calls.push({ seq: event.seq, name: event.data.name });
-      }
-      const message = event.data?.message;
-      if (event.type === 'tool/result' && (message?.toolCallId === reply.callId || message?.source?.callId === reply.callId)) {
-        results.push({ seq: event.seq, message });
-      }
-    } catch { /* incomplete log tails cannot acknowledge delivery */ }
-  }
+  const parsed = resolveObservedSession(view);
+  if (!parsed) return reply;
+
+  const calls = (parsed.toolCallRecords ?? []).filter(
+    rec => rec.callId === reply.callId && isSeqWithinTurn(rec.seq, turn.startSeq!, turn.endSeq),
+  );
+  const results = (parsed.toolResultRecords ?? []).filter(
+    rec => rec.callIds.includes(reply.callId) && isSeqWithinTurn(rec.seq, turn.startSeq!, turn.endSeq),
+  );
   if (!results.length) return reply;
+
   const unknown = { ...reply, state: 'unknown' as const };
   if (calls.length !== 1 || calls[0].name !== 'ask_user_question' || results.length !== 1) return unknown;
-  const { seq, message } = results[0];
-  if (seq <= calls[0].seq || message.toolCallId !== reply.callId || message.source?.kind !== 'tool'
-    || message.source.callId !== reply.callId || message.isError !== false) return unknown;
-  try {
-    const text = message.content?.filter((part: { type: string }) => part.type === 'text').map((part: { text: string }) => part.text).join('');
-    const result = JSON.parse(text);
-    if (reply.state === 'cancelled' && result.cancelled === true) {
-      return { ...reply, state: 'cancelled', error: undefined };
-    }
-    // Native service strips blank custom text; compare the canonical batch.
-    const canonical = (answers: ResearchQuestionAnswer[]) => answers.map(item => ({
-      id: item.id,
-      selected: item.selected,
-      ...(item.custom?.trim() ? { custom: item.custom } : {}),
-    }));
-    if (Array.isArray(result.answers) && JSON.stringify(canonical(result.answers)) === JSON.stringify(canonical(reply.answers))) {
-      return { ...reply, state: 'recorded', error: undefined };
-    }
-  } catch { /* only a complete matching native result acknowledges delivery */ }
+  const callSeq = calls[0].seq!;
+  const { seq: resultSeq, message, payload } = results[0];
+  const source = message.source as { kind?: unknown; callId?: unknown } | undefined;
+  if (
+    resultSeq === undefined
+    || resultSeq <= callSeq
+    || message.toolCallId !== reply.callId
+    || source?.kind !== 'tool'
+    || source.callId !== reply.callId
+    || message.isError !== false
+    || !payload
+  ) {
+    return unknown;
+  }
+  if (reply.state === 'cancelled' && payload.cancelled === true) {
+    return { ...reply, state: 'cancelled', error: undefined };
+  }
+  if (Array.isArray(payload.answers) && canonicalAnswersEqual(payload.answers, reply.answers)) {
+    return { ...reply, state: 'recorded', error: undefined };
+  }
   return unknown;
 }
 
@@ -201,24 +258,16 @@ function recordedQuestionCard(view: CanvasExecutionView) {
   const turn = observation?.turn;
   if (!turn || observation?.sessionId !== execution.sessionId || turn.requestId !== execution.requestId
     || turn.userMessageId !== execution.userMessageId || turn.startSeq === undefined) return null;
+  const parsed = resolveObservedSession(view);
+  if (!parsed) return null;
+
   let latest: { callId: string; questions: ResearchQuestion[] } | null = null;
-  for (const line of (view.log ?? '').split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event.type !== 'tool/call' || event.data?.name !== 'ask_user_question' || typeof event.data.callId !== 'string'
-        || typeof event.seq !== 'number' || event.seq < turn.startSeq || (turn.endSeq !== undefined && event.seq > turn.endSeq)) continue;
-      const args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments;
-      if (!Array.isArray(args.questions) || !args.questions.length || args.questions.some((item: ResearchQuestion) =>
-        !item || typeof item.id !== 'string' || typeof item.question !== 'string'
-        || (item.options !== undefined && (!Array.isArray(item.options) || item.options.some(option => typeof option?.label !== 'string'))))) continue;
-      latest = {
-        callId: event.data.callId,
-        questions: args.questions.map((item: ResearchQuestion & { multi_select?: boolean }) => ({
-          ...item,
-          multiSelect: item.multi_select === true,
-        })),
-      };
-    } catch { /* malformed historical control text remains in the raw trace */ }
+  for (const qa of parsed.qaCalls ?? []) {
+    if (!isSeqWithinTurn(qa.seq, turn.startSeq, turn.endSeq) || !qa.questions?.length) continue;
+    latest = {
+      callId: qa.callId,
+      questions: qa.questions,
+    };
   }
   if (!latest || !execution.sessionId) return null;
   const reply = execution.questionReply;
@@ -242,28 +291,15 @@ export function canvasQuestionCard(view: CanvasExecutionView | undefined) {
   if (!view || !pending || pending.kind !== 'question' || !pending.questions || !pending.callId) return null;
   const { execution, observation } = view;
   const turn = observation?.turn;
-  let logged = false;
-  for (const line of (view.log ?? '').split('\n')) {
-    try {
-      const event = JSON.parse(line);
-      if (event?.type !== 'tool/call' || event.data?.callId !== pending.callId || event.data?.name !== 'ask_user_question'
-        || typeof event.seq !== 'number' || turn?.startSeq === undefined || event.seq < turn.startSeq
-        || (turn.endSeq !== undefined && event.seq > turn.endSeq)) continue;
-      const args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments;
-      const normalized = args.questions?.map((item: ResearchQuestion & { multi_select?: boolean }) => ({
-        id: item.id,
-        question: item.question,
-        options: item.options,
-        multiSelect: item.multi_select ?? false,
-      }));
-      logged = JSON.stringify(normalized) === JSON.stringify(pending.questions.map(item => ({
-        id: item.id,
-        question: item.question,
-        options: item.options,
-        multiSelect: item.multiSelect ?? false,
-      })));
-    } catch { /* incomplete or invalid log tails cannot authorize a reply */ }
-  }
+  const parsed = turn?.startSeq !== undefined ? resolveObservedSession(view) : null;
+  const logged = Boolean(
+    turn?.startSeq !== undefined
+    && (parsed?.qaCalls ?? []).some(
+      qa => qa.callId === pending.callId
+        && isSeqWithinTurn(qa.seq, turn.startSeq!, turn.endSeq)
+        && Boolean(qa.questions && questionListsMatch(qa.questions, pending.questions!)),
+    ),
+  );
   const exact = execution.sessionId === pending.sessionId && execution.sessionId === observation?.sessionId
     && execution.requestId && execution.requestId === turn?.requestId && execution.userMessageId
     && execution.userMessageId === turn?.userMessageId && execution.userMessageId === observation?.userMessageId;
@@ -318,91 +354,120 @@ export function prepareQuestionAnswer(
 }
 
 // ---------------------------------------------------------------------------
-// Live session Q&A turn interaction helpers (dsh track)
+// Live session Q&A turn interaction handlers (dsh track, zero pass-through wrappers)
 // ---------------------------------------------------------------------------
 
-export async function answerTurnLiveQuestion(
-  target: LiveQuestionTarget,
-  answers: ResearchQuestionAnswer[],
-  ports: Pick<TurnLifecyclePorts, 'graph'>,
-): Promise<{ rounds: SessionQaRound[]; replies: ResearchQuestionReply[] }> {
-  const initialCtx = ports.graph.getActiveContext();
-  if (!isTurnTargetWritable(initialCtx, target.projectId, target.nodeId)) {
-    throw new Error('当前画布或节点不可编辑，无法提交提问回复。');
-  }
-  if (!target.observer.answerQuestion) {
-    throw new Error('当前会话未连接实时提问通道，请先刷新或打开宿主会话。');
-  }
-
-  const reply: ResearchQuestionReply = {
-    key: target.key,
-    sessionId: target.sessionId,
-    requestId: target.nodeId,
-    callId: target.callId,
-    answers: structuredClone(answers),
-    state: 'submitting',
-  };
-  const nextReplies = [...(target.existingReplies ?? []).filter(r => r.callId !== target.callId), reply];
-  await target.observer.answerQuestion(target.key, target.callId, answers);
-  const submittedReplies = nextReplies.map(r => (r.callId === target.callId ? { ...r, state: 'recorded' as const } : r));
-  const rounds = extractSessionQaRounds({
-    parsed: target.parsedSession ?? null,
-    log: target.logText ?? '',
-    activeInteraction: null,
-    replies: submittedReplies,
-    sessionId: target.sessionId,
+async function settleLiveSessionQuestion(params: {
+  nodeId: string;
+  key: string;
+  callId: string;
+  unwritableError: string;
+  missingChannelError: string;
+  requireAnswerHandler: boolean;
+  initialState: 'submitting' | 'cancelled';
+  finalState: 'recorded' | 'cancelled';
+  answers: ResearchQuestionAnswer[];
+  deliver: (observer: CanvasHostObserver, questions: ReadonlyArray<{ id: string }>) => Promise<void>;
+  deps?: Partial<CanvasTurnDeps>;
+}): Promise<void> {
+  const fallbackEntry = getLiveQaEntry(params.nodeId);
+  const { store } = resolveCanvasTurnDeps({
+    ...(fallbackEntry?.store ? { store: fallbackEntry.store } : {}),
+    ...params.deps,
   });
-
-  const latestCtx = ports.graph.getActiveContext();
-  if (isTurnTargetWritable(latestCtx, target.projectId, target.nodeId)) {
-    ports.graph.patchNodeDataLive(target.projectId, target.nodeId, {
-      sessionQaRounds: rounds,
-      dshTurnState: 'running',
-    });
+  const initialState = store.store.getState();
+  if (!initialState.projectId || !isTurnTargetWritable(initialState, initialState.projectId, params.nodeId)) {
+    throw new Error(params.unwritableError);
   }
-  return { rounds, replies: submittedReplies };
+  const projectId = initialState.projectId;
+  const entry = getLiveQaEntry(params.nodeId, projectId) ?? fallbackEntry;
+  if (!entry?.observer || (params.requireAnswerHandler && !entry.observer.answerQuestion)) {
+    throw new Error(params.missingChannelError);
+  }
+
+  const pendingReply: ResearchQuestionReply = {
+    key: params.key,
+    sessionId: entry.state.sessionId,
+    requestId: params.nodeId,
+    callId: params.callId,
+    answers: structuredClone(params.answers),
+    state: params.initialState,
+  };
+  const priorReplies = entry.state.replies.filter(r => r.callId !== params.callId);
+  const optimisticReplies = [...priorReplies, pendingReply];
+  updateLiveQaForNode(params.nodeId, { projectId, replies: optimisticReplies });
+
+  try {
+    const questions = entry.state.interaction?.questions ?? [];
+    await params.deliver(entry.observer, questions);
+    const settledReplies = optimisticReplies.map(r => (
+      r.callId === params.callId ? { ...r, state: params.finalState } : r
+    ));
+    const rounds = updateLiveQaForNode(params.nodeId, {
+      projectId,
+      replies: settledReplies,
+      interaction: null,
+    });
+    const latestState = store.store.getState();
+    if (isTurnTargetWritable(latestState, projectId, params.nodeId)) {
+      patchTurnNodeLive(store, projectId, params.nodeId, {
+        sessionQaRounds: rounds,
+        dshTurnState: 'running',
+      });
+    }
+  } catch (error) {
+    updateLiveQaForNode(params.nodeId, { projectId, replies: priorReplies });
+    throw error;
+  }
 }
 
-export async function cancelTurnLiveQuestion(
-  target: LiveQuestionTarget,
-  questions: ReadonlyArray<{ id: string }>,
-  ports: Pick<TurnLifecyclePorts, 'graph'>,
-): Promise<{ rounds: SessionQaRound[]; replies: ResearchQuestionReply[] }> {
-  const initialCtx = ports.graph.getActiveContext();
-  if (!isTurnTargetWritable(initialCtx, target.projectId, target.nodeId)) {
-    throw new Error('当前画布或节点不可编辑，无法取消提问。');
-  }
-
-  const reply: ResearchQuestionReply = {
-    key: target.key,
-    sessionId: target.sessionId,
-    requestId: target.nodeId,
-    callId: target.callId,
-    answers: [],
-    state: 'cancelled',
-  };
-  const nextReplies = [...(target.existingReplies ?? []).filter(r => r.callId !== target.callId), reply];
-
-  if (typeof target.observer.cancelQuestion === 'function') {
-    await target.observer.cancelQuestion(target.key, target.callId);
-  } else if (typeof target.observer.answerQuestion === 'function') {
-    await target.observer.answerQuestion(target.key, target.callId, questions.map(q => ({ id: q.id, selected: [] })));
-  }
-
-  const rounds = extractSessionQaRounds({
-    parsed: target.parsedSession ?? null,
-    log: target.logText ?? '',
-    activeInteraction: null,
-    replies: nextReplies,
-    sessionId: target.sessionId,
+export async function answerLiveSessionQuestion(
+  nodeId: string,
+  key: string,
+  callId: string,
+  answers: ResearchQuestionAnswer[],
+  options?: Partial<CanvasTurnDeps>,
+): Promise<void> {
+  return settleLiveSessionQuestion({
+    nodeId,
+    key,
+    callId,
+    unwritableError: '当前画布或节点不可编辑，无法提交提问回复。',
+    missingChannelError: '当前会话未连接实时提问通道，请先刷新或打开宿主会话。',
+    requireAnswerHandler: true,
+    initialState: 'submitting',
+    finalState: 'recorded',
+    answers,
+    deliver: async (observer) => {
+      await observer.answerQuestion!(key, callId, answers);
+    },
+    deps: options,
   });
+}
 
-  const latestCtx = ports.graph.getActiveContext();
-  if (isTurnTargetWritable(latestCtx, target.projectId, target.nodeId)) {
-    ports.graph.patchNodeDataLive(target.projectId, target.nodeId, {
-      sessionQaRounds: rounds,
-      dshTurnState: 'running',
-    });
-  }
-  return { rounds, replies: nextReplies };
+export async function cancelLiveSessionQuestion(
+  nodeId: string,
+  key: string,
+  callId: string,
+  options?: Partial<CanvasTurnDeps>,
+): Promise<void> {
+  return settleLiveSessionQuestion({
+    nodeId,
+    key,
+    callId,
+    unwritableError: '当前画布或节点不可编辑，无法取消提问。',
+    missingChannelError: '当前会话未连接实时提问通道，无法取消提问。',
+    requireAnswerHandler: false,
+    initialState: 'cancelled',
+    finalState: 'cancelled',
+    answers: [],
+    deliver: async (observer, questions) => {
+      if (typeof observer.cancelQuestion === 'function') {
+        await observer.cancelQuestion(key, callId);
+      } else if (typeof observer.answerQuestion === 'function') {
+        await observer.answerQuestion(key, callId, questions.map(q => ({ id: q.id, selected: [] })));
+      }
+    },
+    deps: options,
+  });
 }
