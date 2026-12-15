@@ -14,16 +14,13 @@ import {
   extractArtifactTouchPathsFromSessionEvents,
   syncTurnArtifactTouchesToStage,
 } from '../generative-artifacts-client.ts';
-import type { ActiveStageViewInput, CanvasHostLiveAnswer } from '../host-bridge.ts';
+import type { CanvasHostLiveAnswer } from '../host-bridge.ts';
 import { placeNewNodes } from '../layout.ts';
 import { resolveArtifactWorkspaceId } from '../materials/mount-workspace-artifact.ts';
 import { decodeGraph, type WorkbenchEdge, type WorkbenchGraph, type WorkbenchNode } from '../model.ts';
+import { collectActiveStageViewsForTurn } from '../pre-turn-routing.ts';
 import { extractSessionQaRounds } from '../session-qa-rounds.ts';
-import {
-  extractGenerativeViewsFromMarkdown,
-  summarizeActiveStageViewsForRouting,
-  useSessionStageStore,
-} from '../session-stage-store.ts';
+import { useSessionStageStore } from '../session-stage-store.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from '../session-turns.ts';
 import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { extractToolReadReceiptFromLog } from '../tool-read-receipt.ts';
@@ -41,26 +38,17 @@ export function collectCanvasStageRoutingSummary(params: {
   candidateNodeIds: readonly string[];
   workspaceId?: string | null;
 }) {
-  const canvasUpstreamViews: ActiveStageViewInput[] = [];
-  for (const srcId of params.candidateNodeIds) {
-    const srcNode = params.nodes.find((item) => item.id === srcId);
-    if (!srcNode || srcNode.data.archived) continue;
-    if (typeof srcNode.data.response === 'string' && srcNode.data.response.includes('```')) {
-      const fromMd = extractGenerativeViewsFromMarkdown(srcNode.data.response);
-      for (const entry of fromMd) {
-        canvasUpstreamViews.push({
-          ...entry,
-          ...(canvasUpstreamViews.length === 0 ? { focused: true } : {}),
-        });
-      }
-    }
-  }
-  return summarizeActiveStageViewsForRouting(
-    params.workspaceId
+  const responseMarkdowns = params.candidateNodeIds
+    .map((srcId) => params.nodes.find((item) => item.id === srcId))
+    .filter((srcNode): srcNode is WorkbenchNode => Boolean(srcNode && !srcNode.data.archived))
+    .map((srcNode) => srcNode.data.response);
+  return collectActiveStageViewsForTurn({
+    stageSlice: params.workspaceId
       ? useSessionStageStore.getState().getWorkspaceSlice(params.workspaceId)
       : null,
-    canvasUpstreamViews,
-  );
+    responseMarkdowns,
+    focusFirstMarkdownView: true,
+  });
 }
 
 function syncCompletedTurnArtifactTouches(params: {

@@ -5,15 +5,20 @@ import test, { after, afterEach, beforeEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
+import { resolveBuiltinPresetOptions } from './execution-channel.ts';
+import { createProductionHostTurnPort } from './host-turn-runtime.ts';
 import {
   BUILTIN_GENERAL_PRESET_IDS,
   classifyLocalPreMount,
+  collectActiveStageViewsForTurn,
   ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
-  partitionExecutionModePresets,
+  runDynamicSkillMountForTurn,
   sanitizeDynamicSkillMountRecord,
-} from './domain-mode-mounting.ts';
-import { createProductionHostTurnPort } from './host-turn-runtime.ts';
+  sanitizeMountedSkillList,
+  sanitizeMountedSkillSummary,
+} from './pre-turn-routing.ts';
+import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
 
 const originalFetch = globalThis.fetch;
 
@@ -26,7 +31,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test('partitionExecutionModePresets exposes the 4 clean built-in presets (standard, ptc, minimal, cordis) with zero custom domain presets', () => {
+test('resolveBuiltinPresetOptions exposes the 4 clean built-in presets (standard, ptc, minimal, cordis) with zero custom domain presets', () => {
   assert.deepEqual(BUILTIN_GENERAL_PRESET_IDS, ['standard', 'ptc', 'minimal', 'cordis']);
   assert.equal(isBuiltinPresetId('standard'), true);
   assert.equal(isBuiltinPresetId('ptc'), true);
@@ -34,15 +39,14 @@ test('partitionExecutionModePresets exposes the 4 clean built-in presets (standa
   assert.equal(isBuiltinPresetId('cordis'), true);
   assert.equal(isBuiltinPresetId('retired-domain-mode'), false);
 
-  const grouped = partitionExecutionModePresets(
+  const builtinOptions = resolveBuiltinPresetOptions(
     [
       { id: 'standard', name: '标准模式' },
       { id: 'retired-domain-mode', name: '退役领域模式' },
     ],
     'zh',
   );
-  assert.deepEqual(grouped.builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
-  assert.equal('domainOptions' in grouped, false);
+  assert.deepEqual(builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
 });
 
 test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing precedence under built-in presets', () => {
@@ -103,7 +107,36 @@ test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing prec
   }
 });
 
-test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid payloads', () => {
+test('sanitizeMountedSkillSummary, sanitizeMountedSkillList, and sanitizeDynamicSkillMountRecord share single bounds & deduplication', () => {
+  assert.equal(sanitizeMountedSkillSummary({ id: '   ' }), null);
+  assert.deepEqual(
+    sanitizeMountedSkillSummary({
+      id: '  matrix-qc  ',
+      subdomain: '  质控  ',
+      source: '  workspace  ',
+      summary: '  核查实验矩阵完整性  ',
+      group: '  qc  ',
+      titleZh: '  矩阵质控  ',
+    }),
+    {
+      id: 'matrix-qc',
+      subdomain: '质控',
+      source: 'workspace',
+      summary: '核查实验矩阵完整性',
+      group: 'qc',
+      titleZh: '矩阵质控',
+    },
+  );
+
+  const list = sanitizeMountedSkillList([
+    { id: 's1', subdomain: 'A', summary: '1' },
+    { id: 's1', subdomain: 'duplicate', summary: 'ignored' },
+    { id: 's2', subdomain: 'B', summary: '2' },
+    { id: 's3', subdomain: 'C', summary: '3' },
+    { id: 's4-overflow', subdomain: 'D', summary: '4' },
+  ]);
+  assert.deepEqual(list.map((item) => item.id), ['s1', 's2', 's3']);
+
   const sanitized = sanitizeDynamicSkillMountRecord({
     phase: 'mounted',
     routeKind: 'two_stage',
@@ -120,6 +153,79 @@ test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid pa
   assert.equal(sanitized.phase, 'mounted');
   assert.equal(sanitized.mountedSkills.length, 3);
   assert.equal(sanitizeDynamicSkillMountRecord({ phase: 'invalid' }), undefined);
+});
+
+test('collectActiveStageViewsForTurn unifies stage cards and markdown scraping across Canvas and Session Mode', () => {
+  const slice = createEmptyWorkspaceStageSlice();
+  slice.cards = [
+    {
+      id: 'card-cohort',
+      viewId: 'cohort-overview',
+      kind: 'artifact',
+      title: '队列总览',
+      badge: '探索视图',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [
+        {
+          id: 'blk-1',
+          kind: 'generative_layout',
+          layout: { root: { type: 'Stack', children: [] } },
+        },
+      ],
+      updatedAt: 1,
+    } as any,
+  ];
+
+  const artifactReplyMd = [
+    '已完成二维流场仿真微应用：',
+    '```phytory-artifact',
+    JSON.stringify({
+      artifactId: 'flow-sim',
+      viewId: 'artifact-flow-sim',
+      title: '二维流场仿真',
+      entry: 'index.html',
+    }),
+    '```',
+  ].join('\n');
+
+  // Canvas Mode upstream node scraping sets focusFirstMarkdownView: true when no stage card is focused
+  const canvasSummary = collectActiveStageViewsForTurn({
+    stageSlice: slice,
+    responseMarkdowns: [artifactReplyMd],
+    focusFirstMarkdownView: true,
+  });
+  assert.equal(canvasSummary.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal(canvasSummary.activeStageViews.length, 2);
+  assert.equal(canvasSummary.activeStageViews[0]?.viewId, 'artifact-flow-sim');
+  assert.equal(canvasSummary.activeStageViews[0]?.focused, true);
+
+  // Session Mode respects stage focusedReportId over prior-turn markdown
+  slice.focusedReportId = 'cohort-overview';
+  const sessionSummary = collectActiveStageViewsForTurn({
+    stageSlice: slice,
+    responseMarkdowns: [artifactReplyMd],
+  });
+  assert.equal(sessionSummary.focusedStageViewId, 'cohort-overview');
+  assert.equal(sessionSummary.activeStageViews[0]?.viewId, 'cohort-overview');
+  assert.equal(sessionSummary.activeStageViews[0]?.focused, true);
+});
+
+test('runDynamicSkillMountForTurn uses single fail-open HTTP boundary when calling default fetch transport directly', async () => {
+  globalThis.fetch = (async () => {
+    throw new Error('ECONNREFUSED');
+  }) as typeof fetch;
+
+  const outcome = await runDynamicSkillMountForTurn({
+    agentPreset: 'standard',
+    displayPrompt: '构建三维网格热传导模拟视图',
+  });
+  assert.equal(outcome.didCallHost, true);
+  assert.equal(outcome.resolved.phase, 'fail_open');
+  assert.equal(outcome.resolved.routeKind, 'two_stage');
+  assert.deepEqual(outcome.resolved.mountedSkills, []);
 });
 
 const RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -150,7 +256,7 @@ after(async () => {
 
 const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
   resolveDir: RESOLVE_DIR,
-  sourcefile: 'domain-mode-ui-harness.tsx',
+  sourcefile: 'pre-turn-routing-ui-harness.tsx',
   portalInline: true,
   contents: `
     import React from 'react';
