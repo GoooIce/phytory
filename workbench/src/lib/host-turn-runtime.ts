@@ -15,16 +15,14 @@
  *   fork/rename, and preset/model catalog discovery.
  */
 
-import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import {
-  classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
-  toDynamicSkillMountRecord,
-  turnMountStateFromResult,
+  runDynamicSkillMountForTurn as runPreTurnRouting,
   type DomainModeTurnMountState,
-  type DynamicSkillMountRecord,
   type LocalPreMountDecision,
-} from './domain-mode-mounting.ts';
+  type RunDynamicSkillMountOptions as BaseRunDynamicSkillMountOptions,
+  type RunDynamicSkillMountOutcome,
+} from './pre-turn-routing.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import { localizePresetOption } from './execution-channel.ts';
@@ -1354,187 +1352,22 @@ export function clearSharedSkillCatalogCache(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Unified Dynamic Skill Mounting Coordinator (ADR-0018/0019)
+// Unified Pre-Turn Routing Coordinator (delegated to `./pre-turn-routing.ts`)
 // ---------------------------------------------------------------------------
 
-export interface RunDynamicSkillMountOptions {
-  agentPreset: string;
-  /** User-facing question text used for local pre-classification (`classifyLocalPreMount`). */
-  displayPrompt: string;
-  /** Full prompt text sent to host dynamic skill mounting (defaults to `displayPrompt`). */
-  mountPrompt?: string;
-  sessionId?: string | null;
-  workspaceId?: string | null;
-  workspaceSignals?: readonly string[];
-  activeStageViews?: readonly ActiveStageViewInput[];
-  focusedStageViewId?: string | null;
-  knownSkills?: readonly DshSkillOption[];
-  /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
-  preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
-  signal?: AbortSignal;
+export interface RunDynamicSkillMountOptions extends Omit<BaseRunDynamicSkillMountOptions, 'host'> {
   host?: Pick<HostTurnRuntimePort, 'mountDynamicDomainSkills'>;
-  onStateChange?: (
-    state: DomainModeTurnMountState,
-    meta: { stage: 'immediate' | 'deciding' | 'resolved'; preMount: LocalPreMountDecision },
-  ) => Promise<void> | void;
-  /** Runs after async host mount completes and before emitting `resolved` (e.g. Canvas TOCTOU guard). */
-  checkAbort?: () => Promise<void> | void;
 }
 
-export interface RunDynamicSkillMountOutcome {
-  preMount: LocalPreMountDecision;
-  resolved: DomainModeTurnMountState;
-  record: DynamicSkillMountRecord;
-  didCallHost: boolean;
-}
+export type { LocalPreMountDecision, RunDynamicSkillMountOutcome };
 
-function toTurnMountStateFromRecord(
-  value: DomainModeTurnMountState | DynamicSkillMountRecord,
-): DomainModeTurnMountState {
-  return {
-    phase: value.phase,
-    routeKind: value.routeKind,
-    mountedSkills: value.mountedSkills,
-    expandedSkillId: 'expandedSkillId' in value ? value.expandedSkillId : null,
-    decisionDurationMs: value.decisionDurationMs,
-    reasonCode: value.reasonCode,
-  };
-}
-
-function makeFailOpenResult(input: {
-  agentPreset: string;
-  routeKind: DynamicSkillRouteKind;
-  durationMs: number;
-  reasonCode: string;
-}): DynamicSkillMountResult {
-  return {
-    ok: true,
-    phase: 'fail_open',
-    routeKind: input.routeKind,
-    agentPreset: input.agentPreset,
-    mountedSkills: [],
-    decisionDurationMs: Math.max(0, Math.floor(input.durationMs)),
-    reasonCode: input.reasonCode,
-    driver: 'fallback',
-  };
-}
-
-async function callHostMountFailOpen(
-  host: Pick<HostTurnRuntimePort, 'mountDynamicDomainSkills'>,
-  request: DynamicSkillMountRequest,
-  fallbackRouteKind: DynamicSkillRouteKind,
-): Promise<DynamicSkillMountResult> {
-  const startedAt = Date.now();
-  if (typeof host.mountDynamicDomainSkills !== 'function') {
-    return makeFailOpenResult({
-      agentPreset: request.agentPreset,
-      routeKind: fallbackRouteKind,
-      durationMs: 0,
-      reasonCode: 'host_unavailable',
-    });
-  }
-  try {
-    return await host.mountDynamicDomainSkills(request);
-  } catch (error) {
-    const name = error instanceof Error ? error.name : '';
-    const isTimeout = name === 'TimeoutError' || name === 'AbortError';
-    return makeFailOpenResult({
-      agentPreset: request.agentPreset,
-      routeKind: fallbackRouteKind,
-      durationMs: Date.now() - startedAt,
-      reasonCode: isTimeout ? 'timeout' : 'host_error',
-    });
-  }
-}
-
-export async function runDynamicSkillMountForTurn(
+export function runDynamicSkillMountForTurn(
   options: RunDynamicSkillMountOptions,
 ): Promise<RunDynamicSkillMountOutcome> {
-  const host = options.host ?? getDefaultHostTurnPort();
-  const preset = options.agentPreset.trim() || 'standard';
-  const mountPrompt = options.mountPrompt ?? options.displayPrompt;
-  const sessionId = typeof options.sessionId === 'string' && options.sessionId.trim()
-    ? options.sessionId.trim()
-    : undefined;
-  const workspaceId = typeof options.workspaceId === 'string' && options.workspaceId.trim()
-    ? options.workspaceId.trim()
-    : undefined;
-
-  const preMount = classifyLocalPreMount({
-    agentPreset: preset,
-    prompt: options.displayPrompt,
-    knownSkills: options.knownSkills,
+  return runPreTurnRouting({
+    ...options,
+    host: options.host ?? getDefaultHostTurnPort(),
   });
-
-  if (preMount.immediate) {
-    if (preMount.turn.phase !== 'idle') {
-      await options.onStateChange?.(preMount.turn, { stage: 'immediate', preMount });
-    }
-    if (preMount.turn.routeKind === 'explicit_slash' && preMount.turn.phase === 'mounted') {
-      const explicitRes = await callHostMountFailOpen(
-        host,
-        {
-          agentPreset: preset,
-          prompt: mountPrompt,
-          ...(sessionId ? { sessionId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
-        },
-        'explicit_slash',
-      );
-      await options.checkAbort?.();
-      const resolved = turnMountStateFromResult(explicitRes);
-      await options.onStateChange?.(resolved, { stage: 'resolved', preMount });
-      return {
-        preMount,
-        resolved,
-        record: toDynamicSkillMountRecord(resolved),
-        didCallHost: true,
-      };
-    }
-    return {
-      preMount,
-      resolved: preMount.turn,
-      record: toDynamicSkillMountRecord(preMount.turn),
-      didCallHost: false,
-    };
-  }
-
-  await options.onStateChange?.(preMount.turn, { stage: 'deciding', preMount });
-  const mountRes = await callHostMountFailOpen(
-    host,
-    {
-      agentPreset: preset,
-      prompt: mountPrompt,
-      ...(sessionId ? { sessionId } : {}),
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-      ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
-      ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    },
-    preMount.turn.routeKind,
-  );
-  await options.checkAbort?.();
-
-  const preserved = mountRes.phase === 'fail_open' && options.preserveOnFailOpen
-    ? options.preserveOnFailOpen
-    : null;
-  const resolved = preserved
-    ? toTurnMountStateFromRecord(preserved)
-    : turnMountStateFromResult(mountRes);
-  const record = preserved && !('expandedSkillId' in preserved)
-    ? preserved
-    : toDynamicSkillMountRecord(resolved);
-
-  await options.onStateChange?.(resolved, { stage: 'resolved', preMount });
-  return {
-    preMount,
-    resolved,
-    record,
-    didCallHost: true,
-  };
 }
 
 // ---------------------------------------------------------------------------

@@ -55,7 +55,7 @@ import {
 import {
   sanitizeDynamicSkillMountRecord,
   type DynamicSkillMountRecord,
-} from './domain-mode-mounting.ts';
+} from './pre-turn-routing.ts';
 
 export { DEFAULT_CANVAS_TITLE };
 export type {

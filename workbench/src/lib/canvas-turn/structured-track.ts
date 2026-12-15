@@ -15,7 +15,7 @@ import {
   projectStructuredTurnArtifacts,
   reconcileResearchTaskStatus,
 } from '../structured-research/index.ts';
-import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
+import { toDynamicSkillMountRecord } from '../pre-turn-routing.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
 import { runDynamicSkillMountForTurn } from '../host-turn-runtime.ts';
 import { recordCanvasSession, sameRepairIdentity } from '../session-associations.ts';

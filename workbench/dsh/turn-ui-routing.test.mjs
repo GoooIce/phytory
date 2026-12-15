@@ -519,6 +519,85 @@ test('Parallel Stage-1 + System One Turn UI Routing shares <= 2500ms budget in 1
   assert.equal(llmUiRes.phase, 'none')
   assert.equal(llmUiRes.turnUiHint?.modality, 'artifact')
   assert.equal(llmUiRes.turnUiHint?.placement, 'stage')
+
+  // Named batch correlation: Stage-1 failure preserves parallel turn_ui hint, and turn_ui failure preserves mounted skills
+  let partialMode = 'stage1_fails_turn_ui_succeeds'
+  const partialMock = await startMockDecisionServer(t, async (record, res) => {
+    if (record.method === 'GET' && record.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        data: [{ id: 'router-fast', kind: 'decision', native_endpoints: ['/v1/decisions'] }],
+      }))
+      return
+    }
+    const parsed = JSON.parse(record.jsonBody.input)
+    if (parsed.task === 'phytory_dynamic_skill_stage1_recall') {
+      if (partialMode === 'stage1_fails_turn_ui_succeeds') {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'stage1 error' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        answers: [
+          { name: 'has_relevant_skill', probability: 0.92 },
+          { name: 'candidate_1', choice: 'matrix-qc', probability: 0.92 },
+        ],
+      }))
+      return
+    }
+    if (parsed.task === 'phytory_turn_ui_routing') {
+      if (partialMode === 'turn_ui_fails_stage1_succeeds') {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'turn_ui error' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        answers: [
+          { name: 'modality', choice: 'artifact' },
+          { name: 'placement', choice: 'stage' },
+        ],
+      }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      answers: [
+        { name: 'should_mount', probability: 0.95 },
+        { name: 'skill_1', choice: 'matrix-qc' },
+      ],
+    }))
+  })
+
+  const partialService = createDynamicSkillMountingService(
+    createMockCtx({ magpieBaseUrl: partialMock.baseOrigin }),
+    {
+      dynamicSkills,
+      auditFile: join(root, 'audit-partial.jsonl'),
+    },
+  )
+
+  const stage1FailedOut = await partialService.mountForTurn({
+    sessionId: 'sess-partial-1',
+    turnKey: 'rpc-partial-1',
+    agentPreset: 'standard',
+    prompt: '构建一个流场剖切微应用并检查矩阵完整性',
+  })
+  assert.equal(stage1FailedOut.phase, 'fail_open')
+  assert.deepEqual(stage1FailedOut.mountedSkills, [])
+  assert.equal(stage1FailedOut.turnUiHint?.modality, 'artifact')
+
+  partialMode = 'turn_ui_fails_stage1_succeeds'
+  const turnUiFailedOut = await partialService.mountForTurn({
+    sessionId: 'sess-partial-1',
+    turnKey: 'rpc-partial-2',
+    agentPreset: 'standard',
+    prompt: '执行矩阵完整性核查',
+  })
+  assert.equal(turnUiFailedOut.phase, 'mounted')
+  assert.deepEqual(turnUiFailedOut.mountedSkills.map((s) => s.id), ['matrix-qc'])
+  assert.equal(turnUiFailedOut.turnUiHint, undefined)
 })
 
 test('unbound session (!workspaceId) creates <stateDir>/generative-session-sandboxes/<sessionId>, injects exact sandbox artifact directory in <turn_ui_hint>, and serves authored files end-to-end', async (t) => {
@@ -529,13 +608,11 @@ test('unbound session (!workspaceId) creates <stateDir>/generative-session-sandb
   const stateDir = join(root, 'state')
   await mkdir(stateDir, { recursive: true })
 
-  const { createTurnUiRoutingOrchestrator } = await import('./turn-ui-routing.mjs')
   const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
   const { createConfinedAssetsHandler } = await import('./confined-assets.mjs')
   const { extractArtifactTouchesFromPaths } = await import(
     '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
   )
-  assert.equal(typeof createTurnUiRoutingOrchestrator, 'function')
 
   const mockLlm = createMockLlm(() =>
     JSON.stringify({

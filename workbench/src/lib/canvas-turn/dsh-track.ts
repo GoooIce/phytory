@@ -1,7 +1,7 @@
 import { useWorkbench } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
-import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
+import { toDynamicSkillMountRecord } from '../pre-turn-routing.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel, localizeReasoningEffortLabel, shortModelDisplayName } from '../execution-channel.ts';

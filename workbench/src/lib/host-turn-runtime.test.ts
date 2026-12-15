@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { getHostDriftState, resetHostDriftForTests } from './dsh-host-drift.ts';
-import type { DynamicSkillMountRecord } from './domain-mode-mounting.ts';
+import type { DynamicSkillMountRecord } from './pre-turn-routing.ts';
 import {
   answerRuntimeApproval,
   createIncrementalSessionPoller,

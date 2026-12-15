@@ -4,7 +4,7 @@
  *   1. Immediate Canvas DSH dispatch (`executeDraftSubmitWithGates` -> `submitInlineCanvasDraft`)
  *   2. Structured Canvas draft dispatch (`shouldUseStructuredDraftDispatch` -> `dispatchCanvasRequest`)
  *   3. Queued Canvas branch follow-up (`requestBranchSend` across store ticks -> auto-dispatch)
- *   4. Session Mode error-retry recovery (`restoreSessionDraftOnError`)
+ *   4. Session Mode error-retry recovery (`ComposerInteractionEngine.recoverAfterError`)
  */
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
@@ -29,7 +29,7 @@ import {
 } from './canvas-turn/index.ts';
 import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
-import { restoreSessionDraftOnError } from './domain-mode-mounting.ts';
+import { createComposerInteractionEngine } from './composer-interaction-engine.ts';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 
 const database = new Map<IDBValidKey, unknown>();
@@ -402,16 +402,25 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
   assert.equal(env.host.submittedPrompts.length, 1);
 
   // Track 4: Session Mode error-retry recovery restores draft without clobbering new typing
-  const recovered = restoreSessionDraftOnError({
+  const composerEngine = createComposerInteractionEngine({
+    initialContext: {
+      draftText: '',
+      enabled: false,
+      locked: false,
+      activePreset: 'standard',
+    },
+  });
+  const recovered = composerEngine.recoverAfterError({
     currentDraft: '',
-    submittedText: '对当前数据执行基线核查并汇总结果。',
+    restoreDraftOnError: '对当前数据执行基线核查并汇总结果。',
   });
   assert.equal(recovered.draft, '对当前数据执行基线核查并汇总结果。');
 
   // If the user already typed a brand-new draft while the failed request settled, do not clobber it
-  const preservedNewTyping = restoreSessionDraftOnError({
+  const preservedNewTyping = composerEngine.recoverAfterError({
     currentDraft: '用户已重新输入的新问题',
-    submittedText: '旧问题',
+    restoreDraftOnError: '旧问题',
   });
   assert.equal(preservedNewTyping.draft, '用户已重新输入的新问题');
+  composerEngine.dispose();
 });

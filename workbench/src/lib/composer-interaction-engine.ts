@@ -34,9 +34,6 @@ import {
   type SlashQueryMatch,
 } from './canvas-slash-skills.ts';
 import type { WorkbenchLocale } from './settings.ts';
-import {
-  restoreSessionDraftOnError,
-} from './domain-mode-mounting.ts';
 import type {
   DshSkillOption,
   WorkspaceSearchResult,
@@ -1032,10 +1029,9 @@ export function createComposerInteractionEngine(
     },
 
     recoverAfterError(input) {
-      return restoreSessionDraftOnError({
-        currentDraft: input.currentDraft,
-        submittedText: input.restoreDraftOnError,
-      });
+      return {
+        draft: input.currentDraft || input.restoreDraftOnError,
+      };
     },
 
     resetTransientAfterSubmit() {

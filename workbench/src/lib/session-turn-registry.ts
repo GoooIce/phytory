@@ -18,7 +18,10 @@
  *   object/array rebuilt strictly on mutation (React 19 invariant).
  */
 import { useCallback, useSyncExternalStore } from 'react';
-import type { DomainModeTurnMountState } from './domain-mode-mounting.ts';
+import {
+  collectActiveStageViewsForTurn,
+  type DomainModeTurnMountState,
+} from './pre-turn-routing.ts';
 import {
   defaultMaterialsHost,
   type DshSkillOption,
@@ -43,10 +46,8 @@ import {
 } from './session-draft-store.ts';
 import { sessionLabel } from './session-label.ts';
 import {
-  extractGenerativeViewsFromMarkdown,
   extractStageEventsFromSessionLog,
   stageWorkspaceKey,
-  summarizeActiveStageViewsForRouting,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
   type SessionStageStoreApi,
@@ -785,20 +786,15 @@ export function createSessionTurnRegistry(
 
       try {
         const host = getHost();
-        const turnMarkdownViews: ActiveStageViewInput[] = [];
         const priorTurns = existingSnap?.sessionData.parsed.turns ?? [];
-        for (let i = priorTurns.length - 1; i >= 0 && turnMarkdownViews.length < 16; i -= 1) {
-          const resp = priorTurns[i]?.response;
-          if (resp) {
-            turnMarkdownViews.push(...extractGenerativeViewsFromMarkdown(resp));
-          }
-        }
-        const stageRoutingSummary = summarizeActiveStageViewsForRouting(
-          getStageStore().getState().getWorkspaceSlice(originWorkspaceId),
-          [...(input.activeStageViews ?? []), ...turnMarkdownViews],
-        );
+        const stageRoutingSummary = collectActiveStageViewsForTurn({
+          stageSlice: getStageStore().getState().getWorkspaceSlice(originWorkspaceId),
+          extraViews: input.activeStageViews,
+          responseMarkdowns: priorTurns.slice().reverse().map((turn) => turn?.response),
+          focusedStageViewId: input.focusedStageViewId,
+        });
         const effectiveActiveStageViews = stageRoutingSummary.activeStageViews;
-        const effectiveFocusedStageViewId = input.focusedStageViewId ?? stageRoutingSummary.focusedStageViewId;
+        const effectiveFocusedStageViewId = stageRoutingSummary.focusedStageViewId;
 
         const turnResult = await runSessionModeTurn({
           sessionId: initialSessionId,

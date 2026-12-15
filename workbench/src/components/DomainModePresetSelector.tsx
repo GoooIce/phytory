@@ -8,8 +8,10 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../canvas/icons.tsx';
-import { partitionExecutionModePresets } from '../lib/domain-mode-mounting.ts';
-import { localizePresetLabel } from '../lib/execution-channel.ts';
+import {
+  localizePresetLabel,
+  resolveBuiltinPresetOptions,
+} from '../lib/execution-channel.ts';
 import type { DshPresetOption } from '../lib/host-bridge.ts';
 import {
   computePopoverPosition,
@@ -81,12 +83,12 @@ export function DomainModePresetSelector({
   const menuId = useId();
   const triggerId = useId();
 
-  const grouped = useMemo(
-    () => partitionExecutionModePresets(presets, locale),
+  const builtinOptions = useMemo(
+    () => resolveBuiltinPresetOptions(presets, locale),
     [presets, locale],
   );
 
-  const activeBuiltin = grouped.builtinOptions.find((item) => item.id === value) ?? null;
+  const activeBuiltin = builtinOptions.find((item) => item.id === value) ?? null;
   const isDraftOverridden = scope === 'draft' && Boolean(defaultPreset && value !== defaultPreset);
   const activeName = activeBuiltin?.name ?? localizePresetLabel(value, undefined, locale);
   const activeDescription = activeBuiltin?.description ?? '';
@@ -244,7 +246,7 @@ export function DomainModePresetSelector({
       data-domain-mode-group="builtin"
     >
       <div className="wb-dm-group-title">{isEn ? 'Built-in execution modes' : '内置执行模式'}</div>
-      {grouped.builtinOptions.map((item) => {
+      {builtinOptions.map((item) => {
         const isSelected = item.id === value;
         return (
           <button
