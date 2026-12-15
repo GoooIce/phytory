@@ -1258,45 +1258,27 @@ export function GenerativeSurface<TContext = unknown>({
   fallback,
   onIntent,
 }: GenerativeSurfaceProps<TContext>): ReactNode {
-  const sourceResetKey = source.kind === 'phytory-ui'
-    ? 'phytory-ui'
-    : `structured:${source.blocks.map((b) => b.id).join(',')}`;
-
-  const [stateSnapshot, setStateSnapshot] = useState<{
-    key: string;
-    overrides: Record<string, unknown>;
-  }>({ key: sourceResetKey, overrides: {} });
-
-  const activeOverrides = useMemo(
-    () => (stateSnapshot.key === sourceResetKey ? stateSnapshot.overrides : {}),
-    [sourceResetKey, stateSnapshot.key, stateSnapshot.overrides],
-  );
+  const [stateOverrides, setStateOverrides] = useState<Record<string, unknown>>({});
 
   const evaluation = useMemo(
     () =>
       evaluateSurface(source, catalog, {
-        stateOverrides: activeOverrides,
+        stateOverrides,
         maxBlocks,
       }),
-    [activeOverrides, catalog, maxBlocks, source],
+    [catalog, maxBlocks, source, stateOverrides],
   );
 
   const handleDispatch = useCallback(
     (intent: SurfaceIntent) => {
       if (intent.type === 'local_state') {
-        setStateSnapshot((prev) => {
-          const base = prev.key === sourceResetKey ? prev.overrides : {};
-          return {
-            key: sourceResetKey,
-            overrides: applyLocalStateIntent(base, evaluation.initialState, intent),
-          };
-        });
+        setStateOverrides((prev) => applyLocalStateIntent(prev, evaluation.initialState, intent));
         return;
       }
       if (canDispatchIntent ? !canDispatchIntent(intent) : readOnly) return;
       onIntent?.(intent);
     },
-    [canDispatchIntent, evaluation.initialState, onIntent, readOnly, sourceResetKey],
+    [canDispatchIntent, evaluation.initialState, onIntent, readOnly],
   );
 
   if (evaluation.status === 'failed') {

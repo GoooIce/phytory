@@ -70,24 +70,11 @@ export interface BlockCatalog<TContext = unknown> {
   toSystemPromptSlice(): string;
 }
 
-export interface StructuredBlockInput {
-  readonly id: string;
-  readonly blockName: string;
-  readonly props: Record<string, unknown>;
-  readonly children?: readonly string[];
+export interface GenerativeSurfaceSource {
+  readonly kind: 'phytory-ui';
+  readonly code: string;
+  readonly isStreaming: boolean;
 }
-
-export type GenerativeSurfaceSource =
-  | {
-      readonly kind: 'structured-blocks';
-      readonly blocks: readonly StructuredBlockInput[];
-      readonly rootIds?: readonly string[];
-    }
-  | {
-      readonly kind: 'phytory-ui';
-      readonly code: string;
-      readonly isStreaming: boolean;
-    };
 
 export interface EvaluatedSurfaceNode {
   readonly id: string;
@@ -98,7 +85,7 @@ export interface EvaluatedSurfaceNode {
 
 export interface SurfaceEvaluation {
   readonly status: 'ready' | 'streaming' | 'failed';
-  readonly adapter: 'structured-blocks' | 'phytory-ui';
+  readonly adapter: 'phytory-ui';
   readonly securityRejected: boolean;
   readonly rootIds: readonly string[];
   readonly nodes: ReadonlyMap<string, EvaluatedSurfaceNode>;
