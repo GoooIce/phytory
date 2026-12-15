@@ -9,19 +9,17 @@ import type {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
-import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
 import {
   extractGenerativeArtifactRefFromCard,
   type GenerativeArtifactInspection,
 } from '../lib/generative-artifacts-client.ts';
-import type {
-  IsolatedPanelReturnRejectedInfo,
-  IsolatedPanelReturnResult,
-  IsolatedPanelStageReturnHandler,
-} from '../lib/isolated-panel-coordinator.ts';
 import {
   buildIsolatedPanelInitPayload,
-  isIsolatedPanelCard,
+  type IsolatedPanelReturnRejectedInfo,
+  type IsolatedPanelReturnResult,
+  type IsolatedPanelStageReturnHandler,
+} from '../lib/isolated-panel-coordinator.ts';
+import {
   isQueryablePresetCard,
   useSessionStageStore,
   type SelectedVariableRef,
@@ -319,7 +317,6 @@ export function ReportFocusedView({
     effectiveArtifactInspection?.hash,
     isEn,
   ]);
-  const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const hasCompanionTable = Boolean(card.table && card.table.columns.length > 0);
@@ -882,16 +879,6 @@ export function ReportFocusedView({
             pinned={pinned}
             initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
-          />
-        ) : isolated && card.isolatedPanelUrl ? (
-          <IsolatedDomainPanel
-            panelId={card.id}
-            title={card.title}
-            url={card.isolatedPanelUrl}
-            payload={isolatedPanelPayload}
-            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
-            compact={false}
-            presentationMode={presentationMode}
           />
         ) : (
           <>

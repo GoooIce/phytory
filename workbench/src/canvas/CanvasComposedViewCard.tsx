@@ -432,6 +432,21 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
         ?? phytoryWorkspaceId
         ?? sessionModeWorkspaceId
         ?? null;
+      const dispatchCanvasArtifactFollowup = owner
+        ? (draftPrompt: string) => {
+            if (readOnly || !owner.canMutate || owner.cardArchived) return false;
+            const res = dispatchComposedViewGenerativeIntent(
+              { type: 'prefill_followup', prompt: draftPrompt },
+              {
+                nodeId: owner.nodeId,
+                canMutate: owner.canMutate,
+                cardArchived: owner.cardArchived,
+                onCloseFullscreen: owner.onCloseFullscreen,
+              },
+            );
+            return res.status === 'spawned';
+          }
+        : undefined;
       return (
         <div data-composed-structured-block="generative_artifact">
           <GenerativeArtifactSurface
@@ -448,21 +463,10 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
             chromeMode={ctxMode === 'canvas-card' ? 'compact-canvas-card' : 'embedded-controls'}
             compact={ctxMode === 'drawer'}
             presentationMode={ctxMode === 'fullscreen'}
-            onPrefillFollowup={
-              owner
-                ? (draftPrompt) => {
-                    if (readOnly || !owner.canMutate || owner.cardArchived) return false;
-                    const res = dispatchComposedViewGenerativeIntent(
-                      { type: 'prefill_followup', prompt: draftPrompt },
-                      {
-                        nodeId: owner.nodeId,
-                        canMutate: owner.canMutate,
-                        cardArchived: owner.cardArchived,
-                        onCloseFullscreen: owner.onCloseFullscreen,
-                      },
-                    );
-                    return res.status === 'spawned';
-                  }
+            onPrefillFollowup={dispatchCanvasArtifactFollowup}
+            onCite={
+              dispatchCanvasArtifactFollowup
+                ? (_event, { formattedFollowupPrompt }) => dispatchCanvasArtifactFollowup(formattedFollowupPrompt)
                 : undefined
             }
             onOpenDetails={

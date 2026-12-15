@@ -8,15 +8,14 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  buildIsolatedPanelInitPayload,
   createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   handleStagePresentationKeyDown,
+  workbenchPanelCoordinator,
   type IsolatedPanelMessageContext,
 } from './isolated-panel-coordinator.ts';
-import {
-  createWorkbenchPanelCoordinator,
-  workbenchPanelCoordinator,
-} from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
@@ -28,7 +27,6 @@ import {
   sendReportCardToCanvas,
 } from './session-canvas-handoff.ts';
 import {
-  buildIsolatedPanelInitPayload,
   createSessionStageStore,
   useSessionStageStore,
 } from './session-stage-store.ts';
@@ -238,7 +236,7 @@ const harnessPromise = (async () => {
         setSessionComposerDraft,
       } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
-      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+      import { workbenchPanelCoordinator } from './isolated-panel-coordinator.ts';
 
       async function withSsrEnv<T>(run: () => Promise<T>): Promise<T> {
         const g = globalThis as Record<string, unknown>;
@@ -298,18 +296,25 @@ const harnessPromise = (async () => {
           const wsId = 'ws-smoke-e2e';
           const smokeCard = {
             id: 'smoke-stage-panel',
-            kind: 'preset' as const,
+            viewId: 'smoke-stage-panel',
+            kind: 'artifact' as const,
             title: '中性烟测隔离面板',
             badge: '烟测微面板',
-            source: 'workspace_local' as const,
+            source: 'session_artifact' as const,
             span: 'wide' as const,
             stageViewId: 'smoke-view',
             status: 'ready' as const,
             pinned: false,
             stale: false,
             fingerprint: 'smoke-panel-fp-v1',
-            isolatedPanelUrl: '/workspace-assets/ws-smoke-e2e/panels/index.html',
-            provenance: { mode: 'isolated-panel' },
+            isolatedPanelUrl: '/workspace-assets/ws-smoke-e2e/.phytory/artifacts/smoke-stage-panel/index.html',
+            provenance: {
+              mode: 'generative-artifact',
+              artifactId: 'smoke-stage-panel',
+              scopeId: wsId,
+              viewId: 'smoke-stage-panel',
+              entry: 'index.html',
+            },
           };
 
           const stage = useSessionStageStore.getState();

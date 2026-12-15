@@ -19,13 +19,13 @@ import type {
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
-import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
 import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
-import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
-import type {
-  IsolatedPanelReturnRejectedInfo,
-  IsolatedPanelReturnResult,
-  IsolatedPanelStageReturnHandler,
+import {
+  buildIsolatedPanelInitPayload,
+  workbenchPanelCoordinator,
+  type IsolatedPanelReturnRejectedInfo,
+  type IsolatedPanelReturnResult,
+  type IsolatedPanelStageReturnHandler,
 } from '../lib/isolated-panel-coordinator.ts';
 import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import {
@@ -36,7 +36,6 @@ import {
 } from '../lib/generative-surface/index.ts';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
-  buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
   type SelectedVariableRef,
@@ -1034,13 +1033,12 @@ export function ReportStageCard({
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
-  const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
   const isCompactSpan = resolvedSpan === 'compact';
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
-  const hasContent = blocks.length > 0 || isolated;
+  const hasContent = blocks.length > 0;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
   const cardShowsMissingPill = Boolean(
     (card.subscribesTo && card.subscribesTo.respectsSemanticMissing !== false)
@@ -1265,16 +1263,6 @@ export function ReportStageCard({
               </button>
             ) : null}
           </div>
-        ) : isolated && card.isolatedPanelUrl ? (
-          <IsolatedDomainPanel
-            panelId={card.id}
-            title={card.title}
-            url={card.isolatedPanelUrl}
-            payload={isolatedPanelPayload}
-            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
-            compact
-            presentationMode={presentationMode}
-          />
         ) : hasContent ? (
           <ReportStageBlocksSurface
             cardId={card.id}

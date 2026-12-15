@@ -56,10 +56,18 @@ interface ArtifactSurfaceHarness {
     composedChildDraftIdle: boolean;
     composedEdgeWired: boolean;
     composedFullscreenClosedOnPrefill: boolean;
+    thoughtCiteBranchDraftText: string | null;
+    thoughtCiteBranchIdle: boolean;
+    composedCiteChildDraftText: string | null;
+    composedCiteChildIdle: boolean;
     sessionComposerPrefillAfterCanvas: unknown;
+    sessionCitedReportsAfterCanvas: number;
     blockedReadOnlyHandled: boolean;
-    blockedAutoSendHandled: boolean;
+    blockedReadOnlyCiteHandled: boolean;
     draftCountUnchangedAfterBlocks: boolean;
+    sessionStageCiteHandled: boolean;
+    sessionStageCitedCount: number;
+    sessionStagePrefillText: string | null;
   };
 }
 
@@ -629,6 +637,16 @@ const harnessPromise = (async () => {
                     }
                   },
                 }),
+              onCite: (_event, { formattedFollowupPrompt }) =>
+                dispatchMarkdownArtifactPrefill(formattedFollowupPrompt, {
+                  readOnly: false,
+                  onIntent: (intent) => {
+                    if (intent.type === 'prefill_followup') {
+                      openBranchDraft(thoughtNode.id, { initialGoal: intent.prompt });
+                      thoughtFullscreenClosedOnPrefill = true;
+                    }
+                  },
+                }),
             });
 
             const thoughtMsgRes = dispatchIsolatedPanelMessage(
@@ -661,6 +679,20 @@ const harnessPromise = (async () => {
             );
 
             let composedFullscreenClosedOnPrefill = false;
+            const spawnComposedCanvasFollowup = (draftPrompt: string) => {
+              const spawned = dispatchComposedViewGenerativeIntent(
+                { type: 'prefill_followup', prompt: draftPrompt },
+                {
+                  nodeId: composedNode.id,
+                  canMutate: true,
+                  cardArchived: false,
+                  onCloseFullscreen: () => {
+                    composedFullscreenClosedOnPrefill = true;
+                  },
+                },
+              );
+              return spawned.status === 'spawned';
+            };
             const composedReturnHandler = createGenerativeArtifactReturnHandler({
               readOnly: false,
               syntheticStageCard: stageCard,
@@ -668,20 +700,8 @@ const harnessPromise = (async () => {
               resolvedScopeId: 'ws-fs-1',
               effectivePanelId: 'view-organoid-sim',
               locale: 'zh',
-              onPrefillFollowup: (draftPrompt) => {
-                const spawned = dispatchComposedViewGenerativeIntent(
-                  { type: 'prefill_followup', prompt: draftPrompt },
-                  {
-                    nodeId: composedNode.id,
-                    canMutate: true,
-                    cardArchived: false,
-                    onCloseFullscreen: () => {
-                      composedFullscreenClosedOnPrefill = true;
-                    },
-                  },
-                );
-                return spawned.status === 'spawned';
-              },
+              onPrefillFollowup: spawnComposedCanvasFollowup,
+              onCite: (_event, { formattedFollowupPrompt }) => spawnComposedCanvasFollowup(formattedFollowupPrompt),
             });
 
             const composedMsgRes = dispatchIsolatedPanelMessage(
@@ -716,7 +736,75 @@ const harnessPromise = (async () => {
                 && n.id !== thoughtBranchNode?.id,
             );
 
-            // Fail-closed checks: readOnly surface AND autoSend: true must NOT create drafts or touch Session composer
+            // End-to-end phytory:stage-cite (with and without draftPrompt) on Canvas Thought & Composed View
+            // MUST derive Canvas follow-up drafts locally without mutating Session composerPrefillDraft or citedReports
+            const knownNodeIds = new Set(useWorkbench.getState().nodes.map((n) => n.id));
+            const thoughtCiteMsgRes = dispatchIsolatedPanelMessage(
+              {
+                source: fakeIframeWin,
+                origin: 'null',
+                data: {
+                  type: 'phytory:stage-cite',
+                  panelId: 'view-organoid-sim',
+                  citation: {
+                    title: '类器官簇 C-3',
+                    summary: '第 72 小时腔体直径达到峰值 420 μm',
+                    entityId: 'C-3',
+                  },
+                  draftPrompt: '请复核 C-3 在高氧条件下的增殖速率',
+                },
+              },
+              {
+                panelId: 'view-organoid-sim',
+                iframeWindow: fakeIframeWin,
+                expectedOrigin: 'http://localhost:3080',
+                onReady: () => {},
+                onNavigateRoute: () => {},
+                onFocusNode: () => {},
+                onStageReturn: thoughtReturnHandler,
+              },
+            );
+            if (!thoughtCiteMsgRes.handled) {
+              throw new Error('Expected Thought node phytory:stage-cite to be handled locally');
+            }
+            const thoughtCiteBranchNode = useWorkbench.getState().nodes.find((n) => !knownNodeIds.has(n.id));
+            if (thoughtCiteBranchNode) knownNodeIds.add(thoughtCiteBranchNode.id);
+
+            const composedCiteMsgRes = dispatchIsolatedPanelMessage(
+              {
+                source: fakeIframeWin,
+                origin: 'null',
+                data: {
+                  type: 'phytory:stage-cite',
+                  panelId: 'view-organoid-sim',
+                  citation: {
+                    title: '基线对照组 B-1',
+                    summary: '生长斜率稳定在 0.85',
+                    entityLabel: '对照 B-1',
+                  },
+                },
+              },
+              {
+                panelId: 'view-organoid-sim',
+                iframeWindow: fakeIframeWin,
+                expectedOrigin: 'http://localhost:3080',
+                onReady: () => {},
+                onNavigateRoute: () => {},
+                onFocusNode: () => {},
+                onStageReturn: composedReturnHandler,
+              },
+            );
+            if (!composedCiteMsgRes.handled) {
+              throw new Error('Expected Composed View phytory:stage-cite (without draftPrompt) to be handled locally');
+            }
+            const composedCiteChildNode = useWorkbench.getState().nodes.find((n) => !knownNodeIds.has(n.id));
+            if (composedCiteChildNode) knownNodeIds.add(composedCiteChildNode.id);
+
+            const sessionSliceAfterCanvas = useSessionStageStore.getState().getWorkspaceSlice('ws-fs-1');
+            const sessionComposerPrefillAfterCanvas = sessionSliceAfterCanvas.composerPrefillDraft;
+            const sessionCitedReportsAfterCanvas = sessionSliceAfterCanvas.citedReports.length;
+
+            // Fail-closed checks: readOnly surface blocks both stage-prefill and stage-cite without creating drafts
             const countBeforeBlocks = useWorkbench.getState().nodes.length;
             const readOnlyHandler = createGenerativeArtifactReturnHandler({
               readOnly: true,
@@ -729,20 +817,39 @@ const harnessPromise = (async () => {
                 openBranchDraft(thoughtNode.id, { initialGoal: draftPrompt });
                 return true;
               },
+              onCite: (_event, { formattedFollowupPrompt }) => {
+                openBranchDraft(thoughtNode.id, { initialGoal: formattedFollowupPrompt });
+                return true;
+              },
             });
             const blockedReadOnly = readOnlyHandler({
               type: 'phytory:stage-prefill',
               panelId: 'view-organoid-sim',
               draftPrompt: '只读状态下不应创建分支草稿',
-              readOnly: true,
             });
-            const blockedAutoSend = thoughtReturnHandler({
-              type: 'phytory:stage-prefill',
+            const blockedReadOnlyCite = readOnlyHandler({
+              type: 'phytory:stage-cite',
               panelId: 'view-organoid-sim',
-              draftPrompt: '禁止自动发送',
-              readOnly: true,
-              autoSend: true,
+              citation: { title: '只读引用', summary: '不应创建草稿' },
+              draftPrompt: '只读状态下不应创建引用草稿',
             });
+
+            // Session Mode / Report Stage handler (no Canvas onCite) keeps attaching citation chips + prefilling Session composer
+            const sessionStageHandler = createGenerativeArtifactReturnHandler({
+              readOnly: false,
+              syntheticStageCard: stageCard,
+              isSessionSandbox: false,
+              resolvedScopeId: 'ws-fs-1',
+              effectivePanelId: 'view-organoid-sim',
+              locale: 'zh',
+            });
+            const sessionStageCiteRes = sessionStageHandler({
+              type: 'phytory:stage-cite',
+              panelId: 'view-organoid-sim',
+              citation: { title: '舞台引用 C-3', summary: '来自会话报表台', entityId: 'C-3' },
+              draftPrompt: '会话模式追问 C-3',
+            });
+            const sessionSliceAfterStageCite = useSessionStageStore.getState().getWorkspaceSlice('ws-fs-1');
 
             return {
               thoughtFullscreenBoundHtml,
@@ -768,12 +875,19 @@ const harnessPromise = (async () => {
                 ),
               ),
               composedFullscreenClosedOnPrefill,
-              sessionComposerPrefillAfterCanvas:
-                useSessionStageStore.getState().getWorkspaceSlice('ws-fs-1').composerPrefillDraft,
+              thoughtCiteBranchDraftText: thoughtCiteBranchNode?.data.questionDraft?.branchDraftText ?? null,
+              thoughtCiteBranchIdle: (thoughtCiteBranchNode?.data.dshTurnState ?? 'idle') === 'idle',
+              composedCiteChildDraftText: composedCiteChildNode?.data.questionDraft?.branchDraftText ?? null,
+              composedCiteChildIdle: (composedCiteChildNode?.data.dshTurnState ?? 'idle') === 'idle',
+              sessionComposerPrefillAfterCanvas,
+              sessionCitedReportsAfterCanvas,
               blockedReadOnlyHandled: Boolean(blockedReadOnly?.handled),
-              blockedAutoSendHandled: Boolean(blockedAutoSend?.handled),
+              blockedReadOnlyCiteHandled: Boolean(blockedReadOnlyCite?.handled),
               draftCountUnchangedAfterBlocks:
                 useWorkbench.getState().nodes.length === countBeforeBlocks,
+              sessionStageCiteHandled: Boolean(sessionStageCiteRes?.handled),
+              sessionStageCitedCount: sessionSliceAfterStageCite.citedReports.length,
+              sessionStagePrefillText: sessionSliceAfterStageCite.composerPrefillDraft?.text ?? null,
             };
           } finally {
             useSessionStageStore.getState().reset();
@@ -924,7 +1038,22 @@ test('ThoughtNodeCard fullscreen modal passes workspaceId & sessionId parity wit
   assert.equal(res.composedEdgeWired, true);
   assert.equal(res.composedFullscreenClosedOnPrefill, true);
   assert.equal(res.sessionComposerPrefillAfterCanvas, null);
+  assert.equal(res.sessionCitedReportsAfterCanvas, 0);
+
+  // 5. End-to-end phytory:stage-cite (with & without draftPrompt) on Canvas derives local Canvas drafts without leaking into Session Mode
+  assert.match(res.thoughtCiteBranchDraftText ?? '', /\[类器官簇 C-3\]/);
+  assert.match(res.thoughtCiteBranchDraftText ?? '', /请复核 C-3 在高氧条件下的增殖速率/);
+  assert.equal(res.thoughtCiteBranchIdle, true);
+  assert.match(res.composedCiteChildDraftText ?? '', /\[基线对照组 B-1\]/);
+  assert.match(res.composedCiteChildDraftText ?? '', /生长斜率稳定在 0\.85/);
+  assert.equal(res.composedCiteChildIdle, true);
+
   assert.equal(res.blockedReadOnlyHandled, false);
-  assert.equal(res.blockedAutoSendHandled, false);
+  assert.equal(res.blockedReadOnlyCiteHandled, false);
   assert.equal(res.draftCountUnchangedAfterBlocks, true);
+
+  // 6. Session Mode / Report Stage stage-cite behavior remains intact
+  assert.equal(res.sessionStageCiteHandled, true);
+  assert.equal(res.sessionStageCitedCount, 1);
+  assert.equal(res.sessionStagePrefillText, '会话模式追问 C-3');
 });

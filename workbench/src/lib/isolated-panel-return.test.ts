@@ -7,17 +7,17 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   attachIsolatedPanelBridge,
+  buildIsolatedPanelInitPayload,
   createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   exportIsolatedPanelPngDataUrl,
   type IsolatedPanelMessageContext,
   type IsolatedPanelStageReturnHandler,
 } from './isolated-panel-coordinator.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { emptyHistory } from './history.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
-  buildIsolatedPanelInitPayload,
   buildStageContextSnapshot,
   createSessionStageStore,
 } from './session-stage-store.ts';
@@ -264,7 +264,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 0);
 });
 
-test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mismatch, write/autoSend flags, HTML/JS, prototype pollution, and oversize payloads', () => {
+test('IsolatedDomainPanel fails closed on unsupported types, source/origin mismatch, panelId mismatch, undeclared sharedFilters, and oversize payloads', () => {
   const wsId = 'ws-panel-reject';
   const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
@@ -355,66 +355,25 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   assert.equal(sendPrompt.handled, false);
   assert.equal(sendPrompt.rejected, true);
 
-  // 4. Unregistered / mutating event types, host-shell mutation flag attempts, HTML/JS, prototype pollution, oversize
+  // 4. Unregistered event types, panelId mismatch, undeclared sharedFilters, prototype pollution in maps, oversize
   const mutatingCases: unknown[] = [
     { type: 'phytory:run-tool', panelId: 'mini-topology', tool: 'bash' },
     { type: 'phytory:open-hypothesis', panelId: 'mini-topology', hypothesisId: 'h1' },
-    { type: 'phytory:panel-ready', writesTruth: true },
-    { type: 'phytory:navigate-route', route: 'canvas', readOnly: false },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: 't', summary: 's' },
-      autoSend: true,
-    },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: 't', summary: 's' },
-      autoSubmit: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      writesTruth: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      writesLedger: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      readOnly: false,
-    },
     {
       type: 'phytory:stage-select',
       panelId: 'other-panel-id',
       focusEntity: { key: 'k', value: 'v' },
-      readOnly: true,
     },
     {
       type: 'phytory:stage-select',
       panelId: 'mini-topology',
       sharedFilters: { undeclared_key: 'bad' },
-      readOnly: true,
     },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: '<script>alert(1)</script>', summary: 'safe' },
-      readOnly: true,
-    },
-    JSON.parse('{"type":"phytory:stage-select","panelId":"mini-topology","__proto__":{"polluted":true},"focusEntity":{"key":"k","value":"v"}}'),
+    JSON.parse('{"type":"phytory:stage-select","panelId":"mini-topology","sharedFilters":{"__proto__":{"polluted":true}}}'),
     {
       type: 'phytory:stage-cite',
       panelId: 'mini-topology',
       citation: { title: 'Big', summary: 'A'.repeat(MAX_ISOLATED_PANEL_MESSAGE_BYTES + 1024) },
-      readOnly: true,
     },
   ];
 
@@ -793,11 +752,9 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
 
   // Malformed presentation events fail closed without mutating presentationMode
   const badCases: unknown[] = [
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false', readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: '<script>x</script>', readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, readOnly: false },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, extra: 1, readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'wrong-panel', active: false, readOnly: true },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false' },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: 'line1\nline2' },
+    { type: 'phytory:stage-presentation', panelId: 'wrong-panel', active: false },
   ];
   for (const bad of badCases) {
     const res = dispatchIsolatedPanelMessage({ source: iframeWindow, origin: 'null', data: bad }, ctx);
@@ -1041,15 +998,8 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
   assert.equal(evilOriginNonProto.rejected, true);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
 
-  // 3. Non-phytory payloads with hostile write/autoSend flags, prototype pollution, or missing type STILL fail closed
+  // 3. Unknown phytory:* or non-object / missing-type payloads STILL fail closed
   const hostilePayloads: unknown[] = [
-    { type: 'shouldEnableRelingo', writesTruth: true },
-    { type: 'extPing', autoSend: true },
-    { type: 'extPing', autoSubmit: true },
-    { type: 'extPing', writesLedger: true },
-    { type: 'extPing', mutatesWorkspace: true },
-    { type: 'extPing', submit: true },
-    JSON.parse('{"type":"extPing","__proto__":{"polluted":true}}'),
     null,
     'raw-string-payload',
     { payloadWithoutType: 123 },

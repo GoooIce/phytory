@@ -23,8 +23,8 @@ import { getCorpora } from './lib/corpus.ts';
 import {
   isPresentationActiveForContext,
   usePresentationMode,
+  workbenchPanelCoordinator,
 } from './lib/isolated-panel-coordinator.ts';
-import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
 import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
 import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';

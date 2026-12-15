@@ -52,10 +52,14 @@ export declare const REPORT_STAGE_EXTENDED_CHART_TYPES: readonly [
 export declare const ISOLATED_PANEL_RETURN_EVENT_TYPES: readonly [
   'phytory:stage-select',
   'phytory:stage-cite',
+  'phytory:stage-prefill',
+  'phytory:stage-action-request',
   'phytory:stage-send-canvas',
   'phytory:stage-presentation',
   'phytory:stage-export-image',
+  'phytory:stage-read-asset',
 ];
+export declare const SANDBOX_RETURN_MESSAGE_TYPES: typeof ISOLATED_PANEL_RETURN_EVENT_TYPES;
 export declare const REPORT_LOCAL_DATA_EXTENSIONS: readonly [
   '.sqlite',
   '.sqlite3',
@@ -568,6 +572,18 @@ export type IsolatedPanelReadOnlyReturnEvent =
       readOnly: true;
     }
   | {
+      type: 'phytory:stage-prefill';
+      panelId: string;
+      draftPrompt: string;
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-action-request';
+      panelId: string;
+      stageAction: ValidatedStageAction;
+      readOnly: true;
+    }
+  | {
       type: 'phytory:stage-send-canvas';
       panelId: string;
       report: {
@@ -595,6 +611,17 @@ export type IsolatedPanelReadOnlyReturnEvent =
       dataUrl: string;
       readOnly: true;
     };
+
+export interface SandboxReadAssetMessage {
+  type: 'phytory:stage-read-asset';
+  panelId: string;
+  requestId: string;
+  relPath: string;
+  scope: 'workspace' | 'artifact';
+  readOnly: true;
+}
+
+export type SandboxReturnMessage = IsolatedPanelReadOnlyReturnEvent | SandboxReadAssetMessage;
 
 export interface StageContextChipPayload {
   workspaceId: string;
@@ -934,10 +961,15 @@ export {
   type BuildReportStageCardFromArtifactInput,
 } from './generative-artifact-contract.mjs';
 
-export declare function validateIsolatedPanelReturnMessage(
+export declare function parseSandboxReturnMessage(
   rawMessage: unknown,
-  options?: { expectedPanelId?: string; sharedFilterDefs?: readonly ReportFilterDef[]; maxBytes?: number },
-): { ok: true; event: IsolatedPanelReadOnlyReturnEvent } | { ok: false; error: string };
+  options?: {
+    expectedPanelId?: string | null;
+    filterDefs?: readonly ReportFilterDef[] | null;
+    sharedFilterDefs?: readonly ReportFilterDef[] | null;
+    maxBytes?: number;
+  },
+): { ok: true; event: SandboxReturnMessage } | { ok: false; error: string };
 
 export declare function validateStageContextChipPayload(
   raw: unknown,

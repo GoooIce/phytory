@@ -1050,7 +1050,7 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
   const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
   const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
   const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
-  const { workbenchPanelCoordinator } = await import('./workbench-panel-coordinator.ts');
+  const { workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
   const { useWorkbench } = await import('../store.ts');
 
   const prevState = useWorkbench.getState();

@@ -3,7 +3,7 @@
  * for Session Mode's Workspace Report Stage (ADR-0016 / ADR-0020).
  *
  * Guarantees:
- * - Strictly fail-closed validation via `validateStageAction`, `validateIsolatedPanelReturnMessage`,
+ * - Strictly fail-closed validation via `validateStageAction`, `parseSandboxReturnMessage`,
  *   and `normalizeReportStageCard`.
  * - Single owner of per-workspace `/list` TTL caching, query snapshot caching, non-blocking
  *   staleness detection, and in-flight deduplication above the stateless `WorkspaceReportsTransport` port.
@@ -40,7 +40,7 @@ import {
   type WorkspaceReportsListResult,
   type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
-import { defaultPresentationModeStore } from './isolated-panel-coordinator.ts';
+import { defaultPresentationModeStore } from './presentation-mode-store.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_CITED_REPORTS,
@@ -149,7 +149,6 @@ export {
 
 export {
   buildCitedReportsContextPrefix,
-  buildIsolatedPanelInitPayload,
   buildReportCitationChip,
   buildStageContextChipPayload,
   buildStageContextPrefix,

@@ -15,7 +15,7 @@ import { useWorkbench } from '../store.ts';
 import {
   defaultPresentationModeStore,
   isPresentationActiveForContext,
-} from './isolated-panel-coordinator.ts';
+} from './presentation-mode-store.ts';
 import { sessionLabel } from './session-label.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {

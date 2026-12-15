@@ -39,6 +39,7 @@ export {
   REPORT_SLUG_RE,
   REPORT_STAGE_BLOCK_KINDS,
   REPORT_STAGE_EXTENDED_CHART_TYPES,
+  SANDBOX_RETURN_MESSAGE_TYPES,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
   VIEW_SLUG_RE,
@@ -99,8 +100,8 @@ export { buildReportStageCardFromArtifact } from './generative-artifact-contract
 export { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs';
 
 export {
+  parseSandboxReturnMessage,
   validateCanvasReplayContext,
-  validateIsolatedPanelReturnMessage,
   validateStageAction,
   validateStageContextChipPayload,
 } from './report-stage/actions-and-bridge.mjs';

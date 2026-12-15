@@ -15,16 +15,15 @@ import {
   parseConfinedAssetPathname,
 } from './confined-asset-contract.mjs';
 import {
-  MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   REPORT_ID_RE,
+  SANDBOX_RETURN_MESSAGE_TYPES,
   VIEW_SLUG_RE,
   cleanShortString,
-  containsUnsafeHtmlOrScript,
   hasUnsafeTree,
   isPlainObject,
   utf8ByteLength,
 } from './report-stage/constants.mjs';
-import { validateStageAction } from './report-stage/actions-and-bridge.mjs';
+import { parseSandboxReturnMessage } from './report-stage/actions-and-bridge.mjs';
 import { normalizeReportStageCard } from './report-stage/blocks-and-cards.mjs';
 
 export const PHYTORY_ARTIFACT_FENCE_LANG = 'phytory-artifact';
@@ -797,208 +796,14 @@ export function inspectArtifactHtmlHygiene(htmlSource) {
 
 // ── Read-Only Bridge Return Message Validator (`stage-prefill` & `stage-action-request`) ──
 
-export const GENERATIVE_ARTIFACT_EXTRA_RETURN_TYPES = Object.freeze([
-  'phytory:stage-prefill',
-  'phytory:stage-action-request',
-]);
-
-export function isGenerativeArtifactExtraReturnType(rawType) {
-  return (
-    rawType === 'phytory:stage-prefill'
-    || rawType === 'phytory:stage-action-request'
-  );
-}
-
-/**
- * Fail-closed validator for Route B `PhytoryArtifactBridge` read-only messages
- * (`phytory:stage-prefill` and `phytory:stage-action-request`).
- * Never allows auto-sending prompts (`autoSend` / `submit`) or workspace/ledger writes.
- */
-export function validateGenerativeArtifactReturnMessage(rawMessage, options = {}) {
-  if (!isPlainObject(rawMessage)) {
-    return { ok: false, error: 'Artifact return message must be a plain object' };
-  }
-  if (hasUnsafeTree(rawMessage, { maxDepth: 12, maxNodes: 2000, forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Artifact return message contains forbidden keys or unsafe structure' };
-  }
-  if (containsUnsafeHtmlOrScript(rawMessage, { maxDepth: 12, maxNodes: 2000 })) {
-    return { ok: false, error: 'Artifact return message must not contain raw HTML or script payloads' };
-  }
-
-  let serialized;
-  try {
-    serialized = JSON.stringify(rawMessage);
-  } catch {
-    return { ok: false, error: 'Artifact return message is not JSON-serializable' };
-  }
-  if (typeof serialized !== 'string' || utf8ByteLength(serialized) > MAX_ISOLATED_PANEL_MESSAGE_BYTES) {
-    return { ok: false, error: `Artifact return message exceeds max size of ${MAX_ISOLATED_PANEL_MESSAGE_BYTES} bytes` };
-  }
-
-  if (
-    rawMessage.readOnly === false
-    || rawMessage.read_only === false
-    || rawMessage.writesTruth === true
-    || rawMessage.writesLedger === true
-    || rawMessage.mutatesWorkspace === true
-    || rawMessage.autoSend === true
-    || rawMessage.autoSubmit === true
-    || rawMessage.submit === true
-  ) {
-    return { ok: false, error: 'Artifact return messages are strictly read-only and never auto-send prompts' };
-  }
-
-  const type = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
-  if (!isGenerativeArtifactExtraReturnType(type)) {
-    return { ok: false, error: `Unsupported artifact return message "${String(rawMessage.type)}"` };
-  }
-
-  const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
-  if (!panelId || panelId.length > 128 || !REPORT_ID_RE.test(panelId)) {
-    return { ok: false, error: 'Artifact return message requires a valid panelId' };
-  }
-  if (
-    typeof options?.expectedPanelId === 'string'
-    && options.expectedPanelId.trim()
-    && panelId !== options.expectedPanelId.trim()
-  ) {
-    return {
-      ok: false,
-      error: `Artifact return message panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"`,
-    };
-  }
-
-  if (type === 'phytory:stage-prefill') {
-    for (const key of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'draftPrompt', 'readOnly'].includes(key)) {
-        return { ok: false, error: `phytory:stage-prefill contains unsupported field "${key}"` };
-      }
-    }
-    const draftPrompt = cleanShortString(rawMessage.draftPrompt, 1000, { allowMultiline: true });
-    if (!draftPrompt) {
-      return { ok: false, error: 'phytory:stage-prefill requires a safe non-empty draftPrompt (<= 1000 chars)' };
-    }
-    return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-prefill',
-        panelId,
-        draftPrompt,
-        readOnly: true,
-      },
-    };
-  }
-
-  // phytory:stage-action-request
-  for (const key of Object.keys(rawMessage)) {
-    if (!['type', 'panelId', 'stageAction', 'readOnly'].includes(key)) {
-      return { ok: false, error: `phytory:stage-action-request contains unsupported field "${key}"` };
-    }
-  }
-  const actionCheck = validateStageAction(rawMessage.stageAction, {
-    filterDefs: options?.filterDefs,
-    sharedFilterDefs: options?.sharedFilterDefs,
-  });
-  if (!actionCheck.ok) {
-    return { ok: false, error: actionCheck.error };
-  }
-  return {
-    ok: true,
-    event: {
-      type: 'phytory:stage-action-request',
-      panelId,
-      stageAction: actionCheck.action,
-      readOnly: true,
-    },
-  };
-}
-
 export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE = 'phytory:stage-read-asset';
 export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE = 'phytory:stage-read-asset-result';
 export const MAX_BRIDGE_READ_ASSET_BYTES = 16 * 1024 * 1024;
-const ASSET_READ_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 
-/**
- * Fail-closed validator for `phytory:stage-read-asset` read-only workspace asset requests
- * mediated over `postMessage` when micro-app artifacts execute under `connect-src 'none'`.
- */
-export function validateGenerativeArtifactReadAssetRequest(rawMessage, options = {}) {
-  if (!isPlainObject(rawMessage)) {
-    return { ok: false, error: 'Asset read request must be a plain object' };
-  }
-  if (hasUnsafeTree(rawMessage, { maxDepth: 6, maxNodes: 200, forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Asset read request contains forbidden keys or unsafe structure' };
-  }
-  if (
-    rawMessage.readOnly === false
-    || rawMessage.read_only === false
-    || rawMessage.writesTruth === true
-    || rawMessage.writesLedger === true
-    || rawMessage.mutatesWorkspace === true
-    || rawMessage.autoSend === true
-  ) {
-    return { ok: false, error: 'Asset read requests are strictly read-only' };
-  }
-  for (const key of Object.keys(rawMessage)) {
-    if (!['type', 'panelId', 'requestId', 'relPath', 'scope', 'readOnly'].includes(key)) {
-      return { ok: false, error: `phytory:stage-read-asset contains unsupported field "${key}"` };
-    }
-  }
-  if (rawMessage.type !== GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
-    return { ok: false, error: `Unsupported asset read type "${String(rawMessage.type)}"` };
-  }
-  const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
-  if (!panelId || panelId.length > 128 || !REPORT_ID_RE.test(panelId)) {
-    return { ok: false, error: 'phytory:stage-read-asset requires a valid panelId' };
-  }
-  if (
-    typeof options?.expectedPanelId === 'string'
-    && options.expectedPanelId.trim()
-    && panelId !== options.expectedPanelId.trim()
-  ) {
-    return {
-      ok: false,
-      error: `phytory:stage-read-asset panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"`,
-    };
-  }
-  const requestId = typeof rawMessage.requestId === 'string' ? rawMessage.requestId.trim() : '';
-  if (!requestId || !ASSET_READ_REQ_ID_RE.test(requestId)) {
-    return { ok: false, error: 'phytory:stage-read-asset requires a valid requestId' };
-  }
-  const scope = rawMessage.scope === 'artifact'
-    ? 'artifact'
-    : (rawMessage.scope === undefined || rawMessage.scope === 'workspace' ? 'workspace' : null);
-  if (!scope) {
-    return { ok: false, error: 'phytory:stage-read-asset scope must be "workspace" or "artifact"' };
-  }
-  if (typeof rawMessage.relPath !== 'string') {
-    return { ok: false, error: 'phytory:stage-read-asset requires a string relPath' };
-  }
-  const trimmedRel = rawMessage.relPath.trim().replace(/^\.\//, '');
-  if (
-    !trimmedRel
-    || trimmedRel.length > 512
-    || trimmedRel.startsWith('/')
-    || trimmedRel.includes('\\')
-    || trimmedRel.includes('?')
-    || trimmedRel.includes('#')
-    || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedRel)
-  ) {
-    return { ok: false, error: 'phytory:stage-read-asset relPath must be a confined relative path' };
-  }
-
-  return {
-    ok: true,
-    request: {
-      type: GENERATIVE_ARTIFACT_READ_ASSET_TYPE,
-      panelId,
-      requestId,
-      relPath: trimmedRel,
-      scope,
-      readOnly: true,
-    },
-  };
-}
+export {
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
+};
 
 // ── Built-in Offline Classic Runtime Assets (`phytory-artifact-bridge.js` & `.css`) ──
 

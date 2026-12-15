@@ -124,7 +124,7 @@ import {
   type ExecutionBudget,
 } from './lib/settings.ts';
 import { rememberImportedSessionTitleForProject } from './lib/session-copies.ts';
-import { defaultPresentationModeStore } from './lib/isolated-panel-coordinator.ts';
+import { defaultPresentationModeStore } from './lib/presentation-mode-store.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';

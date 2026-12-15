@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   usePresentationMode,
+  workbenchPanelCoordinator,
   type IsolatedPanelCanvasHandoffResult,
 } from '../lib/isolated-panel-coordinator.ts';
 import { sendSessionTurnToCanvas } from '../lib/session-canvas-handoff.ts';
@@ -10,7 +11,6 @@ import {
   useSessionStageStore,
 } from '../lib/session-stage-store.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
-import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { SessionChatPane } from './SessionChatPane.tsx';

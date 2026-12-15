@@ -13,10 +13,10 @@ import { StagePresentationBar } from '../components/StagePresentationBar.tsx';
 import {
   selectPrimaryPresentationCardId,
   usePresentationMode,
+  workbenchPanelCoordinator,
   type IsolatedPanelCanvasHandoffResult,
   type IsolatedPanelReturnRejectedInfo,
 } from '../lib/isolated-panel-coordinator.ts';
-import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,

@@ -12,10 +12,12 @@ import {
   createInMemoryHostEnvironmentPort,
   type OpenImportMaterialsEventDetail,
 } from './host-environment-port.ts';
-import { createPresentationModeStore } from './isolated-panel-coordinator.ts';
+import {
+  createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
+} from './isolated-panel-coordinator.ts';
 import { createSessionStageStore, stageWorkspaceKey } from './session-stage-store.ts';
 import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { PROJECT_KEY_PREFIX, type WorkbenchNode } from './model.ts';
 import { applyCanvasCameraInit } from '../canvas/CanvasRoute.tsx';
 import { useWorkbench } from '../store.ts';

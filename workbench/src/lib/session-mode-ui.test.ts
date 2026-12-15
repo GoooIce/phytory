@@ -66,13 +66,15 @@ const harnessPromise = (async () => {
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ReactFlowProvider } from '@xyflow/react';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
-      import { handleStagePresentationKeyDown } from './isolated-panel-coordinator.ts';
-      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+      import {
+        handleStagePresentationKeyDown,
+        workbenchPanelCoordinator,
+      } from './isolated-panel-coordinator.ts';
       import { WorkbenchApp } from '../App.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
       import { clearSharedSkillCatalogCache, loadHostSkillsCatalog } from './host-turn-runtime.ts';
-      import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+      import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
@@ -265,14 +267,22 @@ const harnessPromise = (async () => {
             },
             {
               id: 'mini-panel-view',
-              kind: 'preset',
+              viewId: 'mini-panel-view',
+              kind: 'artifact',
               title: '拓扑微面板',
               badge: 'WORKSPACE',
-              source: 'workspace_local',
+              source: 'session_artifact',
               status: 'ready',
               pinned: false,
               stale: false,
-              isolatedPanelUrl: '/workspace-assets/ws-pack/panels/mini.html',
+              isolatedPanelUrl: '/workspace-assets/ws-pack/.phytory/artifacts/mini-panel-view/index.html',
+              provenance: {
+                mode: 'generative-artifact',
+                artifactId: 'mini-panel-view',
+                scopeId: 'ws-pack',
+                viewId: 'mini-panel-view',
+                entry: 'index.html',
+              },
             },
           ]);
           useSessionStageStore.getState().applyStageAction('ws-pack', {
@@ -418,12 +428,14 @@ const harnessPromise = (async () => {
           );
           sessionTurnRegistry.reset();
 
-          // Scenario 6: IsolatedDomainPanel rejects cross-origin URL fail-closed
+          // Scenario 6: GenerativeArtifactSurface rejects invalid artifact route fail-closed
           const isolatedPanelUnsafeUrlHtml = renderToStaticMarkup(
-            React.createElement(IsolatedDomainPanel, {
+            React.createElement(GenerativeArtifactSurface, {
+              artifactId: '../evil',
+              workspaceId: 'ws-neutral',
               panelId: 'bad-panel',
               title: '非法面板',
-              url: 'https://evil.example.com/steal.html',
+              locale: 'zh',
               stageAction: { id: 'a1', action: 'metrics-pack:highlight_window', params: { windowId: 'w1' } },
               compact: true,
             }),
@@ -829,17 +841,23 @@ const harnessPromise = (async () => {
           useSessionStageStore.getState().seedCards(wsT3, [
             {
               id: 'mini-net-card',
-              kind: 'preset',
+              viewId: 'mini-net-card',
+              kind: 'artifact',
               title: '关联拓扑微面板',
-              badge: 'metrics-pack',
-              source: 'domain_pack',
-              packId: 'metrics-pack',
+              badge: '生成式微应用',
+              source: 'session_artifact',
               stageViewId: 'cohort-overview',
               status: 'ready',
               pinned: false,
               stale: false,
-              isolatedPanelUrl: '/domain-packs/metrics-pack/mini.html',
-              provenance: { mode: 'isolated-panel' },
+              isolatedPanelUrl: '/workspace-assets/ws-neutral/.phytory/artifacts/mini-net-card/index.html',
+              provenance: {
+                mode: 'generative-artifact',
+                artifactId: 'mini-net-card',
+                scopeId: 'ws-neutral',
+                viewId: 'mini-net-card',
+                entry: 'index.html',
+              },
             },
           ]);
           useSessionStageStore.getState().seedStageState(wsT3, {
@@ -1357,8 +1375,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-approval-reject="appr-1"[^>]*>拒绝本次<\/button>/);
   assert.match(chatWithReceiptsAndApprovalHtml, /python3 analyze\.py --readonly/);
 
-  // 6. IsolatedDomainPanel rejects cross-origin URLs
-  assert.match(isolatedPanelUnsafeUrlHtml, /无效或非同源的隔离面板地址/);
+  // 6. GenerativeArtifactSurface rejects invalid artifact route fail-closed
+  assert.match(isolatedPanelUnsafeUrlHtml, /无效的受控微应用资源路径/);
 
   // 7. Zero-domain-pack 12-col linked stage, Stage View Switcher, Analysis Index, Shared Filter Bar, KPI band, controlled blocks, extended Flint charts, and compact card overflow
   assert.doesNotMatch(linkedNeutral12ColHtml, /data-session-header-index-pill=""/, 'duplicate header index pill must be removed; stage owns authoritative badge');

@@ -26,7 +26,7 @@ export function isIsolatedPanelCard(card: ReportStageCard): boolean {
     return true;
   }
   const mode = card.provenance?.mode;
-  return mode === 'isolated-panel' || mode === 'isolated_panel';
+  return mode === 'generative-artifact' || mode === 'isolated-panel' || mode === 'isolated_panel';
 }
 
 export function isQueryablePresetCard(card: ReportStageCard): boolean {

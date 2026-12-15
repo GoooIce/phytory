@@ -89,11 +89,6 @@ export type GenerativeArtifactExtraReturnEvent =
   | GenerativeArtifactStagePrefillEvent
   | GenerativeArtifactStageActionRequestEvent;
 
-export const GENERATIVE_ARTIFACT_EXTRA_RETURN_TYPES: readonly [
-  'phytory:stage-prefill',
-  'phytory:stage-action-request',
-];
-
 export function getWorkbenchThemeTokenMap(rawTheme: unknown): WorkbenchThemeTokenMap;
 export function buildSessionArtifactScopeId(rawSessionId?: string | null): string;
 export function parseSessionArtifactScopeId(rawScopeId: unknown): { sessionId: string } | null;
@@ -177,33 +172,16 @@ export function parsePhytoryArtifactDescriptor(
 export function extractArtifactTouchesFromPaths(rawPaths: unknown): ArtifactPathTouch[];
 export function inspectArtifactHtmlHygiene(htmlSource: unknown): ArtifactHygieneReport;
 
-export function isGenerativeArtifactExtraReturnType(rawType: unknown): boolean;
-export function validateGenerativeArtifactReturnMessage(
-  rawMessage: unknown,
-  options?: {
-    expectedPanelId?: string | null;
-    filterDefs?: readonly ReportFilterDef[] | null;
-    sharedFilterDefs?: readonly ReportFilterDef[] | null;
-  },
-): { ok: true; event: GenerativeArtifactExtraReturnEvent } | { ok: false; error: string };
+export {
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
+  type SandboxReadAssetMessage as GenerativeArtifactReadAssetRequest,
+  type SandboxReturnMessage,
+} from './workspace-report-stage-contract.mjs';
 
 export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE: 'phytory:stage-read-asset';
 export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE: 'phytory:stage-read-asset-result';
 export const MAX_BRIDGE_READ_ASSET_BYTES: number;
-
-export interface GenerativeArtifactReadAssetRequest {
-  type: 'phytory:stage-read-asset';
-  panelId: string;
-  requestId: string;
-  relPath: string;
-  scope: 'workspace' | 'artifact';
-  readOnly: true;
-}
-
-export function validateGenerativeArtifactReadAssetRequest(
-  rawMessage: unknown,
-  options?: { expectedPanelId?: string | null },
-): { ok: true; request: GenerativeArtifactReadAssetRequest } | { ok: false; error: string };
 
 export function buildPhytoryArtifactBaseCss(): string;
 export function buildPhytoryArtifactBridgeScript(): string;

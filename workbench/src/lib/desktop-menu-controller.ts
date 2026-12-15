@@ -26,8 +26,10 @@ import {
   type HostEnvironmentPort,
 } from './host-environment-port.ts';
 import {
+  createWorkbenchPanelCoordinator,
   defaultPresentationModeStore,
   isPresentationActiveForContext,
+  workbenchPanelCoordinator,
   type IsolatedPanelCoordinator,
   type PresentationModeState,
 } from './isolated-panel-coordinator.ts';
@@ -37,10 +39,6 @@ import {
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
 import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
-import {
-  createWorkbenchPanelCoordinator,
-  workbenchPanelCoordinator,
-} from './workbench-panel-coordinator.ts';
 
 export type WorkbenchStoreState = ReturnType<typeof useWorkbench.getState>;
 

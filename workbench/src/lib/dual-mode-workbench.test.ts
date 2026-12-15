@@ -157,7 +157,7 @@ const harnessPromise = (async () => {
       } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
       import { setupSsrBrowserMock } from './test-tsx-ssr.ts';
-      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+      import { workbenchPanelCoordinator } from './isolated-panel-coordinator.ts';
 
       function setupBrowserMock(workspaces) {
         const mock = setupSsrBrowserMock({
