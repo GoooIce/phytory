@@ -3358,10 +3358,10 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
           useSessionStageStore.getState().seedCards('ws-s2', [
             {
               id: 'rep-s2',
-              kind: 'preset',
-              title: 'S2 只读门禁测试报表',
-              badge: '本地预设 · 只读',
-              source: 'workspace_local',
+              kind: 'saved_view',
+              title: 'S2 只读门禁测试视图',
+              badge: '已保存视图',
+              source: 'workspace_view',
               status: 'ready',
               pinned: false,
               stale: false,

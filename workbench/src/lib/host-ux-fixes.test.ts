@@ -154,10 +154,10 @@ const harnessPromise = (async () => {
 
         const stageCard = {
           id: 'ext-viewer',
-          kind: 'preset',
+          kind: 'saved_view',
           title: '隔离微面板',
           badge: 'WORKSPACE',
-          source: 'workspace_local',
+          source: 'workspace_view',
           status: 'ready',
           pinned: false,
           stale: false,

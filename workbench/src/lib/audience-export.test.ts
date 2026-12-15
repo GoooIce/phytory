@@ -9,12 +9,12 @@ import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 function makeSampleReportCard(): ReportStageCard {
   return {
     id: 'Batch Summary 01',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '机构：北辰实验中心 · 批次汇总',
     badge: '摘要',
     subtitle: '负责人：张明（13812345678）',
     status: 'ready',
-    source: 'workspace_preset',
+    source: 'workspace_view',
     pinned: false,
     stale: false,
     blocks: [

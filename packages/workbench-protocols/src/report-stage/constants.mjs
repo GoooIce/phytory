@@ -23,7 +23,6 @@ export const STAGE_ACTION_TOOL_NAME = 'emit_stage_action';
 
 export const BASE_STAGE_ACTIONS = Object.freeze([
   'focus_report',
-  'set_report_filters',
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
@@ -33,7 +32,7 @@ export const BASE_STAGE_ACTIONS = Object.freeze([
 
 export const BASE_STAGE_VIEWS = Object.freeze([
   'overview',
-  'presets',
+  'views',
   'artifacts',
 ]);
 
@@ -61,7 +60,7 @@ export const REPORT_CARD_SPAN_COLS = Object.freeze({
 });
 
 export const REPORT_CARD_KINDS = Object.freeze([
-  'preset',
+  'saved_view',
   'artifact',
   'db_probe',
   'workspace_progress',
@@ -119,7 +118,6 @@ export const MAX_VARIABLE_DICTIONARY_ENTRIES = 10_000;
 export const MAX_STAGE_VIEWS = 32;
 
 export const REPORT_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
-export const REPORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const VIEW_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 export const FILTER_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 

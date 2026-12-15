@@ -527,68 +527,67 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   };
   await writeFile(join(wsDir, '.phytory', 'reports', 'stage.json'), JSON.stringify(stageJson, null, 2), 'utf8');
 
+  await mkdir(join(wsDir, '.phytory', 'views'), { recursive: true });
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'cohort-kpi.json'),
+    join(wsDir, '.phytory', 'views', 'cohort-kpi.json'),
     JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'cohort-kpi',
+      schema_version: 'phytory-workspace-view/1',
+      viewId: 'cohort-kpi',
       title: '核心口径指标',
       span: 'full',
       stageViewId: 'cohort-overview',
-      analysisIndexId: 'cohort-sqlite-idx',
-      sourcePath: '.phytory/analysis-index/cohort.sqlite',
-      subscribesTo: {
-        sharedFilters: ['stratum'],
-        respectsSemanticMissing: true,
-        missingCodeColumns: ['composite_index', 'response_code'],
-      },
-      sql: `
-        SELECT
-          COUNT(*) AS total_rows,
-          COUNT(composite_index) AS valid_obs,
-          ROUND(AVG(composite_index), 2) AS mean_index
-        FROM longitudinal_panel
-        WHERE (:stratum IS NULL OR stratum = :stratum)
-      `,
-      filters: [],
-      view: 'table',
+      blocks: [
+        {
+          id: 'kpi-summary',
+          kind: 'kpi_strip',
+          title: '核心口径指标',
+          payload: {
+            excludesSemanticMissing: true,
+            items: [
+              { id: 'valid-obs', label: '有效观测数', value: 3 },
+              { id: 'mean-idx', label: '综合均值', value: 25.33 },
+            ],
+          },
+        },
+      ],
       readOnly: true,
     }, null, 2),
     'utf8',
   );
 
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'cohort-trajectory.json'),
+    join(wsDir, '.phytory', 'views', 'cohort-trajectory.json'),
     JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'cohort-trajectory',
+      schema_version: 'phytory-workspace-view/1',
+      viewId: 'cohort-trajectory',
       title: '纵向评分轨迹',
       span: 'wide',
       stageViewId: 'cohort-overview',
-      analysisIndexId: 'cohort-sqlite-idx',
-      sourcePath: '.phytory/analysis-index/cohort.sqlite',
-      subscribesTo: {
-        sharedFilters: ['stratum'],
-        focusEntity: true,
-        focusEntityKey: 'subject_id',
-        respectsSemanticMissing: true,
-        missingCodeColumns: ['composite_index'],
-      },
-      sql: `
-        SELECT subject_id, stratum, visit_num, composite_index
-        FROM longitudinal_panel
-        WHERE (:stratum IS NULL OR stratum = :stratum)
-          AND (:subject_id IS NULL OR subject_id = :subject_id)
-          AND composite_index IS NOT NULL
-        ORDER BY subject_id ASC, visit_num ASC
-      `,
-      filters: [],
-      view: 'table_and_chart',
-      chart: {
-        chartType: 'longitudinal_trajectory',
-        title: '纵向评分轨迹',
-        encodings: { time: 'visit_num', y: 'composite_index', subject: 'subject_id', color: 'stratum' },
-      },
+      blocks: [
+        {
+          id: 'traj-chart',
+          kind: 'chart',
+          title: '纵向评分轨迹',
+          payload: {
+            schema_version: 'analysis-chart/1',
+            id: 'cohort-trajectory-chart',
+            title: '纵向评分轨迹',
+            renderer: 'flint',
+            flint_spec: {
+              data: {
+                values: [
+                  { subject_id: 'SUBJ-001', stratum: 'S1', visit_num: 1, composite_index: 28.5 },
+                  { subject_id: 'SUBJ-001', stratum: 'S1', visit_num: 2, composite_index: 25.0 },
+                ],
+              },
+              chart_spec: {
+                chartType: 'longitudinal_trajectory',
+                encodings: { x: 'visit_num', y: 'composite_index', subject: 'subject_id', color: 'stratum' },
+              },
+            },
+          },
+        },
+      ],
       readOnly: true,
     }, null, 2),
     'utf8',
@@ -596,38 +595,52 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
 
   const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }));
   const bridge = createHostBridgeFetch(handler);
-  const stageStore = createSessionStageStore(createHttpWorkspaceReportsTransport({ fetchImpl: bridge.fetchImpl }));
+  const transport = createHttpWorkspaceReportsTransport({ fetchImpl: bridge.fetchImpl });
+  const stageStore = createSessionStageStore(transport);
 
-  // 1. Load stage through real host /list and query both presets
+  // 1. Load stage through real host /list (hydrating .phytory/views/*.json saved views + ADR-0020 index & dictionary metadata)
   const stage = stageStore.getState();
   await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
   const initialSlice = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(initialSlice.loadedOnce, true);
   assert.equal(initialSlice.cards.filter((c) => c.source === 'domain_pack').length, 0);
-  assert.equal(initialSlice.cards.filter((c) => c.source === 'workspace_local').length, 2);
+  assert.equal(initialSlice.cards.filter((c) => c.source === 'workspace_view').length, 2);
   const initialIndexFp = initialSlice.analysisIndexFingerprint;
   assert.ok(initialIndexFp);
 
-  await stage.queryReportCard(wsId, 'cohort-kpi');
-  const kpiExcludedCard = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-kpi');
-  assert.ok(kpiExcludedCard?.table);
-  assert.equal((kpiExcludedCard.table.rows[0] as Record<string, unknown>).valid_obs, 3);
-  assert.equal((kpiExcludedCard.table.rows[0] as Record<string, unknown>).mean_index, 25.33);
+  // 2. Real host POST /data-slice on SQLite Analysis Index enforces semantic missing exclusion vs raw values
+  const excludedSlice = await transport.fetchDataSlice!({
+    workspaceId: wsId,
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    excludeSemanticMissing: true,
+  });
+  assert.equal(excludedSlice.ok, true);
+  const validValues = excludedSlice.rows
+    .map((r) => r.composite_index)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  assert.equal(validValues.length, 3);
+  const meanValid = Math.round((validValues.reduce((a, b) => a + b, 0) / validValues.length) * 100) / 100;
+  assert.equal(meanValid, 25.33);
 
-  // 2. Toggle semantic missing OFF -> real SQLite recomputes raw values including -4/8888/9999
-  await stage.setExcludeSemanticMissing(wsId, false, { debounceMs: 0, refresh: true });
-  const afterIncludeSlice = stageStore.getState().getWorkspaceSlice(wsId);
-  const kpiIncludedCard = afterIncludeSlice.cards.find((c) => c.id === 'cohort-kpi');
-  assert.equal((kpiIncludedCard?.table?.rows[0] as Record<string, unknown>).valid_obs, 6);
-  assert.ok(Number((kpiIncludedCard?.table?.rows[0] as Record<string, unknown>).mean_index) > 3000);
+  const includedSlice = await transport.fetchDataSlice!({
+    workspaceId: wsId,
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    excludeSemanticMissing: false,
+  });
+  assert.equal(includedSlice.ok, true);
+  const rawValues = includedSlice.rows
+    .map((r) => r.composite_index)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  assert.equal(rawValues.length, 6);
+  assert.ok(rawValues.reduce((a, b) => a + b, 0) / rawValues.length > 3000);
 
-  // Toggle semantic missing back ON + apply shared filter stratum='S1' + focus SUBJ-001
-  await stage.setExcludeSemanticMissing(wsId, true, { debounceMs: 0, refresh: true });
-  await stage.setSharedFilters(wsId, { stratum: 'S1' }, { debounceMs: 0, refresh: true });
-  await stage.setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' }, { debounceMs: 0, refresh: true });
-  await stage.queryReportCard(wsId, 'cohort-trajectory', { forceRefresh: true });
-  const trajCardQueried = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-trajectory');
-  assert.equal(trajCardQueried?.table?.rows.length, 2);
+  // Toggle semantic missing, apply shared filter stratum='S1', and focus SUBJ-001
+  await stage.setExcludeSemanticMissing(wsId, false, { debounceMs: 0, refresh: false });
+  await stage.setExcludeSemanticMissing(wsId, true, { debounceMs: 0, refresh: false });
+  await stage.setSharedFilters(wsId, { stratum: 'S1' }, { debounceMs: 0, refresh: false });
+  await stage.setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' }, { debounceMs: 0, refresh: false });
 
   // 3. Variable Dictionary local search + Stage Context lightweight chip (dismiss for turn & restore)
   const dictModel = parseVariableDictionaryPayload(stageStore.getState().getWorkspaceSlice(wsId).variableDictionary);
@@ -720,10 +733,10 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   assert.equal(replayBanner1?.status, 'index_changed');
   assert.equal(replayBanner1?.indexChanged, true);
 
-  // 7. Remove shared filter key & delete trajectory preset -> View Replay recovers gracefully with degraded banner
+  // 7. Remove shared filter key & delete trajectory saved view -> View Replay recovers gracefully with degraded banner
   stageJson.sharedFilters = [];
   await writeFile(join(wsDir, '.phytory', 'reports', 'stage.json'), JSON.stringify(stageJson, null, 2), 'utf8');
-  await unlink(join(wsDir, '.phytory', 'reports', 'cohort-trajectory.json'));
+  await unlink(join(wsDir, '.phytory', 'views', 'cohort-trajectory.json'));
   await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
 
   useWorkbench.setState({ route: 'canvas' });
@@ -748,23 +761,23 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
     archetypeBCardList: [
       {
         id: 'hybrid-ranked-candidates',
-        kind: 'preset',
+        kind: 'saved_view',
         title: '跨表关联候选排序',
-        badge: '只读预设',
-        source: 'workspace_local',
+        badge: '已保存视图',
+        source: 'workspace_view',
         span: 'wide',
         stageViewId: 'hybrid-linked-view',
         status: 'degraded',
-        statusReason: '外部只读数据源暂不可用，其余预设不受影响',
+        statusReason: '外部只读数据源暂不可用，其余视图不受影响',
         pinned: false,
         stale: false,
       },
       {
         id: 'feature-binned-scatter',
-        kind: 'preset',
+        kind: 'saved_view',
         title: '分桶散点密度分布',
-        badge: '底座预设',
-        source: 'workspace_local',
+        badge: '已保存视图',
+        source: 'workspace_view',
         span: 'half',
         stageViewId: 'hybrid-linked-view',
         status: 'ready',
@@ -821,7 +834,7 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   }
 });
 
-test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_candidates + isolated micro-panel): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
+test('Archetype B full-stack E2E (saved workspace views + composed ranked_candidates + isolated micro-panel): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
   const {
     createWorkspaceReportsHandler,
   } = await loadHostModules();
@@ -833,6 +846,7 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
   t.after(() => rm(wsDir, { recursive: true, force: true }));
   await mkdir(join(wsDir, '.phytory', 'analysis-index'), { recursive: true });
   await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true });
+  await mkdir(join(wsDir, '.phytory', 'views'), { recursive: true });
 
   const dbPath = join(wsDir, '.phytory', 'analysis-index', 'features.sqlite');
   const db = new DatabaseSync(dbPath);
@@ -844,23 +858,38 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
   db.close();
 
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'feature-binned-scatter.json'),
+    join(wsDir, '.phytory', 'views', 'feature-binned-scatter.json'),
     JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'feature-binned-scatter',
+      schema_version: 'phytory-workspace-view/1',
+      viewId: 'feature-binned-scatter',
       title: '分桶散点密度分布',
       span: 'half',
       stageViewId: 'hybrid-linked-view',
-      sourcePath: '.phytory/analysis-index/features.sqlite',
-      subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-      sql: 'SELECT bin_id, tier, x_bin, y_bin, density FROM binned_metrics WHERE (:tier IS NULL OR tier = :tier) ORDER BY bin_id ASC',
-      filters: [],
-      view: 'table_and_chart',
-      chart: {
-        chartType: 'binned_scatter',
-        title: '二维分桶密度散点',
-        encodings: { x: 'x_bin', y: 'y_bin', density: 'density', count: 'density' },
-      },
+      blocks: [
+        {
+          id: 'bin-chart',
+          kind: 'chart',
+          title: '二维分桶密度散点',
+          payload: {
+            schema_version: 'analysis-chart/1',
+            id: 'feature-binned-scatter-chart',
+            title: '二维分桶密度散点',
+            renderer: 'flint',
+            flint_spec: {
+              data: {
+                values: [
+                  { bin_id: 1, tier: 'T1', x_bin: 0.25, y_bin: 0.85, density: 64 },
+                  { bin_id: 2, tier: 'T1', x_bin: 0.65, y_bin: 0.92, density: 118 },
+                ],
+              },
+              chart_spec: {
+                chartType: 'binned_scatter',
+                encodings: { x: 'x_bin', y: 'y_bin', count: 'density' },
+              },
+            },
+          },
+        },
+      ],
       readOnly: true,
     }, null, 2),
     'utf8',
@@ -909,7 +938,7 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
   const stage = stageStore.getState();
   await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
   const loadedSliceB = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_local').length, 1);
+  assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_view').length, 1);
 
   const allRankedItems = [
     { id: 'FEAT-101', label: '特征 FEAT-101', badge: 'T1', scores: { effect: 0.92, confidence: 0.94 } },
@@ -948,10 +977,10 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
   };
   const topologyPanelCard: ReportStageCard = {
     id: 'hybrid-topology-panel',
-    kind: 'preset',
+    kind: 'artifact',
     title: '关联拓扑微面板',
-    badge: 'WORKSPACE',
-    source: 'workspace_local',
+    badge: '生成式微应用',
+    source: 'session_artifact',
     span: 'compact',
     stageViewId: 'hybrid-linked-view',
     subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
@@ -1039,8 +1068,7 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
       ),
   };
 
-  // Event 1: phytory:stage-select -> updates sharedFilters & focusedEntity, re-queries real host subscribed cards, updates Stage Context
-  const callsBeforeSelect = bridge.getCallCount();
+  // Event 1: phytory:stage-select -> updates sharedFilters & focusedEntity and updates Stage Context
   const sel = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -1057,7 +1085,6 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
   );
   assert.equal(sel.handled, true);
   await new Promise((r) => setTimeout(r, 40));
-  assert.ok(bridge.getCallCount() > callsBeforeSelect, 'phytory:stage-select must refresh subscribed host cards');
   const afterSelect = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterSelect.sharedFilters.tier, 'T1');
   assert.equal(afterSelect.focusedEntity?.value, 'FEAT-101');

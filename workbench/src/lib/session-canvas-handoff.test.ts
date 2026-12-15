@@ -124,11 +124,11 @@ const harnessPromise = (async () => {
       function makeRichReportCard(overrides = {}) {
         return {
           id: 'throughput-trend',
-          kind: 'preset',
+          kind: 'saved_view',
           title: '批次吞吐与失败率趋势',
           subtitle: '近 7 天核心批次聚合指标',
-          badge: '预设报表 · metrics-pack',
-          source: 'domain_pack',
+          badge: '已保存视图 · metrics-pack',
+          source: 'workspace_view',
           packId: 'metrics-pack',
           status: 'ready',
           pinned: false,
@@ -1017,10 +1017,10 @@ test('session-canvas-handoff supports injected workbenchStore and stageStore por
             cards: [
               {
                 id: 'rep-injected',
-                kind: 'preset',
+                kind: 'saved_view',
                 title: '注入测试报表',
-                badge: '预设报表',
-                source: 'workspace_local',
+                badge: '已保存视图',
+                source: 'workspace_view',
                 stageViewId: 'v-main',
                 status: 'ready',
                 pinned: false,

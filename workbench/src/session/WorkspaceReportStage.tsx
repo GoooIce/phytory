@@ -22,8 +22,6 @@ import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildReportCitationChip,
   defaultSharedFilterValues,
-  hasRenderedPayload,
-  isQueryablePresetCard,
   resolveActiveStageView,
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
@@ -363,7 +361,6 @@ export function WorkspaceReportStage({
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
   const flushPendingRefresh = useSessionStageStore((state) => state.flushPendingRefresh);
   const queryVariableDictionary = useSessionStageStore((state) => state.queryVariableDictionary);
-  const queryReportCard = useSessionStageStore((state) => state.queryReportCard);
   const setCategory = useSessionStageStore((state) => state.setCategory);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const setSharedFilters = useSessionStageStore((state) => state.setSharedFilters);
@@ -373,7 +370,6 @@ export function WorkspaceReportStage({
   const resetSharedFilters = useSessionStageStore((state) => state.resetSharedFilters);
   const focusReport = useSessionStageStore((state) => state.focusReport);
   const togglePinReport = useSessionStageStore((state) => state.togglePinReport);
-  const setReportFilters = useSessionStageStore((state) => state.setReportFilters);
   const toggleSelectedRow = useSessionStageStore((state) => state.toggleSelectedRow);
   const clearSelectedRows = useSessionStageStore((state) => state.clearSelectedRows);
   const citeReport = useSessionStageStore((state) => state.citeReport);
@@ -451,50 +447,7 @@ export function WorkspaceReportStage({
     [allCards, slice.focusedReportId],
   );
 
-  const autoQueriedRef = useRef<Set<string>>(new Set());
-
-  // Auto-load initial visible queryable presets once per (workspace, view) so the grid
-  // immediately renders live read-only data without auto-rerunning stale or background cards.
-  useEffect(() => {
-    if (!workspaceId || slice.loading) return;
-    let launched = 0;
-    const viewScope = slice.activeStageViewId ?? slice.category;
-    for (const card of visibleCards) {
-      if (launched >= 6) break;
-      const key = `${wsKey}:${viewScope}:${card.id}`;
-      if (autoQueriedRef.current.has(key)) continue;
-      if (
-        isQueryablePresetCard(card)
-        && !hasRenderedPayload(card)
-        && card.status === 'ready'
-        && !card.stale
-        && !slice.queryLoadingByReportId[card.id]
-      ) {
-        autoQueriedRef.current.add(key);
-        launched += 1;
-        void queryReportCard(workspaceId, card.id);
-      }
-    }
-  }, [workspaceId, wsKey, slice.loading, slice.activeStageViewId, slice.category, visibleCards, slice.queryLoadingByReportId, queryReportCard]);
-
-  // Lazy-load queryable preset data when focusing a card that hasn't been queried yet
-  useEffect(() => {
-    if (!focusedCard) return;
-    if (
-      isQueryablePresetCard(focusedCard)
-      && !hasRenderedPayload(focusedCard)
-      && focusedCard.status === 'ready'
-      && !slice.queryLoadingByReportId[focusedCard.id]
-    ) {
-      void queryReportCard(workspaceId, focusedCard.id);
-    }
-  }, [focusedCard, workspaceId, queryReportCard, slice.queryLoadingByReportId]);
-
   const staleCards = useMemo(() => allCards.filter((card) => card.stale), [allCards]);
-  const presetCount = useMemo(
-    () => allCards.filter((card) => card.kind === 'preset').length,
-    [allCards],
-  );
   const citedIdSet = useMemo(
     () => new Set(slice.citedReports.map((chip) => chip.reportId)),
     [slice.citedReports],
@@ -564,7 +517,7 @@ export function WorkspaceReportStage({
     : staleBannerTarget?.title;
 
   const handleCiteCard = (card: ReportStageCardModel) => {
-    const activeFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
+    const activeFilters = card.activeFilters;
     const selectedRows = slice.selectedRowsByReportId[card.id] ?? [];
     citeReport(
       workspaceId,
@@ -636,12 +589,8 @@ export function WorkspaceReportStage({
     workbenchPanelCoordinator.exitPresentation();
   }, []);
 
-  const handleRefreshSingleCard = (card: ReportStageCardModel) => {
-    if (isQueryablePresetCard(card)) {
-      void queryReportCard(workspaceId, card.id, { forceRefresh: true });
-    } else {
-      void loadWorkspaceStage(workspaceId, { forceRefresh: true });
-    }
+  const handleRefreshSingleCard = () => {
+    void loadWorkspaceStage(workspaceId, { forceRefresh: true });
   };
 
   const handleSaveCardToWorkspaceViews = useCallback(
@@ -666,14 +615,6 @@ export function WorkspaceReportStage({
   );
 
   const handleRefreshStaleOrList = () => {
-    if (focusedCard && isQueryablePresetCard(focusedCard)) {
-      void queryReportCard(workspaceId, focusedCard.id, { forceRefresh: true });
-      return;
-    }
-    if (staleBannerTarget && isQueryablePresetCard(staleBannerTarget)) {
-      void queryReportCard(workspaceId, staleBannerTarget.id, { forceRefresh: true });
-      return;
-    }
     void loadWorkspaceStage(workspaceId, { forceRefresh: true });
   };
 
@@ -728,7 +669,7 @@ export function WorkspaceReportStage({
             > = [
               ...stageViews.map((view) => ({ kind: 'view' as const, id: view.id })),
               { kind: 'category', id: 'overview' },
-              { kind: 'category', id: 'presets' },
+              { kind: 'category', id: 'views' },
               { kind: 'category', id: 'artifacts' },
             ];
             const targetEl = event.target as HTMLElement;
@@ -782,7 +723,7 @@ export function WorkspaceReportStage({
           {(
             [
               ['overview', isEn ? 'Overview' : '总览'],
-              ['presets', isEn ? 'Preset Reports' : '预设报表'],
+              ['views', isEn ? 'Saved Views' : '已保存视图'],
               ['artifacts', isEn ? 'Session Artifacts' : '会话产物'],
             ] as const
           ).map(([key, label]) => {
@@ -846,9 +787,6 @@ export function WorkspaceReportStage({
             </button>
           ) : null}
 
-          <span className="wb-report-stage-meta" data-report-stage-preset-count={presetCount}>
-            {isEn ? `${presetCount} presets` : `${presetCount} 预设报表`}
-          </span>
           <button
             type="button"
             className="wb-toolbar-icon-btn"
@@ -1247,8 +1185,8 @@ export function WorkspaceReportStage({
               </div>
               <p className="wb-report-stage-unbound-desc">
                 {isEn
-                  ? 'Select a specific local workspace in the sidebar to load its read-only preset reports and local datasets; in All workspaces scope, recent session artifacts below and chat on the right remain available.'
-                  : '在左侧边栏选择具体本地工作区即可加载该工作区的只读预设报表与本地数据概览；当前全部工作区视角下仍可查看下方近期会话产物，并在右侧直接对话。'}
+                  ? 'Select a specific local workspace in the sidebar to load its saved exploration views and local datasets; in All workspaces scope, recent session artifacts below and chat on the right remain available.'
+                  : '在左侧边栏选择具体本地工作区即可加载该工作区的已保存视图与本地数据概览；当前全部工作区视角下仍可查看下方近期会话产物，并在右侧直接对话。'}
               </p>
             </div>
             <button
@@ -1295,9 +1233,7 @@ export function WorkspaceReportStage({
 
       {/* Dual state: Single-Card Focused View vs Declarative 12-Column Linked Grid */}
       {focusedCard ? (() => {
-        const focusedFilters = slice.filtersByReportId[focusedCard.id]
-          ?? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined)
-          ?? {};
+        const focusedFilters = (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined) ?? {};
         const focusedSentNodeId = findExistingReportHandoffNode(canvasNodes, focusedCard, {
           workspaceId,
           activeFilters: focusedFilters,
@@ -1314,11 +1250,8 @@ export function WorkspaceReportStage({
             cited={citedIdSet.has(focusedCard.id)}
             canSendToCanvas={canSendToCanvas}
             sentCanvasNodeId={focusedSentNodeId}
-            loading={slice.queryLoadingByReportId[focusedCard.id] === true}
-            error={slice.queryErrorByReportId[focusedCard.id] ?? null}
             activeFilters={focusedFilters}
             sharedFilters={slice.sharedFilters}
-            updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
             selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
             focusedEntity={slice.focusedEntity}
             selectedVariable={slice.selectedVariable}
@@ -1340,13 +1273,7 @@ export function WorkspaceReportStage({
             onOpenAudienceExport={() => setAudienceExportOpen(true)}
             onSendToCanvas={() => onSendReportToCanvas(focusedCard)}
             onOpenCanvasNode={onOpenCanvasNode}
-            onRefresh={() => handleRefreshSingleCard(focusedCard)}
-            onApplyFilters={(nextFilters) => {
-              void setReportFilters(workspaceId, focusedCard.id, nextFilters, {
-                byAgent: false,
-                refresh: true,
-              });
-            }}
+            onRefresh={handleRefreshSingleCard}
             onToggleRow={(rowIdx) => toggleSelectedRow(workspaceId, focusedCard.id, rowIdx)}
             onClearRows={() => clearSelectedRows(workspaceId, focusedCard.id)}
             onFocusEntity={handleFocusEntity}
@@ -1362,7 +1289,7 @@ export function WorkspaceReportStage({
           data-stage-grid-columns="12"
         >
           {visibleCards.map((card) => {
-            const cardFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
+            const cardFilters = card.activeFilters;
             const sentNodeId = findExistingReportHandoffNode(canvasNodes, card, {
               workspaceId,
               activeFilters: cardFilters,
@@ -1380,8 +1307,6 @@ export function WorkspaceReportStage({
                 cited={citedIdSet.has(card.id)}
                 canSendToCanvas={canSendToCanvas}
                 sentCanvasNodeId={sentNodeId}
-                loading={slice.queryLoadingByReportId[card.id] === true}
-                error={slice.queryErrorByReportId[card.id] ?? null}
                 activeFilters={cardFilters}
                 sharedFilters={slice.sharedFilters}
                 focusedEntity={slice.focusedEntity}
@@ -1425,12 +1350,12 @@ export function WorkspaceReportStage({
               <h2 className="wb-report-stage-card-title">
                 {workspaceId
                   ? (isEn ? `Workspace: ${workspaceId}` : `当前工作区：${workspaceId}`)
-                  : (isEn ? 'Session artifacts & read-only presets' : '预设报表与会话产物舞台')}
+                  : (isEn ? 'Generative views & session artifacts' : '生成式探索视图与会话产物舞台')}
               </h2>
               <p className="wb-report-stage-card-desc">
                 {isEn
-                  ? 'Local .phytory/reports/*.json read-only queries, live session charts, and generative exploration artifacts appear here without modifying canvas layout.'
-                  : '此处将统一汇聚工作区 .phytory/reports/*.json 只读预设报表与当前会话产出的受控图表及生成式探索视图。可在右侧让助手起草只读报表配置，经确认后落盘。'}
+                  ? 'Live generative exploration blocks, offline micro-apps, session charts, and saved .phytory/views/*.json workspace views appear here without modifying canvas layout.'
+                  : '此处将统一汇聚当前会话产出的生成式探索块、生成式微应用与受控图表，以及持久化在 .phytory/views/ 下的已保存视图。可在右侧直接提问生成并按需保存。'}
               </p>
             </article>
           ) : null}
@@ -1443,7 +1368,7 @@ export function WorkspaceReportStage({
         locale={locale}
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
-        activeFilters={focusedCard ? (slice.filtersByReportId[focusedCard.id] ?? focusedCard.activeFilters) : slice.sharedFilters}
+        activeFilters={focusedCard ? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined) : slice.sharedFilters}
         onClose={() => setAudienceExportOpen(false)}
       />
     </section>

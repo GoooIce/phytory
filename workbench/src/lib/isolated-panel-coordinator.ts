@@ -61,7 +61,6 @@ import {
   type WorkspaceStageSlice,
 } from './session-stage/types.ts';
 import {
-  areFilterValuesEqual,
   resolveEffectiveSharedFilterDefs,
 } from './session-stage/stage-filtering.ts';
 import {
@@ -634,7 +633,7 @@ export function buildCardFromIsolatedPanelSendCanvas(
 
   return normalizeReportStageCard({
     id: rep.id,
-    kind: 'preset',
+    kind: 'artifact',
     title: rep.title,
     ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
     badge: rep.badge || sourceCard.badge || '隔离微面板快照',
@@ -1444,12 +1443,8 @@ export function createWorkbenchPanelCoordinator(
       return { handled: true, event: verified };
     }
 
-    // 3. phytory:stage-select — applies BOTH sharedFilters AND focusEntity with consolidated refresh
+    // 3. phytory:stage-select — applies BOTH sharedFilters AND focusEntity
     if (verified.type === 'phytory:stage-select') {
-      const beforeSlice = stageStore.getState().getWorkspaceSlice(target.workspaceId);
-      const beforeSharedFilters = { ...beforeSlice.sharedFilters };
-      const beforeFocusedEntity = beforeSlice.focusedEntity;
-
       if (verified.sharedFilters !== undefined) {
         void stageStore.getState().setSharedFilters(target.workspaceId, verified.sharedFilters, {
           debounceMs: 0,
@@ -1461,47 +1456,6 @@ export function createWorkbenchPanelCoordinator(
           debounceMs: 0,
           refresh: false,
         });
-      }
-
-      const shouldRefresh = target.refresh !== false;
-      if (shouldRefresh) {
-        const afterSlice = stageStore.getState().getWorkspaceSlice(target.workspaceId);
-        const allFilterKeys = new Set([
-          ...Object.keys(beforeSharedFilters),
-          ...Object.keys(afterSlice.sharedFilters),
-        ]);
-        const changedKeys = [...allFilterKeys].filter(
-          (key) => !areFilterValuesEqual(beforeSharedFilters[key], afterSlice.sharedFilters[key]),
-        );
-        const focusChanged = beforeFocusedEntity?.key !== afterSlice.focusedEntity?.key
-          || beforeFocusedEntity?.value !== afterSlice.focusedEntity?.value;
-        const focusKey = afterSlice.focusedEntity?.key ?? beforeFocusedEntity?.key ?? null;
-
-        if (changedKeys.length > 0 && focusChanged) {
-          void stageStore.getState().refreshSubscribedVisibleCards(
-            target.workspaceId,
-            {
-              kind: 'reset',
-              keys: changedKeys,
-              includeSemanticMissing: false,
-              includeFocusEntity: true,
-              focusEntityKey: focusKey,
-            },
-            { debounceMs: 0 },
-          );
-        } else if (changedKeys.length > 0) {
-          void stageStore.getState().refreshSubscribedVisibleCards(
-            target.workspaceId,
-            { kind: 'shared_filter', keys: changedKeys },
-            { debounceMs: 0 },
-          );
-        } else if (focusChanged) {
-          void stageStore.getState().refreshSubscribedVisibleCards(
-            target.workspaceId,
-            { kind: 'focus_entity', key: focusKey },
-            { debounceMs: 0 },
-          );
-        }
       }
 
       return { handled: true, event: verified };

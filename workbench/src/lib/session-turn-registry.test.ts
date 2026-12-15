@@ -24,30 +24,16 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10));
 }
 
-function makePresetCard(id: string, title: string): ReportStageCard {
+function makeSavedViewCard(id: string, title: string): ReportStageCard {
   return {
     id,
-    kind: 'preset',
+    kind: 'saved_view',
     title,
-    badge: '预设报表',
-    source: 'workspace_file',
+    badge: '已保存视图',
+    source: 'workspace_view',
     status: 'ready',
     stale: true,
     pinned: false,
-    filters: [
-      {
-        key: 'window',
-        label: '时间窗口',
-        type: 'select',
-        required: false,
-        defaultValue: '7d',
-        options: [
-          { value: '7d', label: '近 7 天' },
-          { value: '30d', label: '近 30 天' },
-        ],
-      },
-    ],
-    activeFilters: { window: '7d' },
     blocks: [{ id: `b-${id}`, kind: 'summary', markdown: '旧缓存摘要' }],
   };
 }
@@ -283,12 +269,11 @@ test('Q6=A & Q7=A: session A -> session B switch isolates stream/approvals/error
   resetSessionComposerDrafts();
 });
 
-test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries while viewing W2, then flush once on return to W1', async () => {
-  const queryCalls: Array<{ workspaceId: string | null; reportId: string; filters: Record<string, unknown> }> = [];
+test('Q9=A: background W1 Stage Actions update W1 immediately with 0 stage loads while viewing W2, then flush once on return to W1', async () => {
   const stageLoads: Array<string | null> = [];
 
   const transport = createHttpWorkspaceReportsTransport({
-    fetchImpl: async (input, init) => {
+    fetchImpl: async (input) => {
       const parsed = new URL(String(input), 'http://127.0.0.1:3080');
       if (parsed.pathname.endsWith('/list')) {
         const workspaceId = parsed.searchParams.get('workspaceId');
@@ -297,42 +282,33 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
           JSON.stringify({
             ok: true,
             cards: workspaceId === 'ws-1'
-              ? [makePresetCard('rpt-metrics', '批次吞吐指标')]
-              : [makePresetCard('rpt-w2', 'W2 独立报表')],
+              ? [makeSavedViewCard('rpt-metrics', '批次吞吐指标')]
+              : [makeSavedViewCard('rpt-w2', 'W2 独立报表')],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
-      const request = JSON.parse(String(init?.body ?? '{}')) as {
-        workspaceId?: string | null;
-        reportId: string;
-        filters?: Record<string, unknown>;
-      };
-      queryCalls.push({
-        workspaceId: request.workspaceId ?? null,
-        reportId: request.reportId,
-        filters: { ...(request.filters ?? {}) },
-      });
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          card: {
-            ...makePresetCard(request.reportId, '批次吞吐指标'),
-            status: 'ready',
-            stale: false,
-            activeFilters: request.filters ?? {},
-            blocks: [{ id: 'b-fresh', kind: 'summary', markdown: `刷新完成 window=${String(request.filters?.window)}` }],
-          },
-          cached: false,
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
     },
   });
 
   const stageStore = createSessionStageStore(transport);
-  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-metrics', '批次吞吐指标')]);
-  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 独立报表')]);
+  stageStore.getState().seedCards('ws-1', [makeSavedViewCard('rpt-metrics', '批次吞吐指标')]);
+  stageStore.getState().seedStageState('ws-1', {
+    sharedFilterDefs: [
+      {
+        key: 'window',
+        label: '时间窗口',
+        type: 'select',
+        required: false,
+        options: [
+          { value: '7d', label: '近 7 天' },
+          { value: '30d', label: '近 30 天' },
+        ],
+      },
+    ],
+  });
+  stageStore.getState().seedCards('ws-2', [makeSavedViewCard('rpt-w2', 'W2 独立报表')]);
 
   const host = createInMemoryHostTurnPort({
     sessionEvents: {
@@ -371,7 +347,7 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
   // User switches Workspace Scope to W2 while W1's turn is running in background!
   visibleWorkspace = 'ws-2';
 
-  // Background W1 turn emits focus_report + set_report_filters + emit_composed_report + pin_report
+  // Background W1 turn emits focus_report + set_shared_filters + emit_composed_report + pin_report
   host.appendSessionEvents('sess-w1', [
     {
       seq: 3,
@@ -393,8 +369,7 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
         name: 'emit_stage_action',
         output: {
           schema_version: 'stage-action/1',
-          action: 'set_report_filters',
-          reportId: 'rpt-metrics',
+          action: 'set_shared_filters',
           filters: { window: '30d' },
           read_only: true,
         },
@@ -440,19 +415,17 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
   host.emitSnapshot('sess-w1', liveSnapshot({ running: false }));
   assert.equal((await turnPromise).ok, true);
 
-  // Verify: W1 state updated immediately, W2 completely untouched, ZERO queries/loads fired off-screen!
+  // Verify: W1 state updated immediately, W2 completely untouched, ZERO stage loads fired off-screen!
   const w1Slice = stageStore.getState().getWorkspaceSlice('ws-1');
   const w2Slice = stageStore.getState().getWorkspaceSlice('ws-2');
   assert.equal(w1Slice.focusedReportId, 'rpt-metrics');
-  assert.equal(w1Slice.filtersByReportId['rpt-metrics']?.window, '30d');
+  assert.equal(w1Slice.sharedFilters.window, '30d');
   assert.ok(w1Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1' && c.pinned === true));
   assert.equal(w1Slice.pendingRefresh, true);
-  assert.ok(w1Slice.pendingRefreshReportIds.includes('rpt-metrics'));
   assert.equal(w1Slice.pendingStageReload, true);
 
   assert.equal(w2Slice.focusedReportId, null);
   assert.equal(w2Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1'), false);
-  assert.equal(queryCalls.length, 0, 'off-screen W1 turn must defer report queries');
   assert.equal(stageLoads.length, 0, 'off-screen W1 turn must defer workspace stage reload');
 
   // Now user returns to W1 -> WorkspaceReportStage calls flushPendingRefresh('ws-1')
@@ -461,26 +434,20 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
 
   assert.equal(stageLoads.length, 1);
   assert.equal(stageLoads[0], 'ws-1');
-  assert.equal(queryCalls.length, 1);
-  assert.equal(queryCalls[0].workspaceId, 'ws-1');
-  assert.equal(queryCalls[0].reportId, 'rpt-metrics');
-  assert.equal(queryCalls[0].filters.window, '30d');
 
   const w1Flushed = stageStore.getState().getWorkspaceSlice('ws-1');
   assert.equal(w1Flushed.pendingRefresh, false);
   assert.equal(w1Flushed.pendingStageReload, false);
-  assert.deepEqual(w1Flushed.pendingRefreshReportIds, []);
 
-  // Re-flushing when clean is a no-op (zero extra queries)
+  // Re-flushing when clean is a no-op (zero extra loads)
   await stageStore.getState().flushPendingRefresh('ws-1');
-  assert.equal(queryCalls.length, 1);
   assert.equal(stageLoads.length, 1);
 });
 
 test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorkspaceId and refuses foreign-cwd misattribution', async () => {
   const stageStore = createSessionStageStore();
-  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-w1', 'W1 指标')]);
-  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 指标')]);
+  stageStore.getState().seedCards('ws-1', [makeSavedViewCard('rpt-w1', 'W1 指标')]);
+  stageStore.getState().seedCards('ws-2', [makeSavedViewCard('rpt-w2', 'W2 指标')]);
 
   const w1Log = [
     JSON.stringify({ type: 'session', id: 'sess-w1', cwd: '/tmp/ws-1' }),

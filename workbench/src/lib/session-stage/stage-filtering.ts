@@ -16,7 +16,6 @@ import {
   computeStageViewContentFingerprint,
   type StageActionLogEntry,
   type StageCategory,
-  type StageRefreshChange,
   type StageViewHistoryEntry,
   type WorkspaceStageSlice,
 } from './types.ts';
@@ -27,10 +26,6 @@ export function isIsolatedPanelCard(card: ReportStageCard): boolean {
   }
   const mode = card.provenance?.mode;
   return mode === 'generative-artifact' || mode === 'isolated-panel' || mode === 'isolated_panel';
-}
-
-export function isQueryablePresetCard(card: ReportStageCard): boolean {
-  return card.kind === 'preset' && card.source !== 'workspace_view' && !isIsolatedPanelCard(card);
 }
 
 export function hasRenderedPayload(card: ReportStageCard): boolean {
@@ -44,8 +39,8 @@ export function hasRenderedPayload(card: ReportStageCard): boolean {
 /** Check whether a card belongs to the selected stage category tab. */
 export function cardMatchesStageCategory(card: ReportStageCard, category: StageCategory): boolean {
   if (category === 'overview') return true;
-  if (category === 'presets') {
-    return card.kind === 'preset' || card.source === 'workspace_view' || card.kind === 'db_probe' || card.kind === 'workspace_progress';
+  if (category === 'views') {
+    return card.kind === 'saved_view' || card.source === 'workspace_view' || card.kind === 'db_probe' || card.kind === 'workspace_progress';
   }
   if (category === 'artifacts') {
     return card.kind === 'artifact';
@@ -147,54 +142,6 @@ export function resolveVisibleStageCards(
   });
 
   return visibleWithOrder.map((item) => item.card);
-}
-
-/**
- * Determine whether a visible card explicitly subscribes to a stage parameter change
- * and is eligible for automatic read-only linked refresh (ready, queryable, non-stale).
- */
-export function cardSubscribesToChange(
-  card: ReportStageCard,
-  change: StageRefreshChange,
-): boolean {
-  if (!isQueryablePresetCard(card) || card.status !== 'ready' || card.stale) {
-    return false;
-  }
-  const sub = card.subscribesTo;
-  if (!sub) return false;
-
-  if (change.kind === 'shared_filter') {
-    const subKeys = sub.sharedFilters ?? [];
-    if (subKeys.length === 0 || change.keys.length === 0) return false;
-    return change.keys.some((k) => subKeys.includes(k));
-  }
-  if (change.kind === 'semantic_missing') {
-    if (sub.respectsSemanticMissing === false) return false;
-    return sub.respectsSemanticMissing === true
-      || (Array.isArray(sub.missingCodeColumns) && sub.missingCodeColumns.length > 0);
-  }
-  if (change.kind === 'focus_entity') {
-    if (sub.focusEntity !== true) return false;
-    if (!sub.focusEntityKey || !change.key) return true;
-    return sub.focusEntityKey === change.key;
-  }
-  if (change.kind === 'reset') {
-    const subKeys = sub.sharedFilters ?? [];
-    if (change.keys.some((k) => subKeys.includes(k))) return true;
-    if (
-      change.includeSemanticMissing
-      && sub.respectsSemanticMissing !== false
-      && (sub.respectsSemanticMissing === true || (Array.isArray(sub.missingCodeColumns) && sub.missingCodeColumns.length > 0))
-    ) {
-      return true;
-    }
-    if (change.includeFocusEntity && sub.focusEntity === true) {
-      if (!sub.focusEntityKey || !change.focusEntityKey) return true;
-      return sub.focusEntityKey === change.focusEntityKey;
-    }
-    return false;
-  }
-  return false;
 }
 
 export function areFilterValuesEqual(a: unknown, b: unknown): boolean {
@@ -335,7 +282,7 @@ export function mergeCardsPreservingState(
     const existing = prevSlice.cards.find((c) => c.id === card.id || (card.viewId && c.viewId === card.viewId));
     const viewHistory = card.viewId ? prevSlice.viewHistoryByViewId[card.viewId] : undefined;
     const baseCard = viewHistory && existing ? existing : card;
-    const activeFilters = prevSlice.filtersByReportId[card.id] ?? baseCard.activeFilters ?? existing?.activeFilters;
+    const activeFilters = baseCard.activeFilters ?? existing?.activeFilters;
     return {
       ...baseCard,
       pinned: pinnedSet.has(baseCard.id) || baseCard.pinned === true,
@@ -347,84 +294,4 @@ export function mergeCardsPreservingState(
     (card) => (card.kind === 'artifact' || Boolean(card.viewId)) && card.source === 'session_artifact' && !incomingIds.has(card.id),
   );
   return [...liveOnlyArtifacts, ...mergedIncoming];
-}
-
-export function resolveFilterDefsForReport(
-  slice: WorkspaceStageSlice,
-  reportId: string,
-): ReportFilterDef[] | undefined {
-  const fromCard = slice.cards.find((c) => c.id === reportId)?.filters;
-  if (Array.isArray(fromCard)) return fromCard;
-  return undefined;
-}
-
-export interface PendingRefreshBatch {
-  timer: ReturnType<typeof setTimeout> | null;
-  keys: Set<string>;
-  semanticMissingChanged: boolean;
-  focusedEntityChanged: boolean;
-  focusEntityKeys: Set<string>;
-  anyFocusEntityKey: boolean;
-  waiters: Array<{
-    resolve: (ids: string[]) => void;
-    reject: (err: unknown) => void;
-  }>;
-}
-
-export function createPendingRefreshBatch(): PendingRefreshBatch {
-  return {
-    timer: null,
-    keys: new Set<string>(),
-    semanticMissingChanged: false,
-    focusedEntityChanged: false,
-    focusEntityKeys: new Set<string>(),
-    anyFocusEntityKey: false,
-    waiters: [],
-  };
-}
-
-export function mergeStageRefreshChange(batch: PendingRefreshBatch, change: StageRefreshChange): void {
-  if (change.kind === 'shared_filter') {
-    for (const k of change.keys) batch.keys.add(k);
-  } else if (change.kind === 'semantic_missing') {
-    batch.semanticMissingChanged = true;
-  } else if (change.kind === 'focus_entity') {
-    batch.focusedEntityChanged = true;
-    if (change.key) {
-      batch.focusEntityKeys.add(change.key);
-    } else {
-      batch.anyFocusEntityKey = true;
-    }
-  } else if (change.kind === 'reset') {
-    for (const k of change.keys) batch.keys.add(k);
-    if (change.includeSemanticMissing) batch.semanticMissingChanged = true;
-    if (change.includeFocusEntity) {
-      batch.focusedEntityChanged = true;
-      if (change.focusEntityKey) {
-        batch.focusEntityKeys.add(change.focusEntityKey);
-      } else {
-        batch.anyFocusEntityKey = true;
-      }
-    }
-  }
-}
-
-export function cardMatchesRefreshBatch(card: ReportStageCard, batch: PendingRefreshBatch): boolean {
-  if (batch.keys.size > 0 && cardSubscribesToChange(card, { kind: 'shared_filter', keys: [...batch.keys] })) {
-    return true;
-  }
-  if (batch.semanticMissingChanged && cardSubscribesToChange(card, { kind: 'semantic_missing' })) {
-    return true;
-  }
-  if (batch.focusedEntityChanged) {
-    if (batch.anyFocusEntityKey && cardSubscribesToChange(card, { kind: 'focus_entity', key: null })) {
-      return true;
-    }
-    for (const key of batch.focusEntityKeys) {
-      if (cardSubscribesToChange(card, { kind: 'focus_entity', key })) {
-        return true;
-      }
-    }
-  }
-  return false;
 }

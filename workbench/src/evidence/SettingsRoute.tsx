@@ -460,7 +460,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               <li>在「画布」点击「新建对话」或右键空白处创建思维节点；在顶栏选择全局默认执行模式与模型，右键单卡可按需覆盖。</li>
               <li>从节点右侧端口拖拽拉出分支追问，或导入本地文档/便签作为上下文连线引用。</li>
               <li>选中任意节点打开右侧详情抽屉，查看完整回答、多轮问答、图表与组合视图区块排序。</li>
-              <li>从顶栏或节点菜单进入「会话模式」，在中栏工作区报表台查看预设报表与分析图，并在右侧线性对话栏继续追问或将结论发送到画布。</li>
+              <li>从顶栏或节点菜单进入「会话模式」，在中栏工作区报表台查看生成式探索视图、已保存视图与分析图，并在右侧线性对话栏继续追问或将结论发送到画布。</li>
             </ol>
             <div className="wb-settings-actions">
               <button type="button" className="wb-toolbar-btn" onClick={() => setTutorialDone(!tutorialDone)} data-tutorial-toggle="">

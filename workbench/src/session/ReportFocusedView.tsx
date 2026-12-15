@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type {
   FocusedEntityRef,
-  ReportFilterDef,
-  ReportFilterRangeValue,
   ReportFilterValue,
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
@@ -20,7 +18,6 @@ import {
   type IsolatedPanelStageReturnHandler,
 } from '../lib/isolated-panel-coordinator.ts';
 import {
-  isQueryablePresetCard,
   useSessionStageStore,
   type SelectedVariableRef,
   type SessionStageStoreApi,
@@ -49,7 +46,6 @@ export interface ReportFocusedViewProps {
   error?: string | null;
   activeFilters: Record<string, ReportFilterValue>;
   sharedFilters?: Record<string, ReportFilterValue>;
-  updatedByAgent: boolean;
   selectedRows: readonly number[];
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
@@ -73,7 +69,6 @@ export interface ReportFocusedViewProps {
   onSendToCanvas: () => void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onRefresh: () => void;
-  onApplyFilters: (nextFilters: Record<string, ReportFilterValue>) => void;
   onToggleRow: (rowIndex: number) => void;
   onClearRows: () => void;
   onFocusEntity?: (entity: FocusedEntityRef) => void;
@@ -86,36 +81,12 @@ export interface ReportFocusedViewProps {
   ) => IsolatedPanelReturnResult | void;
 }
 
-function resolveInitialFilterValues(
-  defs: readonly ReportFilterDef[],
-  active: Record<string, ReportFilterValue>,
-): Record<string, ReportFilterValue> {
-  const out: Record<string, ReportFilterValue> = {};
-  for (const def of defs) {
-    if (Object.prototype.hasOwnProperty.call(active, def.key) && active[def.key] !== undefined) {
-      out[def.key] = active[def.key];
-    } else if (def.defaultValue !== undefined) {
-      out[def.key] = def.defaultValue;
-    } else if (def.type === 'boolean') {
-      out[def.key] = false;
-    } else if (def.type === 'multiselect') {
-      out[def.key] = [];
-    } else if (def.type === 'range') {
-      out[def.key] = {};
-    } else if (def.type === 'select' && def.options && def.options.length > 0) {
-      out[def.key] = def.options[0].value;
-    } else {
-      out[def.key] = '';
-    }
-  }
-  return out;
-}
-
 function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): string {
   const isEn = locale === 'en';
   const prov = card.provenance ?? {};
   const parts: string[] = [];
-  if (typeof prov.presetPath === 'string') parts.push(prov.presetPath);
+  if (typeof prov.viewPath === 'string') parts.push(prov.viewPath);
+  if (typeof prov.artifactPath === 'string') parts.push(prov.artifactPath);
   if (typeof prov.sourcePath === 'string') parts.push(prov.sourcePath);
   if (typeof prov.endpoint === 'string') parts.push(prov.endpoint);
   if (typeof prov.engine === 'string') parts.push(prov.engine.toUpperCase());
@@ -138,7 +109,6 @@ export function ReportFocusedView({
   error = null,
   activeFilters,
   sharedFilters,
-  updatedByAgent,
   selectedRows,
   focusedEntity = null,
   selectedVariable = null,
@@ -162,7 +132,6 @@ export function ReportFocusedView({
   onSendToCanvas,
   onOpenCanvasNode,
   onRefresh,
-  onApplyFilters,
   onToggleRow,
   onClearRows,
   onFocusEntity,
@@ -172,16 +141,6 @@ export function ReportFocusedView({
 }: ReportFocusedViewProps) {
   const activeStageStore = propStageStore ?? useSessionStageStore;
   const isEn = locale === 'en';
-  const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
-  const [draftFilters, setDraftFilters] = useState<Record<string, ReportFilterValue>>(() =>
-    resolveInitialFilterValues(filterDefs, activeFilters),
-  );
-
-  const activeFiltersKey = JSON.stringify(activeFilters);
-  useEffect(() => {
-    setDraftFilters(resolveInitialFilterValues(filterDefs, activeFilters));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [card.id, activeFiltersKey, filterDefs]);
 
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const [artifactInspection, setArtifactInspection] = useState<GenerativeArtifactInspection | null>(null);
@@ -317,7 +276,6 @@ export function ReportFocusedView({
     effectiveArtifactInspection?.hash,
     isEn,
   ]);
-  const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const hasCompanionTable = Boolean(card.table && card.table.columns.length > 0);
   const resolvedEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -357,38 +315,6 @@ export function ReportFocusedView({
     () => resolveCardBlocks(card, { omitTableBlock: hasCompanionTable }),
     [card, hasCompanionTable],
   );
-
-  const commitFilters = (next: Record<string, ReportFilterValue>) => {
-    const cleaned: Record<string, ReportFilterValue> = {};
-    for (const def of filterDefs) {
-      const val = next[def.key];
-      if (def.type === 'number') {
-        if (val === '' || val === undefined) continue;
-        const num = typeof val === 'number' ? val : Number(val);
-        if (Number.isFinite(num)) cleaned[def.key] = num;
-      } else if (def.type === 'boolean') {
-        cleaned[def.key] = Boolean(val);
-      } else if (def.type === 'multiselect') {
-        if (Array.isArray(val) && val.length > 0) {
-          cleaned[def.key] = val.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
-        }
-      } else if (def.type === 'range') {
-        if (val && typeof val === 'object' && !Array.isArray(val)) {
-          const r = val as ReportFilterRangeValue;
-          const outRange: ReportFilterRangeValue = {
-            ...(typeof r.min === 'number' && Number.isFinite(r.min) ? { min: r.min } : {}),
-            ...(typeof r.max === 'number' && Number.isFinite(r.max) ? { max: r.max } : {}),
-          };
-          if (outRange.min !== undefined || outRange.max !== undefined) {
-            cleaned[def.key] = outRange;
-          }
-        }
-      } else if (typeof val === 'string') {
-        if (val.trim() !== '' || def.required) cleaned[def.key] = val.trim();
-      }
-    }
-    onApplyFilters(cleaned);
-  };
 
   const badgeLabel = badgeTextForCard(card, locale);
   const provenanceLabel = formatProvenanceText(card, locale);
@@ -502,8 +428,8 @@ export function ReportFocusedView({
                       disabled={!canSaveArtifactView}
                       title={
                         isArtifactSessionSandbox
-                          ? (isEn ? 'Bind a workspace to persist preset views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
-                          : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区预设视图（.phytory/views/）')
+                          ? (isEn ? 'Bind a workspace to persist saved views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                          : (isEn ? 'Save to workspace views (.phytory/views/)' : '保存为工作区视图（.phytory/views/）')
                       }
                       onClick={() => { void handleArtifactSaveView(); }}
                     >
@@ -633,204 +559,6 @@ export function ReportFocusedView({
         </div>
       </header>
 
-      {/* Declarative read-only filter bar */}
-      {filterDefs.length > 0 ? (
-        <form
-          className="wb-report-filter-bar"
-          data-report-filter-bar=""
-          onSubmit={(event) => {
-            event.preventDefault();
-            commitFilters(draftFilters);
-          }}
-        >
-          <div className="wb-report-filter-controls">
-            {filterDefs.map((def) => {
-              const currentValue = draftFilters[def.key];
-              if (def.type === 'select') {
-                return (
-                  <label key={def.key} className="wb-report-filter-field">
-                    <span className="wb-report-filter-label">{def.label}</span>
-                    <select
-                      className="wb-report-filter-input"
-                      data-report-filter={def.key}
-                      value={typeof currentValue === 'string' ? currentValue : ''}
-                      disabled={loading}
-                      onChange={(event) => {
-                        const next = { ...draftFilters, [def.key]: event.currentTarget.value };
-                        setDraftFilters(next);
-                        commitFilters(next);
-                      }}
-                    >
-                      {!def.required ? (
-                        <option value="">{isEn ? 'All' : '全部'}</option>
-                      ) : null}
-                      {(def.options ?? []).map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                );
-              }
-              if (def.type === 'multiselect') {
-                const selectedList = Array.isArray(currentValue) ? currentValue : [];
-                return (
-                  <div key={def.key} className="wb-report-filter-field" data-report-filter={def.key}>
-                    <span className="wb-report-filter-label">{def.label}</span>
-                    <div className="wb-report-multiselect-pills">
-                      {(def.options ?? []).map((opt) => {
-                        const checked = selectedList.includes(opt.value);
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            className={`wb-report-mini-btn${checked ? ' is-active' : ''}`}
-                            aria-pressed={checked}
-                            disabled={loading}
-                            onClick={() => {
-                              const nextList = checked
-                                ? selectedList.filter((v) => v !== opt.value)
-                                : [...selectedList, opt.value];
-                              const next = { ...draftFilters, [def.key]: nextList };
-                              setDraftFilters(next);
-                              commitFilters(next);
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              }
-              if (def.type === 'range') {
-                const rangeVal = currentValue && typeof currentValue === 'object' && !Array.isArray(currentValue)
-                  ? (currentValue as ReportFilterRangeValue)
-                  : {};
-                return (
-                  <div key={def.key} className="wb-report-filter-field" data-report-filter={def.key}>
-                    <span className="wb-report-filter-label">{def.label}</span>
-                    <div className="wb-report-range-inputs">
-                      <input
-                        type="number"
-                        className="wb-report-filter-input wb-report-filter-input--range"
-                        aria-label={`${def.label} ${isEn ? 'min' : '下限'}`}
-                        placeholder={def.min !== undefined ? String(def.min) : 'min'}
-                        min={def.min}
-                        max={def.max}
-                        step={def.step}
-                        disabled={loading}
-                        value={rangeVal.min === undefined ? '' : String(rangeVal.min)}
-                        onChange={(event) => {
-                          const raw = event.currentTarget.value;
-                          const nextRange: ReportFilterRangeValue = {
-                            ...rangeVal,
-                            ...(raw === '' ? { min: undefined } : { min: Number(raw) }),
-                          };
-                          setDraftFilters((prev) => ({ ...prev, [def.key]: nextRange }));
-                        }}
-                      />
-                      <span className="wb-report-range-sep">–</span>
-                      <input
-                        type="number"
-                        className="wb-report-filter-input wb-report-filter-input--range"
-                        aria-label={`${def.label} ${isEn ? 'max' : '上限'}`}
-                        placeholder={def.max !== undefined ? String(def.max) : 'max'}
-                        min={def.min}
-                        max={def.max}
-                        step={def.step}
-                        disabled={loading}
-                        value={rangeVal.max === undefined ? '' : String(rangeVal.max)}
-                        onChange={(event) => {
-                          const raw = event.currentTarget.value;
-                          const nextRange: ReportFilterRangeValue = {
-                            ...rangeVal,
-                            ...(raw === '' ? { max: undefined } : { max: Number(raw) }),
-                          };
-                          setDraftFilters((prev) => ({ ...prev, [def.key]: nextRange }));
-                        }}
-                      />
-                    </div>
-                  </div>
-                );
-              }
-              if (def.type === 'boolean') {
-                return (
-                  <label key={def.key} className="wb-report-filter-field wb-report-filter-field--check">
-                    <input
-                      type="checkbox"
-                      data-report-filter={def.key}
-                      checked={Boolean(currentValue)}
-                      disabled={loading}
-                      onChange={(event) => {
-                        const next = { ...draftFilters, [def.key]: event.currentTarget.checked };
-                        setDraftFilters(next);
-                        commitFilters(next);
-                      }}
-                    />
-                    <span className="wb-report-filter-label">{def.label}</span>
-                  </label>
-                );
-              }
-              if (def.type === 'number') {
-                return (
-                  <label key={def.key} className="wb-report-filter-field">
-                    <span className="wb-report-filter-label">{def.label}</span>
-                    <input
-                      type="number"
-                      className="wb-report-filter-input wb-report-filter-input--num"
-                      data-report-filter={def.key}
-                      min={def.min}
-                      max={def.max}
-                      step={def.step}
-                      disabled={loading}
-                      value={currentValue === '' || currentValue === undefined ? '' : String(currentValue)}
-                      onChange={(event) => {
-                        const raw = event.currentTarget.value;
-                        setDraftFilters((prev) => ({ ...prev, [def.key]: raw === '' ? '' : Number(raw) }));
-                      }}
-                    />
-                  </label>
-                );
-              }
-              return (
-                <label key={def.key} className="wb-report-filter-field">
-                  <span className="wb-report-filter-label">{def.label}</span>
-                  <input
-                    type="text"
-                    className="wb-report-filter-input"
-                    data-report-filter={def.key}
-                    maxLength={def.maxLength}
-                    placeholder={def.placeholder ?? ''}
-                    disabled={loading}
-                    value={typeof currentValue === 'string' ? currentValue : ''}
-                    onChange={(event) => {
-                      const raw = event.currentTarget.value;
-                      setDraftFilters((prev) => ({ ...prev, [def.key]: raw }));
-                    }}
-                  />
-                </label>
-              );
-            })}
-            {filterDefs.some((f) => f.type === 'text' || f.type === 'number' || f.type === 'range') ? (
-              <button
-                type="submit"
-                className="wb-toolbar-btn"
-                data-report-filter-apply=""
-                disabled={loading}
-              >
-                {isEn ? 'Apply' : '应用筛选'}
-              </button>
-            ) : null}
-          </div>
-          {updatedByAgent ? (
-            <span className="wb-report-filter-agent-badge" data-report-filter-agent-badge="">
-              {isEn ? 'Updated by right-pane Stage Action' : '由右侧会话舞台动作更新'}
-            </span>
-          ) : null}
-        </form>
-      ) : null}
-
       {/* Main expanded report body */}
       <div className="wb-report-focused-body">
         {loading ? (
@@ -850,11 +578,6 @@ export function ReportFocusedView({
             <p className="wb-report-degraded-reason">
               {card.statusReason || error || (isEn ? 'Local data source unavailable.' : '本地数据文件暂不可用。')}
             </p>
-            {queryable ? (
-              <button type="button" className="wb-toolbar-btn" onClick={onRefresh}>
-                {isEn ? 'Retry query' : '重试只读查询'}
-              </button>
-            ) : null}
           </div>
         ) : generativeArtifactRef ? (
           <GenerativeArtifactSurface
@@ -946,9 +669,9 @@ export function ReportFocusedView({
             ) : null}
 
             {blocks.length === 0 && !hasCompanionTable ? (
-              <div className="wb-report-preset-idle">
+              <div className="wb-report-card-empty">
                 <p className="wb-report-stage-card-desc">
-                  {card.description || (isEn ? 'Click Refresh to execute the read-only preset query.' : '点击上方「刷新」执行只读预设查询并加载结果。')}
+                  {card.description || (isEn ? 'No content blocks in this exploration view yet.' : '当前探索视图暂无可展示内容块。')}
                 </p>
               </div>
             ) : null}

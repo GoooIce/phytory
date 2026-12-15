@@ -420,15 +420,16 @@ const harnessPromise = (async () => {
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 3. Session mode bound workspace + workspace-local preset reports
-          const presetCards = [
+          // 3. Session mode bound workspace + workspace saved views
+          const savedViewCards = [
             {
               id: 'throughput-trend',
-              kind: 'preset',
+              viewId: 'throughput-trend',
+              kind: 'saved_view',
               title: '批次吞吐与失败率趋势',
               description: '展示近 7 日批次吞吐与 P99 延迟趋势',
-              badge: 'WORKSPACE',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               status: 'ready',
               pinned: false,
               stale: false,
@@ -436,10 +437,11 @@ const harnessPromise = (async () => {
             },
             {
               id: 'tail-latency',
-              kind: 'preset',
+              viewId: 'tail-latency',
+              kind: 'saved_view',
               title: '长尾延迟分布',
-              badge: 'WORKSPACE',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               status: 'ready',
               pinned: false,
               stale: false,
@@ -447,7 +449,7 @@ const harnessPromise = (async () => {
             },
           ];
           useSessionStageStore.getState().seedStageState('ws-perf', { loadedOnce: true });
-          useSessionStageStore.getState().seedCards('ws-perf', presetCards as any);
+          useSessionStageStore.getState().seedCards('ws-perf', savedViewCards as any);
           const syncStageInitial = () => {
             const stInit = useSessionStageStore.getInitialState();
             stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
@@ -619,7 +621,7 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
   });
 });
 
-test('WorkbenchApp top header segmented switcher, Session Mode identity strip, workspace preset reports, and zero CopilotKit leakage', async () => {
+test('WorkbenchApp top header segmented switcher, Session Mode identity strip, workspace saved views, and zero CopilotKit leakage', async () => {
   const harness = await harnessPromise;
   const {
     canvasHtml,
@@ -656,17 +658,18 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.match(sessionBoundBaseHtml, /data-session-chat-pane=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-active-id="sess-1"/);
 
-  // 3. Session mode header + stage with workspace-local preset reports
+  // 3. Session mode header + stage with workspace saved views (zero Preset Report chrome)
   const sessionPresetsHeader = headerOf(sessionBoundWithPresetsHtml);
   assert.doesNotMatch(sessionPresetsHeader, /data-session-header-workspace-chip=""/);
   assert.doesNotMatch(sessionPresetsHeader, /data-session-header-pack-pill=""/);
-  assert.doesNotMatch(sessionPresetsHeader, /预设报表|preset reports/i, 'header must not repeat preset report counts');
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /预设报表|preset reports/i, 'retired Preset Reports copy must not appear anywhere in Session Mode');
   assert.doesNotMatch(sessionPresetsHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
   assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
-  assert.equal((sessionBoundWithPresetsHtml.match(/data-report-stage-preset-count="2"/g) ?? []).length, 1, 'exactly one authoritative preset count badge');
-  assert.match(sessionBoundWithPresetsHtml, /data-report-preset-card="throughput-trend"/);
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-stage-preset-count=/, 'retired preset count badge must not render');
+  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-tab="views"[^>]*>已保存视图<\/button>/);
+  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="throughput-trend"/);
   assert.match(sessionBoundWithPresetsHtml, /批次吞吐与失败率趋势/);
-  assert.match(sessionBoundWithPresetsHtml, /data-report-preset-card="tail-latency"/);
+  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="tail-latency"/);
 
   // 4. Session mode All workspaces scope: expanded sidebar has no header workspace chip; collapsed sidebar surfaces 全部工作区 / All workspaces chip
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);

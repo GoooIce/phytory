@@ -167,7 +167,7 @@ export function buildReportCitationChip(
 
 function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' = 'zh'): string {
   if (category === 'overview') return locale === 'en' ? 'Overview' : '总览';
-  if (category === 'presets') return locale === 'en' ? 'Preset Reports' : '预设报表';
+  if (category === 'views') return locale === 'en' ? 'Saved Views' : '已保存视图';
   if (category === 'artifacts') return locale === 'en' ? 'Session Artifacts' : '会话产物';
   return category;
 }

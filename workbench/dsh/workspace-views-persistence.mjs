@@ -57,7 +57,7 @@ function isArtifactSavedViewCandidate(rawView) {
 
 /**
  * Load and validate workspace `.phytory/views/*.json` saved generative exploration views
- * alongside `.phytory/reports/*.json` strictly read-only.
+ * strictly read-only.
  */
 export async function loadWorkspaceSavedViews(
   workspacePath,
@@ -235,11 +235,11 @@ export async function hydrateSavedViewStageCard({
   return normalizeReportStageCard({
     id: savedView.viewId,
     viewId: savedView.viewId,
-    kind: 'preset',
+    kind: 'saved_view',
     title: savedView.title,
     ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
     ...(savedView.description ? { description: savedView.description } : {}),
-    badge: savedView.badge || '工作区探索视图',
+    badge: savedView.badge || '已保存视图',
     source: 'workspace_view',
     ...(savedView.span ? { span: savedView.span } : {}),
     ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),

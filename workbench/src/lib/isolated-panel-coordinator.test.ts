@@ -64,10 +64,10 @@ const PANEL_CARD: ReportStageCard = {
 
 const SECONDARY_CARD: ReportStageCard = {
   id: 'cohort-trend',
-  kind: 'preset',
+  kind: 'saved_view',
   title: '订阅趋势图',
-  badge: 'DUCKDB',
-  source: 'workspace_local',
+  badge: '已保存视图',
+  source: 'workspace_view',
   stageViewId: 'linked-view',
   subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'entity_id' },
   status: 'ready',
@@ -530,24 +530,13 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
     phytoryWorkspaceId: wsId,
   });
   try {
-    const queriedReportIds: string[] = [];
     const stageStore = createSessionStageStore(
       createHttpWorkspaceReportsTransport({
-        fetchImpl: async (input, init) => {
-          const url = String(input);
-          if (url.includes('/query')) {
-            const body = JSON.parse(String(init?.body ?? '{}')) as { reportId?: string };
-            if (body.reportId) queriedReportIds.push(body.reportId);
-            return new Response(
-              JSON.stringify({ ok: true, fingerprint: 'fp-1', card: SECONDARY_CARD }),
-              { status: 200, headers: { 'content-type': 'application/json' } },
-            );
-          }
-          return new Response(JSON.stringify({ ok: true, cards: [] }), {
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ ok: true, cards: [] }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
-          });
-        },
+          }),
       }),
     );
     stageStore.getState().seedCards(wsId, [PANEL_CARD, SECONDARY_CARD]);
@@ -585,7 +574,7 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
       card: PANEL_CARD,
     };
 
-    // 1. stage-select persists BOTH focusEntity AND sharedFilters AND triggers consolidated refresh
+    // 1. stage-select persists BOTH focusEntity AND sharedFilters atomically
     const stageSelect = coordinator.handlePanelReturn(stageTarget, {
       type: 'phytory:stage-select',
       panelId: PANEL_CARD.id,
@@ -598,7 +587,6 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
     assert.equal(afterSelect.focusedEntity?.value, 'ENT-99');
     assert.equal(afterSelect.sharedFilters.site, 'S2');
     assert.equal(afterSelect.fallbackNotices.length, 0);
-    assert.deepEqual(queriedReportIds, [SECONDARY_CARD.id]);
 
     // 2. Undeclared sharedFilter fails closed AND records inline stage fallbackNotice without duplicate toast
     const rejectedSelect = coordinator.handlePanelReturn(stageTarget, {
