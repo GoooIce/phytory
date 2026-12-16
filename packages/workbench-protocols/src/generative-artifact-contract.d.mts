@@ -1,4 +1,10 @@
-import type { ReadOnlyStageAction, ReportFilterDef } from './workspace-report-stage-contract.mjs';
+import type {
+  ReadOnlyStageAction,
+  ReportCardSpan,
+  ReportCardStatus,
+  ReportFilterDef,
+  ReportStageCard,
+} from './workspace-report-stage-contract.mjs';
 
 export const PHYTORY_ARTIFACT_FENCE_LANG: 'phytory-artifact';
 export const GENERATIVE_ARTIFACT_SCHEMA_VERSION: 'generative-artifact/1';
@@ -83,11 +89,6 @@ export type GenerativeArtifactExtraReturnEvent =
   | GenerativeArtifactStagePrefillEvent
   | GenerativeArtifactStageActionRequestEvent;
 
-export const GENERATIVE_ARTIFACT_EXTRA_RETURN_TYPES: readonly [
-  'phytory:stage-prefill',
-  'phytory:stage-action-request',
-];
-
 export function getWorkbenchThemeTokenMap(rawTheme: unknown): WorkbenchThemeTokenMap;
 export function buildSessionArtifactScopeId(rawSessionId?: string | null): string;
 export function parseSessionArtifactScopeId(rawScopeId: unknown): { sessionId: string } | null;
@@ -103,12 +104,66 @@ export function normalizeGenerativeArtifactMetadata(
   fallbackArtifactId?: string | null,
 ): { ok: true; metadata: GenerativeArtifactMetadata } | { ok: false; error: string };
 
+export interface BuildReportStageCardFromArtifactInput {
+  scopeId?: string | null;
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  artifactId: string;
+  viewId?: string | null;
+  id?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  source?: string | null;
+  span?: ReportCardSpan | null;
+  stageViewId?: string | null;
+  entry?: string | null;
+  artifactPath?: string | null;
+  revision?: number | null;
+  status?: ReportCardStatus | null;
+  statusReason?: string | null;
+  pinned?: boolean;
+  stale?: boolean;
+  fingerprint?: string | null;
+  viewPath?: string | null;
+  savedRevision?: number | null;
+  savedHash?: string | null;
+  savedAt?: string | null;
+  provenance?: Record<string, unknown> | null;
+  updatedAt?: string | number | null;
+}
+
 export function buildGenerativeArtifactEntryUrl(params?: {
   scopeId?: string | null;
   artifactId?: string | null;
   entry?: string | null;
   revision?: number | string | null;
 }): string | null;
+
+export interface GenerativeArtifactCardRef {
+  artifactId: string;
+  scopeId: string;
+  viewId: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  entry: string;
+  revision?: number;
+  isSessionSandbox: boolean;
+}
+
+export function buildReportStageCardFromArtifact(
+  params: BuildReportStageCardFromArtifactInput,
+): ReportStageCard | null;
+
+export function extractGenerativeArtifactRefFromPayload(
+  rawPayload: unknown,
+): GenerativeArtifactCardRef | null;
+
+export function extractGenerativeArtifactRefFromCard(
+  card: ReportStageCard | null | undefined,
+): GenerativeArtifactCardRef | null;
 
 export function parsePhytoryArtifactDescriptor(
   rawText: unknown,
@@ -117,33 +172,16 @@ export function parsePhytoryArtifactDescriptor(
 export function extractArtifactTouchesFromPaths(rawPaths: unknown): ArtifactPathTouch[];
 export function inspectArtifactHtmlHygiene(htmlSource: unknown): ArtifactHygieneReport;
 
-export function isGenerativeArtifactExtraReturnType(rawType: unknown): boolean;
-export function validateGenerativeArtifactReturnMessage(
-  rawMessage: unknown,
-  options?: {
-    expectedPanelId?: string | null;
-    filterDefs?: readonly ReportFilterDef[] | null;
-    sharedFilterDefs?: readonly ReportFilterDef[] | null;
-  },
-): { ok: true; event: GenerativeArtifactExtraReturnEvent } | { ok: false; error: string };
+export {
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
+  type SandboxReadAssetMessage as GenerativeArtifactReadAssetRequest,
+  type SandboxReturnMessage,
+} from './workspace-report-stage-contract.mjs';
 
 export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE: 'phytory:stage-read-asset';
 export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE: 'phytory:stage-read-asset-result';
 export const MAX_BRIDGE_READ_ASSET_BYTES: number;
-
-export interface GenerativeArtifactReadAssetRequest {
-  type: 'phytory:stage-read-asset';
-  panelId: string;
-  requestId: string;
-  relPath: string;
-  scope: 'workspace' | 'artifact';
-  readOnly: true;
-}
-
-export function validateGenerativeArtifactReadAssetRequest(
-  rawMessage: unknown,
-  options?: { expectedPanelId?: string | null },
-): { ok: true; request: GenerativeArtifactReadAssetRequest } | { ok: false; error: string };
 
 export function buildPhytoryArtifactBaseCss(): string;
 export function buildPhytoryArtifactBridgeScript(): string;

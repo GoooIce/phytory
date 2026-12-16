@@ -10,14 +10,13 @@ import {
 } from 'react';
 import { isImeComposing } from '../lib/a11y.ts';
 import type { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { resolveExecutionChannelPickerView } from '../lib/canvas-node-actions.ts';
 import type { ContextSubmenuId, SubmenuPlacementSide } from '../lib/context-menu-layout.ts';
 import {
   localizePresetLabel,
   localizeReasoningEffortLabel,
-  localizeReasoningEffortOption,
   reconcileReasoningEffort,
   resolveModelCatalogEntry,
-  shortModelDisplayName,
 } from '../lib/execution-channel.ts';
 import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
@@ -223,7 +222,7 @@ export interface ContextMenuChannelOverridePanelProps {
   onPresetChange: (next: string) => void;
   onModelChange: (nextModel: string, nextEffort: string) => void;
   onEffortChange: (next: string) => void;
-  onApply: (resolvedSupportsReasoning: boolean, reconciledEffort: string) => void;
+  onApply: () => void;
   onReset: () => void;
 }
 
@@ -241,17 +240,18 @@ export function ContextMenuChannelOverridePanel({
   onApply,
   onReset,
 }: ContextMenuChannelOverridePanelProps) {
-  const resolvedModel = resolveModelCatalogEntry(modelDraft, catalog);
-  const reconciledEffort = reconcileReasoningEffort(effortDraft, resolvedModel);
-  const localizedEfforts = resolvedModel.efforts.map((effort) =>
-    localizeReasoningEffortOption(effort, locale),
-  );
-  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
-  const hostDefaultLabel = hostDefaultResolved.model
-    ? shortModelDisplayName(hostDefaultResolved.model, locale)
-    : ((catalog.defaultSelection ?? catalog.default)?.model
-      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
-      : '');
+  const {
+    resolvedModel,
+    reconciledEffort,
+    localizedEfforts,
+    hostDefaultLabel,
+  } = resolveExecutionChannelPickerView({
+    agentPreset: presetDraft,
+    agentModel: modelDraft,
+    agentReasoningEffort: effortDraft,
+    catalog,
+    locale,
+  });
 
   return (
     <div
@@ -339,7 +339,7 @@ export function ContextMenuChannelOverridePanel({
             type="button"
             className="wb-toolbar-btn wb-menu-override-btn"
             data-node-override-apply=""
-            onClick={() => onApply(resolvedModel.supportsReasoning, reconciledEffort)}
+            onClick={onApply}
           >
             {copy.applyOverride}
           </button>

@@ -30,7 +30,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const projectTitleLocked = useWorkbench((state) => state.projectTitleLocked);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -41,7 +40,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const notify = useWorkbench((state) => state.notify);
 
   const editable = canWriteGraph(
-    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery },
     'graph-edit',
     { requireProject: true },
   ).ok;

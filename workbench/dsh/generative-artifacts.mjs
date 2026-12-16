@@ -9,7 +9,8 @@
  *     revision directory `.phytory/artifacts/<artifactId>/.revisions/<rev>/` (hidden `.` prefix ensures
  *     `confined-asset-contract` deterministically blocks direct static HTTP access with 403).
  *   - Expose read-only list, inspect-source (with outer host-chrome & external-CDN hygiene checks),
- *     revision history, non-destructive rollback, and explicit save to `<workspace>/.phytory/views/<viewId>.json`.
+ *     revision history, and non-destructive rollback (workspace view persistence lives in
+ *     `workspace-views-persistence.mjs` via `/thoughtdag/api/workbench/reports/save-view`).
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -33,14 +34,12 @@ import {
 } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import {
   GENERATIVE_ARTIFACT_REVISIONS_DIRNAME,
-  GENERATIVE_ARTIFACT_VIEWS_DIRNAME,
   MAX_GENERATIVE_ARTIFACT_REVISIONS,
   buildGenerativeArtifactEntryUrl,
   buildSessionArtifactScopeId,
   extractArtifactTouchesFromPaths,
   inspectArtifactHtmlHygiene,
   isSessionArtifactScopeId,
-  normalizeArtifactEntryPath,
   normalizeGenerativeArtifactMetadata,
   parseSessionArtifactScopeId,
   resolveArtifactScopeId,
@@ -48,10 +47,6 @@ import {
 import {
   cleanShortString,
 } from '../../packages/workbench-protocols/src/report-stage/constants.mjs';
-import {
-  validateViewSlug,
-  validateWorkspaceSavedView,
-} from '../../packages/workbench-protocols/src/report-stage/presets-and-views.mjs';
 import {
   createDualTransportHandlers,
   failHostRoute,
@@ -64,7 +59,6 @@ export const GENERATIVE_ARTIFACTS_BASE_PATH = '/api/workbench/generative-artifac
 export const GENERATIVE_ARTIFACTS_LIST_PATH = '/api/workbench/generative-artifacts/list';
 export const GENERATIVE_ARTIFACTS_INSPECT_PATH = '/api/workbench/generative-artifacts/inspect';
 export const GENERATIVE_ARTIFACTS_ROLLBACK_PATH = '/api/workbench/generative-artifacts/rollback';
-export const GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH = '/api/workbench/generative-artifacts/save-view';
 export const GENERATIVE_ARTIFACTS_SCOPE_PATH = '/api/workbench/generative-artifacts/scope';
 
 const MAX_ARTIFACT_SOURCE_PREVIEW_BYTES = 256 * 1024;
@@ -277,6 +271,154 @@ async function replaceActiveArtifactFilesFromSnapshot(artifactDir, snapshotFiles
   }
 }
 
+async function buildArtifactDescriptorFromDir({
+  scopeId,
+  isSessionSandbox,
+  artifactId,
+  artifactDir,
+  includeSource = false,
+  restoredFromRevision = null,
+}) {
+  const files = await collectActiveArtifactFiles(artifactDir);
+  if (files.length === 0) {
+    return null;
+  }
+
+  const metaFile = files.find((f) => f.path === 'artifact.json');
+  let rawMeta = {};
+  if (metaFile) {
+    try {
+      const parsed = JSON.parse(metaFile.bytes.toString('utf8'));
+      if (isPlainObject(parsed)) rawMeta = parsed;
+    } catch {
+      rawMeta = {};
+    }
+  }
+
+  const indexCandidate = files.find((f) => f.path === 'index.html')
+    ?? files.find((f) => f.extension === '.html' || f.extension === '.htm');
+
+  const inferredTitle = (!rawMeta.title && indexCandidate)
+    ? extractPlainTitleFromHtml(indexCandidate.bytes.toString('utf8'))
+    : null;
+
+  const metaCheck = normalizeGenerativeArtifactMetadata(
+    {
+      ...rawMeta,
+      artifactId,
+      ...(inferredTitle ? { title: inferredTitle } : {}),
+      ...(rawMeta.entry === undefined && indexCandidate ? { entry: indexCandidate.path } : {}),
+    },
+    artifactId,
+  );
+  const metadata = metaCheck.ok
+    ? metaCheck.metadata
+    : {
+        schemaVersion: 'generative-artifact/1',
+        artifactId,
+        viewId: `artifact-${artifactId}`,
+        title: inferredTitle || artifactId,
+        entry: indexCandidate ? indexCandidate.path : 'index.html',
+      };
+
+  const entryFile = files.find((f) => f.path === metadata.entry) ?? indexCandidate ?? null;
+  if (!entryFile) {
+    return null;
+  }
+
+  const effectiveEntry = entryFile.path;
+  const revState = await syncArtifactRevisions(artifactDir, files, { restoredFromRevision });
+  const entryHtmlText = entryFile.bytes.toString('utf8');
+  const hygiene = inspectArtifactHtmlHygiene(entryHtmlText);
+  const entryUrl = buildGenerativeArtifactEntryUrl({
+    scopeId,
+    artifactId,
+    entry: effectiveEntry,
+    revision: revState.revision,
+  });
+
+  return {
+    ...metadata,
+    entry: effectiveEntry,
+    scopeId,
+    isSessionSandbox,
+    entryUrl,
+    revision: revState.revision,
+    hash: revState.hash,
+    updatedAt: revState.updatedAt,
+    hygiene,
+    revisions: revState.revisions,
+    files: files.map((f) => ({
+      path: f.path,
+      size: f.size,
+      mimeType: f.mimeType,
+      isText: f.isText,
+      ...(includeSource && f.isText && f.size <= MAX_ARTIFACT_SOURCE_PREVIEW_BYTES
+        ? { content: f.bytes.toString('utf8') }
+        : {}),
+    })),
+  };
+}
+
+/**
+ * Symlink-hardened workspace artifact inspection helper shared with `workspace-views-persistence.mjs`
+ * when persisting a `generative_artifact` view into `<workspace>/.phytory/views/<viewId>.json`.
+ */
+export async function inspectWorkspaceArtifactForSavedView({
+  workspacePath,
+  workspaceId,
+  artifactId: rawArtifactId,
+}) {
+  const artifactId = normalizeConfinedArtifactId(
+    typeof rawArtifactId === 'string' ? rawArtifactId.trim() : rawArtifactId,
+  );
+  if (!artifactId) {
+    failHostRoute(400, '无效的 artifactId');
+  }
+  let realScopeRoot;
+  try {
+    realScopeRoot = await realpath(workspacePath);
+  } catch {
+    failHostRoute(404, `工作区目录不可访问：${workspaceId}`);
+  }
+  const phytoryDir = join(realScopeRoot, '.phytory');
+  const artifactsParent = join(phytoryDir, 'artifacts');
+  const artifactDir = join(artifactsParent, artifactId);
+
+  for (const candidate of [phytoryDir, artifactsParent, artifactDir]) {
+    try {
+      const st = await lstat(candidate);
+      if (st.isSymbolicLink()) {
+        failHostRoute(403, '禁止通过符号链接访问微应用目录');
+      }
+    } catch (err) {
+      if (err && typeof err === 'object' && 'status' in err) throw err;
+    }
+  }
+  if (!existsSync(artifactDir)) {
+    failHostRoute(404, `未找到生成式微应用：${artifactId}`);
+  }
+  const realArtifact = await realpath(artifactDir);
+  if (
+    realArtifact !== artifactDir
+    && !realArtifact.startsWith(`${realScopeRoot}/`)
+    && !realArtifact.startsWith(`${realScopeRoot}\\`)
+  ) {
+    failHostRoute(403, '微应用目录越界');
+  }
+  const artifact = await buildArtifactDescriptorFromDir({
+    scopeId: workspaceId,
+    isSessionSandbox: false,
+    artifactId,
+    artifactDir,
+    includeSource: false,
+  });
+  if (!artifact) {
+    failHostRoute(404, `生成式微应用缺少可渲染的 HTML 入口：${artifactId}`);
+  }
+  return artifact;
+}
+
 export function createGenerativeArtifactsService(ctx, config = {}) {
   let ephemeralTempBasePromise = null;
   let ownsEphemeralTempBase = false;
@@ -401,95 +543,6 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
       artifactId,
       scopeRoot: realScopeRoot,
       artifactDir,
-    };
-  }
-
-  async function buildArtifactDescriptorFromDir({
-    scopeId,
-    isSessionSandbox,
-    artifactId,
-    artifactDir,
-    includeSource = false,
-    restoredFromRevision = null,
-  }) {
-    const files = await collectActiveArtifactFiles(artifactDir);
-    if (files.length === 0) {
-      return null;
-    }
-
-    const metaFile = files.find((f) => f.path === 'artifact.json');
-    let rawMeta = {};
-    if (metaFile) {
-      try {
-        const parsed = JSON.parse(metaFile.bytes.toString('utf8'));
-        if (isPlainObject(parsed)) rawMeta = parsed;
-      } catch {
-        rawMeta = {};
-      }
-    }
-
-    const indexCandidate = files.find((f) => f.path === 'index.html')
-      ?? files.find((f) => f.extension === '.html' || f.extension === '.htm');
-
-    const inferredTitle = (!rawMeta.title && indexCandidate)
-      ? extractPlainTitleFromHtml(indexCandidate.bytes.toString('utf8'))
-      : null;
-
-    const metaCheck = normalizeGenerativeArtifactMetadata(
-      {
-        ...rawMeta,
-        artifactId,
-        ...(inferredTitle ? { title: inferredTitle } : {}),
-        ...(rawMeta.entry === undefined && indexCandidate ? { entry: indexCandidate.path } : {}),
-      },
-      artifactId,
-    );
-    const metadata = metaCheck.ok
-      ? metaCheck.metadata
-      : {
-          schemaVersion: 'generative-artifact/1',
-          artifactId,
-          viewId: `artifact-${artifactId}`,
-          title: inferredTitle || artifactId,
-          entry: indexCandidate ? indexCandidate.path : 'index.html',
-        };
-
-    const entryFile = files.find((f) => f.path === metadata.entry) ?? indexCandidate ?? null;
-    if (!entryFile) {
-      return null;
-    }
-
-    const effectiveEntry = entryFile.path;
-    const revState = await syncArtifactRevisions(artifactDir, files, { restoredFromRevision });
-    const entryHtmlText = entryFile.bytes.toString('utf8');
-    const hygiene = inspectArtifactHtmlHygiene(entryHtmlText);
-    const entryUrl = buildGenerativeArtifactEntryUrl({
-      scopeId,
-      artifactId,
-      entry: effectiveEntry,
-      revision: revState.revision,
-    });
-
-    return {
-      ...metadata,
-      entry: effectiveEntry,
-      scopeId,
-      isSessionSandbox,
-      entryUrl,
-      revision: revState.revision,
-      hash: revState.hash,
-      updatedAt: revState.updatedAt,
-      hygiene,
-      revisions: revState.revisions,
-      files: files.map((f) => ({
-        path: f.path,
-        size: f.size,
-        mimeType: f.mimeType,
-        isText: f.isText,
-        ...(includeSource && f.isText && f.size <= MAX_ARTIFACT_SOURCE_PREVIEW_BYTES
-          ? { content: f.bytes.toString('utf8') }
-          : {}),
-      })),
     };
   }
 
@@ -682,96 +735,6 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     };
   }
 
-  async function saveArtifactView({
-    workspaceId = null,
-    scopeId = null,
-    artifactId,
-    viewId: rawViewId = undefined,
-    title: rawTitle = undefined,
-    description: rawDesc = undefined,
-  } = {}) {
-    const effectiveWsId = typeof workspaceId === 'string' && workspaceId.trim()
-      ? workspaceId.trim()
-      : (typeof scopeId === 'string' ? scopeId.trim() : '');
-    if (!effectiveWsId || isSessionArtifactScopeId(effectiveWsId)) {
-      failHostRoute(400, '未绑定本地工作区，无法持久化保存至 .phytory/views/（请先绑定工作区）');
-    }
-
-    const inspected = await inspectArtifact({
-      workspaceId: effectiveWsId,
-      artifactId,
-      includeSource: false,
-    });
-    const resolved = await resolveAuthorizedArtifactDir({
-      workspaceId: effectiveWsId,
-      artifactId,
-      createScope: false,
-      createArtifactDir: false,
-    });
-
-    const fallbackSlug = String(inspected.artifact.viewId || `artifact-${inspected.artifact.artifactId}`)
-      .replace(/[^A-Za-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64);
-    const rawCandidateSlug = rawViewId !== undefined && rawViewId !== null
-      ? (typeof rawViewId === 'string' ? rawViewId.trim() : String(rawViewId))
-      : fallbackSlug;
-    const slugCheck = validateViewSlug(rawCandidateSlug);
-    if (!slugCheck.ok) {
-      failHostRoute(400, `无效的预设视图标识 viewId：${slugCheck.error}`);
-    }
-    const candidateViewId = slugCheck.slug;
-    const viewsDir = join(resolved.scopeRoot, '.phytory', GENERATIVE_ARTIFACT_VIEWS_DIRNAME);
-    try {
-      const st = await lstat(viewsDir);
-      if (st.isSymbolicLink()) failHostRoute(403, '禁止通过符号链接写入 .phytory/views/');
-    } catch (err) {
-      if (err && typeof err === 'object' && 'status' in err) throw err;
-    }
-
-    const cleanTitle = rawTitle !== undefined
-      ? (cleanShortString(rawTitle, 160) ?? inspected.artifact.title)
-      : inspected.artifact.title;
-    const cleanDescription = rawDesc !== undefined
-      ? cleanShortString(rawDesc, 600, { allowMultiline: true })
-      : inspected.artifact.description;
-
-    const entryPath = normalizeArtifactEntryPath(inspected.artifact.entry) || 'index.html';
-    const rawSavedPayload = {
-      schemaVersion: 'generative-artifact-view/1',
-      viewId: candidateViewId,
-      id: candidateViewId,
-      kind: 'generative_artifact',
-      artifactId: inspected.artifact.artifactId,
-      title: cleanTitle,
-      ...(inspected.artifact.subtitle ? { subtitle: inspected.artifact.subtitle } : {}),
-      ...(inspected.artifact.badge ? { badge: inspected.artifact.badge } : {}),
-      entry: entryPath,
-      artifactPath: `.phytory/artifacts/${inspected.artifact.artifactId}/${entryPath}`,
-      savedRevision: inspected.artifact.revision,
-      savedHash: inspected.artifact.hash,
-      ...(cleanDescription ? { description: cleanDescription } : {}),
-      savedAt: new Date().toISOString(),
-      readOnly: true,
-    };
-    const validatedView = validateWorkspaceSavedView(rawSavedPayload);
-    if (!validatedView.ok) {
-      failHostRoute(400, validatedView.error);
-    }
-    const savedPayload = validatedView.view;
-
-    const relativePath = `.phytory/${GENERATIVE_ARTIFACT_VIEWS_DIRNAME}/${candidateViewId}.json`;
-    await atomicWriteUtf8(join(viewsDir, `${candidateViewId}.json`), JSON.stringify(savedPayload, null, 2));
-
-    return {
-      ok: true,
-      workspaceId: effectiveWsId,
-      viewId: candidateViewId,
-      relativePath,
-      view: savedPayload,
-    };
-  }
-
   async function describeScope({ scopeId }) {
     if (typeof scopeId !== 'string' || !scopeId.trim()) {
       failHostRoute(400, '缺少 scopeId');
@@ -812,7 +775,6 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     listArtifacts,
     inspectArtifact,
     rollbackArtifact,
-    saveArtifactView,
     describeScope,
     dispose,
   });
@@ -863,23 +825,6 @@ function buildGenerativeArtifactsRouteSpecs(service) {
           scopeId: body.scopeId,
           artifactId: body.artifactId,
           targetRevision: body.targetRevision,
-        });
-      },
-    },
-    {
-      path: GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      label: 'generative artifacts: persist artifact descriptor to workspace .phytory/views/',
-      async handle({ readBody }) {
-        const body = await readBody();
-        return service.saveArtifactView({
-          workspaceId: body.workspaceId,
-          scopeId: body.scopeId,
-          artifactId: body.artifactId,
-          viewId: body.viewId,
-          title: body.title,
-          description: body.description,
         });
       },
     },

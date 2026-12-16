@@ -9,7 +9,7 @@ import {
   registerGenerativeArtifacts,
 } from './generative-artifacts.mjs';
 import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs';
-import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
+import { registerPreTurnRouter } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
 import { registerWorkbenchState } from './workbench-state.mjs';
@@ -93,7 +93,7 @@ export async function apply(ctx, config) {
   });
   registerConfinedAssetsRoutes(ctx, runtimeConfig);
   registerGenerativeArtifacts(ctx, runtimeConfig, generativeArtifactsService);
-  registerDynamicSkillMounting(ctx, runtimeConfig);
+  registerPreTurnRouter(ctx, runtimeConfig);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);

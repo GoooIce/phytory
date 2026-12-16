@@ -8,9 +8,9 @@ import { createPhytoryWorkItem } from '../lib/phytory-work-client.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
-  ensureGuardedProvenanceEdge,
-  spawnPrefilledWorkItemThoughtDraft,
-} from '../lib/phytory-draft-spawn.ts';
+  ensureGuardedProvenanceEdgeOnStore,
+  spawnPrefilledWorkItemThoughtDraftOnStore,
+} from '../lib/phytory-writeback.ts';
 import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
@@ -20,7 +20,7 @@ function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRout
     ? `${copy.contextPointersPrefix}${entry.contextPointers.map((p) => `${p.label} (${p.ref})`).join(copy.contextPointersSep)}`
     : '';
   const draftText = `/${entry.skill} ${entry.prefillPrompt}${pointerSummary}`;
-  return spawnPrefilledWorkItemThoughtDraft({
+  return spawnPrefilledWorkItemThoughtDraftOnStore(useWorkbench.getState(), {
     idPrefix: 'thought-route',
     sourceNodeId,
     question: draftText,
@@ -35,7 +35,7 @@ function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRout
 }
 
 function ensureProvenanceEdge(sourceNodeId: string, targetNodeId: string): void {
-  ensureGuardedProvenanceEdge(sourceNodeId, targetNodeId, {
+  ensureGuardedProvenanceEdgeOnStore(useWorkbench.getState(), sourceNodeId, targetNodeId, {
     edgeId: `prov-route:${sourceNodeId}->${targetNodeId}`,
   });
 }

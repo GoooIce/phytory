@@ -88,6 +88,7 @@ export async function deleteStoredMaterialHandles(handleIds: string[], store: Us
 }
 
 export async function readStoredMaterialFile(handleId: string, store: UseStore = handlesStore): Promise<File | null> {
+  if (store === handlesStore && typeof globalThis.indexedDB === 'undefined') return null;
   const stored = await get<MaterialStorageItem>(handleId, store);
   if (!stored) return null;
   if (typeof (stored as LocalFileHandle).getFile === 'function') {

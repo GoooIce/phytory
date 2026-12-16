@@ -9,7 +9,6 @@ export declare const STAGE_ACTION_TOOL_NAME: 'emit_stage_action';
 
 export declare const BASE_STAGE_ACTIONS: readonly [
   'focus_report',
-  'set_report_filters',
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
@@ -17,7 +16,7 @@ export declare const BASE_STAGE_ACTIONS: readonly [
   'focus_entity',
 ];
 
-export declare const BASE_STAGE_VIEWS: readonly ['overview', 'presets', 'artifacts'];
+export declare const BASE_STAGE_VIEWS: readonly ['overview', 'views', 'artifacts'];
 
 export declare const REPORT_FILTER_TYPES: readonly [
   'select',
@@ -29,7 +28,7 @@ export declare const REPORT_FILTER_TYPES: readonly [
 ];
 export declare const REPORT_CARD_SPANS: readonly ['full', 'wide', 'half', 'compact'];
 export declare const REPORT_CARD_SPAN_COLS: Readonly<Record<ReportCardSpan, 12 | 8 | 6 | 4>>;
-export declare const REPORT_CARD_KINDS: readonly ['preset', 'artifact', 'db_probe', 'workspace_progress'];
+export declare const REPORT_CARD_KINDS: readonly ['saved_view', 'artifact', 'db_probe', 'workspace_progress'];
 export declare const REPORT_CARD_STATUSES: readonly ['ready', 'degraded', 'unavailable', 'loading', 'error'];
 export declare const REPORT_STAGE_BLOCK_KINDS: readonly [
   'summary',
@@ -52,10 +51,14 @@ export declare const REPORT_STAGE_EXTENDED_CHART_TYPES: readonly [
 export declare const ISOLATED_PANEL_RETURN_EVENT_TYPES: readonly [
   'phytory:stage-select',
   'phytory:stage-cite',
+  'phytory:stage-prefill',
+  'phytory:stage-action-request',
   'phytory:stage-send-canvas',
   'phytory:stage-presentation',
   'phytory:stage-export-image',
+  'phytory:stage-read-asset',
 ];
+export declare const SANDBOX_RETURN_MESSAGE_TYPES: typeof ISOLATED_PANEL_RETURN_EVENT_TYPES;
 export declare const REPORT_LOCAL_DATA_EXTENSIONS: readonly [
   '.sqlite',
   '.sqlite3',
@@ -89,7 +92,6 @@ export declare const CHART_TOOL_NAMES: readonly [
 ];
 
 export declare const REPORT_ID_RE: RegExp;
-export declare const REPORT_SLUG_RE: RegExp;
 export declare const VIEW_SLUG_RE: RegExp;
 export declare const FILTER_KEY_RE: RegExp;
 export declare const FORBIDDEN_SQL_KEYWORDS: readonly string[];
@@ -383,38 +385,6 @@ export interface WorkspaceStageConfigDef {
   readOnly: true;
 }
 
-export interface LocalReportChartMapping {
-  chartType: string;
-  encodings: Record<string, string | { field: string; type?: string; title?: string }>;
-  title?: string;
-  subtitle?: string;
-  fieldDisplayNames?: Record<string, string>;
-  options?: Record<string, unknown>;
-}
-
-export interface WorkspaceLocalReportPresetDef {
-  schemaVersion?: WorkspaceReportStageSchemaVersion;
-  id: string;
-  title: string;
-  description?: string;
-  badge?: string;
-  span?: ReportCardSpan;
-  stageViewId?: string;
-  subscribesTo?: ReportSubscribesTo;
-  analysisIndexId?: string;
-  source: 'workspace_local';
-  sourcePath: string;
-  engine: LocalReportEngine;
-  sql: string;
-  sqlParams: string[];
-  filters: ReportFilterDef[];
-  maxRows: number;
-  view: 'table' | 'chart' | 'table_and_chart';
-  chart?: LocalReportChartMapping;
-  table?: { columns: string[] };
-  readOnly: true;
-}
-
 export interface ReportStageBlock {
   id: string;
   kind: ReportStageBlockKind;
@@ -502,13 +472,6 @@ export type ValidatedStageAction =
   | { action: 'focus_report'; reportId: string; reason?: string; readOnly: true }
   | { action: 'pin_report'; reportId: string; pinned: boolean; reason?: string; readOnly: true }
   | {
-      action: 'set_report_filters';
-      reportId: string;
-      filters: Record<string, ReportFilterValue | null>;
-      reason?: string;
-      readOnly: true;
-    }
-  | {
       action: 'set_shared_filters';
       filters: Record<string, ReportFilterValue | null>;
       excludeSemanticMissing?: boolean;
@@ -568,6 +531,18 @@ export type IsolatedPanelReadOnlyReturnEvent =
       readOnly: true;
     }
   | {
+      type: 'phytory:stage-prefill';
+      panelId: string;
+      draftPrompt: string;
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-action-request';
+      panelId: string;
+      stageAction: ValidatedStageAction;
+      readOnly: true;
+    }
+  | {
       type: 'phytory:stage-send-canvas';
       panelId: string;
       report: {
@@ -595,6 +570,17 @@ export type IsolatedPanelReadOnlyReturnEvent =
       dataUrl: string;
       readOnly: true;
     };
+
+export interface SandboxReadAssetMessage {
+  type: 'phytory:stage-read-asset';
+  panelId: string;
+  requestId: string;
+  relPath: string;
+  scope: 'workspace' | 'artifact';
+  readOnly: true;
+}
+
+export type SandboxReturnMessage = IsolatedPanelReadOnlyReturnEvent | SandboxReadAssetMessage;
 
 export interface StageContextChipPayload {
   workspaceId: string;
@@ -634,10 +620,6 @@ export declare function containsUnsafeHtmlOrScript(
 
 export declare function canonicalizeReportFilters(filters: unknown): string;
 
-export declare function validateReportSlug(
-  slug: unknown,
-): { ok: true; slug: string } | { ok: false; error: string };
-
 export declare function validateViewSlug(
   slug: unknown,
 ): { ok: true; slug: string } | { ok: false; error: string };
@@ -652,12 +634,6 @@ export declare function validateWorkspaceRelativeReportPath(
   rawPath: unknown,
 ):
   | { ok: true; path: string; segments: string[]; extension: string; engine: LocalReportEngine }
-  | { ok: false; error: string };
-
-export declare function validateReadOnlyReportSql(
-  sql: unknown,
-):
-  | { ok: true; sql: string; params: string[]; hasPositionalParams: boolean }
   | { ok: false; error: string };
 
 export type SqlBoundScalar = string | number | boolean | null;
@@ -915,10 +891,6 @@ export declare function extractSessionArtifactCards(
   options?: { sessionId?: string | null; updatedAt?: string | number },
 ): ReportStageCard[];
 
-export declare function validateWorkspaceLocalReportPreset(
-  preset: unknown,
-): { ok: true; preset: WorkspaceLocalReportPresetDef } | { ok: false; error: string };
-
 export declare function validateStageAction(
   rawAction: unknown,
   options?: {
@@ -929,10 +901,20 @@ export declare function validateStageAction(
 
 export declare function normalizeReportStageCard(raw: unknown): ReportStageCard | null;
 
-export declare function validateIsolatedPanelReturnMessage(
+export {
+  buildReportStageCardFromArtifact,
+  type BuildReportStageCardFromArtifactInput,
+} from './generative-artifact-contract.mjs';
+
+export declare function parseSandboxReturnMessage(
   rawMessage: unknown,
-  options?: { expectedPanelId?: string; sharedFilterDefs?: readonly ReportFilterDef[]; maxBytes?: number },
-): { ok: true; event: IsolatedPanelReadOnlyReturnEvent } | { ok: false; error: string };
+  options?: {
+    expectedPanelId?: string | null;
+    filterDefs?: readonly ReportFilterDef[] | null;
+    sharedFilterDefs?: readonly ReportFilterDef[] | null;
+    maxBytes?: number;
+  },
+): { ok: true; event: SandboxReturnMessage } | { ok: false; error: string };
 
 export declare function validateStageContextChipPayload(
   raw: unknown,

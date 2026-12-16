@@ -4,15 +4,15 @@
  */
 import {
   CARD_SPAN_SET,
+  CONTROL_CHAR_RE,
   FILTER_KEY_RE,
-  ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_CANVAS_REPLAY_CONTEXT_BYTES,
   MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES,
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
-  MAX_REPORT_FILTERS,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_CONTEXT_CHIP_BYTES,
   REPORT_ID_RE,
+  STRICT_CONTROL_CHAR_RE,
   VARIABLE_NAME_RE,
   VIEW_SLUG_RE,
   cleanShortString,
@@ -28,18 +28,90 @@ import {
 } from './blocks-and-cards.mjs';
 import {
   validateFocusEntityObject,
-  validateReportFilterValues,
-  validateSharedFilterValueLoose,
   validateSharedFiltersMap,
 } from './filters-and-dictionary.mjs';
 
-const ISOLATED_PANEL_EVENT_SET = new Set(ISOLATED_PANEL_RETURN_EVENT_TYPES);
 const EXPORT_IMAGE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png$/;
 const EXPORT_IMAGE_PNG_DATA_URL_RE = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/;
+const ASSET_READ_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function cleanBoundedText(value, maxLength, { allowMultiline = false } = {}) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return null;
+  if (allowMultiline ? CONTROL_CHAR_RE.test(trimmed) : STRICT_CONTROL_CHAR_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseSandboxFocusEntity(raw) {
+  if (raw === null) return { ok: true, entity: null };
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'focusEntity must be a plain object or null' };
+  }
+  const key = typeof raw.key === 'string' ? raw.key.trim() : '';
+  if (!key || !FILTER_KEY_RE.test(key)) {
+    return { ok: false, error: `focusEntity.key must match ${FILTER_KEY_RE.source}` };
+  }
+  let value = null;
+  if (typeof raw.value === 'string') {
+    value = cleanBoundedText(raw.value, 128);
+  } else if (typeof raw.value === 'number' && Number.isFinite(raw.value)) {
+    value = String(raw.value);
+  }
+  if (!value) {
+    return { ok: false, error: 'focusEntity.value must be a non-empty string or finite number' };
+  }
+  let label;
+  if (raw.label !== undefined) {
+    label = cleanBoundedText(raw.label, 160);
+    if (!label) return { ok: false, error: 'focusEntity.label is invalid' };
+  }
+  return {
+    ok: true,
+    entity: {
+      key,
+      value,
+      ...(label ? { label } : {}),
+    },
+  };
+}
+
+function parseFlatPrimitiveRecord(raw, label, maxEntries = 24) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: `${label} must be a flat plain object` };
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > maxEntries) {
+    return { ok: false, error: `${label} supports at most ${maxEntries} entries` };
+  }
+  const out = {};
+  for (const [rawKey, rawVal] of entries) {
+    if (FORBIDDEN_MAP_KEYS.has(rawKey)) {
+      return { ok: false, error: `${label} contains forbidden key "${rawKey}"` };
+    }
+    const cleanKey = cleanBoundedText(rawKey, 64);
+    if (!cleanKey || FORBIDDEN_MAP_KEYS.has(cleanKey)) {
+      return { ok: false, error: `${label} invalid key "${rawKey}"` };
+    }
+    if (typeof rawVal === 'boolean' || (typeof rawVal === 'number' && Number.isFinite(rawVal))) {
+      out[cleanKey] = rawVal;
+    } else if (typeof rawVal === 'string') {
+      const cleanVal = cleanBoundedText(rawVal, 256);
+      if (!cleanVal) return { ok: false, error: `${label}["${rawKey}"] is invalid` };
+      out[cleanKey] = cleanVal;
+    } else {
+      return { ok: false, error: `${label}["${rawKey}"] must be primitive (string/number/boolean)` };
+    }
+  }
+  return { ok: true, record: out };
+}
 
 /**
- * Fail-closed validator for all 7 base read-only Stage Actions:
- * `focus_report`, `set_report_filters`, `emit_composed_report`, `pin_report`,
+ * Fail-closed validator for all 6 base read-only Stage Actions:
+ * `focus_report`, `emit_composed_report`, `pin_report`,
  * `set_shared_filters`, `switch_stage_view`, `focus_entity`.
  */
 export function validateStageAction(rawAction, options = {}) {
@@ -109,52 +181,6 @@ export function validateStageAction(rawAction, options = {}) {
         action: 'pin_report',
         reportId,
         pinned: rawAction.pinned !== false,
-        ...(reason ? { reason } : {}),
-        readOnly: true,
-      },
-    };
-  }
-
-  if (actionName === 'set_report_filters') {
-    for (const k of Object.keys(rawAction)) {
-      if (!['action', 'reportId', 'filters', 'reason', 'readOnly', 'read_only'].includes(k)) {
-        return { ok: false, error: `set_report_filters received unsupported field "${k}"` };
-      }
-    }
-    const reportId = typeof rawAction.reportId === 'string' ? rawAction.reportId.trim() : '';
-    if (!reportId || !REPORT_ID_RE.test(reportId)) {
-      return { ok: false, error: 'set_report_filters requires a valid reportId' };
-    }
-    if (!isPlainObject(rawAction.filters)) {
-      return { ok: false, error: 'set_report_filters.filters must be a plain object' };
-    }
-    const filterEntries = Object.entries(rawAction.filters);
-    if (filterEntries.length > MAX_REPORT_FILTERS) {
-      return { ok: false, error: `set_report_filters supports at most ${MAX_REPORT_FILTERS} filter entries` };
-    }
-
-    let normalizedFilters = {};
-    if (Array.isArray(safeOptions.filterDefs)) {
-      const checked = validateReportFilterValues(safeOptions.filterDefs, rawAction.filters);
-      if (!checked.ok) return { ok: false, error: checked.error };
-      normalizedFilters = checked.values;
-    } else {
-      for (const [k, v] of filterEntries) {
-        if (!FILTER_KEY_RE.test(k)) {
-          return { ok: false, error: `Invalid filter key "${k}" in set_report_filters` };
-        }
-        const valCheck = validateSharedFilterValueLoose(k, v);
-        if (!valCheck.ok) return { ok: false, error: valCheck.error };
-        normalizedFilters[k] = valCheck.value;
-      }
-    }
-
-    return {
-      ok: true,
-      action: {
-        action: 'set_report_filters',
-        reportId,
-        filters: normalizedFilters,
         ...(reason ? { reason } : {}),
         readOnly: true,
       },
@@ -426,360 +452,349 @@ export function validateStageAction(rawAction, options = {}) {
 }
 
 /**
- * Fail-closed validator for IsolatedDomainPanel read-only return postMessages (ADR-0020 / ADR-0022).
- * Whitelists ONLY `phytory:stage-select`, `phytory:stage-cite`, `phytory:stage-send-canvas`,
- * `phytory:stage-presentation`, and `phytory:stage-export-image`.
- * Rejects `phytory:send-prompt`, write flags, auto-send flags, HTML/JS, prototype pollution,
- * and oversized payloads.
+ * Single lean allowlist parser for all sandboxed micro-app return `postMessage` payloads
+ * (ADR-0020 / ADR-0022 / ADR-0034, Ticket #256).
+ *
+ * Enforces ONLY the protocol-level guardrails:
+ *   1. Strict `switch (msg.type)` action allowlist across all 8 sandbox return messages,
+ *      extracting only known typed fields per action (unified `panelId <= 128` via `REPORT_ID_RE`,
+ *      ignoring unknown extra fields).
+ *   2. Safe relative `relPath` confinement on `phytory:stage-read-asset` (backed by server-side
+ *      `confined-asset-resolver`).
+ *   3. `data:image/png;base64,` format, safe `.png` basename, and 4 MB byte-size cap on
+ *      `phytory:stage-export-image` (128 KB cap on non-image control messages).
  */
-export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
+export function parseSandboxReturnMessage(rawMessage, options = {}) {
   if (!isPlainObject(rawMessage)) {
-    return { ok: false, error: 'Isolated panel message must be a plain object' };
-  }
-  if (hasUnsafeTree(rawMessage, { maxDepth: 12, maxNodes: 2000, forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Isolated panel message contains forbidden keys, unsafe structure, or prototype pollution' };
+    return { ok: false, error: 'Sandbox return message must be a plain object' };
   }
 
-  const rawType = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
-  const isExportImage = rawType === 'phytory:stage-export-image';
+  const type = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
+  const isExportImage = type === 'phytory:stage-export-image';
   const byteCeiling = isExportImage ? MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES : MAX_ISOLATED_PANEL_MESSAGE_BYTES;
   const maxBytes = Number.isInteger(options?.maxBytes) && options.maxBytes > 0
     ? Math.min(options.maxBytes, byteCeiling)
     : byteCeiling;
 
-  if (isExportImage) {
-    // Check all metadata fields for unsafe HTML/script without running regex scans over megabytes of base64.
-    const metaOnly = {};
-    for (const k of Object.keys(rawMessage)) {
-      if (k !== 'dataUrl') metaOnly[k] = rawMessage[k];
+  if (!isExportImage) {
+    let serialized;
+    try {
+      serialized = JSON.stringify(rawMessage);
+    } catch {
+      return { ok: false, error: 'Sandbox return message is not JSON-serializable' };
     }
-    if (containsUnsafeHtmlOrScript(metaOnly, { maxDepth: 12, maxNodes: 2000 })) {
-      return { ok: false, error: 'Isolated panel message must not contain raw HTML or script payloads' };
+    if (typeof serialized !== 'string' || utf8ByteLength(serialized) > maxBytes) {
+      return { ok: false, error: `Sandbox return message exceeds max size of ${maxBytes} bytes` };
     }
-    if (typeof rawMessage.dataUrl === 'string' && utf8ByteLength(rawMessage.dataUrl) > maxBytes) {
-      return { ok: false, error: `Isolated panel message exceeds max size of ${maxBytes} bytes` };
-    }
-  } else if (containsUnsafeHtmlOrScript(rawMessage, { maxDepth: 12, maxNodes: 2000 })) {
-    return { ok: false, error: 'Isolated panel message must not contain raw HTML or script payloads' };
-  }
-
-  let serialized;
-  try {
-    serialized = JSON.stringify(rawMessage);
-  } catch {
-    return { ok: false, error: 'Isolated panel message is not JSON-serializable' };
-  }
-  if (typeof serialized !== 'string' || utf8ByteLength(serialized) > maxBytes) {
-    return { ok: false, error: `Isolated panel message exceeds max size of ${maxBytes} bytes` };
-  }
-
-  if (
-    rawMessage.readOnly === false
-    || rawMessage.read_only === false
-    || rawMessage.writesTruth === true
-    || rawMessage.writesLedger === true
-    || rawMessage.mutatesWorkspace === true
-    || rawMessage.autoSend === true
-    || rawMessage.autoSubmit === true
-    || rawMessage.submit === true
-  ) {
-    return { ok: false, error: 'Isolated panel return events must be strictly read-only and never auto-send prompts' };
-  }
-
-  const type = rawType;
-  if (type === 'phytory:send-prompt') {
-    return { ok: false, error: 'phytory:send-prompt is explicitly forbidden; isolated panels cannot auto-submit prompts' };
-  }
-  if (!ISOLATED_PANEL_EVENT_SET.has(type)) {
-    return {
-      ok: false,
-      error: `Unsupported isolated panel return event "${String(rawMessage.type)}"; allowed: ${ISOLATED_PANEL_RETURN_EVENT_TYPES.join(', ')}`,
-    };
   }
 
   const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
-  if (!panelId || panelId.length > 64 || !REPORT_ID_RE.test(panelId)) {
-    return { ok: false, error: 'Isolated panel return event requires a valid panelId' };
+  if (!panelId || !REPORT_ID_RE.test(panelId)) {
+    return { ok: false, error: 'Sandbox return message requires a valid panelId (1..128 chars)' };
   }
-  if (typeof options?.expectedPanelId === 'string' && options.expectedPanelId.trim() && panelId !== options.expectedPanelId.trim()) {
-    return { ok: false, error: `Isolated panel return event panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"` };
-  }
-
-  if (type === 'phytory:stage-select') {
-    for (const k of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'focusEntity', 'sharedFilters', 'readOnly'].includes(k)) {
-        return { ok: false, error: `phytory:stage-select contains unsupported field "${k}"` };
-      }
-    }
-    if (rawMessage.focusEntity === undefined && rawMessage.sharedFilters === undefined) {
-      return { ok: false, error: 'phytory:stage-select requires focusEntity and/or sharedFilters' };
-    }
-    let focusEntity;
-    if (rawMessage.focusEntity !== undefined) {
-      const feCheck = validateFocusEntityObject(rawMessage.focusEntity, { label: 'focusEntity', allowNull: true });
-      if (!feCheck.ok) return { ok: false, error: feCheck.error };
-      focusEntity = feCheck.entity;
-    }
-    let sharedFilters;
-    if (rawMessage.sharedFilters !== undefined) {
-      const sfCheck = validateSharedFiltersMap(rawMessage.sharedFilters, {
-        label: 'sharedFilters',
-        filterDefs: options?.sharedFilterDefs ?? null,
-        partial: true,
-      });
-      if (!sfCheck.ok) return { ok: false, error: sfCheck.error };
-      sharedFilters = sfCheck.filters;
-    }
+  const expectedPanelId = typeof options?.expectedPanelId === 'string' ? options.expectedPanelId.trim() : '';
+  if (expectedPanelId && panelId !== expectedPanelId) {
     return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-select',
-        panelId,
-        ...(focusEntity !== undefined ? { focusEntity } : {}),
-        ...(sharedFilters !== undefined ? { sharedFilters } : {}),
-        readOnly: true,
-      },
+      ok: false,
+      error: `Sandbox return message panelId "${panelId}" does not match expected "${expectedPanelId}"`,
     };
   }
 
-  if (type === 'phytory:stage-cite') {
-    for (const k of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'citation', 'draftPrompt', 'readOnly'].includes(k)) {
-        return { ok: false, error: `phytory:stage-cite contains unsupported field "${k}"` };
+  switch (type) {
+    case 'phytory:stage-select': {
+      if (rawMessage.focusEntity === undefined && rawMessage.sharedFilters === undefined) {
+        return { ok: false, error: 'phytory:stage-select requires focusEntity and/or sharedFilters' };
       }
-    }
-    if (!isPlainObject(rawMessage.citation)) {
-      return { ok: false, error: 'phytory:stage-cite requires a citation object' };
-    }
-    for (const ck of Object.keys(rawMessage.citation)) {
-      if (!['title', 'summary', 'entityId', 'entityLabel', 'fields'].includes(ck)) {
-        return { ok: false, error: `phytory:stage-cite.citation contains unsupported field "${ck}"` };
+      let focusEntity;
+      if (rawMessage.focusEntity !== undefined) {
+        const feCheck = parseSandboxFocusEntity(rawMessage.focusEntity);
+        if (!feCheck.ok) return { ok: false, error: feCheck.error };
+        focusEntity = feCheck.entity;
       }
+      let sharedFilters;
+      if (rawMessage.sharedFilters !== undefined) {
+        const sfCheck = validateSharedFiltersMap(rawMessage.sharedFilters, {
+          label: 'sharedFilters',
+          filterDefs: options?.sharedFilterDefs ?? null,
+          partial: true,
+        });
+        if (!sfCheck.ok) return { ok: false, error: sfCheck.error };
+        sharedFilters = sfCheck.filters;
+      }
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-select',
+          panelId,
+          ...(focusEntity !== undefined ? { focusEntity } : {}),
+          ...(sharedFilters !== undefined ? { sharedFilters } : {}),
+          readOnly: true,
+        },
+      };
     }
-    const title = cleanShortString(rawMessage.citation.title, 160);
-    if (!title) return { ok: false, error: 'phytory:stage-cite.citation requires a safe non-empty title' };
-    const summary = cleanShortString(rawMessage.citation.summary, 1000, { allowMultiline: true });
-    if (!summary) return { ok: false, error: 'phytory:stage-cite.citation requires a safe non-empty summary' };
 
-    const citation = { title, summary };
-    if (rawMessage.citation.entityId !== undefined) {
-      const entityId = cleanShortString(String(rawMessage.citation.entityId), 128);
-      if (!entityId) return { ok: false, error: 'phytory:stage-cite.citation.entityId is invalid' };
-      citation.entityId = entityId;
-    }
-    if (rawMessage.citation.entityLabel !== undefined) {
-      const entityLabel = cleanShortString(rawMessage.citation.entityLabel, 160);
-      if (!entityLabel) return { ok: false, error: 'phytory:stage-cite.citation.entityLabel is invalid' };
-      citation.entityLabel = entityLabel;
-    }
-    if (rawMessage.citation.fields !== undefined) {
-      if (!isPlainObject(rawMessage.citation.fields)) {
-        return { ok: false, error: 'phytory:stage-cite.citation.fields must be a flat plain object' };
+    case 'phytory:stage-cite': {
+      if (!isPlainObject(rawMessage.citation)) {
+        return { ok: false, error: 'phytory:stage-cite requires a citation object' };
       }
-      const fieldEntries = Object.entries(rawMessage.citation.fields);
-      if (fieldEntries.length > 24) {
-        return { ok: false, error: 'phytory:stage-cite.citation.fields supports at most 24 entries' };
+      const title = cleanBoundedText(rawMessage.citation.title, 160);
+      if (!title) return { ok: false, error: 'phytory:stage-cite.citation requires a non-empty title' };
+      const summary = cleanBoundedText(rawMessage.citation.summary, 1000, { allowMultiline: true });
+      if (!summary) return { ok: false, error: 'phytory:stage-cite.citation requires a non-empty summary' };
+
+      const citation = { title, summary };
+      if (rawMessage.citation.entityId !== undefined) {
+        const entityId = cleanBoundedText(String(rawMessage.citation.entityId), 128);
+        if (!entityId) return { ok: false, error: 'phytory:stage-cite.citation.entityId is invalid' };
+        citation.entityId = entityId;
       }
-      const fields = {};
-      for (const [fk, fv] of fieldEntries) {
-        const cleanKey = cleanShortString(fk, 64);
-        if (!cleanKey) return { ok: false, error: `phytory:stage-cite.citation.fields invalid key "${fk}"` };
-        if (typeof fv === 'boolean' || (typeof fv === 'number' && Number.isFinite(fv))) {
-          fields[cleanKey] = fv;
-        } else if (typeof fv === 'string') {
-          const cleanVal = cleanShortString(fv, 256);
-          if (!cleanVal) return { ok: false, error: `phytory:stage-cite.citation.fields["${fk}"] is invalid` };
-          fields[cleanKey] = cleanVal;
-        } else {
-          return { ok: false, error: `phytory:stage-cite.citation.fields["${fk}"] must be primitive (string/number/boolean)` };
+      if (rawMessage.citation.entityLabel !== undefined) {
+        const entityLabel = cleanBoundedText(rawMessage.citation.entityLabel, 160);
+        if (!entityLabel) return { ok: false, error: 'phytory:stage-cite.citation.entityLabel is invalid' };
+        citation.entityLabel = entityLabel;
+      }
+      if (rawMessage.citation.fields !== undefined) {
+        const fieldsCheck = parseFlatPrimitiveRecord(
+          rawMessage.citation.fields,
+          'phytory:stage-cite.citation.fields',
+          24,
+        );
+        if (!fieldsCheck.ok) return { ok: false, error: fieldsCheck.error };
+        citation.fields = fieldsCheck.record;
+      }
+
+      let draftPrompt;
+      if (rawMessage.draftPrompt !== undefined) {
+        draftPrompt = cleanBoundedText(rawMessage.draftPrompt, 1000, { allowMultiline: true });
+        if (!draftPrompt) return { ok: false, error: 'phytory:stage-cite.draftPrompt is invalid' };
+      }
+
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-cite',
+          panelId,
+          citation,
+          ...(draftPrompt ? { draftPrompt } : {}),
+          readOnly: true,
+        },
+      };
+    }
+
+    case 'phytory:stage-prefill': {
+      const draftPrompt = cleanBoundedText(rawMessage.draftPrompt, 1000, { allowMultiline: true });
+      if (!draftPrompt) {
+        return { ok: false, error: 'phytory:stage-prefill requires a non-empty draftPrompt (<= 1000 chars)' };
+      }
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-prefill',
+          panelId,
+          draftPrompt,
+          readOnly: true,
+        },
+      };
+    }
+
+    case 'phytory:stage-action-request': {
+      const actionCheck = validateStageAction(rawMessage.stageAction, {
+        filterDefs: options?.filterDefs,
+        sharedFilterDefs: options?.sharedFilterDefs,
+      });
+      if (!actionCheck.ok) return { ok: false, error: actionCheck.error };
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-action-request',
+          panelId,
+          stageAction: actionCheck.action,
+          readOnly: true,
+        },
+      };
+    }
+
+    case 'phytory:stage-presentation': {
+      if (typeof rawMessage.active !== 'boolean') {
+        return { ok: false, error: 'phytory:stage-presentation requires a boolean active field' };
+      }
+      let notice;
+      if (rawMessage.notice !== undefined) {
+        notice = cleanBoundedText(rawMessage.notice, 200);
+        if (!notice) {
+          return { ok: false, error: 'phytory:stage-presentation.notice must be a single-line string within 200 characters' };
         }
       }
-      citation.fields = fields;
-    }
-
-    let draftPrompt;
-    if (rawMessage.draftPrompt !== undefined) {
-      draftPrompt = cleanShortString(rawMessage.draftPrompt, 1000, { allowMultiline: true });
-      if (!draftPrompt) return { ok: false, error: 'phytory:stage-cite.draftPrompt is invalid' };
-    }
-
-    return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-cite',
-        panelId,
-        citation,
-        ...(draftPrompt ? { draftPrompt } : {}),
-        readOnly: true,
-      },
-    };
-  }
-
-  if (type === 'phytory:stage-presentation') {
-    for (const k of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'active', 'notice', 'readOnly'].includes(k)) {
-        return { ok: false, error: `phytory:stage-presentation contains unsupported field "${k}"` };
-      }
-    }
-    if (rawMessage.readOnly !== undefined && rawMessage.readOnly !== true) {
-      return { ok: false, error: 'phytory:stage-presentation.readOnly must be true when provided' };
-    }
-    if (typeof rawMessage.active !== 'boolean') {
-      return { ok: false, error: 'phytory:stage-presentation requires a boolean active field' };
-    }
-    let notice;
-    if (rawMessage.notice !== undefined) {
-      notice = cleanShortString(rawMessage.notice, 200);
-      if (!notice) {
-        return { ok: false, error: 'phytory:stage-presentation.notice must be a safe non-empty string within 200 characters' };
-      }
-    }
-    return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-presentation',
-        panelId,
-        active: rawMessage.active,
-        ...(notice ? { notice } : {}),
-        readOnly: true,
-      },
-    };
-  }
-
-  if (type === 'phytory:stage-export-image') {
-    for (const k of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'filename', 'dataUrl', 'mimeType', 'readOnly'].includes(k)) {
-        return { ok: false, error: `phytory:stage-export-image contains unsupported field "${k}"` };
-      }
-    }
-    if (rawMessage.readOnly !== undefined && rawMessage.readOnly !== true) {
-      return { ok: false, error: 'phytory:stage-export-image.readOnly must be true when provided' };
-    }
-    if (rawMessage.mimeType !== undefined && rawMessage.mimeType !== 'image/png') {
-      return { ok: false, error: 'phytory:stage-export-image.mimeType must be "image/png" when provided' };
-    }
-    if (
-      typeof rawMessage.filename !== 'string'
-      || rawMessage.filename.includes('..')
-      || !EXPORT_IMAGE_FILENAME_RE.test(rawMessage.filename)
-    ) {
-      return { ok: false, error: 'phytory:stage-export-image requires a safe .png basename filename' };
-    }
-    if (typeof rawMessage.dataUrl !== 'string') {
-      return { ok: false, error: 'phytory:stage-export-image requires a PNG base64 dataUrl string' };
-    }
-    if (utf8ByteLength(rawMessage.dataUrl) > MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES) {
       return {
-        ok: false,
-        error: `phytory:stage-export-image.dataUrl exceeds max size of ${MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES} bytes`,
+        ok: true,
+        event: {
+          type: 'phytory:stage-presentation',
+          panelId,
+          active: rawMessage.active,
+          ...(notice ? { notice } : {}),
+          readOnly: true,
+        },
       };
     }
-    const dataUrlMatch = EXPORT_IMAGE_PNG_DATA_URL_RE.exec(rawMessage.dataUrl);
-    if (!dataUrlMatch || dataUrlMatch[1].length < 16) {
+
+    case 'phytory:stage-export-image': {
+      if (rawMessage.mimeType !== undefined && rawMessage.mimeType !== 'image/png') {
+        return { ok: false, error: 'phytory:stage-export-image.mimeType must be "image/png" when provided' };
+      }
+      if (
+        typeof rawMessage.filename !== 'string'
+        || rawMessage.filename.includes('..')
+        || !EXPORT_IMAGE_FILENAME_RE.test(rawMessage.filename)
+      ) {
+        return { ok: false, error: 'phytory:stage-export-image requires a safe .png basename filename' };
+      }
+      if (typeof rawMessage.dataUrl !== 'string') {
+        return { ok: false, error: 'phytory:stage-export-image requires a PNG base64 dataUrl string' };
+      }
+      if (utf8ByteLength(rawMessage.dataUrl) > maxBytes) {
+        return {
+          ok: false,
+          error: `phytory:stage-export-image.dataUrl exceeds max size of ${maxBytes} bytes`,
+        };
+      }
+      const dataUrlMatch = EXPORT_IMAGE_PNG_DATA_URL_RE.exec(rawMessage.dataUrl);
+      if (!dataUrlMatch || dataUrlMatch[1].length < 16) {
+        return {
+          ok: false,
+          error: 'phytory:stage-export-image.dataUrl must be a valid non-empty image/png base64 data URL',
+        };
+      }
       return {
-        ok: false,
-        error: 'phytory:stage-export-image.dataUrl must be a valid non-empty image/png base64 data URL',
+        ok: true,
+        event: {
+          type: 'phytory:stage-export-image',
+          panelId,
+          filename: rawMessage.filename,
+          mimeType: 'image/png',
+          dataUrl: rawMessage.dataUrl,
+          readOnly: true,
+        },
       };
     }
-    return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-export-image',
-        panelId,
-        filename: rawMessage.filename,
-        mimeType: 'image/png',
-        dataUrl: rawMessage.dataUrl,
-        readOnly: true,
-      },
-    };
-  }
 
-  // phytory:stage-send-canvas
-  for (const k of Object.keys(rawMessage)) {
-    if (!['type', 'panelId', 'report', 'readOnly'].includes(k)) {
-      return { ok: false, error: `phytory:stage-send-canvas contains unsupported field "${k}"` };
-    }
-  }
-  if (!isPlainObject(rawMessage.report)) {
-    return { ok: false, error: 'phytory:stage-send-canvas requires a report object' };
-  }
-  for (const rk of Object.keys(rawMessage.report)) {
-    if (!['id', 'title', 'subtitle', 'badge', 'blocks', 'provenance'].includes(rk)) {
-      return { ok: false, error: `phytory:stage-send-canvas.report contains unsupported field "${rk}"` };
-    }
-  }
-  const id = typeof rawMessage.report.id === 'string' ? rawMessage.report.id.trim() : '';
-  if (!id || !REPORT_ID_RE.test(id)) {
-    return { ok: false, error: 'phytory:stage-send-canvas.report requires a valid id' };
-  }
-  const title = cleanShortString(rawMessage.report.title, 160);
-  if (!title) {
-    return { ok: false, error: 'phytory:stage-send-canvas.report requires a safe non-empty title' };
-  }
-  let subtitle;
-  if (rawMessage.report.subtitle !== undefined) {
-    subtitle = cleanShortString(rawMessage.report.subtitle, 240);
-    if (!subtitle) return { ok: false, error: 'phytory:stage-send-canvas.report.subtitle is invalid' };
-  }
-  let badge;
-  if (rawMessage.report.badge !== undefined) {
-    badge = cleanShortString(rawMessage.report.badge, 64);
-    if (!badge) return { ok: false, error: 'phytory:stage-send-canvas.report.badge is invalid' };
-  }
-  if (!Array.isArray(rawMessage.report.blocks) || rawMessage.report.blocks.length === 0 || rawMessage.report.blocks.length > MAX_STAGE_BLOCKS) {
-    return { ok: false, error: `phytory:stage-send-canvas.report.blocks must be an array of 1..${MAX_STAGE_BLOCKS} blocks` };
-  }
-  const blocks = [];
-  const seenBlockIds = new Set();
-  for (let i = 0; i < rawMessage.report.blocks.length; i += 1) {
-    const check = validateStageBlock(rawMessage.report.blocks[i], i);
-    if (!check.ok) return { ok: false, error: check.error };
-    if (seenBlockIds.has(check.block.id)) {
-      return { ok: false, error: `Duplicate block id "${check.block.id}" in phytory:stage-send-canvas` };
-    }
-    seenBlockIds.add(check.block.id);
-    blocks.push(check.block);
-  }
-  let provenance;
-  if (rawMessage.report.provenance !== undefined) {
-    if (!isPlainObject(rawMessage.report.provenance)) {
-      return { ok: false, error: 'phytory:stage-send-canvas.report.provenance must be a flat plain object' };
-    }
-    const provEntries = Object.entries(rawMessage.report.provenance);
-    if (provEntries.length > 24) {
-      return { ok: false, error: 'phytory:stage-send-canvas.report.provenance supports at most 24 entries' };
-    }
-    provenance = {};
-    for (const [pk, pv] of provEntries) {
-      const cleanKey = cleanShortString(pk, 64);
-      if (!cleanKey) return { ok: false, error: `Invalid provenance key "${pk}"` };
-      if (typeof pv === 'boolean' || (typeof pv === 'number' && Number.isFinite(pv))) {
-        provenance[cleanKey] = pv;
-      } else if (typeof pv === 'string') {
-        const cleanVal = cleanShortString(pv, 256);
-        if (!cleanVal) return { ok: false, error: `Invalid provenance value for "${pk}"` };
-        provenance[cleanKey] = cleanVal;
-      } else {
-        return { ok: false, error: `Provenance "${pk}" must be a primitive value` };
+    case 'phytory:stage-send-canvas': {
+      if (!isPlainObject(rawMessage.report)) {
+        return { ok: false, error: 'phytory:stage-send-canvas requires a report object' };
       }
+      const id = typeof rawMessage.report.id === 'string' ? rawMessage.report.id.trim() : '';
+      if (!id || !REPORT_ID_RE.test(id)) {
+        return { ok: false, error: 'phytory:stage-send-canvas.report requires a valid id' };
+      }
+      const title = cleanBoundedText(rawMessage.report.title, 160);
+      if (!title) {
+        return { ok: false, error: 'phytory:stage-send-canvas.report requires a non-empty title' };
+      }
+      let subtitle;
+      if (rawMessage.report.subtitle !== undefined) {
+        subtitle = cleanBoundedText(rawMessage.report.subtitle, 240);
+        if (!subtitle) return { ok: false, error: 'phytory:stage-send-canvas.report.subtitle is invalid' };
+      }
+      let badge;
+      if (rawMessage.report.badge !== undefined) {
+        badge = cleanBoundedText(rawMessage.report.badge, 64);
+        if (!badge) return { ok: false, error: 'phytory:stage-send-canvas.report.badge is invalid' };
+      }
+      if (
+        !Array.isArray(rawMessage.report.blocks)
+        || rawMessage.report.blocks.length === 0
+        || rawMessage.report.blocks.length > MAX_STAGE_BLOCKS
+      ) {
+        return {
+          ok: false,
+          error: `phytory:stage-send-canvas.report.blocks must be an array of 1..${MAX_STAGE_BLOCKS} blocks`,
+        };
+      }
+      const blocks = [];
+      const seenBlockIds = new Set();
+      for (let i = 0; i < rawMessage.report.blocks.length; i += 1) {
+        const check = validateStageBlock(rawMessage.report.blocks[i], i);
+        if (!check.ok) return { ok: false, error: check.error };
+        if (seenBlockIds.has(check.block.id)) {
+          return { ok: false, error: `Duplicate block id "${check.block.id}" in phytory:stage-send-canvas` };
+        }
+        seenBlockIds.add(check.block.id);
+        blocks.push(check.block);
+      }
+      let provenance;
+      if (rawMessage.report.provenance !== undefined) {
+        const provCheck = parseFlatPrimitiveRecord(
+          rawMessage.report.provenance,
+          'phytory:stage-send-canvas.report.provenance',
+          24,
+        );
+        if (!provCheck.ok) return { ok: false, error: provCheck.error };
+        provenance = provCheck.record;
+      }
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-send-canvas',
+          panelId,
+          report: {
+            id,
+            title,
+            ...(subtitle ? { subtitle } : {}),
+            ...(badge ? { badge } : {}),
+            blocks,
+            ...(provenance ? { provenance } : {}),
+          },
+          readOnly: true,
+        },
+      };
     }
+
+    case 'phytory:stage-read-asset': {
+      const requestId = typeof rawMessage.requestId === 'string' ? rawMessage.requestId.trim() : '';
+      if (!requestId || !ASSET_READ_REQ_ID_RE.test(requestId)) {
+        return { ok: false, error: 'phytory:stage-read-asset requires a valid requestId' };
+      }
+      const scope = rawMessage.scope === 'artifact'
+        ? 'artifact'
+        : (rawMessage.scope === undefined || rawMessage.scope === 'workspace' ? 'workspace' : null);
+      if (!scope) {
+        return { ok: false, error: 'phytory:stage-read-asset scope must be "workspace" or "artifact"' };
+      }
+      if (typeof rawMessage.relPath !== 'string') {
+        return { ok: false, error: 'phytory:stage-read-asset requires a string relPath' };
+      }
+      const trimmedRel = rawMessage.relPath.trim().replace(/^\.\//, '');
+      if (
+        !trimmedRel
+        || trimmedRel.length > 512
+        || trimmedRel.startsWith('/')
+        || trimmedRel.includes('\\')
+        || trimmedRel.includes('?')
+        || trimmedRel.includes('#')
+        || STRICT_CONTROL_CHAR_RE.test(trimmedRel)
+        || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedRel)
+        || trimmedRel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+      ) {
+        return { ok: false, error: 'phytory:stage-read-asset relPath must be a confined relative path' };
+      }
+      return {
+        ok: true,
+        event: {
+          type: 'phytory:stage-read-asset',
+          panelId,
+          requestId,
+          relPath: trimmedRel,
+          scope,
+          readOnly: true,
+        },
+      };
+    }
+
+    default:
+      return {
+        ok: false,
+        error: `Unsupported sandbox return message "${String(rawMessage.type)}"`,
+      };
   }
-  return {
-    ok: true,
-    event: {
-      type: 'phytory:stage-send-canvas',
-      panelId,
-      report: {
-        id,
-        title,
-        ...(subtitle ? { subtitle } : {}),
-        ...(badge ? { badge } : {}),
-        blocks,
-        ...(provenance ? { provenance } : {}),
-      },
-      readOnly: true,
-    },
-  };
 }
 
 /**

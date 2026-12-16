@@ -9,7 +9,7 @@ import type {
   DynamicSkillMountRecord,
   MountPhase,
   RouteKind,
-} from '../lib/domain-mode-mounting.ts';
+} from '../lib/pre-turn-routing.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 
 export interface DynamicSkillMountStripProps {

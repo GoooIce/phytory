@@ -43,7 +43,6 @@ const ALLOWED_MENU_COMMANDS = new Set([
   'switch-session-mode',
   'fit-canvas-view',
   'toggle-presentation',
-  'open-guided-tutorial',
 ]);
 
 function subscribe(channel, listener) {

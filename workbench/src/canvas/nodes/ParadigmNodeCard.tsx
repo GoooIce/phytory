@@ -1,7 +1,6 @@
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useMemo, useState } from 'react';
-import type { WorkbenchNode } from '../../lib/model.ts';
-import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import { useEffect, useState } from 'react';
+import { useNodeCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { isImeComposing } from '../../lib/a11y.ts';
@@ -14,36 +13,13 @@ import { overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const kind = data.kind === 'human' ? 'human' : 'prompt';
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const projectId = useWorkbench((state) => state.projectId);
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const setNodeKind = useWorkbench((state) => state.setNodeKind);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const [title, setTitle] = useState(data.question);
   const [instruction, setInstruction] = useState(data.instruction);
 
-  const syntheticNode = useMemo<WorkbenchNode>(() => ({
-    id,
-    position: { x: 0, y: 0 },
-    data,
-  }), [id, data]);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(syntheticNode, {
-      readOnly: storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      tutorialActive,
-      projectId,
-      workspaceId: phytoryWorkspaceId,
-    }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities({ id, data });
   const canMutate = capabilities.canMutateNode;
   const canDelete = capabilities.canDelete;
 

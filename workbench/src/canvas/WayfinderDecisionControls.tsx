@@ -18,18 +18,16 @@ import {
   subscribeLiveSessionQaState,
 } from '../lib/canvas-turn/index.ts';
 import {
-  collectAdoptedDomainProposals,
-  markDomainReceiptUndone,
-  mergeDomainReceipts,
-  type DomainDocConflictBlockState,
-} from '../lib/domain-model-session.ts';
+  applyQaRoundDomainDocProposals,
+  authorizeDomainDocProposalConflict,
+  dismissNodeDomainDocConflict,
+  undoNodeDomainDocReceipt,
+} from '../lib/canvas-node-actions.ts';
+import type { DomainDocConflictBlockState } from '../lib/domain-model-session.ts';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import {
-  DomainDocConflictError,
-  applyDomainDocProposalApi,
   claimWayfinderTicketApi,
   dispatchWayfinderResearchApi,
-  undoDomainDocReceiptApi,
 } from '../lib/phytory-planning-client.ts';
 import { fetchPhytorySnapshot, openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
 import type { ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
@@ -59,7 +57,6 @@ export function WayfinderDecisionControls({
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const notify = useWorkbench((state) => state.notify);
 
   const [busy, setBusy] = useState(false);
@@ -189,76 +186,47 @@ export function WayfinderDecisionControls({
     }
   };
 
-  const applyProposalsForRound = async (
-    key: string,
-    callId: string,
-    answers: ResearchQuestionAnswer[],
-  ): Promise<boolean> => {
-    if (readOnly) return false;
-    const round = liveQa?.rounds.find((r) => r.callId === callId);
-    if (!round || !phytoryWorkspaceId) return true;
-    const adopted = collectAdoptedDomainProposals(round.questions, answers);
-    if (adopted.length === 0) return true;
-
-    let nextReceipts = [...activeReceipts];
-    for (const proposal of adopted) {
-      try {
-        const res = await applyDomainDocProposalApi(phytoryWorkspaceId, proposal, {
-          nodeId,
-          sessionId: liveQa?.sessionId,
-        });
-        nextReceipts = mergeDomainReceipts(nextReceipts, [res.receipt]);
-        updateNodeData(nodeId, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
-      } catch (error) {
-        if (error instanceof DomainDocConflictError) {
-          updateNodeData(
-            nodeId,
-            {
-              domainDocReceipts: nextReceipts,
-              domainDocConflict: {
-                proposal,
-                conflicts: error.conflicts,
-                requiresAuthorization: error.requiresAuthorization,
-                roundKey: key,
-                callId,
-                message: error.message,
-              },
-            },
-            false,
-          );
-          notify('error', error.message);
-          return false;
-        }
-        throw error;
-      }
-    }
-    return true;
-  };
-
   const handleSubmitQa = async (key: string, callId: string, answers: ResearchQuestionAnswer[]) => {
     if (readOnly) return;
-    const ok = await applyProposalsForRound(key, callId, answers);
-    if (!ok) return;
+    const round = liveQa?.rounds.find((r) => r.callId === callId);
+    const outcome = await applyQaRoundDomainDocProposals({
+      nodeId,
+      workspaceId: phytoryWorkspaceId,
+      sessionId: liveQa?.sessionId,
+      roundKey: key,
+      callId,
+      questions: round?.questions,
+      answers,
+      existingReceipts: activeReceipts,
+    });
+    if (outcome.status === 'conflict') return;
     await answerLiveSessionQuestion(nodeId, key, callId, answers);
   };
 
   const handleAuthorizeConflict = async (mode: 'authorizeRevision' | 'authorizeSupersede') => {
     if (!phytoryWorkspaceId || !domainDocConflict || readOnly) return;
-    const res = await applyDomainDocProposalApi(phytoryWorkspaceId, domainDocConflict.proposal, {
-      ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
+    await authorizeDomainDocProposalConflict({
       nodeId,
+      workspaceId: phytoryWorkspaceId,
       sessionId: liveQa?.sessionId,
+      conflict: domainDocConflict,
+      existingReceipts: activeReceipts,
+      mode,
+      locale,
+      formatSuccessMessage: (summary) => copy.notifyAuthorized(summary),
     });
-    const nextReceipts = mergeDomainReceipts(activeReceipts, [res.receipt]);
-    updateNodeData(nodeId, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
-    notify('success', copy.notifyAuthorized(res.receipt.summary));
   };
 
   const handleUndoReceipt = async (receiptId: string) => {
     if (!phytoryWorkspaceId || readOnly) return;
-    await undoDomainDocReceiptApi(phytoryWorkspaceId, receiptId);
-    updateNodeData(nodeId, { domainDocReceipts: markDomainReceiptUndone(activeReceipts, receiptId) }, false);
-    notify('info', copy.notifyUndone);
+    await undoNodeDomainDocReceipt({
+      nodeId,
+      workspaceId: phytoryWorkspaceId,
+      receiptId,
+      existingReceipts: activeReceipts,
+      locale,
+      undoneMessage: copy.notifyUndone,
+    });
   };
 
   return (
@@ -340,7 +308,7 @@ export function WayfinderDecisionControls({
         onUndoReceipt={handleUndoReceipt}
         onAuthorizeConflict={handleAuthorizeConflict}
         onDismissConflict={() => {
-          if (!readOnly) updateNodeData(nodeId, { domainDocConflict: null }, false);
+          if (!readOnly) dismissNodeDomainDocConflict(nodeId);
         }}
       />
     </div>

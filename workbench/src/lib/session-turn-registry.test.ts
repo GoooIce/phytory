@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { extractGenerativeArtifactRefFromCard } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { CanvasHostSnapshot, HostSession } from './host-bridge.ts';
 import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
@@ -14,36 +18,22 @@ import {
   resetSessionComposerDrafts,
   setSessionComposerDraft,
 } from './session-draft-store.ts';
-import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
+import { createHttpWorkspaceReportsTransport } from './workspace-reports-client.ts';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10));
 }
 
-function makePresetCard(id: string, title: string): ReportStageCard {
+function makeSavedViewCard(id: string, title: string): ReportStageCard {
   return {
     id,
-    kind: 'preset',
+    kind: 'saved_view',
     title,
-    badge: '预设报表',
-    source: 'workspace_file',
+    badge: '已保存视图',
+    source: 'workspace_view',
     status: 'ready',
     stale: true,
     pinned: false,
-    filters: [
-      {
-        key: 'window',
-        label: '时间窗口',
-        type: 'select',
-        required: false,
-        defaultValue: '7d',
-        options: [
-          { value: '7d', label: '近 7 天' },
-          { value: '30d', label: '近 30 天' },
-        ],
-      },
-    ],
-    activeFilters: { window: '7d' },
     blocks: [{ id: `b-${id}`, kind: 'summary', markdown: '旧缓存摘要' }],
   };
 }
@@ -79,7 +69,7 @@ test('Q6=A & Q7=A: headless turn survives route unmount (Cmd+1), keeps approvals
       'sess-a': makeHostMeta('sess-a', '初始会话 A', '/tmp/w1'),
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   let route: 'session' | 'canvas' = 'session';
   const registry = createSessionTurnRegistry({
     host,
@@ -172,7 +162,7 @@ test('Q6=A & Q7=A: session A -> session B switch isolates stream/approvals/error
       return { accepted: true };
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const registry = createSessionTurnRegistry({
     host,
     stageStore,
@@ -279,42 +269,46 @@ test('Q6=A & Q7=A: session A -> session B switch isolates stream/approvals/error
   resetSessionComposerDrafts();
 });
 
-test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries while viewing W2, then flush once on return to W1', async () => {
-  const queryCalls: Array<{ workspaceId: string | null; reportId: string; filters: Record<string, unknown> }> = [];
+test('Q9=A: background W1 Stage Actions update W1 immediately with 0 stage loads while viewing W2, then flush once on return to W1', async () => {
   const stageLoads: Array<string | null> = [];
 
-  const transport = createMemoryWorkspaceReportsTransport({
-    fetchList: async (workspaceId) => {
-      stageLoads.push(workspaceId);
-      return {
-        cards: workspaceId === 'ws-1'
-          ? [makePresetCard('rpt-metrics', '批次吞吐指标')]
-          : [makePresetCard('rpt-w2', 'W2 独立报表')],
-      };
-    },
-    fetchQuery: async (request) => {
-      queryCalls.push({
-        workspaceId: request.workspaceId ?? null,
-        reportId: request.reportId,
-        filters: { ...(request.filters ?? {}) },
-      });
-      return {
-        ok: true,
-        card: {
-          ...makePresetCard(request.reportId, '批次吞吐指标'),
-          status: 'ready',
-          stale: false,
-          activeFilters: request.filters ?? {},
-          blocks: [{ id: 'b-fresh', kind: 'summary', markdown: `刷新完成 window=${String(request.filters?.window)}` }],
-        },
-        cached: false,
-      };
+  const transport = createHttpWorkspaceReportsTransport({
+    fetchImpl: async (input) => {
+      const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+      if (parsed.pathname.endsWith('/list')) {
+        const workspaceId = parsed.searchParams.get('workspaceId');
+        stageLoads.push(workspaceId);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            cards: workspaceId === 'ws-1'
+              ? [makeSavedViewCard('rpt-metrics', '批次吞吐指标')]
+              : [makeSavedViewCard('rpt-w2', 'W2 独立报表')],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
     },
   });
 
   const stageStore = createSessionStageStore(transport);
-  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-metrics', '批次吞吐指标')]);
-  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 独立报表')]);
+  stageStore.getState().seedCards('ws-1', [makeSavedViewCard('rpt-metrics', '批次吞吐指标')]);
+  stageStore.getState().seedStageState('ws-1', {
+    sharedFilterDefs: [
+      {
+        key: 'window',
+        label: '时间窗口',
+        type: 'select',
+        required: false,
+        options: [
+          { value: '7d', label: '近 7 天' },
+          { value: '30d', label: '近 30 天' },
+        ],
+      },
+    ],
+  });
+  stageStore.getState().seedCards('ws-2', [makeSavedViewCard('rpt-w2', 'W2 独立报表')]);
 
   const host = createInMemoryHostTurnPort({
     sessionEvents: {
@@ -353,7 +347,7 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
   // User switches Workspace Scope to W2 while W1's turn is running in background!
   visibleWorkspace = 'ws-2';
 
-  // Background W1 turn emits focus_report + set_report_filters + emit_composed_report + pin_report
+  // Background W1 turn emits focus_report + set_shared_filters + emit_composed_report + pin_report
   host.appendSessionEvents('sess-w1', [
     {
       seq: 3,
@@ -375,8 +369,7 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
         name: 'emit_stage_action',
         output: {
           schema_version: 'stage-action/1',
-          action: 'set_report_filters',
-          reportId: 'rpt-metrics',
+          action: 'set_shared_filters',
           filters: { window: '30d' },
           read_only: true,
         },
@@ -422,19 +415,17 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
   host.emitSnapshot('sess-w1', liveSnapshot({ running: false }));
   assert.equal((await turnPromise).ok, true);
 
-  // Verify: W1 state updated immediately, W2 completely untouched, ZERO queries/loads fired off-screen!
+  // Verify: W1 state updated immediately, W2 completely untouched, ZERO stage loads fired off-screen!
   const w1Slice = stageStore.getState().getWorkspaceSlice('ws-1');
   const w2Slice = stageStore.getState().getWorkspaceSlice('ws-2');
   assert.equal(w1Slice.focusedReportId, 'rpt-metrics');
-  assert.equal(w1Slice.filtersByReportId['rpt-metrics']?.window, '30d');
+  assert.equal(w1Slice.sharedFilters.window, '30d');
   assert.ok(w1Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1' && c.pinned === true));
   assert.equal(w1Slice.pendingRefresh, true);
-  assert.ok(w1Slice.pendingRefreshReportIds.includes('rpt-metrics'));
   assert.equal(w1Slice.pendingStageReload, true);
 
   assert.equal(w2Slice.focusedReportId, null);
   assert.equal(w2Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1'), false);
-  assert.equal(queryCalls.length, 0, 'off-screen W1 turn must defer report queries');
   assert.equal(stageLoads.length, 0, 'off-screen W1 turn must defer workspace stage reload');
 
   // Now user returns to W1 -> WorkspaceReportStage calls flushPendingRefresh('ws-1')
@@ -443,26 +434,20 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
 
   assert.equal(stageLoads.length, 1);
   assert.equal(stageLoads[0], 'ws-1');
-  assert.equal(queryCalls.length, 1);
-  assert.equal(queryCalls[0].workspaceId, 'ws-1');
-  assert.equal(queryCalls[0].reportId, 'rpt-metrics');
-  assert.equal(queryCalls[0].filters.window, '30d');
 
   const w1Flushed = stageStore.getState().getWorkspaceSlice('ws-1');
   assert.equal(w1Flushed.pendingRefresh, false);
   assert.equal(w1Flushed.pendingStageReload, false);
-  assert.deepEqual(w1Flushed.pendingRefreshReportIds, []);
 
-  // Re-flushing when clean is a no-op (zero extra queries)
+  // Re-flushing when clean is a no-op (zero extra loads)
   await stageStore.getState().flushPendingRefresh('ws-1');
-  assert.equal(queryCalls.length, 1);
   assert.equal(stageLoads.length, 1);
 });
 
 test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorkspaceId and refuses foreign-cwd misattribution', async () => {
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
-  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-w1', 'W1 指标')]);
-  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 指标')]);
+  const stageStore = createSessionStageStore();
+  stageStore.getState().seedCards('ws-1', [makeSavedViewCard('rpt-w1', 'W1 指标')]);
+  stageStore.getState().seedCards('ws-2', [makeSavedViewCard('rpt-w2', 'W2 指标')]);
 
   const w1Log = [
     JSON.stringify({ type: 'session', id: 'sess-w1', cwd: '/tmp/ws-1' }),
@@ -519,7 +504,7 @@ test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorksp
 
 test('Q6=A & Q10=A: __new__ migrates atomically to real sessionId, persists pending title, and never hijacks switched selection', async () => {
   const host = createInMemoryHostTurnPort();
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   let selectedSessionId: string | null = null;
   const selectEvents: Array<string | null> = [];
 
@@ -684,7 +669,7 @@ test('Q6=A early cancelTurn race: cancelling during async createSession prevents
       return 'sess-fresh-2';
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const selectedIds: Array<string | null> = [];
   let activeSelected: string | null = null;
 
@@ -786,4 +771,665 @@ test('React 19 useSyncExternalStore invariant: snapshot getters are referentiall
   offA();
   offB();
   registry.reset();
+});
+
+test('SessionTurnRegistry drives incremental readSessionEventsSince polling without full-JSONL readSessionLog fallback, forwards reasoningEffort/canonical model ID, and answers observer approvals + forms', async () => {
+  const host = createInMemoryHostTurnPort({
+    available: true,
+    onCreateSession: async () => 'sess-obs-1',
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'mounted',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [{ id: 'cohort-audit', subdomain: '队列', source: 'workspace', summary: '队列质控' }],
+      decisionDurationMs: 14,
+      reasonCode: 'ok',
+      driver: 'decisions',
+    }),
+    onSubmitPrompt: async ({ sessionId, requestId }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: requestId }, content: '检查异常值' } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/repo', agentPreset: 'standard' },
+      );
+      return { accepted: true };
+    },
+  });
+
+  const stageStore = createSessionStageStore();
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: () => true,
+  });
+
+  const turnPromise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-obs',
+    displayPrompt: '检查异常值',
+    outgoingPrompt: '检查异常值',
+    agentPreset: 'standard',
+    model: 'harness/agent/deepseek/deepseek-reasoner',
+    reasoningEffort: 'high',
+    cwd: '/repo',
+    pollDelayMs: () => 12,
+  });
+
+  await flushMicrotasks();
+  assert.equal(host.hasActiveObserver('sess-obs-1'), true);
+
+  // Live stream chunk + confirm approval via observer
+  host.emitSnapshot('sess-obs-1', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-obs-1', turn: 1, step: 1, attemptId: 'a1', text: '正在检查' }],
+    interaction: {
+      key: 'appr-live-1',
+      kind: 'approval',
+      sessionId: 'sess-obs-1',
+      toolName: 'bash',
+      callId: 'call-1',
+      reason: 'Run readonly query',
+      answerable: true,
+    },
+  }));
+  const midSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(midSnap.streamText, '正在检查');
+  assert.equal(midSnap.approvals.length, 1);
+  await registry.answerApproval('sess-obs-1', midSnap.approvals[0], 'allowed-once');
+
+  // Form question via observer
+  host.emitSnapshot('sess-obs-1', liveSnapshot({
+    running: true,
+    interaction: {
+      key: 'question-live-2',
+      kind: 'question',
+      sessionId: 'sess-obs-1',
+      toolName: 'ask_user_question',
+      callId: 'call-2',
+      reason: 'Pick threshold',
+      answerable: true,
+      questions: [{ id: 'q-thresh', question: '阈值？', options: [{ label: '0.05' }] }],
+    },
+  }));
+  const formSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(formSnap.approvals[0]?.kind, 'form');
+  await registry.answerApprovalForm('sess-obs-1', formSnap.approvals[0]!, [{ id: 'q-thresh', selected: ['0.05'] }]);
+
+  // Finish turn via incremental events
+  host.appendSessionEvents('sess-obs-1', [
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'm1', content: [{ type: 'text', text: '检查完成，共 2 条异常。' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+  host.emitSnapshot('sess-obs-1', liveSnapshot({ running: false, interaction: null }));
+
+  const outcome = await turnPromise;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.transport, 'observer');
+  assert.equal(outcome.cancelled, false);
+  assert.equal(outcome.sessionId, 'sess-obs-1');
+  assert.equal(outcome.resolvedMount?.phase, 'mounted');
+  assert.equal(host.submittedPrompts.length, 1);
+  assert.equal(host.submittedPrompts[0]?.options?.model, 'deepseek::deepseek-reasoner');
+  assert.equal(host.submittedPrompts[0]?.options?.reasoningEffort, 'high');
+  assert.equal(host.submittedPrompts[0]?.options?.agentPreset, 'standard');
+  assert.ok(host.eventsSinceCalls.length >= 1, 'must poll incrementally via readSessionEventsSince');
+  assert.equal(host.logReads.length, 0, 'must NOT fall back to full-JSONL readSessionLog when incremental completes the turn');
+
+  const finalSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(finalSnap.sessionData.parsed.turns.length, 1);
+  assert.equal(finalSnap.sessionData.lastSeq, 4);
+  assert.equal(finalSnap.turnMountsByIndex[0]?.mountedSkills[0]?.id, 'cohort-audit');
+  assert.equal(host.approvalCalls.length, 2);
+  assert.equal(host.approvalCalls[0]?.via, 'observer');
+  assert.equal(host.approvalCalls[0]?.outcome, 'allowed-once');
+  assert.equal(host.approvalCalls[1]?.via, 'observer');
+  assert.deepEqual(host.approvalCalls[1]?.answers, [{ id: 'q-thresh', selected: ['0.05'] }]);
+});
+
+test('SessionTurnRegistry supports mid-flight cancelTurn during dynamic skill mount and during active observer streaming', async () => {
+  // 1) Cancel while async dynamic skill mount is in flight
+  {
+    let notifyMountStarted!: () => void;
+    const mountStarted = new Promise<void>((r) => { notifyMountStarted = r; });
+    let releaseMount!: () => void;
+    const mountGate = new Promise<void>((r) => { releaseMount = r; });
+
+    const host = createInMemoryHostTurnPort({
+      available: true,
+      onCreateSession: async () => 'sess-cancel-mount',
+      onMountDynamicDomainSkills: async (req) => {
+        notifyMountStarted();
+        await mountGate;
+        return {
+          ok: true,
+          phase: 'mounted',
+          routeKind: 'two_stage',
+          agentPreset: req.agentPreset,
+          mountedSkills: [],
+          decisionDurationMs: 5,
+          reasonCode: 'ok',
+          driver: 'decisions',
+        };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+
+    const turnPromise = registry.sendTurn({
+      sessionId: null,
+      workspaceId: 'ws-1',
+      displayPrompt: '长时间任务',
+      outgoingPrompt: '长时间任务',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+    });
+    await mountStarted;
+    await registry.cancelTurn('sess-cancel-mount');
+    releaseMount();
+
+    const res = await turnPromise;
+    assert.equal(res.cancelled, true);
+    assert.equal(host.submittedPrompts.length, 0, 'cancelled turn must not submit prompt');
+  }
+
+  // 2) Cancel while observer is running
+  {
+    const host = createInMemoryHostTurnPort({
+      available: true,
+      onCreateSession: async () => 'sess-cancel-stream',
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+
+    const turnPromise = registry.sendTurn({
+      sessionId: null,
+      workspaceId: 'ws-1',
+      displayPrompt: '运行中取消',
+      outgoingPrompt: '运行中取消',
+      agentPreset: 'standard',
+      model: 'harness/agent',
+      pollDelayMs: () => 50,
+    });
+    await flushMicrotasks();
+    host.emitSnapshot('sess-cancel-stream', liveSnapshot({ running: true }));
+    await registry.cancelTurn('sess-cancel-stream');
+
+    const res = await turnPromise;
+    assert.equal(res.cancelled, true);
+    assert.deepEqual(host.cancelCalls, ['sess-cancel-stream']);
+  }
+});
+
+test('SessionTurnRegistry /stream fallback forwards ADR-0010 reasoningEffort, canonical model ID, agentPreset, activeToolHint, and HTTP approvals', async () => {
+  const completedLog = [
+    { type: 'session', id: 'sess-stream-fb', cwd: '/repo', agentPreset: 'ptc' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u-fb', source: { kind: 'user', rpcId: 'rpc-fb' }, content: '执行回归检验' } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'a-fb', content: [{ type: 'text', text: '回归检验已完成。' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((line) => JSON.stringify(line)).join('\n');
+
+  let notifyApprovalEmitted!: () => void;
+  const approvalEmitted = new Promise<void>((r) => { notifyApprovalEmitted = r; });
+  let releaseStreamFinish!: () => void;
+  const streamFinishGate = new Promise<void>((r) => { releaseStreamFinish = r; });
+
+  const host = createInMemoryHostTurnPort({
+    available: false,
+    sessionLogs: { 'sess-stream-fb': completedLog },
+    onStreamTurnFallback: async (req) => {
+      req.handlers?.onSession?.('sess-stream-fb', false);
+      req.handlers?.onTool?.({ name: 'bash', query: 'python3 check.py' });
+      req.handlers?.onApproval?.({
+        id: 'appr-http-1',
+        kind: 'confirm',
+        toolName: 'bash',
+        callId: 'c-http',
+        reason: 'Run script',
+        name: 'bash',
+        query: 'python3 check.py',
+        arguments: null,
+      });
+      notifyApprovalEmitted();
+      await streamFinishGate;
+      req.handlers?.onText?.('回归检验已完成。', '回归检验已完成。');
+      return { text: '回归检验已完成。', sessionId: 'sess-stream-fb', turn: null };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore: createSessionStageStore(),
+    isStageVisible: () => true,
+  });
+
+  const turnPromise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-fb',
+    displayPrompt: '执行回归检验',
+    outgoingPrompt: '执行回归检验',
+    agentPreset: 'ptc',
+    model: 'deepseek::deepseek-reasoner',
+    reasoningEffort: 'xhigh',
+    cwd: '/repo',
+  });
+
+  await approvalEmitted;
+  const midSnap = registry.getSessionSnapshot('sess-stream-fb');
+  assert.equal(midSnap.activeToolHint, 'bash: python3 check.py');
+  assert.equal(midSnap.approvals.length, 1);
+
+  await registry.answerApproval('sess-stream-fb', midSnap.approvals[0], 'allowed-once');
+  assert.equal(registry.getSessionSnapshot('sess-stream-fb').approvals.length, 0);
+  assert.equal(host.approvalCalls.length, 1);
+  assert.equal(host.approvalCalls[0]?.via, 'fallback');
+  assert.equal(host.approvalCalls[0]?.id, 'appr-http-1');
+  assert.equal(host.approvalCalls[0]?.outcome, 'allowed-once');
+
+  releaseStreamFinish();
+  const res = await turnPromise;
+
+  assert.equal(res.ok, true);
+  assert.equal(res.transport, 'stream');
+  assert.equal(res.sessionId, 'sess-stream-fb');
+  assert.equal(host.streamFallbackCalls.length, 1);
+  assert.equal(host.streamFallbackCalls[0]?.model, 'harness/agent/deepseek/deepseek-reasoner');
+  assert.equal(host.streamFallbackCalls[0]?.agentPreset, 'ptc');
+  assert.equal(host.streamFallbackCalls[0]?.reasoningEffort, 'xhigh');
+  assert.equal(host.logReads.length, 1, 'stream fallback reads completed session log once');
+  assert.equal(registry.getSessionSnapshot('sess-stream-fb').sessionData.parsed.turns[0]?.response, '回归检验已完成。');
+});
+
+test('SessionTurnRegistry synchronizes blank-session preset before Turn 1 (in-place selectPreset or fresh recreation) and guards locked sessions', async () => {
+  // 1) Blank session switches preset in-place when selectSessionPreset succeeds
+  {
+    const host = createInMemoryHostTurnPort({
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.setSessionLog(sessionId, makeCompletedLog(sessionId, '/repo', 'Q', 'A'));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+    registry.seedSessionSnapshot('sess-blank-1', {
+      workspaceId: 'ws-1',
+      logText: JSON.stringify({ type: 'session', id: 'sess-blank-1', cwd: '/repo', agentPreset: 'standard' }),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-blank-1',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Q',
+      outgoingPrompt: 'Q',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-blank-1');
+    assert.deepEqual(host.selectPresetCalls, [{ sessionId: 'sess-blank-1', agentPreset: 'ptc' }]);
+    assert.equal(host.createCalls.length, 0);
+  }
+
+  // 2) Blank session recreates a fresh session and migrates selection when selectSessionPreset fails
+  {
+    const selected: Array<string | null> = [];
+    let currentSelected: string | null = 'sess-blank-2';
+    const host = createInMemoryHostTurnPort({
+      onSelectSessionPreset: async () => ({ ok: false, error: 'unsupported' }),
+      onCreateSession: async () => 'sess-fresh-2',
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.setSessionLog(sessionId, makeCompletedLog(sessionId, '/repo', 'Q2', 'A2'));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+      getActiveSelectedSessionId: () => currentSelected,
+      selectSession: (sid) => {
+        currentSelected = sid;
+        selected.push(sid);
+      },
+    });
+    registry.seedSessionSnapshot('sess-blank-2', {
+      workspaceId: 'ws-1',
+      logText: JSON.stringify({ type: 'session', id: 'sess-blank-2', cwd: '/repo', agentPreset: 'standard' }),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-blank-2',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Q2',
+      outgoingPrompt: 'Q2',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-fresh-2');
+    assert.equal(host.createCalls[0]?.agentPreset, 'ptc');
+    assert.deepEqual(selected, ['sess-fresh-2']);
+  }
+
+  // 3) Locked session (turns.length > 0) NEVER calls selectSessionPreset or createSession
+  {
+    const host = createInMemoryHostTurnPort({
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+    registry.seedSessionSnapshot('sess-locked-3', {
+      workspaceId: 'ws-1',
+      logText: makeCompletedLog('sess-locked-3', '/repo', 'First Q', 'First A'),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-locked-3',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Second Q',
+      outgoingPrompt: 'Second Q',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-locked-3');
+    assert.equal(host.selectPresetCalls.length, 0);
+    assert.equal(host.createCalls.length, 0);
+  }
+});
+
+test('SessionTurnRegistry coordinates forkSession (native + fallback), openNativeSession, and ADR-0034 Clause 2 verbatim @ reference dispatch', async () => {
+  const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
+  const host = createInMemoryHostTurnPort({
+    supportsFork: false,
+    onOpenNativeSession: (sid) => sid === 'sess-open-ok',
+    onSubmitPrompt: async ({ sessionId }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-dir', content: rawText } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a-dir', content: [{ type: 'text', text: '已直接收到原始输入。' }] } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      }, 5);
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore: createSessionStageStore(),
+  });
+
+  const forked = await registry.forkSession('sess-meta');
+  assert.equal(forked, 'mem-http-fork-1');
+  assert.equal(host.forkFallbackCalls.length, 1);
+
+  assert.equal(registry.openNativeSession('sess-open-ok'), true);
+  assert.equal(registry.openNativeSession('sess-other'), false);
+
+  const res = await registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: rawText,
+    outgoingPrompt: rawText,
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 10,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.cancelled, false);
+  assert.equal(host.mountSkillCalls[0]?.prompt, rawText);
+  assert.equal(host.submittedPrompts[0]?.prompt, rawText);
+});
+
+test('Ticket #260: headless background Session Mode turn projects phytory-ui viewId fences and .phytory/artifacts/ touches onto originWorkspaceId with zero React chat UI mounted', async () => {
+  const stageStore = createSessionStageStore();
+  let visibleWorkspaceId: string | null = 'ws-other';
+  const eventsBySession = new Map<string, Array<Record<string, unknown>>>();
+
+  const fenceTurn0 = [
+    '后台首轮分析结果：',
+    '```phytory-ui viewId=cohort-bg title="后台队列对比" span=wide',
+    'm1 = Metric("样本量", 128, "例", "+12%", "ok")',
+    'root = Stack([m1])',
+    '```',
+  ].join('\n');
+
+  const fenceTurn1 = [
+    '后台二轮更新视图：',
+    '```phytory-ui viewId=cohort-bg title="后台队列对比 v2" span=full',
+    'm1 = Metric("样本量", 256, "例", "+24%", "ok")',
+    'root = Stack([m1])',
+    '```',
+  ].join('\n');
+
+  let submitCount = 0;
+  const host = createInMemoryHostTurnPort({
+    onSubmitPrompt: async ({ sessionId }) => {
+      submitCount += 1;
+      const existing = eventsBySession.get(sessionId) ?? [];
+      if (submitCount === 1) {
+        // Mid-turn partial events emitted while running: must NOT prematurely project
+        const midTurnEvents: Array<Record<string, unknown>> = [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-bg-1', content: '生成后台队列对比和微应用' } },
+          {
+            type: 'tool/call',
+            seq: 3,
+            data: {
+              callId: 'call-art-1',
+              name: 'write_file',
+              arguments: JSON.stringify({ path: '.phytory/artifacts/sim-bg/index.html' }),
+            },
+          },
+          {
+            type: 'tool/result',
+            seq: 4,
+            data: { callId: 'call-art-1', name: 'write_file', content: 'ok' },
+          },
+        ];
+        host.setSessionEvents(sessionId, midTurnEvents, {
+          type: 'session',
+          id: sessionId,
+          cwd: '/ws-bg',
+          agentPreset: 'standard',
+        });
+
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        }, 5);
+
+        setTimeout(() => {
+          const settledEvents: Array<Record<string, unknown>> = [
+            ...midTurnEvents,
+            {
+              type: 'assistant/message',
+              seq: 5,
+              data: { message: { id: 'a-bg-1', content: [{ type: 'text', text: fenceTurn0 }] } },
+            },
+            { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+          ];
+          eventsBySession.set(sessionId, settledEvents);
+          host.setSessionEvents(sessionId, settledEvents, {
+            type: 'session',
+            id: sessionId,
+            cwd: '/ws-bg',
+            agentPreset: 'standard',
+          });
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 25);
+      } else {
+        const turn1Events: Array<Record<string, unknown>> = [
+          ...existing,
+          { type: 'turn/start', seq: 7, data: { turn: 2 } },
+          { type: 'user/message', seq: 8, data: { id: 'u-bg-2', content: '更新队列对比并修改微应用脚本' } },
+          {
+            type: 'tool/call',
+            seq: 9,
+            data: {
+              callId: 'call-art-2',
+              name: 'edit_file',
+              arguments: JSON.stringify({ file_path: '.phytory/artifacts/sim-bg/app.js' }),
+            },
+          },
+          {
+            type: 'tool/result',
+            seq: 10,
+            data: { callId: 'call-art-2', name: 'edit_file', content: 'ok' },
+          },
+          {
+            type: 'assistant/message',
+            seq: 11,
+            data: { message: { id: 'a-bg-2', content: [{ type: 'text', text: fenceTurn1 }] } },
+          },
+          { type: 'turn/end', seq: 12, data: { turn: 2, reason: { kind: 'completed' } } },
+        ];
+        eventsBySession.set(sessionId, turn1Events);
+        host.setSessionEvents(sessionId, turn1Events, {
+          type: 'session',
+          id: sessionId,
+          cwd: '/ws-bg',
+          agentPreset: 'standard',
+        });
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 8);
+      }
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: (wsId) => wsId === visibleWorkspaceId,
+  });
+
+  // Start Turn 0 in background while viewing a completely different workspace ('ws-other')
+  const turn0Promise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-bg-1',
+    displayPrompt: '生成后台队列对比和微应用',
+    outgoingPrompt: '生成后台队列对比和微应用',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-bg',
+    pollDelayMs: () => 5,
+  });
+
+  // Mid-turn check: after first incremental poll (~12ms), neither fence nor artifact should prematurely project
+  await new Promise((resolve) => setTimeout(resolve, 14));
+  const midSlice = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  assert.equal(midSlice.cards.length, 0);
+
+  const turn0 = await turn0Promise;
+  assert.equal(turn0.ok, true);
+  assert.ok(turn0.sessionId);
+
+  // Immediately after background turn settles (with zero React chat UI mounted):
+  // both `phytory-ui viewId=cohort-bg` AND `.phytory/artifacts/sim-bg/index.html` are projected onto `ws-bg-1`!
+  const afterTurn0 = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  const otherSlice = stageStore.getState().getWorkspaceSlice('ws-other');
+  assert.equal(otherSlice.cards.length, 0);
+
+  const uiCard0 = afterTurn0.cards.find((c) => c.viewId === 'cohort-bg' || c.id === 'cohort-bg');
+  assert.ok(uiCard0, 'phytory-ui viewId fence must project headlessly onto originWorkspaceId');
+  assert.equal(uiCard0.title, '后台队列对比');
+  assert.equal(uiCard0.span, 'wide');
+  assert.equal(stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg')?.totalVersions, 1);
+
+  const artCard0 = afterTurn0.cards.find((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'sim-bg');
+  assert.ok(artCard0, '.phytory/artifacts/ touch must project headlessly onto originWorkspaceId');
+  const revAfterTurn0 = stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg');
+  assert.ok(typeof revAfterTurn0 === 'number' && revAfterTurn0 > 1000);
+  assert.equal(extractGenerativeArtifactRefFromCard(artCard0)?.revision, revAfterTurn0);
+
+  // Re-loading the same session log must be 100% idempotent (zero duplicate revision bumps or view history pushes)
+  visibleWorkspaceId = 'ws-bg-1';
+  await registry.refreshSessionLog(turn0.sessionId, { fallbackWorkspaceId: 'ws-bg-1' });
+  assert.equal(stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg'), revAfterTurn0);
+  assert.equal(stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg')?.totalVersions, 1);
+
+  // Turn 1 on the same session evolves `cohort-bg` in place (revision 2, undoable) and bumps `sim-bg` revision cleanly
+  visibleWorkspaceId = 'ws-other';
+  const turn1 = await registry.sendTurn({
+    sessionId: turn0.sessionId,
+    workspaceId: 'ws-bg-1',
+    displayPrompt: '更新队列对比并修改微应用脚本',
+    outgoingPrompt: '更新队列对比并修改微应用脚本',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-bg',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(turn1.ok, true);
+
+  const afterTurn1 = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  const uiCard1 = afterTurn1.cards.find((c) => c.viewId === 'cohort-bg' || c.id === 'cohort-bg');
+  assert.equal(uiCard1?.title, '后台队列对比 v2');
+  assert.equal(uiCard1?.span, 'full');
+  const versionMeta1 = stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg');
+  assert.equal(versionMeta1?.totalVersions, 2);
+  assert.equal(versionMeta1?.canUndo, true);
+
+  const revAfterTurn1 = stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg');
+  assert.equal(revAfterTurn1, revAfterTurn0 + 1);
+
+  // Shared headless entrypoint dedupe: calling syncArtifactTouchPaths with the same turn eventIdPrefix does not double-bump
+  const duplicateSynced = stageStore.getState().syncArtifactTouchPaths(
+    'ws-bg-1',
+    ['.phytory/artifacts/sim-bg/app.js'],
+    { sessionId: turn0.sessionId, eventIdPrefix: `artifact-touch:${turn0.sessionId}:t1` },
+  );
+  assert.deepEqual(duplicateSynced, []);
+  assert.equal(stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg'), revAfterTurn1);
+
+  // Structural guarantee: SessionChatPane.tsx retains ZERO React useEffect turn-end projections
+  const chatPanePath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../session/SessionChatPane.tsx',
+  );
+  const chatPaneSrc = fs.readFileSync(chatPanePath, 'utf8');
+  assert.doesNotMatch(chatPaneSrc, /upsertGenerativeStageView/);
+  assert.doesNotMatch(chatPaneSrc, /syncTurnArtifactTouchesToStage/);
+  assert.doesNotMatch(chatPaneSrc, /extractArtifactTouchPathsFromSessionEvents/);
 });

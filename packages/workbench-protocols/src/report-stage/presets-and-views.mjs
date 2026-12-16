@@ -1,19 +1,16 @@
 /**
- * Report preset slugs, stage views, workspace stage orchestration config,
- * and workspace-local SQL report preset validators.
+ * Stage view definitions, workspace stage orchestration config,
+ * and persisted `.phytory/views/<viewId>.json` saved exploration view validators.
  */
 import {
   BLOCK_ID_RE,
   CARD_SPAN_SET,
   COMPAT_SCHEMA_VERSION_SET,
-  DEFAULT_REPORT_QUERY_ROWS,
   FILTER_KEY_RE,
   FORBIDDEN_DYNAMIC_KEYS,
-  MAX_REPORT_QUERY_ROWS,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_VIEWS,
   REPORT_ID_RE,
-  REPORT_SLUG_RE,
   SAVED_VIEW_SCHEMA_VERSION_SET,
   VARIABLE_NAME_RE,
   VIEW_SLUG_RE,
@@ -24,7 +21,6 @@ import {
   hasUnsafeTree,
   isPlainObject,
   validateSafeRelativeUrl,
-  validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
 import { normalizeConfinedArtifactId } from '../confined-asset-contract.mjs';
 import {
@@ -39,35 +35,8 @@ import {
 import {
   validateAnalysisIndexManifest,
   validateReportFilterDefs,
-  validateReportSubscribesTo,
   validateVariableDictionary,
 } from './filters-and-dictionary.mjs';
-import { validateReadOnlyReportSql } from './sql.mjs';
-
-const LOCAL_PRESET_ALLOWED_KEYS = new Set([
-  'schemaVersion',
-  'id',
-  'title',
-  'description',
-  'badge',
-  'span',
-  'stageViewId',
-  'subscribesTo',
-  'analysisIndexId',
-  'source',
-  'sourcePath',
-  'engine',
-  'sql',
-  'sqlParams',
-  'filters',
-  'maxRows',
-  'view',
-  'chart',
-  'table',
-  'readOnly',
-  'writesTruth',
-  'writesLedger',
-]);
 
 const STAGE_VIEW_ALLOWED_KEYS = new Set([
   'schemaVersion',
@@ -105,20 +74,6 @@ const WORKSPACE_STAGE_CONFIG_ALLOWED_KEYS = new Set([
   'writesTruth',
   'writesLedger',
 ]);
-
-export function validateReportSlug(slug) {
-  if (typeof slug !== 'string') {
-    return { ok: false, error: 'Report preset slug must be a string' };
-  }
-  const trimmed = slug.trim();
-  if (!trimmed || !REPORT_SLUG_RE.test(trimmed)) {
-    return {
-      ok: false,
-      error: `Invalid report preset slug "${String(slug)}": must match ${REPORT_SLUG_RE.source}`,
-    };
-  }
-  return { ok: true, slug: trimmed };
-}
 
 export function validateViewSlug(slug) {
   if (typeof slug !== 'string') {
@@ -503,248 +458,6 @@ export function validateWorkspaceStageConfig(raw) {
   };
 }
 
-function validateChartMapping(rawChart) {
-  if (rawChart === undefined || rawChart === null) return { ok: true, chart: undefined };
-  if (!isPlainObject(rawChart) || hasUnsafeTree(rawChart, { forbidDynamicKeys: true }) || containsUnsafeHtmlOrScript(rawChart)) {
-    return { ok: false, error: 'chart mapping must be a safe plain object' };
-  }
-  const chartType = cleanShortString(rawChart.chartType, 64);
-  if (!chartType) {
-    return { ok: false, error: 'chart.chartType must be a non-empty string' };
-  }
-  if (!isPlainObject(rawChart.encodings) || Object.keys(rawChart.encodings).length === 0) {
-    return { ok: false, error: 'chart.encodings must be a non-empty plain object' };
-  }
-  const encodings = {};
-  for (const [channel, spec] of Object.entries(rawChart.encodings)) {
-    if (!FILTER_KEY_RE.test(channel)) {
-      return { ok: false, error: `Invalid chart encoding channel "${channel}"` };
-    }
-    if (typeof spec === 'string') {
-      const field = cleanShortString(spec, 128);
-      if (!field) return { ok: false, error: `Invalid chart encoding field for "${channel}"` };
-      encodings[channel] = field;
-    } else if (isPlainObject(spec)) {
-      const field = cleanShortString(spec.field, 128);
-      if (!field) return { ok: false, error: `Invalid chart encoding object for "${channel}"` };
-      encodings[channel] = {
-        field,
-        ...(typeof spec.type === 'string' && spec.type.trim() ? { type: spec.type.trim().slice(0, 32) } : {}),
-        ...(typeof spec.title === 'string' && cleanShortString(spec.title, 120) ? { title: cleanShortString(spec.title, 120) } : {}),
-      };
-    } else {
-      return { ok: false, error: `Invalid chart encoding spec for "${channel}"` };
-    }
-  }
-  return {
-    ok: true,
-    chart: {
-      chartType,
-      encodings,
-      ...(rawChart.title && cleanShortString(rawChart.title, 160) ? { title: cleanShortString(rawChart.title, 160) } : {}),
-      ...(rawChart.subtitle && cleanShortString(rawChart.subtitle, 240) ? { subtitle: cleanShortString(rawChart.subtitle, 240) } : {}),
-      ...(isPlainObject(rawChart.fieldDisplayNames) ? { fieldDisplayNames: { ...rawChart.fieldDisplayNames } } : {}),
-      ...(isPlainObject(rawChart.options) ? { options: { ...rawChart.options } } : {}),
-    },
-  };
-}
-
-/**
- * Validate a workspace-local `.phytory/reports/*.json` read-only SQL/table/Flint chart preset.
- */
-export function validateWorkspaceLocalReportPreset(preset) {
-  if (!isPlainObject(preset)) {
-    return { ok: false, error: 'Workspace local report preset must be a JSON object' };
-  }
-  if (hasUnsafeTree(preset, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Workspace local report preset contains forbidden or unsafe keys' };
-  }
-  for (const key of Object.keys(preset)) {
-    if (!LOCAL_PRESET_ALLOWED_KEYS.has(key)) {
-      return { ok: false, error: `Workspace local report preset contains unsupported field "${key}"` };
-    }
-  }
-  if (preset.readOnly === false || preset.writesTruth === true || preset.writesLedger === true) {
-    return { ok: false, error: 'Workspace local report presets must be strictly read-only' };
-  }
-  if (preset.schemaVersion !== undefined) {
-    if (typeof preset.schemaVersion !== 'string' || !COMPAT_SCHEMA_VERSION_SET.has(preset.schemaVersion.trim())) {
-      return { ok: false, error: `Local report preset has unsupported schemaVersion "${String(preset.schemaVersion)}"` };
-    }
-  }
-
-  const id = typeof preset.id === 'string' ? preset.id.trim() : '';
-  if (!id || !REPORT_ID_RE.test(id)) {
-    return { ok: false, error: `Invalid local report preset id "${String(preset.id)}"` };
-  }
-  const title = cleanShortString(preset.title, 160);
-  if (!title) {
-    return { ok: false, error: `Local report preset "${id}" requires a safe non-empty title` };
-  }
-
-  let description;
-  if (preset.description !== undefined) {
-    description = cleanShortString(preset.description, 500, { allowMultiline: true });
-    if (!description) return { ok: false, error: `Local report preset "${id}" has an invalid description` };
-  }
-  let badge;
-  if (preset.badge !== undefined) {
-    badge = cleanShortString(preset.badge, 64);
-    if (!badge) return { ok: false, error: `Local report preset "${id}" has an invalid badge` };
-  }
-  let span;
-  if (preset.span !== undefined) {
-    const cleanSpan = typeof preset.span === 'string' ? preset.span.trim() : '';
-    if (!CARD_SPAN_SET.has(cleanSpan)) {
-      return { ok: false, error: `Local report preset "${id}" has unsupported span "${String(preset.span)}"` };
-    }
-    span = cleanSpan;
-  }
-  let stageViewId;
-  if (preset.stageViewId !== undefined) {
-    const cleanView = typeof preset.stageViewId === 'string' ? preset.stageViewId.trim() : '';
-    if (!cleanView || !REPORT_ID_RE.test(cleanView)) {
-      return { ok: false, error: `Local report preset "${id}" has invalid stageViewId` };
-    }
-    stageViewId = cleanView;
-  }
-  let analysisIndexId;
-  if (preset.analysisIndexId !== undefined) {
-    const cleanIdx = typeof preset.analysisIndexId === 'string' ? preset.analysisIndexId.trim() : '';
-    if (!cleanIdx || !REPORT_ID_RE.test(cleanIdx)) {
-      return { ok: false, error: `Local report preset "${id}" has invalid analysisIndexId` };
-    }
-    analysisIndexId = cleanIdx;
-  }
-  const subCheck = validateReportSubscribesTo(preset.subscribesTo);
-  if (!subCheck.ok) {
-    return { ok: false, error: `Local report preset "${id}": ${subCheck.error}` };
-  }
-
-  const pathCheck = validateWorkspaceRelativeReportPath(preset.sourcePath);
-  if (!pathCheck.ok) {
-    return { ok: false, error: `Local report preset "${id}": ${pathCheck.error}` };
-  }
-
-  const sqlCheck = validateReadOnlyReportSql(preset.sql);
-  if (!sqlCheck.ok) {
-    return { ok: false, error: `Local report preset "${id}": ${sqlCheck.error}` };
-  }
-  if (sqlCheck.hasPositionalParams) {
-    return {
-      ok: false,
-      error: `Local report preset "${id}": positional ? parameters are not allowed; use named :filterKey parameters`,
-    };
-  }
-
-  const filtersCheck = validateReportFilterDefs(preset.filters);
-  if (!filtersCheck.ok) {
-    return { ok: false, error: `Local report preset "${id}": ${filtersCheck.error}` };
-  }
-
-  const declaredFilterKeys = new Set();
-  for (const f of filtersCheck.filters) {
-    declaredFilterKeys.add(f.key);
-    if (f.type === 'range') {
-      declaredFilterKeys.add(`${f.key}_min`);
-      declaredFilterKeys.add(`${f.key}_max`);
-    }
-  }
-  if (subCheck.subscribesTo) {
-    for (const sk of subCheck.subscribesTo.sharedFilters ?? []) {
-      declaredFilterKeys.add(sk);
-      declaredFilterKeys.add(`${sk}_min`);
-      declaredFilterKeys.add(`${sk}_max`);
-    }
-    if (subCheck.subscribesTo.focusEntity) {
-      declaredFilterKeys.add('focused_entity');
-      declaredFilterKeys.add('focus_entity');
-      if (subCheck.subscribesTo.focusEntityKey) {
-        declaredFilterKeys.add(subCheck.subscribesTo.focusEntityKey);
-      }
-    }
-    if (subCheck.subscribesTo.respectsSemanticMissing) {
-      declaredFilterKeys.add('exclude_semantic_missing');
-    }
-  }
-  for (const paramName of sqlCheck.params) {
-    if (!declaredFilterKeys.has(paramName)) {
-      return {
-        ok: false,
-        error: `Local report preset "${id}": SQL parameter ":${paramName}" is not declared in filters or subscribesTo`,
-      };
-    }
-  }
-
-  let maxRows = DEFAULT_REPORT_QUERY_ROWS;
-  if (preset.maxRows !== undefined) {
-    if (!Number.isInteger(preset.maxRows) || preset.maxRows < 1 || preset.maxRows > MAX_REPORT_QUERY_ROWS) {
-      return {
-        ok: false,
-        error: `Local report preset "${id}": maxRows must be an integer between 1 and ${MAX_REPORT_QUERY_ROWS}`,
-      };
-    }
-    maxRows = preset.maxRows;
-  }
-
-  const chartCheck = validateChartMapping(preset.chart);
-  if (!chartCheck.ok) {
-    return { ok: false, error: `Local report preset "${id}": ${chartCheck.error}` };
-  }
-
-  let table;
-  if (preset.table !== undefined && preset.table !== null) {
-    if (!isPlainObject(preset.table)) {
-      return { ok: false, error: `Local report preset "${id}": table config must be a plain object` };
-    }
-    if (preset.table.columns !== undefined) {
-      if (!Array.isArray(preset.table.columns) || preset.table.columns.length > 64) {
-        return { ok: false, error: `Local report preset "${id}": table.columns must be an array (<= 64)` };
-      }
-      const cols = [];
-      for (const col of preset.table.columns) {
-        const cleanCol = cleanShortString(col, 128);
-        if (!cleanCol) return { ok: false, error: `Local report preset "${id}": invalid table column name` };
-        cols.push(cleanCol);
-      }
-      table = { columns: cols };
-    }
-  }
-
-  const view = preset.view === undefined
-    ? (chartCheck.chart ? 'chart' : 'table')
-    : String(preset.view).trim();
-  if (view !== 'table' && view !== 'chart' && view !== 'table_and_chart') {
-    return { ok: false, error: `Local report preset "${id}": view must be table, chart, or table_and_chart` };
-  }
-
-  return {
-    ok: true,
-    preset: {
-      ...(preset.schemaVersion ? { schemaVersion: preset.schemaVersion.trim() } : {}),
-      id,
-      title,
-      ...(description ? { description } : {}),
-      ...(badge ? { badge } : {}),
-      ...(span ? { span } : {}),
-      ...(stageViewId ? { stageViewId } : {}),
-      ...(subCheck.subscribesTo ? { subscribesTo: subCheck.subscribesTo } : {}),
-      ...(analysisIndexId ? { analysisIndexId } : {}),
-      source: 'workspace_local',
-      sourcePath: pathCheck.path,
-      engine: pathCheck.engine,
-      sql: sqlCheck.sql,
-      sqlParams: sqlCheck.params,
-      filters: filtersCheck.filters,
-      maxRows,
-      view,
-      ...(chartCheck.chart ? { chart: chartCheck.chart } : {}),
-      ...(table ? { table } : {}),
-      readOnly: true,
-    },
-  };
-}
-
 const SAVED_VIEW_RESERVED_ARTIFACT_SET = new Set(RESERVED_NON_MICROAPP_ARTIFACT_DIRS);
 const SAVED_HASH_TOKEN_RE = /^[A-Za-z0-9._:-]{4,128}$/;
 
@@ -779,7 +492,7 @@ const SAVED_VIEW_ALLOWED_KEYS = new Set([
 ]);
 
 /**
- * Validate a persisted `.phytory/views/<viewId>.json` generative exploration view preset (ADR-0034),
+ * Validate a persisted `.phytory/views/<viewId>.json` generative exploration saved view (ADR-0034),
  * serving as the single authoritative contract for both Route A declarative views and Route B
  * offline micro-app artifact views.
  */

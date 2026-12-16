@@ -6,7 +6,6 @@
  */
 const BASE_STAGE_ACTIONS = Object.freeze([
   'focus_report',
-  'set_report_filters',
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
@@ -757,7 +756,7 @@ function buildSpecMap(customSpecs) {
   for (const spec of list) {
     if (!spec || typeof spec.name !== 'string') continue;
     if (!Array.isArray(spec.positionalArgs) || spec.positionalArgs.length === 0) {
-      // Blocks without positionalArgs stay restricted to StructuredBlocksAdapter
+      // Blocks without positionalArgs stay excluded from phytory-ui streaming evaluation (ADR-0032 Clause 6)
       continue;
     }
     map.set(spec.name, spec);

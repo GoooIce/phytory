@@ -1,4 +1,4 @@
-import { subscribeCanvasProjectWrites, useWorkbench } from '../../store.ts';
+import type { WorkbenchStoreInstance } from '../../store.ts';
 import { isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import { QUEUE_REVERT_REASONS } from '../canvas-delete-protection.ts';
 import {
@@ -13,11 +13,11 @@ import {
   type CanvasQuestionDraft,
   type SourceRunStatus,
 } from '../canvas-drafts.ts';
-import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
+import { assertExampleReadyForDispatch } from '../research-canvas-examples.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';
-import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
+import { resolveCanvasTurnDeps } from './adapters.ts';
 import { executeDshTurnInternal } from './dsh-track.ts';
 import {
   prepareThoughtTurnInternal,
@@ -26,6 +26,7 @@ import {
 import {
   evictStaleBranchSendWaitingViews,
   executionKey,
+  listCanvasExecutions,
   publishBranchSendView,
   useBranchSendState,
   useCanvasExecutions,
@@ -35,12 +36,14 @@ import {
   executeStructuredTurnInternal,
 } from './structured-track.ts';
 import {
+  extractTurnDispatchOptions,
   isTurnContextWritable,
   isTurnTargetWritable,
+  type CanvasTurnDeps,
   type PreparedThoughtTurn,
   type QueueSourceEvaluation,
   type RequestBranchSendOptions,
-  type TurnLifecyclePorts,
+  type TurnDispatchOptions,
 } from './types.ts';
 
 export { QUEUE_REVERT_REASONS };
@@ -57,6 +60,11 @@ function basisMatches(draft: BranchDraft, savedBasis: string): boolean {
   const { branchSendIntent: _intent, ...withoutIntent } = draft;
   if (JSON.stringify(withoutIntent) === savedBasis) return true;
   return JSON.stringify(stripTransientQueueFields(draft)) === savedBasis;
+}
+
+function readIntentDispatchOptions(intent: BranchSendIntent): TurnDispatchOptions {
+  const legacy = (intent as { dshOptions?: TurnDispatchOptions }).dshOptions;
+  return extractTurnDispatchOptions(intent.dispatchOptions ?? legacy);
 }
 
 /** A projected answer inherits the exact execution status of its request. */
@@ -122,15 +130,10 @@ export async function requestBranchSend(
   nodeId: string,
   options: RequestBranchSendOptions = {},
 ): Promise<'waiting' | 'sent'> {
-  const basePorts = options.ports ?? createDefaultTurnLifecyclePorts();
-  const ports: TurnLifecyclePorts = options.materialsHost
-    ? { ...basePorts, materials: options.materialsHost }
-    : basePorts;
-  if (!options.ports) {
-    startBranchSendQueue();
-  }
+  const deps = resolveCanvasTurnDeps(options);
+  startBranchSendQueue(deps);
   const dispatchMode: BranchDispatchMode = options.dispatchMode ?? 'branch';
-  const state = ports.graph.getActiveContext();
+  const state = deps.store.store.getState();
   const projectId = state.projectId;
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft as BranchDraft | undefined;
@@ -168,32 +171,27 @@ export async function requestBranchSend(
         edges: state.edges,
         workspaceId: effectiveWorkspaceId,
       },
-      ports,
+      deps,
     );
   }
-  await ports.graph.persistActiveCanvas();
+  await deps.store.persistActiveCanvas();
   const id = crypto.randomUUID();
-  const normalizedWorkspaceSignals = Array.isArray(options.workspaceSignals)
-    ? options.workspaceSignals.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    : [];
-  const dshOptions = dispatchMode === 'dsh'
+  const baseDispatch = extractTurnDispatchOptions(options);
+  const dispatchOptions: TurnDispatchOptions = dispatchMode === 'dsh'
     ? {
-      ...(options.preset ? { preset: options.preset } : node?.data.dshPreset ? { preset: node.data.dshPreset } : {}),
-      ...(options.model ? { model: options.model } : node?.data.dshModel ? { model: node.data.dshModel } : {}),
-      ...(options.reasoningEffort
-        ? { reasoningEffort: options.reasoningEffort }
+      ...baseDispatch,
+      ...(baseDispatch.preset ? {} : node?.data.dshPreset ? { preset: node.data.dshPreset } : {}),
+      ...(baseDispatch.model ? {} : node?.data.dshModel ? { model: node.data.dshModel } : {}),
+      ...(baseDispatch.reasoningEffort
+        ? {}
         : node?.data.dshReasoningEffort
           ? { reasoningEffort: node.data.dshReasoningEffort }
           : {}),
-      ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
     }
-    : normalizedWorkspaceSignals.length > 0
-      ? {
-        workspaceSignals: normalizedWorkspaceSignals,
-      }
-      : undefined;
+    : baseDispatch;
+
   let stored = false;
-  await ports.graph.updateProjectGraph(projectId, graph => {
+  await deps.store.updateCanvasProject(projectId, graph => {
     const current = graph.nodes.find(item => item.id === nodeId);
     const currentDraft = current?.data.questionDraft as BranchDraft | undefined;
     if (!current || current.data.archived || !currentDraft || current.data.canvasExecution || currentDraft.branchSendIntent
@@ -209,7 +207,7 @@ export async function requestBranchSend(
       state: 'waiting',
       basis: JSON.stringify(cleanDraft),
       dispatchMode,
-      ...(dshOptions && Object.keys(dshOptions).length > 0 ? { dshOptions } : {}),
+      ...(Object.keys(dispatchOptions).length > 0 ? { dispatchOptions } : {}),
     };
     stored = true;
     return {
@@ -222,16 +220,17 @@ export async function requestBranchSend(
   });
   if (!stored) throw new Error('草稿已变化，请重新发送');
   publishBranchSendView(projectId, nodeId, { state: 'waiting' });
+  const hasExplicitDeps = Boolean(options.store || options.host || options.materials || options.executionJournal);
   pending.set(executionKey(projectId, nodeId), {
     projectId,
     nodeId,
-    ...((options.ports || options.materialsHost) ? { ports } : {}),
+    ...(hasExplicitDeps ? { deps } : {}),
   });
   if (waiting) {
     schedule();
     return 'waiting';
   }
-  const outcome = await runOne(projectId, nodeId, ports);
+  const outcome = await runOne(projectId, nodeId, deps);
   if (outcome?.gateError) throw outcome.gateError;
   const view = useBranchSendState.getState().views[executionKey(projectId, nodeId)];
   if (view?.state === 'error') throw new Error(view.error ?? '发送失败');
@@ -240,17 +239,17 @@ export async function requestBranchSend(
 
 export async function cancelBranchSend(
   nodeId: string,
-  options: { ports?: TurnLifecyclePorts } = {},
+  options: Partial<CanvasTurnDeps> = {},
 ): Promise<void> {
-  const ports = options.ports ?? createDefaultTurnLifecyclePorts();
-  const state = ports.graph.getActiveContext();
+  const deps = resolveCanvasTurnDeps(options);
+  const state = deps.store.store.getState();
   const projectId = state.projectId;
   const targetNode = state.nodes.find(item => item.id === nodeId);
   if (!isTurnContextWritable(state) || !projectId || targetNode?.data.archived) {
     throw new Error('请回到原画布修改');
   }
   let removed = false;
-  await ports.graph.updateProjectGraph(projectId, graph => {
+  await deps.store.updateCanvasProject(projectId, graph => {
     const node = graph.nodes.find(item => item.id === nodeId);
     const draft = node?.data.questionDraft as BranchDraft | undefined;
     if (!node || node.data.archived || !draft?.branchSendIntent || draft.branchSendIntent.state !== 'waiting' || node.data.canvasExecution) {
@@ -274,9 +273,9 @@ async function revertQueuedDraft(
   intentId: string,
   revertReason: string,
   deletedSourceIds: readonly string[],
-  ports: TurnLifecyclePorts = createDefaultTurnLifecyclePorts(),
+  deps: CanvasTurnDeps = resolveCanvasTurnDeps(),
 ): Promise<void> {
-  await ports.graph.updateProjectGraph(projectId, current => {
+  await deps.store.updateCanvasProject(projectId, current => {
     const result = applyCanvasDraftCommand(
       { projectId, nodes: current.nodes, edges: current.edges },
       {
@@ -303,10 +302,10 @@ async function releaseDispatchingClaim(
   projectId: string,
   nodeId: string,
   intentId: string,
-  ports: TurnLifecyclePorts,
+  deps: CanvasTurnDeps,
   requireNoExecution: boolean,
 ): Promise<void> {
-  await ports.graph.updateProjectGraph(projectId, current => {
+  await deps.store.updateCanvasProject(projectId, current => {
     const anchor = current.nodes.find(item => item.id === nodeId);
     const currentDraft = anchor?.data.questionDraft as BranchDraft | undefined;
     if (!anchor || (requireNoExecution && anchor.data.canvasExecution)
@@ -328,29 +327,27 @@ type RunOutcome = { gateError?: ReferenceSourceGateError };
 const pending = new Map<string, {
   projectId: string;
   nodeId: string;
-  ports?: TurnLifecyclePorts;
+  deps?: CanvasTurnDeps;
 }>();
 const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
-let started = false;
+const startedQueues = new WeakMap<WorkbenchStoreInstance, () => void>();
 let scheduled = false;
-let restoring = false;
-let restored = false;
 
 function schedule() {
   if (scheduled) return;
   scheduled = true;
   queueMicrotask(() => {
     scheduled = false;
-    for (const { projectId, nodeId, ports } of pending.values()) void runOne(projectId, nodeId, ports);
+    for (const { projectId, nodeId, deps } of pending.values()) void runOne(projectId, nodeId, deps);
   });
 }
 
-function runOne(projectId: string, nodeId: string, ports?: TurnLifecyclePorts): Promise<RunOutcome> {
+function runOne(projectId: string, nodeId: string, deps?: CanvasTurnDeps): Promise<RunOutcome> {
   const key = executionKey(projectId, nodeId);
   const existing = running.get(key);
   if (existing) { rerun.add(key); return existing; }
-  const operation = executeWaiting(projectId, nodeId, ports).finally(() => {
+  const operation = executeWaiting(projectId, nodeId, deps).finally(() => {
     running.delete(key);
     if (rerun.delete(key) && pending.has(key)) schedule();
   });
@@ -367,7 +364,7 @@ async function claimAndDispatchQueuedTurn<TClaim>(config: {
   nodeId: string;
   key: string;
   intent: BranchSendIntent;
-  ports: TurnLifecyclePorts;
+  deps: CanvasTurnDeps;
   prepare: () => Promise<PreparedThoughtTurn>;
   claim: () => Promise<TClaim | null>;
   dispatch: (claimed: TClaim, prepared: PreparedThoughtTurn) => Promise<void>;
@@ -375,13 +372,13 @@ async function claimAndDispatchQueuedTurn<TClaim>(config: {
   requireNoExecutionOnRollback: boolean;
   afterSuccess: () => void;
 }): Promise<RunOutcome> {
-  const { projectId, nodeId, key, intent, ports } = config;
+  const { projectId, nodeId, key, intent, deps } = config;
   let prepared: PreparedThoughtTurn;
   try {
     prepared = await config.prepare();
   } catch (prepErr) {
     if (prepErr instanceof ReferenceSourceGateError) {
-      await revertQueuedDraft(projectId, nodeId, intent.id, prepErr.message, [], ports);
+      await revertQueuedDraft(projectId, nodeId, intent.id, prepErr.message, [], deps);
       return { gateError: prepErr };
     }
     throw prepErr;
@@ -396,7 +393,7 @@ async function claimAndDispatchQueuedTurn<TClaim>(config: {
     await config.dispatch(claimed, prepared);
   } catch (error) {
     if (config.canRollbackClaim()) {
-      await releaseDispatchingClaim(projectId, nodeId, intent.id, ports, config.requireNoExecutionOnRollback);
+      await releaseDispatchingClaim(projectId, nodeId, intent.id, deps, config.requireNoExecutionOnRollback);
     }
     throw error;
   }
@@ -407,15 +404,15 @@ async function claimAndDispatchQueuedTurn<TClaim>(config: {
 async function executeWaiting(
   projectId: string,
   nodeId: string,
-  ports: TurnLifecyclePorts = createDefaultTurnLifecyclePorts(),
+  deps: CanvasTurnDeps = resolveCanvasTurnDeps(),
 ): Promise<RunOutcome> {
   const key = executionKey(projectId, nodeId);
   try {
-    const active = ports.graph.getActiveContext();
+    const active = deps.store.store.getState();
     const isActiveProject = active.projectId === projectId && active.source === 'project';
     const graph = isActiveProject
       ? active
-      : (await ports.graph.loadProjectGraph(projectId)).graph;
+      : (await deps.store.persistence.loadProjectById(projectId)).graph;
     const node = graph.nodes.find(item => item.id === nodeId);
     const draft = node?.data.questionDraft as BranchDraft | undefined;
     const intent = draft?.branchSendIntent;
@@ -446,7 +443,7 @@ async function executeWaiting(
         intent.id,
         evaluation.revertReason ?? QUEUE_REVERT_REASONS.parentFailed,
         evaluation.deletedSourceIds,
-        ports,
+        deps,
       );
       return {};
     }
@@ -458,9 +455,11 @@ async function executeWaiting(
     // All upstream sources are ready. Guard against an empty draft edited while waiting.
     const draftText = (draft.branchDraftText ?? draft.question).trim();
     if (!draftText) {
-      await revertQueuedDraft(projectId, nodeId, intent.id, QUEUE_REVERT_REASONS.emptyDraft, [], ports);
+      await revertQueuedDraft(projectId, nodeId, intent.id, QUEUE_REVERT_REASONS.emptyDraft, [], deps);
       return {};
     }
+
+    const intentDispatch = readIntentDispatchOptions(intent);
 
     if (dispatchMode === 'dsh') {
       // Native dsh turns execute on the active workbench project.
@@ -478,27 +477,30 @@ async function executeWaiting(
         nodeId,
         key,
         intent,
-        ports,
+        deps,
         prepare: () => prepareThoughtTurnInternal(
           {
             track: 'dsh',
             projectId,
             nodeId,
             rawQuestion: draftText,
-            sourceNodeIds: draft.sourceNodeIds,
+            sourceNodeIds: intentDispatch.sourceNodeIds ?? draft.sourceNodeIds,
             nodes: graph.nodes,
             edges: graph.edges,
             draft,
             workspaceId: draft.workspaceId,
-            preset: node!.data.dshPreset ?? intent.dshOptions?.preset,
-            model: node!.data.dshModel ?? intent.dshOptions?.model,
-            reasoningEffort: node!.data.dshReasoningEffort ?? intent.dshOptions?.reasoningEffort,
+            preset: node!.data.dshPreset ?? intentDispatch.preset,
+            model: node!.data.dshModel ?? intentDispatch.model,
+            reasoningEffort: node!.data.dshReasoningEffort ?? intentDispatch.reasoningEffort,
+            resumeSessionId: intentDispatch.resumeSessionId,
+            preserveQuestion: intentDispatch.preserveQuestion,
+            cwd: intentDispatch.cwd,
           },
-          ports,
+          deps,
         ),
         claim: async () => {
           let claimed: { text: string; preset?: string; model?: string; reasoningEffort?: string } | null = null;
-          const written = await ports.graph.updateProjectGraph(projectId, current => {
+          const written = await deps.store.updateCanvasProject(projectId, current => {
             const anchor = current.nodes.find(item => item.id === nodeId);
             const currentDraft = anchor?.data.questionDraft as BranchDraft | undefined;
             if (!anchor || anchor.data.archived || !currentDraft || currentDraft.branchSendIntent?.id !== intent.id
@@ -524,9 +526,9 @@ async function executeWaiting(
             next.branchSendIntent = { ...intent, state: 'dispatching' };
             claimed = {
               text: currentText,
-              preset: anchor.data.dshPreset ?? intent.dshOptions?.preset,
-              model: anchor.data.dshModel ?? intent.dshOptions?.model,
-              reasoningEffort: anchor.data.dshReasoningEffort ?? intent.dshOptions?.reasoningEffort,
+              preset: anchor.data.dshPreset ?? intentDispatch.preset,
+              model: anchor.data.dshModel ?? intentDispatch.model,
+              reasoningEffort: anchor.data.dshReasoningEffort ?? intentDispatch.reasoningEffort,
             };
             return {
               ...current,
@@ -541,18 +543,18 @@ async function executeWaiting(
           nodeId,
           claimed.text,
           {
+            ...intentDispatch,
             ...(claimed.preset ? { preset: claimed.preset } : {}),
             ...(claimed.model ? { model: claimed.model } : {}),
             ...(claimed.reasoningEffort ? { reasoningEffort: claimed.reasoningEffort } : {}),
-            ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
-            ports,
+            ...deps,
           },
           claimed.text === draftText
             ? { prepared }
             : { reconciledReferences: prepared.reconciledReferences },
         ),
         canRollbackClaim: () => {
-          const latestCtx = ports.graph.getActiveContext();
+          const latestCtx = deps.store.store.getState();
           const latestNode = latestCtx.projectId === projectId
             ? latestCtx.nodes.find(item => item.id === nodeId)
             : undefined;
@@ -597,27 +599,31 @@ async function executeWaiting(
       nodeId,
       key,
       intent,
-      ports,
+      deps,
       prepare: () => prepareThoughtTurnInternal(
         {
           track: 'structured',
           projectId,
           nodeId,
           rawQuestion: candidateDraft.contextText,
-          sourceNodeIds: candidateDraft.sourceNodeIds,
+          sourceNodeIds: intentDispatch.sourceNodeIds ?? candidateDraft.sourceNodeIds,
           nodes: graph.nodes,
           edges: graph.edges,
           otherProject: !isActiveProject,
           draft: candidateDraft,
           workspaceId: candidateDraft.workspaceId,
+          preset: intentDispatch.preset,
+          model: intentDispatch.model,
+          reasoningEffort: intentDispatch.reasoningEffort,
+          cwd: intentDispatch.cwd,
           compiledSourceIds: preInspection.compilation.sources.map(src => src.nodeId),
           initialMaterialSnapshot: candidateMaterialNodes,
         },
-        ports,
+        deps,
       ),
       claim: async () => {
         let preparedDraft: BranchDraft | null = null;
-        const written = await ports.graph.updateProjectGraph(projectId, current => {
+        const written = await deps.store.updateCanvasProject(projectId, current => {
           const anchor = current.nodes.find(item => item.id === nodeId);
           const currentDraft = anchor?.data.questionDraft as BranchDraft | undefined;
           if (!anchor || anchor.data.archived || !currentDraft || currentDraft.branchSendIntent?.id !== intent.id
@@ -656,7 +662,8 @@ async function executeWaiting(
         claimedDraft,
         projectId,
         {
-          ports,
+          ...intentDispatch,
+          ...deps,
         },
         claimedDraft.contextText === candidateDraft.contextText
           ? { prepared }
@@ -667,7 +674,7 @@ async function executeWaiting(
         // release the claim when both live and durable receipts prove no attempt.
         try {
           return !useCanvasExecutions.getState().views[key]?.execution
-            && !ports.graph.listExecutionJournal().some(entry => entry.projectId === projectId && entry.nodeId === nodeId);
+            && !listCanvasExecutions(deps.executionJournal).some(entry => entry.projectId === projectId && entry.nodeId === nodeId);
         } catch {
           // An unreadable journal is ambiguous, never permission to resend.
           return false;
@@ -697,30 +704,32 @@ async function executeWaiting(
 export async function drainQueuedCanvasTurn(
   projectId: string,
   nodeId: string,
-  ports?: TurnLifecyclePorts,
+  options?: Partial<CanvasTurnDeps>,
 ): Promise<void> {
-  await executeWaiting(projectId, nodeId, ports);
+  await runOne(projectId, nodeId, resolveCanvasTurnDeps(options));
 }
 
 /** Restore only explicit waiting intents. A claimed intent is never replayed. */
 export async function restoreBranchSendQueue(
-  ports: TurnLifecyclePorts = createDefaultTurnLifecyclePorts(),
+  options?: Partial<CanvasTurnDeps>,
 ): Promise<void> {
-  const { projects } = await ports.graph.readProjectCatalog({ strict: true });
+  const deps = resolveCanvasTurnDeps(options);
+  const { projects } = await deps.store.persistence.readProjectCatalog({ strict: true });
   for (const project of projects) {
-    const active = ports.graph.getActiveContext();
+    const active = deps.store.store.getState();
     const loaded = active.source === 'project' && active.projectId === project.id
       ? { graph: active, error: null }
-      : await ports.graph.loadProjectGraph(project.id, project.name);
+      : await deps.store.persistence.loadProjectById(project.id, project.name);
     if (loaded.error || loaded.graph.source !== 'project') continue;
     for (const node of loaded.graph.nodes) {
       const intent = (node.data.questionDraft as BranchDraft | undefined)?.branchSendIntent;
       const key = executionKey(project.id, node.id);
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
+        const existingPending = pending.get(key);
         pending.set(key, {
           projectId: project.id,
           nodeId: node.id,
-          ports,
+          deps: existingPending?.deps ?? deps,
         });
         publishBranchSendView(project.id, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
@@ -731,15 +740,20 @@ export async function restoreBranchSendQueue(
   schedule();
 }
 
-export function startBranchSendQueue(): void {
-  if (started) return;
-  started = true;
+export function startBranchSendQueue(options?: Partial<CanvasTurnDeps>): () => void {
+  const deps = resolveCanvasTurnDeps(options);
+  const existingDispose = startedQueues.get(deps.store);
+  if (existingDispose) return existingDispose;
+
+  let restoring = false;
+  let restored = false;
+
   const observe = () => {
-    const ctx = snapshotWorkbenchContext();
+    const ctx = deps.store.store.getState();
     if (!isTurnContextWritable(ctx) || !ctx.projectId) return;
     if (!restored && !restoring) {
       restoring = true;
-      void restoreBranchSendQueue()
+      void restoreBranchSendQueue(deps)
         .then(() => { restored = true; })
         .catch(() => { /* Active drafts remain visible; retry on the next state change. */ })
         .finally(() => { restoring = false; });
@@ -754,7 +768,7 @@ export function startBranchSendQueue(): void {
         pending.set(key, {
           projectId: ctx.projectId,
           nodeId: node.id,
-          ...(existingPending?.ports ? { ports: existingPending.ports } : {}),
+          deps: existingPending?.deps ?? deps,
         });
         publishBranchSendView(ctx.projectId, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
@@ -770,8 +784,17 @@ export function startBranchSendQueue(): void {
     evictStaleBranchSendWaitingViews(ctx.projectId, activeWaitingKeys);
     schedule();
   };
-  useWorkbench.subscribe(observe);
-  useCanvasExecutions.subscribe(schedule);
-  subscribeCanvasProjectWrites(schedule);
+
+  const unsubStore = deps.store.store.subscribe(observe);
+  const unsubExecutions = useCanvasExecutions.subscribe(schedule);
+  const unsubWrites = deps.store.subscribeCanvasProjectWrites(schedule);
+  const dispose = () => {
+    unsubStore();
+    unsubExecutions();
+    unsubWrites();
+    startedQueues.delete(deps.store);
+  };
+  startedQueues.set(deps.store, dispose);
   observe();
+  return dispose;
 }

@@ -1,9 +1,11 @@
+import { useMemo } from 'react';
 import { validateCanvasReplayContext } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { canvasViewOrder, savedCanvasView, type SavedCanvasView } from './canvas-composed-view.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import type { MaterialSourceOrigin, SourceReaderDegradationReport } from './materials/types.ts';
 import { isCompletedThoughtNode, type WorkbenchNode } from './model.ts';
 import { isWorkItemProjectionNode } from './phytory-projection.ts';
+import { useWorkbench } from '../store.ts';
 
 export interface NodeActionSourceTarget {
   isFolder?: boolean;
@@ -15,7 +17,7 @@ export interface NodeActionSourceTarget {
 }
 
 export interface NodeActionPolicyContext {
-  /** Canvas read-only flag (including Guided Tutorial Canvas and shared snapshots). */
+  /** Canvas read-only flag (including shared snapshots and read-only corpora). */
   readOnly: boolean;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation?: boolean;
@@ -25,8 +27,6 @@ export interface NodeActionPolicyContext {
   switchingProject?: boolean;
   /** Project recovery state blocks all canvas and host mutations. */
   projectRecovery?: 'missing' | 'unreadable' | null;
-  /** Guided Tutorial Canvas active flag blocks all canvas and host mutations. */
-  tutorialActive?: boolean;
   /** Writable project ID (`null` when read-only or not backed by a writable project). */
   projectId?: string | null;
   /** Bound local Phytory workspace ID (`null`/`undefined` when unbound). */
@@ -130,8 +130,8 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012/0027):
  * - Canvas-level writability (`!canvasReadOnly`) and node-level mutability (`canMutateNode`)
  *   are derived exclusively from `canWriteGraph(state, 'graph-edit', ...)`.
- * - When `readOnly`, `recordPresentation`, `switchingProject`, `projectRecovery`, or
- *   `tutorialActive` blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
+ * - When `readOnly`, `recordPresentation`, `switchingProject`, or `projectRecovery`
+ *   blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
  *   host-triggering actions are blocked.
  * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
  *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
@@ -199,7 +199,6 @@ export function resolveNodeActionCapabilities(
     recordPresentation: context.recordPresentation ?? context.presentation ?? false,
     switchingProject: context.switchingProject ?? false,
     projectRecovery: context.projectRecovery ?? null,
-    tutorialActive: context.tutorialActive ?? false,
   };
   const canvasReadOnly = !canWriteGraph(lockState, 'graph-edit').ok;
   const isArchived = Boolean(node.data.archived);
@@ -335,4 +334,184 @@ export function resolveNodeActionCapabilities(
     canRefreshSourceMetadata: canMutateNode && isFile,
     canPersistReaderMemory: canMutateNode && isFile,
   };
+}
+
+export type NodeCapabilityTarget =
+  | WorkbenchNode
+  | {
+      readonly id: string;
+      readonly data: WorkbenchNode['data'];
+      readonly position?: { readonly x: number; readonly y: number };
+    };
+
+export interface NodeCapabilityStoreSlice {
+  readonly readOnly: boolean;
+  readonly recordPresentation: boolean;
+  readonly switchingProject: boolean;
+  readonly projectRecovery: 'missing' | 'unreadable' | null;
+  readonly source: 'project' | 'corpus' | 'share' | null;
+  readonly projectId: string | null;
+  readonly phytoryWorkspaceId: string | null;
+}
+
+export interface UseNodeCapabilitiesOptions {
+  /** Additional caller-level read-only flag OR'd with `store.readOnly`. */
+  readOnly?: boolean;
+  /** Explicit projectId override (defaults to writable project ID derived from `source` + `projectId`). */
+  projectId?: string | null;
+  /** Explicit workspaceId override (defaults to `phytoryWorkspaceId ?? node.data.questionDraft?.workspaceId ?? null`). */
+  workspaceId?: string | null;
+  /** True when the node already has a linked chart-viewer node on the canvas. */
+  hasLinkedChartViewer?: boolean;
+  /** Reference Source target metadata when evaluating Source Reader / file-card actions. */
+  sourceTarget?: NodeActionSourceTarget;
+}
+
+const DEFAULT_CAPABILITY_POSITION = Object.freeze({ x: 0, y: 0 });
+
+function toWorkbenchCapabilityNode(target: NodeCapabilityTarget): WorkbenchNode {
+  if ('position' in target && target.position) {
+    return target as WorkbenchNode;
+  }
+  return {
+    id: target.id,
+    position: DEFAULT_CAPABILITY_POSITION,
+    data: target.data,
+  };
+}
+
+export function resolveNodeCapabilitiesFromState(
+  node: NodeCapabilityTarget,
+  state: NodeCapabilityStoreSlice,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities;
+export function resolveNodeCapabilitiesFromState(
+  node: NodeCapabilityTarget | null | undefined,
+  state: NodeCapabilityStoreSlice,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities | null;
+export function resolveNodeCapabilitiesFromState(
+  node: NodeCapabilityTarget | null | undefined,
+  state: NodeCapabilityStoreSlice,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities | null {
+  if (!node) return null;
+  const normalizedNode = toWorkbenchCapabilityNode(node);
+  const derivedProjectId = state.source === 'corpus' || state.source === 'share'
+    ? null
+    : state.projectId;
+  const effectiveProjectId = options?.projectId !== undefined
+    ? options.projectId
+    : derivedProjectId;
+  const effectiveWorkspaceId = options?.workspaceId !== undefined
+    ? options.workspaceId
+    : (state.phytoryWorkspaceId ?? normalizedNode.data.questionDraft?.workspaceId ?? null);
+
+  return resolveNodeActionCapabilities(normalizedNode, {
+    readOnly: Boolean(options?.readOnly || state.readOnly),
+    recordPresentation: state.recordPresentation,
+    switchingProject: state.switchingProject,
+    projectRecovery: state.projectRecovery,
+    projectId: effectiveProjectId,
+    workspaceId: effectiveWorkspaceId,
+    hasLinkedChartViewer: options?.hasLinkedChartViewer,
+    sourceTarget: options?.sourceTarget,
+  });
+}
+
+/**
+ * Single React hook mapping a `WorkbenchNode` (or `{ id, data }` card props) and live
+ * workbench lock/project/workspace state to `NodeActionCapabilities`.
+ */
+export function useNodeCapabilities(
+  node: NodeCapabilityTarget,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities;
+export function useNodeCapabilities(
+  node: NodeCapabilityTarget | null | undefined,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities | null;
+export function useNodeCapabilities(
+  node: NodeCapabilityTarget | null | undefined,
+  options?: UseNodeCapabilitiesOptions,
+): NodeActionCapabilities | null {
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const source = useWorkbench((state) => state.source);
+  const storeProjectId = useWorkbench((state) => state.projectId);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+
+  const nodeId = node?.id ?? null;
+  const nodeData = node?.data ?? null;
+  const optionReadOnly = options?.readOnly;
+  const hasExplicitProjectId = options !== undefined && 'projectId' in options;
+  const optionProjectId = options?.projectId;
+  const hasExplicitWorkspaceId = options !== undefined && 'workspaceId' in options;
+  const optionWorkspaceId = options?.workspaceId;
+  const hasLinkedChartViewer = options?.hasLinkedChartViewer;
+  const hasSourceTarget = options?.sourceTarget !== undefined;
+  const stIsFolder = options?.sourceTarget?.isFolder;
+  const stHasActiveEntry = options?.sourceTarget?.hasActiveEntry;
+  const stSourceOrigin = options?.sourceTarget?.sourceOrigin;
+  const stHasWorkspacePath = options?.sourceTarget?.hasWorkspacePath;
+  const stHandleId = options?.sourceTarget?.handleId;
+  const stDegradationCode = options?.sourceTarget?.degradationCode;
+
+  return useMemo(() => {
+    if (nodeId === null || nodeData === null) return null;
+    const sourceTarget: NodeActionSourceTarget | undefined = hasSourceTarget
+      ? {
+          isFolder: stIsFolder,
+          hasActiveEntry: stHasActiveEntry,
+          sourceOrigin: stSourceOrigin,
+          hasWorkspacePath: stHasWorkspacePath,
+          handleId: stHandleId,
+          degradationCode: stDegradationCode,
+        }
+      : undefined;
+    return resolveNodeCapabilitiesFromState(
+      { id: nodeId, data: nodeData },
+      {
+        readOnly: storeReadOnly,
+        recordPresentation,
+        switchingProject,
+        projectRecovery,
+        source,
+        projectId: storeProjectId,
+        phytoryWorkspaceId,
+      },
+      {
+        readOnly: optionReadOnly,
+        ...(hasExplicitProjectId ? { projectId: optionProjectId } : {}),
+        ...(hasExplicitWorkspaceId ? { workspaceId: optionWorkspaceId } : {}),
+        hasLinkedChartViewer,
+        sourceTarget,
+      },
+    );
+  }, [
+    nodeId,
+    nodeData,
+    storeReadOnly,
+    recordPresentation,
+    switchingProject,
+    projectRecovery,
+    source,
+    storeProjectId,
+    phytoryWorkspaceId,
+    optionReadOnly,
+    hasExplicitProjectId,
+    optionProjectId,
+    hasExplicitWorkspaceId,
+    optionWorkspaceId,
+    hasLinkedChartViewer,
+    hasSourceTarget,
+    stIsFolder,
+    stHasActiveEntry,
+    stSourceOrigin,
+    stHasWorkspacePath,
+    stHandleId,
+    stDegradationCode,
+  ]);
 }

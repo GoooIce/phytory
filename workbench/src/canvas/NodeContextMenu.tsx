@@ -26,9 +26,18 @@ import {
   openBranchDraft,
   openComparativeReplayDraft,
 } from '../lib/canvas-draft-store.ts';
+import {
+  commitInlineNodeTitleDraft,
+  computeExecutionChannelOverridePatch,
+  resetNodeExecutionChannelOverride,
+  resolveValidatedCardInteractiveView,
+  toggleNodeCardInteractiveViewMode,
+  toggleNodeRejectedExplorationWithUndo,
+  triggerCardInteractiveViewRegeneration,
+} from '../lib/canvas-node-actions.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
-import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
+import { resolveNodeSessionId, useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
@@ -46,56 +55,8 @@ import {
   type ContextSubmenuId,
   type SubmenuPlacementSide,
 } from '../lib/context-menu-layout.ts';
-import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-  sliceMarkdownForCardView,
-  validateCardViewDecision,
-} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-
-export { clampContextMenuPosition, computeSubmenuPosition };
 
 const SUBMENU_CLOSE_DELAY_MS = 160;
-
-export function toggleNodeRejectedExplorationWithUndo(
-  nodeId: string,
-  locale: 'zh' | 'en' = useWorkbench.getState().locale,
-): { changed: boolean; rejected: boolean } {
-  const beforeState = useWorkbench.getState();
-  const beforeNode = beforeState.nodes.find((candidate) => candidate.id === nodeId);
-  if (!beforeNode) return { changed: false, rejected: false };
-  const wasRejected = Boolean(beforeNode.data.rejectedExploration);
-  const nextRejected = !wasRejected;
-  const capturedProjectId = beforeState.projectId ?? null;
-  const capturedBindingEpoch = beforeState.bindingEpoch;
-  const changed = useWorkbench.getState().setNodeRejectedExploration(nodeId, nextRejected);
-  const isNowRejected = Boolean(
-    useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId)?.data.rejectedExploration,
-  );
-  if (!changed) {
-    return { changed: false, rejected: isNowRejected };
-  }
-  const copy = getCanvasCopy(locale).contextMenu;
-  if (isNowRejected) {
-    useWorkbench.getState().notify('info', copy.toastBranchRejected, {
-      undoable: true,
-      actionLabel: copy.toastUndo,
-      onUndo: () => {
-        const live = useWorkbench.getState();
-        if (
-          (live.projectId ?? null) !== capturedProjectId
-          || live.bindingEpoch !== capturedBindingEpoch
-        ) {
-          return;
-        }
-        live.setNodeRejectedExploration(nodeId, false);
-      },
-    });
-  } else {
-    useWorkbench.getState().notify('info', copy.toastBranchRestored);
-  }
-  return { changed: true, rejected: isNowRejected };
-}
 
 export function NodeContextMenu({
   onOpenDrawer,
@@ -140,13 +101,6 @@ export function NodeContextMenu({
   const [titleEditorMode, setTitleEditorMode] = useState<'thought' | 'alias' | 'frame' | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
 
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
@@ -168,6 +122,7 @@ export function NodeContextMenu({
     ? undefined
     : nodes.find((candidate) => candidate.id === menu.nodeId);
   const nodeId = node?.id ?? null;
+  const capabilities = useNodeCapabilities(node);
 
   const hasSubmenuInlinePanel = titleEditorMode === 'thought' || titleEditorMode === 'alias' || overridePickerOpen;
   const hasAnyInlinePanel = titleEditorMode !== null || overridePickerOpen;
@@ -278,7 +233,7 @@ export function NodeContextMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menu, nodeId]);
 
-  if (menu === null || node === undefined) return null;
+  if (menu === null || node === undefined || capabilities === null) return null;
 
   const run = (action: () => void, restoreFocus = true) => () => {
     const targetNodeId = menu.nodeId;
@@ -402,36 +357,13 @@ export function NodeContextMenu({
 
   const sessionId = resolveNodeSessionId(node.data);
 
-  const capabilities = resolveNodeActionCapabilities(node, {
-    readOnly,
-    recordPresentation,
-    switchingProject,
-    projectRecovery,
-    tutorialActive,
-    projectId,
-    workspaceId: phytoryWorkspaceId,
-  });
-
   const isComposedView = node.data.canvasResearchView !== undefined;
   const isThoughtMenu = node.data.kind === 'thought' && !isComposedView && !node.data.workItemProjection && !node.data.workItemId;
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
-  const canManageCardView = capabilities.canMutateNode
-    && isCardInteractiveViewAllowedForNode(node.data)
-    && node.data.response.trim() !== ''
-    && node.data.dshTurnState !== 'running'
-    && node.data.dshTurnState !== 'waiting';
-  const activeCardView = (() => {
-    if (!canManageCardView || !node.data.cardInteractiveView) return null;
-    const normalized = normalizeCardInteractiveViewRecord(node.data.cardInteractiveView);
-    if (!normalized || normalized.selectedBlocks.length === 0) return null;
-    const sliced = sliceMarkdownForCardView(node.data.response);
-    if (normalized.responseFingerprint !== sliced.responseFingerprint) return null;
-    const validated = validateCardViewDecision(
-      { shouldUpgrade: true, blocks: normalized.selectedBlocks },
-      sliced,
-    );
-    return validated?.shouldUpgrade ? normalized : null;
-  })();
+  const { canManage: canManageCardView, activeView: rawActiveCardView } = resolveValidatedCardInteractiveView(node.data, {
+    canMutateNode: capabilities.canMutateNode,
+  });
+  const activeCardView = canManageCardView ? rawActiveCardView : null;
 
   const existingDisplayTitle = nodeDisplayTitle(node.data);
   const thoughtResolvedTitle = capabilities.canEditThoughtTitle
@@ -439,25 +371,20 @@ export function NodeContextMenu({
     : null;
 
   const commitTitlePanel = () => {
-    const trimmed = titleDraft.trim();
-    if (titleEditorMode === 'thought') {
-      if (trimmed === '') {
-        setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', copy.toastTitleRestored);
-      } else {
-        setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
-      }
-    } else if (titleEditorMode === 'alias') {
-      if (trimmed === '') {
-        setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', copy.toastAliasCleared);
-      } else {
-        setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
-      }
-    } else if (titleEditorMode === 'frame') {
-      if (trimmed !== node.data.question) {
-        updateNodeData(node.id, { question: trimmed }, true);
-      }
+    if (titleEditorMode !== null) {
+      commitInlineNodeTitleDraft({
+        nodeId: node.id,
+        mode: titleEditorMode,
+        draft: titleDraft,
+        currentFrameQuestion: node.data.question,
+        trimFrame: true,
+        emptyClearedToast: titleEditorMode === 'thought'
+          ? copy.toastTitleRestored
+          : titleEditorMode === 'alias'
+            ? copy.toastAliasCleared
+            : undefined,
+        port: { setNodeDisplayTitle, updateNodeData, notify },
+      });
     }
     setTitleEditorMode(null);
     setOpenSubmenu(null);
@@ -775,13 +702,7 @@ export function NodeContextMenu({
         className="wb-menu-item"
         data-workbench-menu-toggle-card-view=""
         onClick={run(() => {
-          const nextMode = activeCardView.mode === 'interactive' ? 'compact_text' : 'interactive';
-          updateNodeData(node.id, {
-            cardInteractiveView: {
-              ...activeCardView,
-              mode: nextMode,
-            },
-          }, false);
+          toggleNodeCardInteractiveViewMode(node.id, activeCardView, { updateNodeData });
         })}
       >
         <Icon name="layout" />
@@ -798,9 +719,7 @@ export function NodeContextMenu({
         className="wb-menu-item"
         data-workbench-menu-regenerate-card-view=""
         onClick={run(() => {
-          window.dispatchEvent(new CustomEvent('wb-regenerate-card-view', {
-            detail: { nodeId: node.id },
-          }));
+          void triggerCardInteractiveViewRegeneration(node.id);
         })}
       >
         <Icon name="spark" /><span>{copy.reevaluateCardView}</span>
@@ -841,27 +760,24 @@ export function NodeContextMenu({
             setOverrideEffortDraft(nextEffort);
           }}
           onEffortChange={setOverrideEffortDraft}
-          onApply={(resolvedSupportsReasoning, reconciledEffort) => run(() => {
-            const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
-            const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
-            const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
-            const normalizedGlobalEffort = agentReasoningEffort.trim();
-            const effectiveEffort = !catalogLoaded
-              ? overrideEffortDraft.trim()
-              : (resolvedSupportsReasoning ? reconciledEffort : '');
-            const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
-            updateNodeData(node.id, {
-              dshPreset: nextPreset,
-              dshModel: nextModel,
-              dshReasoningEffort: nextEffort,
-            }, true);
-          })()}
+          onApply={run(() => {
+            updateNodeData(
+              node.id,
+              computeExecutionChannelOverridePatch({
+                presetDraft: overridePresetDraft,
+                modelDraft: overrideModelDraft,
+                effortDraft: overrideEffortDraft,
+                agentPreset,
+                agentModel,
+                agentReasoningEffort,
+                catalog,
+                presets,
+              }),
+              true,
+            );
+          })}
           onReset={run(() => {
-            updateNodeData(node.id, {
-              dshPreset: undefined,
-              dshModel: undefined,
-              dshReasoningEffort: undefined,
-            }, true);
+            resetNodeExecutionChannelOverride(node.id, { record: true, updateNodeData });
           })}
         />,
       );

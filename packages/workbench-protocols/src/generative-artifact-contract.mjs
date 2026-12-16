@@ -9,19 +9,22 @@
  */
 import {
   CONFINED_ASSET_ROUTE_PREFIX,
+  extractRawUrlPathname,
   normalizeConfinedArtifactId,
   normalizeConfinedWorkspaceId,
+  parseConfinedAssetPathname,
 } from './confined-asset-contract.mjs';
 import {
-  MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   REPORT_ID_RE,
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  VIEW_SLUG_RE,
   cleanShortString,
-  containsUnsafeHtmlOrScript,
   hasUnsafeTree,
   isPlainObject,
   utf8ByteLength,
 } from './report-stage/constants.mjs';
-import { validateStageAction } from './report-stage/actions-and-bridge.mjs';
+import { parseSandboxReturnMessage } from './report-stage/actions-and-bridge.mjs';
+import { normalizeReportStageCard } from './report-stage/blocks-and-cards.mjs';
 
 export const PHYTORY_ARTIFACT_FENCE_LANG = 'phytory-artifact';
 export const GENERATIVE_ARTIFACT_SCHEMA_VERSION = 'generative-artifact/1';
@@ -364,6 +367,266 @@ export function buildGenerativeArtifactEntryUrl({
   return base;
 }
 
+/**
+ * Canonical `ReportStageCard` builder for Route B File-Backed Offline Generative Micro-App Artifacts,
+ * shared identically by host `/list` hydration (`workspace-reports.mjs`) and browser projection
+ * (`session-stage-store.ts` / `generative-artifacts-client.ts`).
+ */
+export function buildReportStageCardFromArtifact(params = {}) {
+  if (!isPlainObject(params)) return null;
+  const cleanArtifactId = normalizeConfinedArtifactId(
+    typeof params.artifactId === 'string' ? params.artifactId.trim() : params.artifactId,
+  );
+  if (!cleanArtifactId || RESERVED_NON_MICROAPP_SET.has(cleanArtifactId.toLowerCase())) {
+    return null;
+  }
+
+  const resolvedScope = typeof params.scopeId === 'string' && params.scopeId.trim()
+    ? resolveArtifactScopeId({ workspaceId: params.scopeId.trim(), sessionId: params.sessionId ?? null })
+    : resolveArtifactScopeId({ workspaceId: params.workspaceId ?? null, sessionId: params.sessionId ?? null });
+
+  const cleanEntry = normalizeArtifactEntryPath(params.entry) || 'index.html';
+
+  const rawViewCandidate = typeof params.viewId === 'string' && params.viewId.trim()
+    ? params.viewId.trim()
+    : `artifact-${cleanArtifactId}`;
+  const cleanViewId = (!rawViewCandidate.includes('..') && VIEW_SLUG_RE.test(rawViewCandidate))
+    ? rawViewCandidate
+    : rawViewCandidate
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+  if (!cleanViewId || !VIEW_SLUG_RE.test(cleanViewId)) {
+    return null;
+  }
+
+  const cleanCardId = typeof params.id === 'string' && params.id.trim() && REPORT_ID_RE.test(params.id.trim())
+    ? params.id.trim()
+    : cleanViewId;
+
+  const cleanTitle = (typeof params.title === 'string' && params.title.trim())
+    ? (cleanShortString(params.title, 160) ?? cleanArtifactId)
+    : cleanArtifactId;
+  const cleanSubtitle = typeof params.subtitle === 'string' && params.subtitle.trim()
+    ? cleanShortString(params.subtitle, 240)
+    : null;
+  const cleanDescription = typeof params.description === 'string' && params.description.trim()
+    ? cleanShortString(params.description.trim().slice(0, 500), 500, { allowMultiline: true })
+    : null;
+  const cleanBadge = (typeof params.badge === 'string' && params.badge.trim()
+    ? cleanShortString(params.badge, 64)
+    : null) || '生成式微应用';
+  const cleanSource = (typeof params.source === 'string' && params.source.trim()
+    ? cleanShortString(params.source, 128)
+    : null) || 'session_artifact';
+
+  const effectiveRevision = (
+    typeof params.revision === 'number'
+    && Number.isInteger(params.revision)
+    && params.revision >= 1
+  )
+    ? params.revision
+    : 1;
+
+  const entryUrl = buildGenerativeArtifactEntryUrl({
+    scopeId: resolvedScope,
+    artifactId: cleanArtifactId,
+    entry: cleanEntry,
+    revision: effectiveRevision,
+  });
+  if (!entryUrl) return null;
+
+  const cleanArtifactPath = (typeof params.artifactPath === 'string' && params.artifactPath.trim())
+    ? params.artifactPath.trim()
+    : `.phytory/artifacts/${cleanArtifactId}/${cleanEntry}`;
+
+  const summaryMarkdown = cleanDescription
+    || cleanSubtitle
+    || `离线生成式微应用：\`${cleanArtifactId}/${cleanEntry}\``;
+
+  const cleanSavedHash = typeof params.savedHash === 'string' && params.savedHash.trim()
+    ? cleanShortString(params.savedHash, 128)
+    : null;
+  const cleanSavedAt = typeof params.savedAt === 'string' && params.savedAt.trim()
+    ? cleanShortString(params.savedAt, 64)
+    : null;
+  const cleanViewPath = typeof params.viewPath === 'string' && params.viewPath.trim()
+    ? cleanShortString(params.viewPath, 240)
+    : null;
+  const cleanSessionId = typeof params.sessionId === 'string' && params.sessionId.trim()
+    ? cleanShortString(params.sessionId, 128)
+    : null;
+  const hasSavedRevision = (
+    typeof params.savedRevision === 'number'
+    && Number.isInteger(params.savedRevision)
+    && params.savedRevision >= 1
+  );
+
+  const payload = {
+    schemaVersion: GENERATIVE_ARTIFACT_SCHEMA_VERSION,
+    artifactId: cleanArtifactId,
+    scopeId: resolvedScope,
+    viewId: cleanViewId,
+    title: cleanTitle,
+    ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+    entry: cleanEntry,
+    revision: effectiveRevision,
+    entryUrl,
+    panelUrl: entryUrl,
+    ...(cleanSavedHash ? { savedHash: cleanSavedHash } : {}),
+  };
+
+  const baseProvenance = isPlainObject(params.provenance) ? params.provenance : {};
+  const provenance = {
+    ...baseProvenance,
+    generativeArtifact: true,
+    artifactId: cleanArtifactId,
+    scopeId: resolvedScope,
+    viewId: cleanViewId,
+    entry: cleanEntry,
+    artifactPath: cleanArtifactPath,
+    revision: effectiveRevision,
+    panelUrl: entryUrl,
+    entryUrl,
+    ...(cleanViewPath ? { viewPath: cleanViewPath } : {}),
+    ...(hasSavedRevision ? { savedRevision: params.savedRevision } : {}),
+    ...(cleanSavedHash ? { savedHash: cleanSavedHash } : {}),
+    ...(cleanSavedAt ? { savedAt: cleanSavedAt } : {}),
+    ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+  };
+
+  const cleanFingerprint = typeof params.fingerprint === 'string' && params.fingerprint.trim()
+    ? params.fingerprint.trim().slice(0, 160)
+    : `generative-artifact:${resolvedScope}:${cleanArtifactId}:rev-${effectiveRevision}`.slice(0, 160);
+
+  return normalizeReportStageCard({
+    id: cleanCardId,
+    viewId: cleanViewId,
+    kind: 'artifact',
+    title: cleanTitle,
+    ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+    badge: cleanBadge,
+    source: cleanSource,
+    span: (typeof params.span === 'string' && params.span.trim()) ? params.span.trim() : 'full',
+    ...(typeof params.stageViewId === 'string' && params.stageViewId.trim() ? { stageViewId: params.stageViewId.trim() } : {}),
+    status: (typeof params.status === 'string' && params.status.trim()) ? params.status.trim() : 'ready',
+    ...(typeof params.statusReason === 'string' && params.statusReason.trim() ? { statusReason: params.statusReason.trim() } : {}),
+    pinned: params.pinned === true,
+    stale: params.stale === true,
+    fingerprint: cleanFingerprint,
+    isolatedPanelUrl: entryUrl,
+    blocks: [
+      {
+        id: 'artifact-1',
+        kind: 'extension',
+        extensionType: GENERATIVE_ARTIFACT_EXTENSION_TYPE,
+        title: cleanTitle,
+        markdown: summaryMarkdown,
+        payload,
+      },
+    ],
+    provenance,
+    ...(params.updatedAt !== undefined && params.updatedAt !== null ? { updatedAt: params.updatedAt } : {}),
+  });
+}
+
+export function extractGenerativeArtifactRefFromPayload(rawPayload) {
+  if (!isPlainObject(rawPayload)) return null;
+  const artifactId = normalizeConfinedArtifactId(
+    typeof rawPayload.artifactId === 'string' ? rawPayload.artifactId.trim() : '',
+  );
+  const scopeId = typeof rawPayload.scopeId === 'string' && rawPayload.scopeId.trim()
+    ? rawPayload.scopeId.trim()
+    : '';
+  if (!artifactId || !scopeId || RESERVED_NON_MICROAPP_SET.has(artifactId.toLowerCase())) {
+    return null;
+  }
+  const entry = normalizeArtifactEntryPath(rawPayload.entry) || 'index.html';
+  const viewId = typeof rawPayload.viewId === 'string' && rawPayload.viewId.trim()
+    ? rawPayload.viewId.trim()
+    : `artifact-${artifactId}`;
+  const title = typeof rawPayload.title === 'string' && rawPayload.title.trim()
+    ? rawPayload.title.trim()
+    : artifactId;
+  const revision = typeof rawPayload.revision === 'number' && Number.isFinite(rawPayload.revision)
+    ? rawPayload.revision
+    : undefined;
+
+  return {
+    artifactId,
+    scopeId,
+    viewId,
+    title,
+    ...(typeof rawPayload.subtitle === 'string' && rawPayload.subtitle.trim()
+      ? { subtitle: rawPayload.subtitle.trim() }
+      : {}),
+    ...(typeof rawPayload.description === 'string' && rawPayload.description.trim()
+      ? { description: rawPayload.description.trim() }
+      : {}),
+    entry,
+    ...(revision !== undefined ? { revision } : {}),
+    isSessionSandbox: isSessionArtifactScopeId(scopeId),
+  };
+}
+
+export function extractGenerativeArtifactRefFromCard(card) {
+  if (!isPlainObject(card)) return null;
+
+  const prov = isPlainObject(card.provenance) ? card.provenance : null;
+  if (prov?.generativeArtifact === true) {
+    const fromProv = extractGenerativeArtifactRefFromPayload({
+      ...prov,
+      title: card.title,
+      subtitle: card.subtitle,
+      description: card.description,
+    });
+    if (fromProv) return fromProv;
+  }
+
+  if (Array.isArray(card.blocks)) {
+    for (const block of card.blocks) {
+      if (isPlainObject(block) && block.kind === 'extension' && block.extensionType === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
+        const fromBlock = extractGenerativeArtifactRefFromPayload(block.payload);
+        if (fromBlock) return fromBlock;
+      }
+    }
+  }
+
+  if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim()) {
+    const pathname = extractRawUrlPathname(card.isolatedPanelUrl);
+    if (pathname) {
+      const parsed = parseConfinedAssetPathname(pathname);
+      if (parsed.ok && parsed.kind === 'workspace-artifact') {
+        const entry = parsed.segments.slice(3).join('/') || 'index.html';
+        let rev;
+        const qIdx = card.isolatedPanelUrl.indexOf('?');
+        if (qIdx >= 0) {
+          const sp = new URLSearchParams(card.isolatedPanelUrl.slice(qIdx + 1));
+          const rawRev = Number(sp.get('rev'));
+          if (Number.isInteger(rawRev) && rawRev > 0) rev = rawRev;
+        }
+        return {
+          artifactId: parsed.artifactId,
+          scopeId: parsed.workspaceId,
+          viewId: typeof card.viewId === 'string' && card.viewId.trim()
+            ? card.viewId.trim()
+            : String(card.id ?? `artifact-${parsed.artifactId}`),
+          title: typeof card.title === 'string' && card.title.trim() ? card.title.trim() : parsed.artifactId,
+          ...(typeof card.subtitle === 'string' && card.subtitle.trim() ? { subtitle: card.subtitle.trim() } : {}),
+          ...(typeof card.description === 'string' && card.description.trim() ? { description: card.description.trim() } : {}),
+          entry,
+          ...(rev !== undefined ? { revision: rev } : {}),
+          isSessionSandbox: isSessionArtifactScopeId(parsed.workspaceId),
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 const RAW_HTML_BUNDLE_RE = /<!doctype\s+html|<html\b|<script\b|<body\b/i;
 
 /**
@@ -533,208 +796,14 @@ export function inspectArtifactHtmlHygiene(htmlSource) {
 
 // ── Read-Only Bridge Return Message Validator (`stage-prefill` & `stage-action-request`) ──
 
-export const GENERATIVE_ARTIFACT_EXTRA_RETURN_TYPES = Object.freeze([
-  'phytory:stage-prefill',
-  'phytory:stage-action-request',
-]);
-
-export function isGenerativeArtifactExtraReturnType(rawType) {
-  return (
-    rawType === 'phytory:stage-prefill'
-    || rawType === 'phytory:stage-action-request'
-  );
-}
-
-/**
- * Fail-closed validator for Route B `PhytoryArtifactBridge` read-only messages
- * (`phytory:stage-prefill` and `phytory:stage-action-request`).
- * Never allows auto-sending prompts (`autoSend` / `submit`) or workspace/ledger writes.
- */
-export function validateGenerativeArtifactReturnMessage(rawMessage, options = {}) {
-  if (!isPlainObject(rawMessage)) {
-    return { ok: false, error: 'Artifact return message must be a plain object' };
-  }
-  if (hasUnsafeTree(rawMessage, { maxDepth: 12, maxNodes: 2000, forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Artifact return message contains forbidden keys or unsafe structure' };
-  }
-  if (containsUnsafeHtmlOrScript(rawMessage, { maxDepth: 12, maxNodes: 2000 })) {
-    return { ok: false, error: 'Artifact return message must not contain raw HTML or script payloads' };
-  }
-
-  let serialized;
-  try {
-    serialized = JSON.stringify(rawMessage);
-  } catch {
-    return { ok: false, error: 'Artifact return message is not JSON-serializable' };
-  }
-  if (typeof serialized !== 'string' || utf8ByteLength(serialized) > MAX_ISOLATED_PANEL_MESSAGE_BYTES) {
-    return { ok: false, error: `Artifact return message exceeds max size of ${MAX_ISOLATED_PANEL_MESSAGE_BYTES} bytes` };
-  }
-
-  if (
-    rawMessage.readOnly === false
-    || rawMessage.read_only === false
-    || rawMessage.writesTruth === true
-    || rawMessage.writesLedger === true
-    || rawMessage.mutatesWorkspace === true
-    || rawMessage.autoSend === true
-    || rawMessage.autoSubmit === true
-    || rawMessage.submit === true
-  ) {
-    return { ok: false, error: 'Artifact return messages are strictly read-only and never auto-send prompts' };
-  }
-
-  const type = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
-  if (!isGenerativeArtifactExtraReturnType(type)) {
-    return { ok: false, error: `Unsupported artifact return message "${String(rawMessage.type)}"` };
-  }
-
-  const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
-  if (!panelId || panelId.length > 128 || !REPORT_ID_RE.test(panelId)) {
-    return { ok: false, error: 'Artifact return message requires a valid panelId' };
-  }
-  if (
-    typeof options?.expectedPanelId === 'string'
-    && options.expectedPanelId.trim()
-    && panelId !== options.expectedPanelId.trim()
-  ) {
-    return {
-      ok: false,
-      error: `Artifact return message panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"`,
-    };
-  }
-
-  if (type === 'phytory:stage-prefill') {
-    for (const key of Object.keys(rawMessage)) {
-      if (!['type', 'panelId', 'draftPrompt', 'readOnly'].includes(key)) {
-        return { ok: false, error: `phytory:stage-prefill contains unsupported field "${key}"` };
-      }
-    }
-    const draftPrompt = cleanShortString(rawMessage.draftPrompt, 1000, { allowMultiline: true });
-    if (!draftPrompt) {
-      return { ok: false, error: 'phytory:stage-prefill requires a safe non-empty draftPrompt (<= 1000 chars)' };
-    }
-    return {
-      ok: true,
-      event: {
-        type: 'phytory:stage-prefill',
-        panelId,
-        draftPrompt,
-        readOnly: true,
-      },
-    };
-  }
-
-  // phytory:stage-action-request
-  for (const key of Object.keys(rawMessage)) {
-    if (!['type', 'panelId', 'stageAction', 'readOnly'].includes(key)) {
-      return { ok: false, error: `phytory:stage-action-request contains unsupported field "${key}"` };
-    }
-  }
-  const actionCheck = validateStageAction(rawMessage.stageAction, {
-    filterDefs: options?.filterDefs,
-    sharedFilterDefs: options?.sharedFilterDefs,
-  });
-  if (!actionCheck.ok) {
-    return { ok: false, error: actionCheck.error };
-  }
-  return {
-    ok: true,
-    event: {
-      type: 'phytory:stage-action-request',
-      panelId,
-      stageAction: actionCheck.action,
-      readOnly: true,
-    },
-  };
-}
-
 export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE = 'phytory:stage-read-asset';
 export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE = 'phytory:stage-read-asset-result';
 export const MAX_BRIDGE_READ_ASSET_BYTES = 16 * 1024 * 1024;
-const ASSET_READ_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 
-/**
- * Fail-closed validator for `phytory:stage-read-asset` read-only workspace asset requests
- * mediated over `postMessage` when micro-app artifacts execute under `connect-src 'none'`.
- */
-export function validateGenerativeArtifactReadAssetRequest(rawMessage, options = {}) {
-  if (!isPlainObject(rawMessage)) {
-    return { ok: false, error: 'Asset read request must be a plain object' };
-  }
-  if (hasUnsafeTree(rawMessage, { maxDepth: 6, maxNodes: 200, forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Asset read request contains forbidden keys or unsafe structure' };
-  }
-  if (
-    rawMessage.readOnly === false
-    || rawMessage.read_only === false
-    || rawMessage.writesTruth === true
-    || rawMessage.writesLedger === true
-    || rawMessage.mutatesWorkspace === true
-    || rawMessage.autoSend === true
-  ) {
-    return { ok: false, error: 'Asset read requests are strictly read-only' };
-  }
-  for (const key of Object.keys(rawMessage)) {
-    if (!['type', 'panelId', 'requestId', 'relPath', 'scope', 'readOnly'].includes(key)) {
-      return { ok: false, error: `phytory:stage-read-asset contains unsupported field "${key}"` };
-    }
-  }
-  if (rawMessage.type !== GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
-    return { ok: false, error: `Unsupported asset read type "${String(rawMessage.type)}"` };
-  }
-  const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
-  if (!panelId || panelId.length > 128 || !REPORT_ID_RE.test(panelId)) {
-    return { ok: false, error: 'phytory:stage-read-asset requires a valid panelId' };
-  }
-  if (
-    typeof options?.expectedPanelId === 'string'
-    && options.expectedPanelId.trim()
-    && panelId !== options.expectedPanelId.trim()
-  ) {
-    return {
-      ok: false,
-      error: `phytory:stage-read-asset panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"`,
-    };
-  }
-  const requestId = typeof rawMessage.requestId === 'string' ? rawMessage.requestId.trim() : '';
-  if (!requestId || !ASSET_READ_REQ_ID_RE.test(requestId)) {
-    return { ok: false, error: 'phytory:stage-read-asset requires a valid requestId' };
-  }
-  const scope = rawMessage.scope === 'artifact'
-    ? 'artifact'
-    : (rawMessage.scope === undefined || rawMessage.scope === 'workspace' ? 'workspace' : null);
-  if (!scope) {
-    return { ok: false, error: 'phytory:stage-read-asset scope must be "workspace" or "artifact"' };
-  }
-  if (typeof rawMessage.relPath !== 'string') {
-    return { ok: false, error: 'phytory:stage-read-asset requires a string relPath' };
-  }
-  const trimmedRel = rawMessage.relPath.trim().replace(/^\.\//, '');
-  if (
-    !trimmedRel
-    || trimmedRel.length > 512
-    || trimmedRel.startsWith('/')
-    || trimmedRel.includes('\\')
-    || trimmedRel.includes('?')
-    || trimmedRel.includes('#')
-    || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedRel)
-  ) {
-    return { ok: false, error: 'phytory:stage-read-asset relPath must be a confined relative path' };
-  }
-
-  return {
-    ok: true,
-    request: {
-      type: GENERATIVE_ARTIFACT_READ_ASSET_TYPE,
-      panelId,
-      requestId,
-      relPath: trimmedRel,
-      scope,
-      readOnly: true,
-    },
-  };
-}
+export {
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
+};
 
 // ── Built-in Offline Classic Runtime Assets (`phytory-artifact-bridge.js` & `.css`) ──
 

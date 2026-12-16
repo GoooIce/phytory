@@ -75,10 +75,41 @@ export interface SessionToolResultSupplement {
   isError: boolean;
 }
 
+export interface SessionQaQuestionRecord {
+  id: string;
+  question: string;
+  header?: string;
+  detail?: string;
+  options?: Array<{ label: string; description?: string; recommended?: boolean }>;
+  multiSelect: boolean;
+  [key: string]: unknown;
+}
+
+export interface SessionQaResultPayload {
+  cancelled?: boolean;
+  answers?: Array<{ id: string; selected: string[]; custom?: string }>;
+}
+
+export interface SessionQaResultRecord {
+  callIds: string[];
+  seq?: number;
+  message: Record<string, unknown>;
+  payload: SessionQaResultPayload | null;
+}
+
+export interface SessionToolCallSeqRecord {
+  callId: string;
+  name: string;
+  seq?: number;
+}
+
 export interface SessionQaCallRecord {
   callId: string;
+  seq?: number;
   rawArguments: unknown;
+  questions?: SessionQaQuestionRecord[];
   resultMessage?: Record<string, unknown>;
+  results?: SessionQaResultRecord[];
 }
 
 export interface SessionActivitySummary {
@@ -165,6 +196,8 @@ export interface ParsedSession {
   deniedCallIds?: string[];
   toolSupplementsByCallId?: Record<string, SessionToolResultSupplement>;
   qaCalls?: SessionQaCallRecord[];
+  toolCallRecords?: SessionToolCallSeqRecord[];
+  toolResultRecords?: SessionQaResultRecord[];
   domainReceipts?: DomainDocReceipt[];
   sessionActivity?: SessionActivitySummary;
   traceRows?: TraceRow[];
@@ -491,6 +524,8 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
   const toolSupplementsByCallId = new Map<string, SessionToolResultSupplement>();
   const qaCalls: SessionQaCallRecord[] = [];
   const qaCallByCallId = new Map<string, SessionQaCallRecord>();
+  const toolCallRecords: SessionToolCallSeqRecord[] = [];
+  const toolResultRecords: SessionQaResultRecord[] = [];
   const domainReceipts: DomainDocReceipt[] = [];
   const seenDomainReceiptIds = new Set<string>();
   let sessionScope = createActivityScope();
@@ -691,6 +726,13 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       }
 
       if (typeof data.callId === 'string' && typeof data.name === 'string') {
+        if (data.callId !== '') {
+          toolCallRecords.push({
+            callId: data.callId,
+            name: data.name,
+            ...(seqNum !== undefined ? { seq: seqNum } : {}),
+          });
+        }
         const turnScope = currentScope ?? pendingScope;
         pending.set(data.callId, {
           name: data.name,
@@ -701,9 +743,44 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
           detail,
         });
         if (data.name === 'ask_user_question' && data.callId !== '') {
+          let parsedQuestions: SessionQaQuestionRecord[] | undefined;
+          try {
+            const parsedArgs = typeof data.arguments === 'string'
+              ? asRecord(JSON.parse(data.arguments))
+              : asRecord(data.arguments);
+            const rawQuestions = parsedArgs?.questions;
+            if (
+              Array.isArray(rawQuestions)
+              && rawQuestions.length > 0
+              && !rawQuestions.some((item) => {
+                const q = asRecord(item);
+                return !q
+                  || typeof q.id !== 'string'
+                  || typeof q.question !== 'string'
+                  || (q.options !== undefined
+                    && (!Array.isArray(q.options)
+                      || q.options.some((opt) => typeof asRecord(opt)?.label !== 'string')));
+              })
+            ) {
+              parsedQuestions = rawQuestions.map((item) => {
+                const q = item as Record<string, unknown>;
+                return {
+                  ...q,
+                  id: q.id as string,
+                  question: q.question as string,
+                  multiSelect: q.multi_select === true || q.multiSelect === true,
+                } as SessionQaQuestionRecord;
+              });
+            }
+          } catch {
+            parsedQuestions = undefined;
+          }
           const qaRec: SessionQaCallRecord = {
             callId: data.callId,
+            ...(seqNum !== undefined ? { seq: seqNum } : {}),
             rawArguments: data.arguments,
+            ...(parsedQuestions ? { questions: parsedQuestions } : {}),
+            results: [],
           };
           qaCalls.push(qaRec);
           qaCallByCallId.set(data.callId, qaRec);
@@ -803,12 +880,60 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
         }
       }
 
-      if (callId === null) return;
-
-      const qaRec = qaCallByCallId.get(callId);
-      if (qaRec && asRecord(data.message) !== null) {
-        qaRec.resultMessage = message;
+      const rawMsg = asRecord(data.message);
+      if (rawMsg !== null) {
+        const resultCallIds = new Set<string>();
+        if (typeof rawMsg.toolCallId === 'string' && rawMsg.toolCallId !== '') {
+          resultCallIds.add(rawMsg.toolCallId);
+        }
+        const rawSrc = asRecord(rawMsg.source);
+        if (typeof rawSrc?.callId === 'string' && rawSrc.callId !== '') {
+          resultCallIds.add(rawSrc.callId);
+        }
+        if (resultCallIds.size > 0) {
+          let payload: SessionQaResultPayload | null = null;
+          if (rawMsg.isError === false && Array.isArray(rawMsg.content)) {
+            const text = (rawMsg.content as unknown[])
+              .filter((part): part is { type: string; text: string } => {
+                const rec = asRecord(part);
+                return rec !== null && rec.type === 'text' && typeof rec.text === 'string';
+              })
+              .map((part) => part.text)
+              .join('');
+            if (text.trim().startsWith('{')) {
+              try {
+                const parsedPayload = asRecord(JSON.parse(text));
+                if (parsedPayload) {
+                  payload = {
+                    ...(parsedPayload.cancelled === true ? { cancelled: true } : {}),
+                    ...(Array.isArray(parsedPayload.answers)
+                      ? { answers: parsedPayload.answers as Array<{ id: string; selected: string[]; custom?: string }> }
+                      : {}),
+                  };
+                }
+              } catch {
+                payload = null;
+              }
+            }
+          }
+          const rec: SessionQaResultRecord = {
+            callIds: [...resultCallIds],
+            ...(typeof event.seq === 'number' ? { seq: event.seq } : {}),
+            message: rawMsg,
+            payload,
+          };
+          toolResultRecords.push(rec);
+          for (const cid of resultCallIds) {
+            const matchedQa = qaCallByCallId.get(cid);
+            if (matchedQa) {
+              matchedQa.resultMessage = rawMsg;
+              matchedQa.results = [...(matchedQa.results ?? []), rec];
+            }
+          }
+        }
       }
+
+      if (callId === null) return;
 
       const isError = message.isError === true
         || message.is_error === true
@@ -912,6 +1037,8 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       deniedCallIds: Array.from(deniedCallIds),
       toolSupplementsByCallId: supplementsRecord,
       qaCalls: qaCalls.map((rec) => deepCloneValue(rec)),
+      toolCallRecords: toolCallRecords.map((rec) => ({ ...rec })),
+      toolResultRecords: toolResultRecords.map((rec) => deepCloneValue(rec)),
       domainReceipts: domainReceipts.map((r) => deepCloneValue(r)),
       sessionActivity: {
         stepCount: sessionScope.stepCount,
@@ -979,6 +1106,8 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       toolSupplementsByCallId.clear();
       qaCalls.length = 0;
       qaCallByCallId.clear();
+      toolCallRecords.length = 0;
+      toolResultRecords.length = 0;
       domainReceipts.length = 0;
       seenDomainReceiptIds.clear();
       sessionScope = createActivityScope();

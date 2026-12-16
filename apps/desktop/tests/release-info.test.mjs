@@ -80,7 +80,6 @@ test('preload menu bridge exposes frozen command subscription, state sync, and e
     readOnly: false,
     recordPresentation: false,
     stagePresentation: false,
-    tutorialActive: false,
     hasActiveCanvas: true,
     canWriteCanvas: true,
     sidebarCollapsed: false,

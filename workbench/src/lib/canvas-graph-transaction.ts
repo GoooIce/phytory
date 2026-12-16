@@ -40,7 +40,6 @@ export type GraphWriteRejectionReason =
   | 'record-presentation'
   | 'switching-project'
   | 'project-recovery'
-  | 'tutorial-active'
   | 'unbindable-source'
   | 'archived-node'
   | 'project-mismatch'
@@ -84,7 +83,6 @@ export interface GraphWriteLockState {
   presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
-  tutorialActive?: boolean;
   source?: 'project' | 'corpus' | 'share' | null;
   projectId?: string | null;
   phytoryWorkspaceId?: string | null;
@@ -133,7 +131,6 @@ const REJECTION_MESSAGES: Record<GraphWriteRejectionReason, string> = {
   'record-presentation': '当前处于证据记录单卡展示状态，暂不允许修改画布',
   'switching-project': '正在切换画布，请稍后重试',
   'project-recovery': '当前画布处于恢复态，请先完成恢复或重试读取',
-  'tutorial-active': '教程导览画布为只读视图，退出教程后可继续编辑',
   'unbindable-source': '当前画布来源不支持绑定或写入目标操作',
   'archived-node': '已归档节点处于只读状态',
   'project-mismatch': '画布已切换，已取消过期写入',
@@ -168,13 +165,12 @@ function checkExpectations(
  * Unified graph write-lock predicate (Q17=A & Q20=A):
  *
  * - `'graph-edit'`: rejects `readOnly`, `recordPresentation`, `switchingProject`,
- *   `projectRecovery !== null`, `tutorialActive`, optional `!ready` / `!project`,
+ *   `projectRecovery !== null`, optional `!ready` / `!project`,
  *   archived target nodes, and mismatched `(projectId, workspaceId, bindingEpoch)`.
  * - `'projection-refresh'`: allowed during `recordPresentation` and read-only project
  *   canvases (`source === 'project'`); rejects `switchingProject`, `projectRecovery !== null`,
- *   `tutorialActive`, unbindable sources (`corpus` / `share`), and mismatched expectations.
- * - `'persist'`: rejects `!ready`, `readOnly`, `switchingProject`, `projectRecovery !== null`,
- *   `tutorialActive`.
+ *   unbindable sources (`corpus` / `share`), and mismatched expectations.
+ * - `'persist'`: rejects `!ready`, `readOnly`, `switchingProject`, `projectRecovery !== null`.
  */
 export function canWriteGraph(
   state: GraphWriteLockState,
@@ -194,7 +190,6 @@ export function canWriteGraph(
     if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
       return reject('project-recovery');
     }
-    if (state.tutorialActive) return reject('tutorial-active');
     const expectFailure = checkExpectations(state, expect);
     if (expectFailure) return expectFailure;
     return { ok: true };
@@ -205,7 +200,6 @@ export function canWriteGraph(
     if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
       return reject('project-recovery');
     }
-    if (state.tutorialActive) return reject('tutorial-active');
     if (state.source === 'corpus' || state.source === 'share') {
       return reject('unbindable-source');
     }
@@ -225,7 +219,6 @@ export function canWriteGraph(
   if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
     return reject('project-recovery');
   }
-  if (state.tutorialActive) return reject('tutorial-active');
   if (requireProject && (state.source !== 'project' || !state.projectId)) {
     return reject('unbindable-source');
   }

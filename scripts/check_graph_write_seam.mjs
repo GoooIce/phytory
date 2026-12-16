@@ -18,7 +18,7 @@ const DEFAULT_REPO_ROOT = resolve(__dirname, '..');
 
 export const MAX_EXTERNAL_SET_STATE_CALLS = 2;
 
-const TEST_OR_ADAPTER_RE = /(?:\.test\.tsx?$|\/(?:test-adapters|thought-turn-test-adapters)\.ts$)/;
+const TEST_OR_ADAPTER_RE = /(?:\.test\.tsx?$|\/test-adapters\.ts$)/;
 const LEGACY_LOCK_HELPER_RE = /\bfunction\s+(writableCanvas|isWritableProjectCanvas|isEditableProjectState)\s*\(/g;
 const PROJECTION_REFRESH_RE = /\btransactGraph\s*\(\s*['"]projection-refresh['"]/g;
 const APPLY_SNAPSHOT_RE = /\bapplyPhytorySnapshot\b/g;

@@ -8,7 +8,7 @@ import {
   findChartViewerNode,
   findSingleChartExcerptNode,
 } from '../lib/figures/chart-node-projection.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 
 const MAX_COLLAPSED_ROWS = 4;
@@ -31,34 +31,23 @@ export function AnalysisChartSummaryBar({
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
-  const projectId = useWorkbench(state => (state.source === 'project' ? state.projectId : null));
-  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
   const notify = useWorkbench(state => state.notify);
   const [showAll, setShowAll] = useState(false);
 
-  if (!Array.isArray(charts) || charts.length === 0) return null;
-
   const viewerNode = findChartViewerNode(nodes, nodeId);
   const sourceNode = nodes.find(n => n.id === nodeId);
-  const capabilities = sourceNode
-    ? resolveNodeActionCapabilities(sourceNode, {
-        readOnly: Boolean(readOnlyProp || storeReadOnly),
-        recordPresentation,
-        switchingProject,
-        projectRecovery,
-        tutorialActive,
-        projectId,
-        workspaceId: phytoryWorkspaceId,
-        hasLinkedChartViewer: Boolean(viewerNode),
-      })
-    : null;
+  const capabilities = useNodeCapabilities(sourceNode, {
+    readOnly: readOnlyProp,
+    hasLinkedChartViewer: Boolean(viewerNode),
+  });
+
+  if (!Array.isArray(charts) || charts.length === 0) return null;
   const canExtract = capabilities
     ? capabilities.canExtractCharts && !readOnlyProp
     : !Boolean(readOnlyProp) && canWriteGraph(
-        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery },
         'graph-edit',
       ).ok;
   const canLocateViewer = Boolean(viewerNode) && (capabilities ? capabilities.canLocateLinkedChartViewer : true);

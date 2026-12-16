@@ -397,156 +397,34 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
     'utf8',
   )
 
-  // 6. Local read-only SQL presets
+  // 6. Persisted saved exploration view in .phytory/views/ backed by Analysis Index via WorkspaceData
+  await mkdir(join(wsDir, '.phytory', 'views'), { recursive: true })
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'cohort-kpi-summary.json'),
+    join(wsDir, '.phytory', 'views', 'cohort-overview-view.json'),
     JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'cohort-kpi-summary',
-      title: '队列核心口径汇总',
-      description: '自动按语义缺失码开关过滤哨兵值并汇总有效样本量与均值',
-      badge: 'SQLITE 口径汇总',
-      span: 'full',
-      stageViewId: 'cohort-overview',
-      analysisIndexId: 'cohort-sqlite-idx',
-      sourcePath: '.phytory/analysis-index/cohort_index.sqlite',
-      subscribesTo: {
-        sharedFilters: ['stratum', 'visit_band', 'visit_num'],
-        respectsSemanticMissing: true,
-        missingCodeColumns: ['composite_index', 'response_code', 'auxiliary_metric'],
-      },
-      sql: `
-        SELECT
-          COUNT(*) AS total_rows,
-          COUNT(composite_index) AS valid_obs,
-          ROUND(AVG(composite_index), 2) AS mean_index,
-          COUNT(response_code) AS valid_response
-        FROM longitudinal_panel
-        WHERE (:stratum IS NULL OR stratum = :stratum)
-          AND (:visit_num_min IS NULL OR visit_num >= :visit_num_min)
-          AND (:visit_num_max IS NULL OR visit_num <= :visit_num_max)
-      `,
-      filters: [],
-      view: 'table',
-      readOnly: true,
-    }, null, 2),
-    'utf8',
-  )
-
-  await writeFile(
-    join(wsDir, '.phytory', 'reports', 'cohort-trajectory.json'),
-    JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'cohort-trajectory',
-      title: '纵向评分轨迹',
-      badge: '纵向轨迹',
+      schemaVersion: 'phytory-workspace-view/1',
+      viewId: 'cohort-overview-view',
+      title: '队列评分探索视图',
       span: 'wide',
       stageViewId: 'cohort-overview',
-      analysisIndexId: 'cohort-sqlite-idx',
-      sourcePath: '.phytory/analysis-index/cohort_index.sqlite',
-      subscribesTo: {
-        sharedFilters: ['stratum'],
-        focusEntity: true,
-        focusEntityKey: 'subject_id',
-        respectsSemanticMissing: true,
-        missingCodeColumns: ['composite_index'],
-      },
-      sql: `
-        SELECT subject_id, stratum, visit_num, visit_band, composite_index
-        FROM longitudinal_panel
-        WHERE (:stratum IS NULL OR stratum = :stratum)
-          AND (:subject_id IS NULL OR subject_id = :subject_id)
-          AND composite_index IS NOT NULL
-        ORDER BY subject_id ASC, visit_num ASC
-      `,
-      filters: [],
-      view: 'table_and_chart',
-      chart: {
-        chartType: 'longitudinal_trajectory',
-        title: '纵向评分变化轨迹',
-        encodings: {
-          time: 'visit_num',
-          y: 'composite_index',
-          subject: 'subject_id',
-          color: 'stratum',
+      blocks: [
+        {
+          id: 'g1',
+          kind: 'generative_layout',
+          title: '纵向队列数据切片',
+          payload: {
+            code: [
+              'd = WorkspaceData("analysis-index:cohort-sqlite-idx", { table: "longitudinal_panel", limit: 100 })',
+              't = DataTable(["subject_id", "stratum", "visit_num", "composite_index"], d, "纵向队列")',
+              'root = Stack([t])',
+            ].join('\n'),
+          },
         },
-      },
+      ],
       readOnly: true,
     }, null, 2),
     'utf8',
   )
-
-  await writeFile(
-    join(wsDir, '.phytory', 'reports', 'cohort-coding-dist.json'),
-    JSON.stringify({
-      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'cohort-coding-dist',
-      title: '响应编码分布',
-      badge: '编码统计',
-      span: 'compact',
-      stageViewId: 'cohort-overview',
-      analysisIndexId: 'cohort-sqlite-idx',
-      sourcePath: '.phytory/analysis-index/cohort_index.sqlite',
-      subscribesTo: {
-        sharedFilters: ['stratum'],
-        respectsSemanticMissing: true,
-        missingCodeColumns: ['response_code'],
-      },
-      sql: `
-        SELECT
-          COALESCE(CAST(response_code AS TEXT), 'MISSING') AS code_bucket,
-          COUNT(*) AS n_records
-        FROM longitudinal_panel
-        WHERE (:stratum IS NULL OR stratum = :stratum)
-        GROUP BY code_bucket
-        ORDER BY code_bucket ASC
-      `,
-      filters: [],
-      view: 'table_and_chart',
-      chart: {
-        chartType: 'bar',
-        title: '响应编码分布',
-        encodings: { x: 'code_bucket', y: 'n_records' },
-      },
-      readOnly: true,
-    }, null, 2),
-    'utf8',
-  )
-
-  if (hasDuckDb) {
-    await writeFile(
-      join(wsDir, '.phytory', 'reports', 'cohort-duckdb-summary.json'),
-      JSON.stringify({
-        schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-        id: 'cohort-duckdb-summary',
-        title: 'DuckDB 辅助指标分层汇总',
-        badge: 'DUCKDB 只读索引',
-        span: 'half',
-        stageViewId: 'cohort-overview',
-        analysisIndexId: 'cohort-duckdb-idx',
-        sourcePath: '.phytory/analysis-index/cohort_index.duckdb',
-        subscribesTo: {
-          sharedFilters: ['stratum'],
-          respectsSemanticMissing: true,
-          missingCodeColumns: ['auxiliary_metric', 'composite_index'],
-        },
-        sql: `
-          SELECT
-            stratum,
-            COUNT(auxiliary_metric) AS valid_aux_n,
-            ROUND(AVG(auxiliary_metric), 2) AS mean_aux
-          FROM longitudinal_panel
-          WHERE (:stratum IS NULL OR stratum = :stratum)
-          GROUP BY stratum
-          ORDER BY stratum ASC
-        `,
-        filters: [],
-        view: 'table',
-        readOnly: true,
-      }, null, 2),
-      'utf8',
-    )
-  }
 
   // 7. Durable session artifact emitting a controlled ranked_candidates block
   const sessionDir = join(dshHome, 'sessions', 'ws-a', 'sess-archetype-a')
@@ -595,11 +473,14 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   const ctx = makeCtx({ workspaces: { 'ws-cohort': { id: 'ws-cohort', path: wsDir } } })
   const handler = createWorkspaceReportsHandler(ctx, { dshHome, pythonBin })
 
-  // Step A1: GET /list returns /2 payload with zero domain packs, real Analysis Index, Variable Dictionary & presets
+  // Step A1: GET /list returns /2 payload with zero domain packs, real Analysis Index, Variable Dictionary & saved view
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-cohort'))
   assert.equal(listRes.status, 200)
   assert.equal(listRes.json.schemaVersion, WORKSPACE_REPORT_STAGE_SCHEMA_VERSION)
-  assert.equal(listRes.json.presets.workspaceLocalCount, hasDuckDb ? 4 : 3)
+  assert.equal(listRes.json.savedViews.count, 1)
+  const savedViewCard = listRes.json.cards.find((c) => c.id === 'cohort-overview-view')
+  assert.equal(savedViewCard?.kind, 'saved_view')
+  assert.equal(savedViewCard?.source, 'workspace_view')
   assert.equal(listRes.json.stageViews.length, 1)
   assert.equal(listRes.json.defaultStageViewId, 'cohort-overview')
   assert.equal(listRes.json.excludeSemanticMissingDefault, true)
@@ -622,77 +503,84 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   assert.equal(dictSearch.json.variableDictionary.matchedVariables, 1)
   assert.equal(dictSearch.json.variableDictionary.variables[0].name, 'response_code')
 
-  // Step A3: Semantic missing code toggle on SQLite KPI summary (exact mathematical verification)
-  // Valid composite_index values: 28, 26, 24, 22, 20 (count=5, mean=24.0); valid response_code: 0, 1, 0, 1, 2 (count=5)
-  const kpiExcluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  // Step A3: Semantic missing code toggle on SQLite Analysis Index via POST /data-slice
+  const sliceExcluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-cohort',
-    reportId: 'cohort-kpi-summary',
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    columns: ['subject_id', 'stratum', 'visit_num', 'composite_index', 'response_code'],
     excludeSemanticMissing: true,
+    limit: 50,
   }))
-  assert.equal(kpiExcluded.status, 200)
-  assert.equal(kpiExcluded.json.ok, true)
-  assert.equal(kpiExcluded.json.excludeSemanticMissing, true)
-  assert.equal(kpiExcluded.json.table.rows[0].total_rows, 8)
-  assert.equal(kpiExcluded.json.table.rows[0].valid_obs, 5)
-  assert.equal(kpiExcluded.json.table.rows[0].mean_index, 24)
-  assert.equal(kpiExcluded.json.table.rows[0].valid_response, 5)
+  assert.equal(sliceExcluded.status, 200)
+  assert.equal(sliceExcluded.json.ok, true)
+  assert.equal(sliceExcluded.json.rows.length, 8)
+  const validComposite = sliceExcluded.json.rows.map((r) => r.composite_index).filter((v) => v !== null)
+  assert.equal(validComposite.length, 5)
+  const meanValid = validComposite.reduce((acc, v) => acc + v, 0) / validComposite.length
+  assert.equal(meanValid, 24)
+  const validResponse = sliceExcluded.json.rows.map((r) => r.response_code).filter((v) => v !== null)
+  assert.equal(validResponse.length, 5)
 
-  // Raw sentinel values included: 8 observations, sum = 28+26+9999+24-4+22+20+8888 = 19003, mean = 2375.38
-  const kpiIncluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  // Raw sentinel values included when excludeSemanticMissing=false
+  const sliceIncluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-cohort',
-    reportId: 'cohort-kpi-summary',
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    columns: ['subject_id', 'composite_index', 'response_code'],
     excludeSemanticMissing: false,
+    limit: 50,
   }))
-  assert.equal(kpiIncluded.status, 200)
-  assert.equal(kpiIncluded.json.cached, false)
-  assert.equal(kpiIncluded.json.excludeSemanticMissing, false)
-  assert.equal(kpiIncluded.json.table.rows[0].valid_obs, 8)
-  assert.equal(kpiIncluded.json.table.rows[0].mean_index, 2375.38)
-  assert.equal(kpiIncluded.json.table.rows[0].valid_response, 8)
+  assert.equal(sliceIncluded.status, 200)
+  const rawComposite = sliceIncluded.json.rows.map((r) => r.composite_index).filter((v) => v !== null)
+  assert.equal(rawComposite.length, 8)
 
-  // Step A4: Linked shared filter (stratum + visit_num range) and focused entity on trajectory
-  const trajFiltered = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  // Step A4: Filtered subject slice via POST /data-slice
+  const subjSlice = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-cohort',
-    reportId: 'cohort-trajectory',
-    sharedFilters: { stratum: 'S1' },
-    focusedEntity: { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' },
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    columns: ['subject_id', 'visit_num', 'composite_index'],
+    filterColumn: 'subject_id',
+    filterValue: 'SUBJ-001',
     excludeSemanticMissing: true,
   }))
-  assert.equal(trajFiltered.status, 200)
-  assert.equal(trajFiltered.json.ok, true)
-  assert.equal(trajFiltered.json.table.rows.length, 2)
+  assert.equal(subjSlice.status, 200)
+  assert.equal(subjSlice.json.rows.length, 3)
   assert.deepEqual(
-    trajFiltered.json.table.rows.map((r) => [r.subject_id, r.visit_num, r.composite_index]),
+    subjSlice.json.rows.filter((r) => r.composite_index !== null).map((r) => [r.subject_id, r.visit_num, r.composite_index]),
     [
       ['SUBJ-001', 1, 28],
       ['SUBJ-001', 2, 26],
     ],
   )
-  assert.equal(trajFiltered.json.chart.flint_spec.chart_spec.chartType, 'longitudinal_trajectory')
 
-  // Step A5: Real DuckDB Analysis Index semantic missing exclusion via workspace-reports.py
+  // Step A5: Real DuckDB Analysis Index semantic missing exclusion via POST /data-slice & workspace-reports.py
   if (hasDuckDb) {
-    const duckExcluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    const duckExcluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
       workspaceId: 'ws-cohort',
-      reportId: 'cohort-duckdb-summary',
+      analysisIndexId: 'cohort-duckdb-idx',
+      table: 'longitudinal_panel',
+      columns: ['stratum', 'auxiliary_metric'],
       excludeSemanticMissing: true,
     }))
     assert.equal(duckExcluded.status, 200)
     assert.equal(duckExcluded.json.ok, true)
-    // S1 valid aux: 42, 39, 36 (count=3, mean=39.0); S2 valid aux: 30, 28 (count=2, mean=29.0)
-    assert.deepEqual(duckExcluded.json.table.rows, [
-      { stratum: 'S1', valid_aux_n: 3, mean_aux: 39 },
-      { stratum: 'S2', valid_aux_n: 2, mean_aux: 29 },
-    ])
+    const s1Valid = duckExcluded.json.rows.filter((r) => r.stratum === 'S1' && r.auxiliary_metric !== null)
+    const s2Valid = duckExcluded.json.rows.filter((r) => r.stratum === 'S2' && r.auxiliary_metric !== null)
+    assert.equal(s1Valid.length, 3)
+    assert.equal(s2Valid.length, 2)
 
-    const duckIncluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    const duckIncluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
       workspaceId: 'ws-cohort',
-      reportId: 'cohort-duckdb-summary',
+      analysisIndexId: 'cohort-duckdb-idx',
+      table: 'longitudinal_panel',
+      columns: ['stratum', 'auxiliary_metric'],
       excludeSemanticMissing: false,
     }))
     assert.equal(duckIncluded.status, 200)
-    assert.equal(duckIncluded.json.table.rows[0].valid_aux_n, 5)
-    assert.equal(duckIncluded.json.table.rows[1].valid_aux_n, 3)
+    assert.equal(duckIncluded.json.rows.filter((r) => r.stratum === 'S1' && r.auxiliary_metric !== null).length, 5)
+    assert.equal(duckIncluded.json.rows.filter((r) => r.stratum === 'S2' && r.auxiliary_metric !== null).length, 3)
   }
 
   // Step A6: Mutate raw CSV source -> non-blocking staleness signal without mutating index DB
@@ -702,12 +590,10 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   assert.equal(staleList.status, 200)
   assert.equal(staleList.json.analysisIndex.stale, true)
   assert.ok(staleList.json.analysisIndex.staleReasons.length > 0)
-  const kpiListCard = staleList.json.cards.find((c) => c.id === 'cohort-kpi-summary')
-  assert.equal(kpiListCard.stale, true)
   const afterIndexBytes = await readFile(sqlitePath)
   assert.equal(Buffer.compare(beforeIndexBytes, afterIndexBytes), 0, 'host must never auto-run ETL to mutate Analysis Index')
 
-  // Step A7: Explicit offline index rebuild updates fingerprint & fresh query reflects new observation
+  // Step A7: Explicit offline index rebuild updates fingerprint & fresh /data-slice reflects new observation
   const updatedCsv = await readFile(rawCsvPath, 'utf8')
   const updatedCsvStat = await stat(rawCsvPath)
   const updatedCsvSha = createHash('sha256').update(updatedCsv, 'utf8').digest('hex')
@@ -739,19 +625,21 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   assert.equal(refreshedList.json.analysisIndex.stale, false)
   assert.notEqual(refreshedList.json.analysisIndexFingerprint, prevFp)
 
-  const kpiAfterRebuild = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  const sliceAfterRebuild = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-cohort',
-    reportId: 'cohort-kpi-summary',
+    analysisIndexId: 'cohort-sqlite-idx',
+    table: 'longitudinal_panel',
+    columns: ['composite_index'],
     excludeSemanticMissing: true,
   }))
-  assert.equal(kpiAfterRebuild.status, 200)
-  assert.equal(kpiAfterRebuild.json.cached, false)
-  assert.equal(kpiAfterRebuild.json.table.rows[0].valid_obs, 6)
+  assert.equal(sliceAfterRebuild.status, 200)
+  const rebuiltValid = sliceAfterRebuild.json.rows.map((r) => r.composite_index).filter((v) => v !== null)
+  assert.equal(rebuiltValid.length, 6)
   // (28+26+24+22+20+30) / 6 = 25.0
-  assert.equal(kpiAfterRebuild.json.table.rows[0].mean_index, 25)
+  assert.equal(rebuiltValid.reduce((a, b) => a + b, 0) / rebuiltValid.length, 25)
 })
 
-test('Multi-table Analysis Index E2E: binned_scatter workspace preset, stageView sharedFilters, and base emit_stage_action validation', async (t) => {
+test('Multi-table Analysis Index E2E: /data-slice binned_metrics filtering, saved view hydration, stageView sharedFilters, and base emit_stage_action validation', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-multi-table-ws-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
   await mkdir(join(wsDir, '.phytory', 'analysis-index'), { recursive: true })
@@ -821,29 +709,46 @@ test('Multi-table Analysis Index E2E: binned_scatter workspace preset, stageView
   )
 
   await writeFile(
-    join(wsDir, '.phytory', 'reports', 'feature-binned-scatter.json'),
+    join(wsDir, '.phytory', 'reports', 'analysis-index.json'),
     JSON.stringify({
       schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      id: 'feature-binned-scatter',
+      id: 'feature-matrix-idx',
+      title: '特征矩阵分析索引',
+      indexPath: '.phytory/analysis-index/feature_matrix.sqlite',
+      engine: 'sqlite',
+      indexFingerprint: 'feature-matrix-v1',
+      tables: [
+        { name: 'features', kind: 'table' },
+        { name: 'binned_metrics', kind: 'binned' },
+      ],
+    }, null, 2),
+    'utf8',
+  )
+
+  await mkdir(join(wsDir, '.phytory', 'views'), { recursive: true })
+  await writeFile(
+    join(wsDir, '.phytory', 'views', 'feature-binned-scatter.json'),
+    JSON.stringify({
+      schemaVersion: 'phytory-workspace-view/1',
+      viewId: 'feature-binned-scatter',
       title: '分桶散点密度分布',
-      badge: '工作区预设',
+      badge: '已保存视图',
       span: 'half',
       stageViewId: 'linked-matrix-view',
-      sourcePath: '.phytory/analysis-index/feature_matrix.sqlite',
-      subscribesTo: { sharedFilters: ['tier'] },
-      sql: `
-        SELECT bin_id, tier, x_bin, y_bin, density
-        FROM binned_metrics
-        WHERE (:tier IS NULL OR tier = :tier)
-        ORDER BY bin_id ASC
-      `,
-      filters: [],
-      view: 'table_and_chart',
-      chart: {
-        chartType: 'binned_scatter',
-        title: '二维分桶密度散点',
-        encodings: { x: 'x_bin', y: 'y_bin', density: 'density', count: 'density' },
-      },
+      blocks: [
+        {
+          id: 'g1',
+          kind: 'generative_layout',
+          title: '二维分桶密度散点',
+          payload: {
+            code: [
+              'd = WorkspaceData("analysis-index:feature-matrix-idx", { table: "binned_metrics", limit: 100 })',
+              't = DataTable(["bin_id", "tier", "x_bin", "y_bin", "density"], d, "分桶散点")',
+              'root = Stack([t])',
+            ].join('\n'),
+          },
+        },
+      ],
       readOnly: true,
     }, null, 2),
     'utf8',
@@ -854,26 +759,31 @@ test('Multi-table Analysis Index E2E: binned_scatter workspace preset, stageView
 
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-matrix'))
   assert.equal(listRes.status, 200)
-  assert.equal(listRes.json.cards.find((c) => c.id === 'feature-binned-scatter')?.status, 'ready')
+  const savedCard = listRes.json.cards.find((c) => c.id === 'feature-binned-scatter')
+  assert.equal(savedCard?.kind, 'saved_view')
+  assert.equal(savedCard?.status, 'ready')
 
-  const t1Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  const t1Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-matrix',
-    reportId: 'feature-binned-scatter',
-    sharedFilters: { tier: 'T1' },
+    analysisIndexId: 'feature-matrix-idx',
+    table: 'binned_metrics',
+    filterColumn: 'tier',
+    filterValue: 'T1',
   }))
   assert.equal(t1Res.status, 200)
   assert.equal(t1Res.json.ok, true)
-  assert.equal(t1Res.json.table.rows.length, 2)
-  assert.equal(t1Res.json.chart.flint_spec.chart_spec.chartType, 'binned_scatter')
+  assert.equal(t1Res.json.rows.length, 2)
 
-  const t2Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+  const t2Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-matrix',
-    reportId: 'feature-binned-scatter',
-    sharedFilters: { tier: 'T2' },
+    analysisIndexId: 'feature-matrix-idx',
+    table: 'binned_metrics',
+    filterColumn: 'tier',
+    filterValue: 'T2',
   }))
   assert.equal(t2Res.status, 200)
   assert.equal(t2Res.json.ok, true)
-  assert.equal(t2Res.json.table.rows.length, 1)
+  assert.equal(t2Res.json.rows.length, 1)
 
   const tool = buildStageActionTool()
   const sharedAct = await tool.execute({

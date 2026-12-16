@@ -53,7 +53,6 @@ import {
   buildDeterministicFrameTitleSuggestion,
   buildDeterministicNodeTitleFallback,
   collectContainedFrameNodeTitles,
-  registerTitleActionHandlers,
   resolveThoughtNodeSemanticTitle,
 } from './title-actions.ts';
 import { parseAutoTitleModelOverride } from './settings.ts';
@@ -469,6 +468,20 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
     return promise;
   }
 
+  function peekImportedTitle(projectId: string): string | undefined {
+    const state = store.getState();
+    return typeof state.peekImportedSessionTitle === 'function'
+      ? state.peekImportedSessionTitle(projectId)
+      : peekImportedSessionTitleForProject(projectId);
+  }
+
+  function consumeImportedTitle(projectId: string): string | undefined {
+    const state = store.getState();
+    return typeof state.consumeImportedSessionTitle === 'function'
+      ? state.consumeImportedSessionTitle(projectId)
+      : consumeImportedSessionTitleForProject(projectId);
+  }
+
   function resolveModelOverride(state: WorkbenchState): TitleModelOverride | null {
     return parseAutoTitleModelOverride(state.autoTitleModel);
   }
@@ -635,7 +648,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
             locked: false,
             titleAutoState: nextAutoState,
           });
-          consumeImportedSessionTitleForProject(projectId);
+          consumeImportedTitle(projectId);
           clearConsumedDeltas(projectId, capturedDeltas, preflightFingerprint, totalSubstantiveCount);
         }
       }
@@ -652,7 +665,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
         resolveProjectWorkspaceId,
       );
       const importedSessionTitle = mode === 'first'
-        ? peekImportedSessionTitleForProject(projectId)
+        ? peekImportedTitle(projectId)
         : undefined;
       const languageHint = inferCanvasLanguageHint(initial.nodes, preflightCurrentTitle);
       const modelOverride = resolveModelOverride(initial);
@@ -704,7 +717,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
               locked: false,
               titleAutoState: nextAutoState,
             });
-            consumeImportedSessionTitleForProject(projectId);
+            consumeImportedTitle(projectId);
             clearConsumedDeltas(projectId, capturedDeltas, preflightFingerprint, totalSubstantiveCount);
           }
         }
@@ -736,7 +749,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
         titleAutoState: nextAutoState,
       });
       if (renamed) {
-        consumeImportedSessionTitleForProject(projectId);
+        consumeImportedTitle(projectId);
         clearConsumedDeltas(projectId, capturedDeltas, preflightFingerprint, totalSubstantiveCount);
       }
     } finally {
@@ -767,7 +780,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
   function handleStoreTransition(state: WorkbenchState, previous: WorkbenchState): void {
     if (applyingInternalFallback) return;
 
-    // Non-editable / switching / non-project / tutorial / readOnly -> suspend tracking
+    // Non-editable / switching / non-project / readOnly -> suspend tracking
     // so re-entering a project always re-baselines cleanly with zero historical backfill.
     if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
       if (state.switchingProject || !state.ready || state.source !== 'project' || state.projectId !== tracking?.projectId) {
@@ -784,7 +797,6 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       || previous.switchingProject
       || previous.source !== 'project'
       || previous.projectId !== projectId
-      || previous.tutorialActive
       || previous.readOnly
     );
 
@@ -1000,7 +1012,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       workspaceId,
       resolveProjectWorkspaceId,
     );
-    const importedSessionTitle = peekImportedSessionTitleForProject(projectId);
+    const importedSessionTitle = peekImportedTitle(projectId);
     const languageHint = inferCanvasLanguageHint(nodesForTitle, null);
     const modelOverride = resolveModelOverride(state);
 
@@ -1056,7 +1068,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       titleAutoState: nextAutoState,
     });
     if (renamed) {
-      consumeImportedSessionTitleForProject(projectId);
+      consumeImportedTitle(projectId);
       if (tracking && tracking.projectId === projectId) {
         tracking.newSubstantiveCompletedNodeIds.clear();
         tracking.newRootBranchIds.clear();
@@ -1189,11 +1201,14 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
         tracking = captureProjectBaseline(initial);
       }
       unsubscribeStore = store.subscribe(handleStoreTransition);
-      unregisterHandlers = registerTitleActionHandlers({
-        regenerateCanvasTitle,
-        regenerateNodeTitle,
-        suggestFrameTitle,
-      });
+      const registerFn = store.getState().registerTitleActionHandlers;
+      unregisterHandlers = typeof registerFn === 'function'
+        ? registerFn({
+            regenerateCanvasTitle,
+            regenerateNodeTitle,
+            suggestFrameTitle,
+          })
+        : null;
     },
     stop() {
       if (!started) return;

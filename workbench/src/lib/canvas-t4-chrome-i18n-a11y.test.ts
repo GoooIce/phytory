@@ -315,7 +315,6 @@ test('F12 empty hub leads with task-oriented headline, demotes /ask-phytory to s
       onNewThought: () => {},
       onNewNote: () => {},
       onImport: () => {},
-      onOpenTutorial: () => {},
       onDraftTip: () => {},
     }));
     assert.match(zhHtml, /添加引用资料/, 'zh empty hub must use canonical 引用资料 wording');
@@ -332,7 +331,6 @@ test('F12 empty hub leads with task-oriented headline, demotes /ask-phytory to s
       onNewThought: () => {},
       onNewNote: () => {},
       onImport: () => {},
-      onOpenTutorial: () => {},
       onDraftTip: () => {},
     }));
     assert.match(enHtml, /New thought node/);

@@ -20,7 +20,7 @@ import {
   sanitizeDiagnosticDisplayText,
   type DiagnosticActionInput,
 } from '../../lib/phytory-diagnostics-client.ts';
-import { spawnPrefilledWorkItemThoughtDraft } from '../../lib/phytory-draft-spawn.ts';
+import { spawnPrefilledWorkItemThoughtDraftOnStore } from '../../lib/phytory-writeback.ts';
 import {
   getDiagnosticLoopCopy,
   localizeDiagnosticCleanupLabel,
@@ -38,7 +38,7 @@ function spawnDiagnosticRightThoughtNode(options: {
   edgeRole: 'thought' | 'provenance';
   edgePrefix: string;
 }): string | null {
-  return spawnPrefilledWorkItemThoughtDraft({
+  return spawnPrefilledWorkItemThoughtDraftOnStore(useWorkbench.getState(), {
     idPrefix: options.edgePrefix,
     sourceNodeId: options.sourceNodeId,
     question: options.prompt,

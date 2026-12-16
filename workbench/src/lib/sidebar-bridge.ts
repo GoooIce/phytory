@@ -10,12 +10,12 @@ import {
   updateWorkbenchProjectTitleMeta,
 } from './graph-storage.ts';
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
-import { buildDeterministicCanvasTitleFallback, getTitleActionHandlers } from './title-actions.ts';
+import { executeCanvasTitleRegeneration } from './title-actions.ts';
 import { useWorkbench } from '../store.ts';
 import {
   defaultPresentationModeStore,
   isPresentationActiveForContext,
-} from './isolated-panel-coordinator.ts';
+} from './presentation-mode-store.ts';
 import { sessionLabel } from './session-label.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
@@ -48,7 +48,6 @@ export interface SidebarProjectsSnapshot {
   activeTitleSource: TitleSource | null;
   activeTitleLocked: boolean;
   source: 'project' | 'corpus' | 'share';
-  tutorialActive?: boolean;
   readOnly: boolean;
   switchingProject: boolean;
   route?: WorkbenchRoute;
@@ -109,7 +108,6 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
       activeTitleSource: state.projectTitleSource,
       activeTitleLocked: state.projectTitleLocked,
       source: state.source ?? 'corpus',
-      tutorialActive: state.tutorialActive === true,
       readOnly: state.readOnly || state.projectRecovery !== null,
       switchingProject: state.switchingProject,
       route: state.route,
@@ -335,16 +333,18 @@ export async function unlockSidebarCanvasTitle(projectId: string): Promise<boole
 export async function regenerateSidebarCanvasTitle(projectId: string): Promise<boolean> {
   const state = useWorkbench.getState();
   if (state.ready) return state.regenerateCanvasTitle(projectId);
-  const customHandler = getTitleActionHandlers().regenerateCanvasTitle;
-  if (typeof customHandler === 'function') {
-    return customHandler(projectId);
-  }
-  const loaded = await loadProjectById(projectId).catch(() => null);
-  if (!loaded || loaded.recovery !== undefined) return false;
-  const nextTitle = buildDeterministicCanvasTitleFallback(loaded.graph.nodes);
-  if (nextTitle === DEFAULT_CANVAS_TITLE) return false;
-  await renameWorkbenchProject(projectId, nextTitle, { source: 'fallback', locked: false, force: true });
-  return true;
+  return executeCanvasTitleRegeneration({
+    projectId,
+    handlers: state.getTitleActionHandlers(),
+    loadNodes: async () => {
+      const loaded = await loadProjectById(projectId).catch(() => null);
+      return loaded && loaded.recovery === undefined ? loaded.graph.nodes : [];
+    },
+    applyFallbackTitle: async (nextTitle) => {
+      await renameWorkbenchProject(projectId, nextTitle, { source: 'fallback', locked: false, force: true });
+      return true;
+    },
+  });
 }
 
 export async function archiveSidebarCanvas(projectId: string, archived = true): Promise<boolean> {
@@ -366,7 +366,6 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
     if (
       state.ready !== previous.ready
       || state.source !== previous.source
-      || state.tutorialActive !== previous.tutorialActive
       || state.projects !== previous.projects
       || state.projectId !== previous.projectId
       || state.projectName !== previous.projectName

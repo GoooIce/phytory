@@ -1,10 +1,8 @@
 import { getDomainResearchExample, resolveDomainLegacyEntityAlias } from '../domain-extensions.ts';
 import { defaultMaterialsHost, searchEntities } from '../host-bridge.ts';
 import { formatDshFileMention } from '../materials/mention.ts';
-import { reconcileWorkspaceReferences } from '../materials/reference-lifecycle.ts';
 import {
   formatExcerptProvenance,
-  inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
 } from '../materials/reference-submission-gate.ts';
 import {
@@ -271,96 +269,8 @@ export async function prepareResearchSubmission(
 }> {
   let effectiveNodes = nodes;
   const targetIdSet = new Set(sourceIds);
-
   const driftedNodeIds = new Set<string>(options?.driftedNodeIds ?? []);
-
   const host = options?.host ?? defaultMaterialsHost;
-
-  if (workspaceId && sourceIds.length > 0 && !options?.skipFlushAndReconcile) {
-    const projectId = options?.projectId ?? 'default-canvas';
-    // Dynamically load store-backed staging flushers so structured-research stays decoupled from store.ts.
-    const [{ flushPendingExcerptsForProject }, { flushPendingImportedCopiesForProject }] = await Promise.all([
-      import('../pending-excerpts.ts'),
-      import('../materials/workspace-reference.ts'),
-    ]);
-    const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, {
-      nodes: effectiveNodes,
-      host,
-    });
-    if (flushedExcerpts.size > 0) {
-      effectiveNodes = effectiveNodes.map(node => {
-        const relativePath = flushedExcerpts.get(node.id);
-        if (!relativePath || !node.data.researchExcerpt || typeof node.data.researchExcerpt !== 'object') return node;
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            researchExcerpt: {
-              ...(node.data.researchExcerpt as Record<string, unknown>),
-              persistedPath: relativePath,
-              workspaceId,
-              persistenceStatus: 'persisted',
-            },
-          },
-        };
-      });
-    }
-
-    const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
-    const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
-    const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
-      nodes: wiredNodes,
-      host,
-      onNodeUpdated: (updatedId, patch) => {
-        flushedPatches.set(updatedId, patch);
-      },
-    }).catch(() => new Map<string, string>());
-    if (flushedImports.size > 0) {
-      effectiveNodes = effectiveNodes.map(node => {
-        const relativePath = flushedImports.get(node.id);
-        if (!relativePath) return node;
-        const fullPatch = flushedPatches.get(node.id);
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            sourceOrigin: 'imported-copy',
-            workspacePath: relativePath,
-            workspacePathStatus: 'matched',
-            workspacePathCandidates: [relativePath],
-            ...(fullPatch ?? {}),
-          },
-        };
-      });
-    }
-
-    const reconciled = await reconcileWorkspaceReferences({
-      nodes: effectiveNodes,
-      workspaceId,
-      targetNodeIds: sourceIds,
-      includeHash: true,
-      refreshFolders: false,
-      host,
-    });
-    if (reconciled.ok) {
-      effectiveNodes = reconciled.updatedNodes;
-      for (const driftedId of reconciled.driftedNodeIds) {
-        driftedNodeIds.add(driftedId);
-      }
-    }
-  }
-
-  // Enforce fail-closed reference source gates programmatically (unbound local-preview & missing paths).
-  if (!options?.skipGate) {
-    const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, {
-      ...(options?.edges ? { edges: options.edges } : {}),
-      ...(options?.requestId ? { requestId: options.requestId } : {}),
-      workspaceId,
-    });
-    if (gateReport.hasBlocking) {
-      throw new ReferenceSourceGateError(gateReport.blocking);
-    }
-  }
 
   // Lazily hydrate lightweight format skeletons & OOXML companion .md caches when missing or drifted on disk.
   if (workspaceId && sourceIds.length > 0) {

@@ -30,37 +30,8 @@ async function renderWithLiveStores(element: React.ReactElement): Promise<string
   }
 }
 
-test('evaluateSurface validates both StructuredBlocksAdapter and OpenUILangStreamAdapter across the single seam', () => {
-  // 1. StructuredBlocksAdapter
-  const structuredOk = evaluateSurface(
-    {
-      kind: 'structured-blocks',
-      rootIds: ['root'],
-      blocks: [
-        { id: 'root', blockName: 'Stack', props: { children: ['m1', 'c1'], gap: 'sm' }, children: ['m1', 'c1'] },
-        { id: 'm1', blockName: 'Metric', props: { label: 'N', value: 239, unit: '例', tone: 'ok' } },
-        { id: 'c1', blockName: 'Callout', props: { tone: 'note', title: '质量控制', body: '已排除缺失码' } },
-      ],
-    },
-    DEFAULT_EXPLORATION_CATALOG,
-  );
-  assert.equal(structuredOk.status, 'ready');
-  assert.equal(structuredOk.adapter, 'structured-blocks');
-  assert.deepEqual(structuredOk.rootIds, ['root']);
-  assert.equal(structuredOk.nodes.size, 3);
-
-  // Malformed structured block fails closed
-  const structuredBad = evaluateSurface(
-    {
-      kind: 'structured-blocks',
-      blocks: [{ id: 'm-bad', blockName: 'Metric', props: { label: '' } }],
-    },
-    DEFAULT_EXPLORATION_CATALOG,
-  );
-  assert.equal(structuredBad.status, 'failed');
-  assert.ok(structuredBad.diagnostics.length >= 1);
-
-  // 2. OpenUILangStreamAdapter: streaming vs settled + reactive $state
+test('evaluateSurface validates streaming phytory-ui tolerance, final fail-closed gating, forbidden primitives, @ToAssistant downgrade, and provenance-locked anti-forgery', () => {
+  // 1. Streaming partial tolerance vs final settled fail-closed validation
   const partialStream = [
     '$group = "A"',
     'root = Stack([sel, tbl, pendingBlock])',
@@ -73,6 +44,7 @@ test('evaluateSurface validates both StructuredBlocksAdapter and OpenUILangStrea
     DEFAULT_EXPLORATION_CATALOG,
   );
   assert.equal(streamEval.status, 'streaming');
+  assert.equal(streamEval.adapter, 'phytory-ui');
   assert.ok(streamEval.unresolvedRefs.includes('pendingBlock'));
 
   const settledFail = evaluateSurface(
@@ -80,9 +52,44 @@ test('evaluateSurface validates both StructuredBlocksAdapter and OpenUILangStrea
     DEFAULT_EXPLORATION_CATALOG,
   );
   assert.equal(settledFail.status, 'failed');
+  assert.ok(settledFail.diagnostics.length >= 1);
 
-  // Provenance-locked scientific block registered in catalog WITHOUT positionalArgs
-  // works in StructuredBlocksAdapter, but is strictly rejected in OpenUILangStreamAdapter!
+  // 2. Forbidden side-effect primitives are rejected at parse/eval time
+  for (const forbiddenCode of [
+    'q = Query("SELECT * FROM users")\nroot = Stack([q])',
+    'm = Mutation("DROP TABLE x")\nroot = Stack([m])',
+    'b = ActionButton("Run", @Run("rm -rf /"))\nroot = Stack([b])',
+    'b = ActionButton("Go", @OpenUrl("https://evil.example"))\nroot = Stack([b])',
+  ]) {
+    const rejected = evaluateSurface(
+      { kind: 'phytory-ui', code: forbiddenCode, isStreaming: false },
+      DEFAULT_EXPLORATION_CATALOG,
+    );
+    assert.equal(rejected.status, 'failed');
+    assert.equal(rejected.securityRejected, true);
+  }
+
+  // 3. @ToAssistant is deterministically downgraded to non-auto-sending prefill_followup
+  const downgraded = evaluateSurface(
+    {
+      kind: 'phytory-ui',
+      code: 'b = ActionButton("追问", @ToAssistant("核对缺失值比例"), "primary")\nroot = Stack([b])',
+      isStreaming: false,
+    },
+    DEFAULT_EXPLORATION_CATALOG,
+  );
+  assert.equal(downgraded.status, 'ready');
+  const btnNode = downgraded.nodes.get('b');
+  assert.deepEqual((btnNode?.props as { action?: unknown })?.action, [
+    {
+      type: 'prefill_followup',
+      prompt: '核对缺失值比例',
+      downgradedFrom: 'ToAssistant',
+    },
+  ]);
+
+  // 4. Provenance-locked formal evidence block registered in catalog WITHOUT positionalArgs
+  // is omitted from prompt slices and strictly rejected by phytory-ui evaluation!
   const mixedCatalog = createExplorationCatalog([
     defineBlockSpec({
       name: 'VerifiedEvidenceBadge',
@@ -92,15 +99,6 @@ test('evaluateSurface validates both StructuredBlocksAdapter and OpenUILangStrea
     }),
   ]);
   assert.doesNotMatch(mixedCatalog.toSystemPromptSlice(), /VerifiedEvidenceBadge/);
-
-  const structuredVerified = evaluateSurface(
-    {
-      kind: 'structured-blocks',
-      blocks: [{ id: 'v1', blockName: 'VerifiedEvidenceBadge', props: { receiptId: 'rcpt-42' } }],
-    },
-    mixedCatalog,
-  );
-  assert.equal(structuredVerified.status, 'ready');
 
   const spoofAttempt = evaluateSurface(
     {
@@ -208,7 +206,11 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
   const streamFenceHtml = renderToStaticMarkup(
     React.createElement(SafeMarkdownView, {
       text: mdStreaming,
-      generativeUi: { mode: 'interactive', isStreaming: true, readOnly: true },
+      generativeUi: {
+        mode: 'interactive',
+        isStreaming: true,
+        host: { kind: 'session-chat', readOnly: true },
+      },
     }),
   );
   assert.match(streamFenceHtml, /data-phytory-ui-fence="streaming"/);
@@ -222,8 +224,7 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
       generativeUi: {
         mode: 'interactive',
         isStreaming: false,
-        onPinToStage: () => {},
-        onSendToCanvas: () => {},
+        host: { kind: 'session-chat', workspaceId: 'ws-gen-1', sessionId: 'sess-gen-1' },
       },
     }),
   );
@@ -395,7 +396,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: wsId,
       sessionModeSessionId: sessionId,
     });
@@ -510,7 +510,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
       sessionModeSessionId: prevState.sessionModeSessionId,
     });
@@ -557,7 +556,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: activeWsId,
     });
     useSessionStageStore.getState().setComposerPrefillDraft(activeWsId, null);
@@ -591,7 +589,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
         cited: false,
         activeFilters: {},
         sharedFilters: {},
-        updatedByAgent: false,
         selectedRows: [],
         workspaceId: explicitWsId,
         presentationMode: true,
@@ -601,7 +598,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
         onCite: () => {},
         onSendToCanvas: () => {},
         onRefresh: () => {},
-        onApplyFilters: () => {},
         onToggleRow: () => {},
         onClearRows: () => {},
       }),
@@ -615,11 +611,10 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切换视图<\/button>/,
     );
 
-    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation / tutorialActive gates
+    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation gates
     for (const lockPatch of [
-      { readOnly: true, recordPresentation: false, tutorialActive: false },
-      { readOnly: false, recordPresentation: true, tutorialActive: false },
-      { readOnly: false, recordPresentation: false, tutorialActive: true },
+      { readOnly: true, recordPresentation: false },
+      { readOnly: false, recordPresentation: true },
     ]) {
       useWorkbench.setState(lockPatch);
       const lockedHtml = await renderWithLiveStores(
@@ -637,7 +632,7 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
     }
 
     // 4. Intent dispatcher resolves workspaceId ?? activeWsId, honors onSurfaceIntent, and blocks when readOnly
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const dispatched = dispatchReportStageSurfaceIntent(
       { type: 'prefill_followup', prompt: '/wayfinder 比较三条候选路径' },
       {
@@ -689,13 +684,12 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
     });
   }
 });
 
-test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsent Thought Node draft + provenance edge, and disables under readOnly/archived/recordPresentation/tutorial', async () => {
+test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsent Thought Node draft + provenance edge, and disables under readOnly/archived/recordPresentation', async () => {
   const { ReactFlowProvider } = await import('@xyflow/react');
   const {
     CanvasComposedViewCard,
@@ -730,7 +724,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       source: 'project',
       projectId: 'proj-composed-prefill',
       nodes: [],
@@ -788,12 +781,11 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       'expected provenance edge from Composed View to spawned Thought Node draft',
     );
 
-    // 3. Strictly disabled & blocked under readOnly, recordPresentation, tutorialActive, and archived
+    // 3. Strictly disabled & blocked under readOnly, recordPresentation, and archived
     const countBeforeLocks = useWorkbench.getState().nodes.length;
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedHtml = await renderWithLiveStores(
@@ -825,7 +817,7 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
     }
 
     // Archived composed node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const archivedData = { ...composedNode.data, archived: true };
     const archivedHtml = await renderWithLiveStores(
       React.createElement(
@@ -855,7 +847,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       source: prevState.source,
       projectId: prevState.projectId,
       nodes: prevState.nodes,
@@ -864,7 +855,7 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
   }
 });
 
-test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve slash commands, spawn unsent branch drafts, and gate readOnly/archived/recordPresentation/tutorial', async () => {
+test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve slash commands, spawn unsent branch drafts, and gate readOnly/archived/recordPresentation', async () => {
   const { ReactFlowProvider } = await import('@xyflow/react');
   const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
@@ -913,7 +904,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       source: 'project',
       projectId: 'proj-drawer-prefill',
       nodes: [thoughtNode],
@@ -966,11 +956,10 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       );
     }
 
-    // 3. Strictly gated under readOnly, recordPresentation, tutorialActive, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
+    // 3. Strictly gated under readOnly, recordPresentation, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedDrawerHtml = await renderWithLiveStores(
@@ -1004,7 +993,17 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       const fullscreenMdHtml = renderToStaticMarkup(
         React.createElement(SafeMarkdownView, {
           text: responseMd,
-          generativeUi: { mode: 'interactive', isStreaming: false, readOnly: !caps.canMutateNode },
+          generativeUi: {
+            mode: 'interactive',
+            isStreaming: false,
+            host: {
+              kind: 'canvas-node',
+              nodeId: thoughtNode.id,
+              node: thoughtNode,
+              containerSurface: 'fullscreen',
+              canMutate: caps.canMutateNode,
+            },
+          },
         }),
       );
       assert.match(
@@ -1015,7 +1014,7 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
     }
 
     // Archived thought node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const archivedNode = { ...thoughtNode, data: { ...thoughtNode.data, archived: true } };
     useWorkbench.setState({ nodes: [archivedNode] });
     const archivedDrawerHtml = await renderWithLiveStores(
@@ -1040,7 +1039,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       source: prevState.source,
       projectId: prevState.projectId,
       nodes: prevState.nodes,
@@ -1061,7 +1059,7 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
   const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
   const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
   const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
-  const { workbenchPanelCoordinator } = await import('./workbench-panel-coordinator.ts');
+  const { workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
   const { useWorkbench } = await import('../store.ts');
 
   const prevState = useWorkbench.getState();
@@ -1101,7 +1099,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: wsId,
       sessionModeSessionId: sessionId,
     });
@@ -1173,7 +1170,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: true,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
     });
 
     const stageRecPresHtml = await renderWithLiveStores(
@@ -1275,12 +1271,11 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
     assert.equal(blockedChatPrefill, 'blocked');
     assert.equal(getSessionComposerDraft(wsId, sessionId), '');
 
-    // 4. Global readOnly / switchingProject / projectRecovery / tutorialActive strictly block ALL external intents
+    // 4. Global readOnly / switchingProject / projectRecovery strictly block ALL external intents
     for (const [label, patch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: false }],
-      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null, tutorialActive: false }],
-      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null }],
+      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null }],
+      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const }],
     ] as const) {
       useWorkbench.setState(patch);
       assert.equal(
@@ -1311,7 +1306,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
       sessionModeSessionId: prevState.sessionModeSessionId,
     });
@@ -1709,25 +1703,24 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
 
   assert.equal(hasPhytoryUiFence(mdWithViewId), true);
 
-  let pinnedMeta: Record<string, unknown> | null = null;
   const fenceHtml = await renderWithLiveStores(
     React.createElement(SafeMarkdownView, {
       text: mdWithViewId,
       generativeUi: {
         mode: 'interactive',
         isStreaming: false,
-        readOnly: false,
-        workspaceId: 'ws-fence-1',
-        onPinToStage: (payload) => {
-          pinnedMeta = payload as unknown as Record<string, unknown>;
+        host: {
+          kind: 'session-chat',
+          workspaceId: 'ws-fence-1',
+          sessionId: 'sess-fence-1',
+          readOnly: false,
         },
-      } as Parameters<typeof SafeMarkdownView>[0]['generativeUi'],
+      },
     }),
   );
   assert.match(fenceHtml, /data-phytory-ui-view-id="cohort-overview"/);
   assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/figures\/pre\.png/);
   assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/models\/organoid\.glb/);
-  assert.equal(pinnedMeta, null);
 
   const compactHtml = renderToStaticMarkup(
     React.createElement(CompactCitationResponse, {
@@ -1903,29 +1896,20 @@ test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA ce
     { x: false, y: true },
   ];
 
+  const scatterSpec = {
+    mark: 'point',
+    regression: 'linear',
+    encoding: {
+      x: { field: 'x', type: 'quantitative' },
+      y: { field: 'y', type: 'quantitative' },
+    },
+  };
   const scatterHtml = renderToStaticMarkup(
     React.createElement(GenerativeSurface, {
       source: {
-        kind: 'structured-blocks',
-        rootIds: ['sc'],
-        blocks: [
-          {
-            id: 'sc',
-            blockName: 'SpecChart',
-            props: {
-              title: 'Scatter Missing Check',
-              data: scatterRows,
-              spec: {
-                mark: 'point',
-                regression: 'linear',
-                encoding: {
-                  x: { field: 'x', type: 'quantitative' },
-                  y: { field: 'y', type: 'quantitative' },
-                },
-              },
-            },
-          },
-        ],
+        kind: 'phytory-ui',
+        isStreaming: false,
+        code: `root = SpecChart(${JSON.stringify(scatterSpec)}, ${JSON.stringify(scatterRows)}, "Scatter Missing Check")`,
       },
       locale: 'en',
       fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
@@ -1944,79 +1928,24 @@ test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA ce
     { arm: 'B', val: '', binX: '   ', row: 'R1' },
     { arm: 'B', val: 'NA', binX: 'NA', row: 'R2' },
   ];
+  const boxRows = [
+    ...allMissingRows,
+    { arm: 'A', val: 100 },
+    { arm: 'A', val: 100 },
+  ];
+
+  const allMissingCode = [
+    `simple = SimpleChart("bar", ${JSON.stringify(allMissingRows)}, "arm", "val", "Simple Missing")`,
+    `hist = SpecChart(${JSON.stringify({ mark: 'histogram', encoding: { x: { field: 'binX', type: 'quantitative' } } })}, ${JSON.stringify(allMissingRows)})`,
+    `box = SpecChart(${JSON.stringify({ mark: 'boxplot', encoding: { x: { field: 'arm', type: 'nominal' }, y: { field: 'val', type: 'quantitative' } } })}, ${JSON.stringify(boxRows)})`,
+    `heat = SpecChart(${JSON.stringify({ mark: 'heatmap', encoding: { x: { field: 'arm', type: 'nominal' }, y: { field: 'row', type: 'nominal' }, color: { field: 'val', type: 'quantitative' } } })}, ${JSON.stringify(allMissingRows)})`,
+    `catFilter = SpecChart(${JSON.stringify({ mark: 'bar', transform: [{ filter: { field: 'val', gte: -10 } }], encoding: { x: { field: 'arm', type: 'nominal' }, y: { field: 'val', type: 'quantitative', aggregate: 'mean' } } })}, ${JSON.stringify(allMissingRows)})`,
+    'root = Stack([simple, hist, box, heat, catFilter])',
+  ].join('\n');
 
   const allMissingHtml = renderToStaticMarkup(
     React.createElement(GenerativeSurface, {
-      source: {
-        kind: 'structured-blocks',
-        rootIds: ['root'],
-        blocks: [
-          {
-            id: 'root',
-            blockName: 'Stack',
-            props: { children: ['simple', 'hist', 'box', 'heat', 'catFilter'] },
-            children: ['simple', 'hist', 'box', 'heat', 'catFilter'],
-          },
-          {
-            id: 'simple',
-            blockName: 'SimpleChart',
-            props: { chartType: 'bar', data: allMissingRows, xKey: 'arm', yKey: 'val', title: 'Simple Missing' },
-          },
-          {
-            id: 'hist',
-            blockName: 'SpecChart',
-            props: {
-              data: allMissingRows,
-              spec: { mark: 'histogram', encoding: { x: { field: 'binX', type: 'quantitative' } } },
-            },
-          },
-          {
-            id: 'box',
-            blockName: 'SpecChart',
-            props: {
-              data: [
-                ...allMissingRows,
-                { arm: 'A', val: 100 },
-                { arm: 'A', val: 100 },
-              ],
-              spec: {
-                mark: 'boxplot',
-                encoding: { x: { field: 'arm', type: 'nominal' }, y: { field: 'val', type: 'quantitative' } },
-              },
-            },
-          },
-          {
-            id: 'heat',
-            blockName: 'SpecChart',
-            props: {
-              data: allMissingRows,
-              spec: {
-                mark: 'heatmap',
-                encoding: {
-                  x: { field: 'arm', type: 'nominal' },
-                  y: { field: 'row', type: 'nominal' },
-                  color: { field: 'val', type: 'quantitative' },
-                },
-              },
-            },
-          },
-          {
-            id: 'catFilter',
-            blockName: 'SpecChart',
-            props: {
-              data: allMissingRows,
-              spec: {
-                mark: 'bar',
-                transform: [{ filter: { field: 'val', gte: -10 } }],
-                encoding: {
-                  x: { field: 'arm', type: 'nominal' },
-                  y: { field: 'val', type: 'quantitative', aggregate: 'mean' },
-                },
-              },
-            },
-          },
-        ],
-      },
+      source: { kind: 'phytory-ui', isStreaming: false, code: allMissingCode },
       locale: 'en',
       fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
     }),
@@ -2031,35 +1960,28 @@ test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA ce
   assert.doesNotMatch(allMissingHtml, />B<\/text>/);
 
   // 3. Categorical mean/median bars exclude missing cells (mean of [10, 10, null, '', 'NA'] === 10, equal to control bar [10])
+  const catMeanRows = [
+    { arm: 'WithMissing', val: 10 },
+    { arm: 'WithMissing', val: 10 },
+    { arm: 'WithMissing', val: null },
+    { arm: 'WithMissing', val: undefined },
+    { arm: 'WithMissing', val: '' },
+    { arm: 'WithMissing', val: 'NA' },
+    { arm: 'Clean10', val: 10 },
+  ];
+  const catMeanSpec = {
+    mark: 'bar',
+    encoding: {
+      x: { field: 'arm', type: 'nominal' },
+      y: { field: 'val', type: 'quantitative', aggregate: 'mean' },
+    },
+  };
   const catMeanHtml = renderToStaticMarkup(
     React.createElement(GenerativeSurface, {
       source: {
-        kind: 'structured-blocks',
-        rootIds: ['catMean'],
-        blocks: [
-          {
-            id: 'catMean',
-            blockName: 'SpecChart',
-            props: {
-              data: [
-                { arm: 'WithMissing', val: 10 },
-                { arm: 'WithMissing', val: 10 },
-                { arm: 'WithMissing', val: null },
-                { arm: 'WithMissing', val: undefined },
-                { arm: 'WithMissing', val: '' },
-                { arm: 'WithMissing', val: 'NA' },
-                { arm: 'Clean10', val: 10 },
-              ],
-              spec: {
-                mark: 'bar',
-                encoding: {
-                  x: { field: 'arm', type: 'nominal' },
-                  y: { field: 'val', type: 'quantitative', aggregate: 'mean' },
-                },
-              },
-            },
-          },
-        ],
+        kind: 'phytory-ui',
+        isStreaming: false,
+        code: `root = SpecChart(${JSON.stringify(catMeanSpec)}, ${JSON.stringify(catMeanRows)})`,
       },
       locale: 'en',
       fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
@@ -2068,4 +1990,291 @@ test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA ce
   const barHeights = [...catMeanHtml.matchAll(/<rect\b[^>]*\bheight="([^"]+)"/g)].map((m) => Number(m[1]));
   assert.equal(barHeights.length, 2);
   assert.equal(barHeights[0], barHeights[1]);
+});
+
+test('Ticket #260: unified Generative Surface Host owns 6-field Canvas sessionId resolution, live canWriteGraph gating, Canvas-local stage-cite parity, and fence pin/send actions', async () => {
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { decodeGraph } = await import('./model.ts');
+  const {
+    dispatchGenerativeSurfaceIntent,
+    pinGenerativeArtifactFenceToStage,
+    pinGenerativeUiFenceToStage,
+    resolveCanvasNodeSessionId,
+    resolveGenerativeSurfaceHostBinding,
+    sendGenerativeUiFenceToCanvas,
+  } = await import('./generative-surface-host.ts');
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-host-260',
+    phytoryWorkspaceId: 'ws-host-260',
+    sessionModeWorkspaceId: 'ws-host-260',
+    sessionModeSessionId: 'sess-mode-260',
+    readOnly: false,
+    recordPresentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+  });
+
+  // 1. Canonical 6-field sessionId resolution matches across CanvasRightDrawer and ThoughtNodeCard
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'req-anchor-260',
+        position: { x: 0, y: 0 },
+        data: {
+          question: 'Request Anchor',
+          response: '',
+          dshSessionId: '',
+        },
+      },
+      {
+        id: 'ans-node-260',
+        position: { x: 420, y: 0 },
+        data: {
+          question: 'Answer Node',
+          response: 'Answer text',
+        },
+      },
+    ],
+    edges: [],
+  });
+  assert.ok(decoded);
+  const requestAnchor = {
+    ...decoded.nodes[0]!,
+    data: {
+      ...decoded.nodes[0]!.data,
+      canvasExecution: {
+        version: 1 as const,
+        attemptId: 'att-1',
+        nodeId: 'req-anchor-260',
+        projectId: 'proj-host-260',
+        sessionId: 'sess-from-request-exec',
+        requestId: 'req-1',
+        delivery: 'accepted' as const,
+        observation: 'completed' as const,
+        status: 'completed' as const,
+        startedAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    },
+  };
+  const answerNode = {
+    ...decoded.nodes[1]!,
+    data: {
+      ...decoded.nodes[1]!.data,
+      canvasAnswer: {
+        sourceId: 'src-260',
+        requestNodeId: 'req-anchor-260',
+        requestId: 'req-1',
+        userMessageId: 'u-1',
+        sessionId: '',
+      },
+    },
+  };
+  useWorkbench.setState({ nodes: [requestAnchor, answerNode] });
+
+  assert.equal(
+    resolveCanvasNodeSessionId(answerNode, undefined, [requestAnchor, answerNode]),
+    'sess-from-request-exec',
+  );
+  const drawerBinding = resolveGenerativeSurfaceHostBinding({
+    kind: 'canvas-node',
+    nodeId: answerNode.id,
+    node: answerNode,
+    containerSurface: 'drawer',
+  });
+  const fullscreenBinding = resolveGenerativeSurfaceHostBinding({
+    kind: 'canvas-node',
+    nodeId: answerNode.id,
+    node: answerNode,
+    containerSurface: 'fullscreen',
+  });
+  assert.equal(drawerBinding.sessionId, 'sess-from-request-exec');
+  assert.equal(fullscreenBinding.sessionId, 'sess-from-request-exec');
+  assert.equal(drawerBinding.workspaceId, 'ws-host-260');
+
+  // 2. Canvas-node artifact onCite routes locally into Canvas branch draft (preserving #256 isolation from Session Mode)
+  assert.ok(drawerBinding.onArtifactCite, 'Canvas target must intercept phytory:stage-cite locally');
+  const citedOk = drawerBinding.onArtifactCite(
+    {
+      type: 'phytory:stage-cite',
+      panelId: 'view-sim',
+      citation: {
+        title: '模拟曲线',
+        summary: 't=48h',
+      },
+      readOnly: true,
+    },
+    { panelId: 'view-sim', formattedFollowupPrompt: '围绕「模拟曲线」（t=48h）继续分析' },
+  );
+  assert.equal(citedOk, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').citedReports.length, 0);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').composerPrefillDraft, null);
+  const wbAfterCite = useWorkbench.getState();
+  const spawnedBranch = wbAfterCite.nodes.find((n) => Boolean(n.data.questionDraft));
+  assert.ok(spawnedBranch);
+  assert.equal(
+    wbAfterCite.edges.some((e) => e.source === answerNode.id && e.target === spawnedBranch.id),
+    true,
+  );
+  assert.match(spawnedBranch.data.questionDraft?.branchQuestionText ?? '', /围绕「模拟曲线」（t=48h）继续分析/);
+
+  // 3. Live canWriteGraph gating blocks Canvas mutations when recordPresentation or readOnly turns on
+  useWorkbench.setState({ recordPresentation: true });
+  assert.equal(
+    drawerBinding.canDispatchIntent({ type: 'prefill_followup', prompt: 'blocked under presentation' }),
+    false,
+  );
+  assert.equal(
+    dispatchGenerativeSurfaceIntent(
+      { type: 'prefill_followup', prompt: 'blocked under presentation' },
+      { kind: 'canvas-node', nodeId: answerNode.id, node: answerNode, containerSurface: 'drawer' },
+    ).status,
+    'blocked',
+  );
+  useWorkbench.setState({ recordPresentation: false });
+
+  // 4. Unified pinToStage / sendToCanvas actions for phytory-ui and phytory-artifact fences
+  const uiPinRes = pinGenerativeUiFenceToStage(
+    {
+      code: 'm1 = Metric("收益", 42, "%", "+4%", "ok")\nroot = Stack([m1])',
+      blockIndex: 0,
+      viewId: 'host-pin-view',
+      title: '宿主固定视图',
+      span: 'wide',
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+  );
+  assert.equal(uiPinRes.applied, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').focusedReportId, 'host-pin-view');
+
+  const artPinRes = pinGenerativeArtifactFenceToStage(
+    {
+      blockIndex: 1,
+      descriptor: {
+        schemaVersion: 'generative-artifact/1',
+        artifactId: 'host-pin-app',
+        viewId: 'view-host-pin-app',
+        title: '宿主微应用',
+        entry: 'index.html',
+      },
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+  );
+  assert.equal(artPinRes.applied, true);
+
+  let handedOffCardId: string | null = null;
+  sendGenerativeUiFenceToCanvas(
+    {
+      code: 'm1 = Metric("收益", 42, "%", "+4%", "ok")\nroot = Stack([m1])',
+      blockIndex: 0,
+      viewId: 'host-pin-view',
+      title: '宿主固定视图',
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+    {
+      coordinator: {
+        handoffReportCardToCanvas: (card) => {
+          handedOffCardId = card.id;
+          return { ok: true, nodeId: 'node-handoff-260', deduplicated: false };
+        },
+      },
+    },
+  );
+  assert.equal(handedOffCardId, 'host-pin-view');
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+});
+
+test('Ticket #263: ReportStageBlocksSurface and ComposedSurface project structured blocks directly with single-mount GenerativeSurface and zero StructuredBlocksAdapter glue', async () => {
+  const { ReportStageBlocksSurface } = await import('../session/ReportStageCard.tsx');
+  const { ComposedSurface } = await import('../canvas/CanvasComposedViewCard.tsx');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-263',
+    phytoryWorkspaceId: 'ws-263',
+    sessionModeWorkspaceId: 'ws-263',
+  });
+
+  const code = 'm1 = Metric("净增益", 18, "%", "+3%", "ok")\nroot = Stack([m1])';
+
+  // 1. ReportStageBlocksSurface renders deterministic summary + single-mount generative_layout
+  const stageHtml = await renderWithLiveStores(
+    React.createElement(ReportStageBlocksSurface, {
+      cardId: 'card-263',
+      workspaceId: 'ws-263',
+      locale: 'zh',
+      blocks: [
+        { id: 'sum-1', kind: 'summary', title: '概览', markdown: '直出结构化摘要' },
+        { id: 'gen-1', kind: 'generative_layout', title: '探索视图', payload: { code } },
+      ],
+    }),
+  );
+  assert.match(stageHtml, /data-report-blocks-stack=""/);
+  assert.match(stageHtml, /直出结构化摘要/);
+  assert.match(stageHtml, /净增益/);
+  assert.equal((stageHtml.match(/data-generative-surface=/g) ?? []).length, 1);
+  assert.doesNotMatch(stageHtml, /data-generative-adapter="structured-blocks"/);
+
+  // 2. ComposedSurface renders deterministic summary + single-mount generative_layout
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { buildComposedViewFromReportCard } = await import('./session-canvas-handoff.ts');
+  const composedCard = buildComposedReportArtifactCard(
+    {
+      id: 'card-263-composed',
+      title: '直出组合视图',
+      blocks: [
+        { id: 'c-sum', kind: 'summary', title: '摘要块', markdown: '画布直出摘要' },
+        { id: 'c-gen', kind: 'generative_layout', title: '画布探索块', payload: { code } },
+      ],
+    },
+    { sessionId: 'sess-263' },
+  );
+  assert.ok(composedCard);
+  const handoff = buildComposedViewFromReportCard(composedCard, {
+    projectId: 'proj-263',
+    workspaceId: 'ws-263',
+    existingNodes: [],
+  });
+  assert.ok(handoff);
+  const receipt = handoff.view.declarations[0]!;
+  const composedHtml = await renderWithLiveStores(
+    React.createElement(ComposedSurface, {
+      nodeId: 'node-263',
+      view: handoff.view,
+      receipt,
+      canMutate: true,
+      surfaceContext: 'canvas-card',
+    }),
+  );
+  assert.match(composedHtml, /data-composed-layout=/);
+  assert.match(composedHtml, /画布直出摘要/);
+  assert.match(composedHtml, /净增益/);
+  assert.equal((composedHtml.match(/data-generative-surface=/g) ?? []).length, 1);
+  assert.doesNotMatch(composedHtml, /data-generative-adapter="structured-blocks"/);
+
+  // 3. Structural ratchet: zero StructuredBlocksAdapter, vacuous z.custom catalogs, or Context side-channels remain
+  const [evaluatorSrc, stageCardSrc, composedCardSrc] = await Promise.all([
+    readFile(new URL('./generative-surface/evaluator.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../session/ReportStageCard.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../canvas/CanvasComposedViewCard.tsx', import.meta.url), 'utf8'),
+  ]);
+  assert.doesNotMatch(evaluatorSrc, /evaluateStructuredBlocks|structured-blocks/);
+  assert.doesNotMatch(stageCardSrc, /createBlockCatalog|StageSurfaceContext|z\.custom|structured-blocks/);
+  assert.doesNotMatch(composedCardSrc, /createBlockCatalog|createContext|z\.custom|structured-blocks/);
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
 });

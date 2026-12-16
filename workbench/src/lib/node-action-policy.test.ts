@@ -3,6 +3,8 @@ import test from 'node:test';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
 import {
   resolveNodeActionCapabilities,
+  resolveNodeCapabilitiesFromState,
+  useNodeCapabilities,
   type NodeActionCapabilities,
   type NodeActionPolicyContext,
 } from './node-action-policy.ts';
@@ -890,4 +892,105 @@ test('ADR-0033 F3: empty-response error/cancelled thoughts suppress promote and 
     workspaceId: 'ws-1',
   });
   assert.equal(emptyMsgNoSessionCaps.canSyncDshTurn, false);
+});
+
+test('useNodeCapabilities and resolveNodeCapabilitiesFromState derive capabilities from live WorkbenchState without synthetic throwaway nodes', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { resetWorkbenchStore, syncWorkbenchSsrState } = await import('./test-adapters.ts');
+
+  const fixtures = makeFixtureByKind(false);
+  const thoughtCardProps = {
+    id: fixtures.thoughtCompleted.node.id,
+    data: fixtures.thoughtCompleted.node.data,
+  };
+
+  assert.equal(
+    resolveNodeCapabilitiesFromState(null, {
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'project',
+      projectId: 'proj-1',
+      phytoryWorkspaceId: 'ws-1',
+    }),
+    null,
+  );
+
+  const corpusFileCaps = resolveNodeCapabilitiesFromState(
+    fixtures.fileImported.node,
+    {
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'corpus',
+      projectId: 'proj-1',
+      phytoryWorkspaceId: 'ws-1',
+    },
+  );
+  assert.equal(corpusFileCaps.canCreateSourceExcerpt, false);
+  assert.equal(corpusFileCaps.canReplaceSourceCopy, false);
+
+  let capturedThought: NodeActionCapabilities | null = null;
+  let capturedNull: NodeActionCapabilities | null = null;
+  let capturedSourceReader: NodeActionCapabilities | null = null;
+
+  function CapabilityProbe() {
+    capturedThought = useNodeCapabilities(thoughtCardProps, { hasLinkedChartViewer: true });
+    capturedNull = useNodeCapabilities(undefined);
+    capturedSourceReader = useNodeCapabilities(fixtures.fileImported.node, {
+      sourceTarget: {
+        isFolder: false,
+        hasWorkspacePath: true,
+        degradationCode: 'missing',
+      },
+    });
+    return React.createElement('span', {
+      'data-can-mutate': String(capturedThought?.canMutateNode),
+    });
+  }
+
+  try {
+    syncWorkbenchSsrState({
+      ready: true,
+      source: 'project',
+      projectId: 'proj-1',
+      phytoryWorkspaceId: 'ws-1',
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      nodes: [fixtures.thoughtCompleted.node, fixtures.fileImported.node],
+      edges: [],
+    });
+
+    const htmlWritable = renderToStaticMarkup(React.createElement(CapabilityProbe));
+    assert.match(htmlWritable, /data-can-mutate="true"/);
+    assert.equal(capturedNull, null);
+    assert.equal(capturedThought!.canMutateNode, true);
+    assert.equal(capturedThought!.canLocateLinkedChartViewer, true);
+    assert.equal(capturedSourceReader!.canRelocateSourcePath, true);
+    assert.equal(capturedSourceReader!.canOpenSourceWithSystemApp, false);
+
+    syncWorkbenchSsrState({
+      ready: true,
+      source: 'project',
+      projectId: 'proj-1',
+      phytoryWorkspaceId: 'ws-1',
+      readOnly: false,
+      recordPresentation: true,
+      switchingProject: false,
+      projectRecovery: null,
+      nodes: [fixtures.thoughtCompleted.node, fixtures.fileImported.node],
+      edges: [],
+    });
+    const htmlPresentation = renderToStaticMarkup(React.createElement(CapabilityProbe));
+    assert.match(htmlPresentation, /data-can-mutate="false"/);
+    assert.equal(capturedThought!.canMutateNode, false);
+    assert.equal(capturedThought!.canOpenDetails, true);
+  } finally {
+    resetWorkbenchStore();
+  }
 });

@@ -64,7 +64,6 @@ const MENU_COPY = Object.freeze({
     front: '前置全部窗口',
     close: '关闭',
     helpMenu: '帮助',
-    openGuidedTutorial: '打开教程导览画布',
     openReleases: '查看版本与手动下载 (GitHub Releases)…',
     troubleshooting: '故障排查',
     openDataDir: '打开数据目录',
@@ -123,7 +122,6 @@ const MENU_COPY = Object.freeze({
     front: 'Bring All to Front',
     close: 'Close',
     helpMenu: 'Help',
-    openGuidedTutorial: 'Open Guided Tutorial',
     openReleases: 'View Releases & Manual Download (GitHub Releases)…',
     troubleshooting: 'Troubleshooting',
     openDataDir: 'Open Data Directory',
@@ -316,8 +314,6 @@ export function buildDesktopMenuTemplate({
   const helpMenu = {
     label: copy.helpMenu,
     submenu: [
-      commandItem('open-guided-tutorial', copy.openGuidedTutorial),
-      { type: 'separator' },
       {
         id: 'open-releases',
         label: copy.openReleases,

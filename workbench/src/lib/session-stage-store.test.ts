@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import {
   extractSessionArtifactCards,
@@ -7,7 +11,6 @@ import {
 import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildCitedReportsContextPrefix,
-  buildIsolatedPanelInitPayload,
   buildReportCitationChip,
   buildStageContextChipPayload,
   buildStageContextPrefix,
@@ -15,26 +18,27 @@ import {
   composeSessionTurnPrompt,
   createSessionStageStore,
   extractStageEventsFromSessionLog,
-  isQueryablePresetCard,
   splitUserCitedPrefix,
   useSessionStageStore,
 } from './session-stage-store.ts';
-import { createPresentationModeStore } from './isolated-panel-coordinator.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+import {
+  buildIsolatedPanelInitPayload,
+  createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
+} from './isolated-panel-coordinator.ts';
 import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 import {
   createHttpWorkspaceReportsTransport,
-  createMemoryWorkspaceReportsTransport,
   type VariableDictionarySlice,
-  type WorkspaceReportQueryRequest,
+  type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
 
-const PRESET_CARD: ReportStageCard = {
+const SAVED_VIEW_CARD: ReportStageCard = {
   id: 'throughput-trend',
-  kind: 'preset',
+  kind: 'saved_view',
   title: '批次吞吐与失败率趋势',
-  badge: '预设报表 · WORKSPACE',
-  source: 'workspace_local',
+  badge: '已保存视图',
+  source: 'workspace_view',
   status: 'ready',
   pinned: false,
   stale: false,
@@ -70,24 +74,20 @@ const PRESET_CARD: ReportStageCard = {
   },
 };
 
-test('applyStageAction handles all 4 base actions cleanly and triggers single-card refresh on set_report_filters', async () => {
+test('applyStageAction handles base actions cleanly and rejects retired set_report_filters fail-closed', async () => {
   const wsId = 'ws-perf';
-  const queriedIds: string[] = [];
   const store = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchQuery: (request) => {
-        queriedIds.push(request.reportId);
-        return {
-          ok: true,
-          fingerprint: 'fp-1',
-          card: { ...PRESET_CARD, activeFilters: request.filters },
-        };
-      },
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true, cards: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
     }),
   );
-  store.getState().seedCards(wsId, [PRESET_CARD]);
+  store.getState().seedCards(wsId, [SAVED_VIEW_CARD]);
 
-  // Move to artifacts tab so preset card is currently hidden
+  // Move to artifacts tab so saved_view card is currently hidden
   store.getState().setCategory(wsId, 'artifacts');
   assert.equal(store.getState().getWorkspaceSlice(wsId).category, 'artifacts');
 
@@ -100,8 +100,8 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
   assert.equal(store.getState().getWorkspaceSlice(wsId).focusedReportId, 'throughput-trend');
   assert.equal(store.getState().getWorkspaceSlice(wsId).category, 'overview');
 
-  // 2. set_report_filters validates against declared filter schema and runs read-only query for target card only
-  const filterRes = store.getState().applyStageAction(
+  // 2. Retired set_report_filters fails closed
+  const retiredFilterRes = store.getState().applyStageAction(
     wsId,
     {
       schema_version: 'stage-action/1',
@@ -112,16 +112,8 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
     },
     { autoRefresh: true },
   );
-  assert.equal(filterRes.applied, true);
-  assert.equal(filterRes.needsQueryRefresh, true);
-  assert.deepEqual(filterRes.filters, { window: '30d', only_errors: true });
-
-  // Wait one microtask tick for async queryReportCard
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(queriedIds, ['throughput-trend']);
-  const sliceAfterFilter = store.getState().getWorkspaceSlice(wsId);
-  assert.equal(sliceAfterFilter.agentUpdatedFilterReportIds['throughput-trend'], true);
-  assert.deepEqual(sliceAfterFilter.filtersByReportId['throughput-trend'], { window: '30d', only_errors: true });
+  assert.equal(retiredFilterRes.applied, false);
+  assert.ok(retiredFilterRes.fallbackNotice);
 
   // 3. emit_composed_report normalizes and prepends live artifact card
   const emitRes = store.getState().applyStageAction(wsId, {
@@ -164,7 +156,7 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
 test('applyStageAction rejects retired namespaced pack actions, unknown actions, mutating flags, XSS, and out-of-schema payloads fail-closed', () => {
   useSessionStageStore.getState().reset();
   const wsId = 'ws-pack';
-  useSessionStageStore.getState().seedCards(wsId, [PRESET_CARD]);
+  useSessionStageStore.getState().seedCards(wsId, [SAVED_VIEW_CARD]);
 
   // Retired namespaced `<packId>:<actionName>` -> fail-closed
   const unregistered = useSessionStageStore.getState().applyStageAction(
@@ -201,7 +193,7 @@ test('applyStageAction rejects retired namespaced pack actions, unknown actions,
   });
   assert.equal(xss.applied, false);
 
-  // Invalid filter option against card filter schema -> fail-closed
+  // Retired set_report_filters -> fail-closed
   const badFilter = useSessionStageStore.getState().applyStageAction(
     wsId,
     {
@@ -219,7 +211,7 @@ test('applyStageAction rejects retired namespaced pack actions, unknown actions,
 test('buildReportCitationChip and buildCitedReportsContextPrefix format concise incremental context', () => {
   assert.equal(buildCitedReportsContextPrefix([]), '');
 
-  const chip = buildReportCitationChip(PRESET_CARD, {
+  const chip = buildReportCitationChip(SAVED_VIEW_CARD, {
     activeFilters: { window: '30d', only_errors: true },
     selectedRowIndices: [1, 2],
   });
@@ -324,12 +316,11 @@ test('extractStageEventsFromSessionLog and ingestSessionLogEvents extract charts
   assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).actionLog.length, 2);
 });
 
-test('selective cross-card subscription refresh queries ONLY visible ready non-stale subscribed cards', async () => {
+test('shared filters, semantic missing toggle, focus entity, and stage view switching update store state cleanly', async () => {
   const wsId = 'ws-linked';
-  const queriedBodies: WorkspaceReportQueryRequest[] = [];
 
   const transport = createHttpWorkspaceReportsTransport({
-    fetchImpl: async (input, init) => {
+    fetchImpl: async (input) => {
       const url = String(input);
       if (url.includes('/list')) {
         return new Response(JSON.stringify({
@@ -367,9 +358,6 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
               cards: [
                 { reportId: 'card-sub-site', span: 'wide', order: 1 },
                 { reportId: 'card-sub-entity', span: 'compact', order: 2 },
-                { reportId: 'card-unsubscribed', span: 'half', order: 3 },
-                { reportId: 'card-stale', span: 'half', order: 4 },
-                { reportId: 'card-degraded', span: 'half', order: 5 },
               ],
               readOnly: true,
             },
@@ -437,10 +425,10 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
           cards: [
             {
               id: 'card-sub-site',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '订阅中心与缺失码卡片',
-              badge: 'DUCKDB',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'view-main',
               span: 'wide',
               subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true },
@@ -450,10 +438,10 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
             },
             {
               id: 'card-sub-entity',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '订阅实体卡片',
-              badge: 'DUCKDB',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'view-main',
               span: 'compact',
               subscribesTo: { focusEntity: true, focusEntityKey: 'record_id', respectsSemanticMissing: false },
@@ -462,48 +450,11 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
               stale: false,
             },
             {
-              id: 'card-unsubscribed',
-              kind: 'preset',
-              title: '未订阅卡片',
-              badge: 'SQLITE',
-              source: 'workspace_local',
-              stageViewId: 'view-main',
-              span: 'half',
-              status: 'ready',
-              pinned: false,
-              stale: false,
-            },
-            {
-              id: 'card-stale',
-              kind: 'preset',
-              title: '陈旧卡片',
-              badge: 'DUCKDB',
-              source: 'workspace_local',
-              stageViewId: 'view-main',
-              subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true, focusEntity: true },
-              status: 'ready',
-              pinned: false,
-              stale: true,
-            },
-            {
-              id: 'card-degraded',
-              kind: 'preset',
-              title: '降级卡片',
-              badge: 'pack-x',
-              source: 'domain_pack',
-              packId: 'pack-x',
-              stageViewId: 'view-main',
-              subscribesTo: { sharedFilters: ['site'] },
-              status: 'degraded',
-              pinned: false,
-              stale: false,
-            },
-            {
               id: 'card-bg-hidden',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '隐藏视角订阅卡片',
-              badge: 'DUCKDB',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'view-hidden',
               subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true, focusEntity: true },
               status: 'ready',
@@ -511,31 +462,7 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
               stale: false,
             },
           ],
-          presets: { domainPackCount: 1, workspaceLocalCount: 5 },
-          warnings: [],
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      if (url.includes('/query')) {
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
-        queriedBodies.push(parsed);
-        const existing = store.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === parsed.reportId);
-        return new Response(JSON.stringify({
-          ok: true,
-          cached: false,
-          stale: false,
-          fingerprint: 'fp-1',
-          analysisIndexFingerprint: 'idx-fp-1',
-          excludeSemanticMissing: parsed.excludeSemanticMissing !== false,
-          card: existing ?? {
-            id: String(parsed.reportId),
-            kind: 'preset',
-            title: String(parsed.reportId),
-            badge: 'DUCKDB',
-            source: 'workspace_local',
-            status: 'ready',
-            pinned: false,
-            stale: false,
-          },
+          savedViews: { count: 3 },
           warnings: [],
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -551,50 +478,24 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
   assert.equal(initialSlice.analysisIndexFingerprint, 'idx-fp-1');
   assert.equal(initialSlice.variableDictionary?.id, 'dict-1');
 
-  // 1. Changing shared filter `site` queries ONLY `card-sub-site` (NOT unsubscribed, NOT stale, NOT degraded, NOT hidden view)
-  await store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 0 });
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
-  assert.deepEqual(queriedBodies[0]?.sharedFilters, { site: 'S1' });
-  assert.equal(queriedBodies[0]?.excludeSemanticMissing, true);
+  // 1. Shared filters, semantic missing toggle, and focused entity update stage slice
+  await store.getState().setSharedFilters(wsId, { site: 'S1' });
+  assert.equal(store.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S1');
 
-  // 2. Toggling `excludeSemanticMissing` queries ONLY `card-sub-site`
-  queriedBodies.splice(0);
-  await store.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 0 });
+  await store.getState().setExcludeSemanticMissing(wsId, false);
   assert.equal(store.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, false);
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
-  assert.equal(queriedBodies[0]?.excludeSemanticMissing, false);
 
-  // 3. Focusing an entity with matching key queries ONLY `card-sub-entity`
-  queriedBodies.splice(0);
-  await store.getState().setFocusedEntity(
-    wsId,
-    { key: 'record_id', value: 'R-42', label: '记录 R-42' },
-    { debounceMs: 0 },
-  );
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-entity']);
-  assert.deepEqual(queriedBodies[0]?.focusedEntity, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
+  await store.getState().setFocusedEntity(wsId, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
+  assert.deepEqual(store.getState().getWorkspaceSlice(wsId).focusedEntity, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
 
-  // 4. Focusing an entity with an UNMATCHED key triggers ZERO queries
-  queriedBodies.splice(0);
-  await store.getState().setFocusedEntity(
-    wsId,
-    { key: 'other_key', value: 'X-1' },
-    { debounceMs: 0 },
-  );
-  assert.equal(queriedBodies.length, 0);
-
-  // 5. Stage actions `set_shared_filters`, `focus_entity`, `switch_stage_view` mutate store & trigger selective refresh
-  queriedBodies.splice(0);
+  // 2. Stage actions `set_shared_filters`, `focus_entity`, `switch_stage_view` mutate store cleanly
   const actFilter = store.getState().applyStageAction(
     wsId,
     { action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: true, readOnly: true },
-    { autoRefresh: true },
   );
   assert.equal(actFilter.applied, true);
-  await new Promise((resolve) => setTimeout(resolve, 15));
   assert.equal(store.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
   assert.equal(store.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, true);
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
 
   const actSwitch = store.getState().applyStageAction(
     wsId,
@@ -603,19 +504,12 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
   assert.equal(actSwitch.applied, true);
   assert.equal(store.getState().getWorkspaceSlice(wsId).activeStageViewId, 'view-hidden');
 
-  // After switching to `view-hidden`, changing `site` now refreshes ONLY `card-bg-hidden`!
-  queriedBodies.splice(0);
-  await store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 0 });
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
-
-  // Resetting shared filters restores defaults and clears focused entity
-  queriedBodies.splice(0);
-  await store.getState().resetSharedFilters(wsId, { debounceMs: 0 });
+  // 3. Resetting shared filters restores defaults and clears focused entity
+  await store.getState().resetSharedFilters(wsId);
   const afterReset = store.getState().getWorkspaceSlice(wsId);
   assert.equal(afterReset.focusedEntity, null);
   assert.equal(afterReset.excludeSemanticMissing, true);
   assert.equal(afterReset.sharedFilters.site, 'all');
-  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
 });
 
 test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw table rows, and honor turn/workspace dismissal', () => {
@@ -628,10 +522,10 @@ test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw tabl
   useSessionStageStore.getState().seedCards(wsId, [
     {
       id: 'cohort-summary',
-      kind: 'preset',
+      kind: 'saved_view',
       title: '队列概览',
-      badge: 'DUCKDB',
-      source: 'workspace_local',
+      badge: '已保存视图',
+      source: 'workspace_view',
       stageViewId: 'cohort-overview',
       status: 'ready',
       pinned: false,
@@ -640,10 +534,10 @@ test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw tabl
     },
     {
       id: 'trajectory-trend',
-      kind: 'preset',
+      kind: 'saved_view',
       title: '纵向趋势',
-      badge: 'DUCKDB',
-      source: 'workspace_local',
+      badge: '已保存视图',
+      source: 'workspace_view',
       stageViewId: 'cohort-overview',
       status: 'ready',
       pinned: false,
@@ -872,7 +766,7 @@ test('extractStageEventsFromSessionLog and applyStageAction handle extended acti
 
 test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelInitPayload preserve read-only contracts', () => {
   const wsId = 'ws-panel-helpers';
-  const store = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const store = createSessionStageStore();
   store.getState().setComposerPrefillDraft(wsId, {
     text: '请解释候选实体 G-42 的排序依据',
     panelId: 'mini-panel-1',
@@ -885,10 +779,10 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
 
   const panelCard: ReportStageCard = {
     id: 'mini-panel-1',
-    kind: 'preset',
+    kind: 'artifact',
     title: '网络微面板',
-    badge: 'WORKSPACE',
-    source: 'workspace_local',
+    badge: '生成式微应用',
+    source: 'session_artifact',
     status: 'ready',
     pinned: false,
     stale: false,
@@ -1002,123 +896,6 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
   const emptyWs = 'ws-empty-present-guard';
   assert.equal(coordinator.enterStagePresentation(emptyWs), false);
   assert.equal(coordinator.getPresentationState().active, false);
-});
-
-test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {
-  const wsId = 'ws-debounce-merge';
-
-  const cardSite: ReportStageCard = {
-    id: 'card-site',
-    kind: 'preset',
-    title: '中心订阅卡',
-    badge: 'DUCKDB',
-    source: 'workspace_local',
-    subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: false },
-    status: 'ready',
-    pinned: false,
-    stale: false,
-  };
-  const cardAge: ReportStageCard = {
-    id: 'card-age',
-    kind: 'preset',
-    title: '年龄订阅卡',
-    badge: 'DUCKDB',
-    source: 'workspace_local',
-    subscribesTo: { sharedFilters: ['age'], respectsSemanticMissing: false },
-    status: 'ready',
-    pinned: false,
-    stale: false,
-  };
-  const cardMissing: ReportStageCard = {
-    id: 'card-missing',
-    kind: 'preset',
-    title: '缺失码订阅卡',
-    badge: 'DUCKDB',
-    source: 'workspace_local',
-    subscribesTo: { respectsSemanticMissing: true },
-    status: 'ready',
-    pinned: false,
-    stale: false,
-  };
-  const cardEntity: ReportStageCard = {
-    id: 'card-entity',
-    kind: 'preset',
-    title: '聚焦实体订阅卡',
-    badge: 'DUCKDB',
-    source: 'workspace_local',
-    subscribesTo: { focusEntity: true, focusEntityKey: 'subject_id', respectsSemanticMissing: false },
-    status: 'ready',
-    pinned: false,
-    stale: false,
-  };
-
-  const queriedIds: string[] = [];
-  let shouldThrow = false;
-  const store = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchQuery: (request) => {
-        if (shouldThrow) {
-          throw new Error('simulated transport explosion');
-        }
-        queriedIds.push(request.reportId);
-        const matched = [cardSite, cardAge, cardMissing, cardEntity].find((c) => c.id === request.reportId) ?? cardSite;
-        return {
-          ok: true,
-          fingerprint: 'fp-debounce',
-          card: matched,
-        };
-      },
-    }),
-  );
-
-  store.getState().seedCards(wsId, [cardSite, cardAge, cardMissing, cardEntity]);
-  store.getState().seedStageState(wsId, {
-    loadedOnce: true,
-    excludeSemanticMissing: true,
-  });
-
-  // 1. Fire 4 rapid debounced updates before the 40ms window expires:
-  //    site filter -> age filter -> semantic missing toggle -> focus entity
-  const p1 = store.getState().setSharedFilters(wsId, { site: 'S2' }, { debounceMs: 40 });
-  const p2 = store.getState().setSharedFilters(wsId, { age: { min: 50, max: 70 } }, { debounceMs: 40 });
-  const p3 = store.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 40 });
-  const p4 = store.getState().setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-1' }, { debounceMs: 40 });
-
-  // Every single promise MUST resolve (none leaked/hung) within timeout
-  const settled = await Promise.race([
-    Promise.all([p1, p2, p3, p4]).then(() => 'all-settled'),
-    new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 500)),
-  ]);
-  assert.equal(settled, 'all-settled', 'All debounced refresh promises must settle without leaking');
-  assert.deepEqual([...queriedIds].sort(), ['card-age', 'card-entity', 'card-missing', 'card-site']);
-
-  // 2. Debounced call followed immediately by debounceMs: 0 flushes merged keys and settles both promises
-  queriedIds.length = 0;
-  const pDebounced = store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 120 });
-  const pImmediate = store.getState().setSharedFilters(wsId, { age: { min: 40, max: 60 } }, { debounceMs: 0 });
-  const immediateSettled = await Promise.race([
-    Promise.all([pDebounced, pImmediate]).then(() => 'both-settled'),
-    new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 300)),
-  ]);
-  assert.equal(immediateSettled, 'both-settled');
-  assert.deepEqual([...queriedIds].sort(), ['card-age', 'card-site']);
-
-  // 3. Rejection inside underlying transport rejects ALL queued debounced promises cleanly (no unhandled rejections)
-  shouldThrow = true;
-  await store.getState().setSharedFilters(wsId, { site: 'S3', age: { min: 10, max: 20 } }, { refresh: false });
-  const r1 = store.getState().refreshSubscribedVisibleCards(
-    wsId,
-    { kind: 'shared_filter', keys: ['site'] },
-    { debounceMs: 25 },
-  );
-  const r2 = store.getState().refreshSubscribedVisibleCards(
-    wsId,
-    { kind: 'shared_filter', keys: ['age'] },
-    { debounceMs: 25 },
-  );
-  const results = await Promise.allSettled([r1, r2]);
-  assert.equal(results[0]?.status, 'rejected');
-  assert.equal(results[1]?.status, 'rejected');
 });
 
 test('Variable Dictionary wires server-side search, group filtering, pagination append, and renders 加载更多 for >200 variables (Finding 9)', async () => {
@@ -1307,11 +1084,16 @@ test('live emit_composed_report card IDs match host /list extracted artifact IDs
 
   const hostCards = extractSessionArtifactCards(logText, { updatedAt: 1700000000000 });
   const store = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => ({
-        workspaceId: wsId,
-        cards: hostCards,
-      }),
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            workspaceId: wsId,
+            cards: hostCards,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
     }),
   );
 
@@ -1330,219 +1112,304 @@ test('live emit_composed_report card IDs match host /list extracted artifact IDs
   assert.deepEqual(afterRefreshCards.map((c) => c.id).sort(), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
 });
 
-test('Slice 5 (#249): viewId live creation focuses Stage, subsequent revisions update in place with bounded Undo/Redo stack, and Save to Workspace Views persists .phytory/views/<viewId>.json without triggering SQL /query', async () => {
-  const wsId = 'ws-view-evolution';
-  const savedViewsOnDisk = new Map<string, Record<string, unknown>>();
+async function createRealHostStageTransportBridge(wsId: string, wsDir: string, stateDir: string): Promise<{
+  transport: WorkspaceReportsTransport;
+  getSqlQueryCalls: () => number;
+  getListCalls: () => number;
+  dispose: () => Promise<void>;
+}> {
   let sqlQueryCalls = 0;
-
-  const store = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => ({
-        workspaceId: wsId,
-        cards: [
-          {
-            id: 'preset-baseline',
-            title: '基线预设报表',
-            badge: '预设报表',
-            kind: 'preset',
-            source: 'workspace_local',
-            status: 'ready',
-            pinned: false,
-            stale: false,
-            blocks: [{ id: 's0', kind: 'summary', markdown: '基线摘要' }],
-          },
-          ...[...savedViewsOnDisk.entries()].map(([viewId, saved]) => ({
-            id: viewId,
-            viewId,
-            title: String(saved.title ?? viewId),
-            badge: '工作区视图',
-            kind: 'preset' as const,
-            source: 'workspace_view' as const,
-            status: 'ready' as const,
-            pinned: false,
-            stale: false,
-            blocks: (saved.blocks as ReportStageCard['blocks']) ?? [],
-            provenance: { sourcePath: `.phytory/views/${viewId}.json` },
-          })),
-        ],
-      }),
-      fetchQuery: (req) => {
-        sqlQueryCalls += 1;
-        return {
-          ok: false,
-          status: 404,
-          card: null,
-          warnings: [],
-          error: `unexpected SQL query for ${req.reportId}`,
-        };
-      },
-      saveView: (req) => {
-        assert.equal(req.confirmed, true);
-        savedViewsOnDisk.set(req.viewId, req.view);
-        return {
-          ok: true,
-          status: 200,
-          viewId: req.viewId,
-          relativePath: `.phytory/views/${req.viewId}.json`,
-        };
-      },
-    }),
-  );
-
-  await store.getState().loadWorkspaceStage(wsId);
-
-  const storeAny = store.getState() as unknown as {
-    upsertGenerativeStageView: (
-      workspaceId: string | null,
-      input: {
-        viewId: string;
-        title: string;
-        code: string;
-        sessionId?: string | null;
-        eventId?: string;
-      },
-    ) => { applied: boolean; reportId?: string };
-    undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
-    redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
-    getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => {
-      versionNumber: number;
-      totalVersions: number;
-      canUndo: boolean;
-      canRedo: boolean;
-      isSaved: boolean;
-    } | null;
-    saveStageViewToWorkspace: (
-      workspaceId: string | null,
-      cardIdOrViewId: string,
-    ) => Promise<{ ok: boolean; viewId?: string; relativePath?: string; error?: string }>;
+  let listCalls = 0;
+  const reportsMod = (await import(new URL('../../dsh/workspace-reports.mjs', import.meta.url).href)) as {
+    createWorkspaceReportsHandler: (ctx: unknown, config?: Record<string, unknown>) => (req: unknown, res: unknown) => Promise<void>;
   };
-
-  assert.equal(typeof storeAny.upsertGenerativeStageView, 'function');
-
-  // 1. Creating a new viewId adds and focuses it on Workspace Report Stage
-  const v1Code = 'k = KpiStrip([{ label: "N", value: "120" }], "第一版")\nroot = Stack([k])';
-  const r1 = storeAny.upsertGenerativeStageView(wsId, {
-    viewId: 'cohort-overview',
-    title: '队列总览 v1',
-    code: v1Code,
-    sessionId: 'sess-1',
-    eventId: 'fence:sess-1:t0:b0',
+  const genMod = (await import(new URL('../../dsh/generative-artifacts.mjs', import.meta.url).href)) as {
+    createGenerativeArtifactsService: (ctx: unknown, config?: Record<string, unknown>) => { dispose: () => Promise<void> };
+    createGenerativeArtifactsHandler: (ctx: unknown, config?: Record<string, unknown>, svc?: unknown) => (req: unknown, res: unknown) => Promise<void>;
+  };
+  const ctx = {
+    workspaceRegistry: {
+      get: (id: string) => (id === wsId ? { id, path: wsDir } : undefined),
+    },
+  };
+  const artifactService = genMod.createGenerativeArtifactsService(ctx, { stateDir });
+  const reportsHandler = reportsMod.createWorkspaceReportsHandler(ctx, {
+    generativeArtifactsService: artifactService,
   });
-  assert.equal(r1.applied, true);
-  let slice = store.getState().getWorkspaceSlice(wsId);
-  assert.equal(slice.focusedReportId, 'cohort-overview');
-  const idxBefore = slice.cards.findIndex((c) => c.id === 'cohort-overview');
-  assert.ok(idxBefore >= 0);
-  const fpV1 = slice.cards[idxBefore]!.fingerprint;
-  assert.ok(fpV1);
+  const artifactsHandler = genMod.createGenerativeArtifactsHandler(ctx, { stateDir }, artifactService);
 
-  // Pin it and unfocus to verify in-place preservation on v2
-  store.getState().togglePinReport(wsId, 'cohort-overview', true);
-  store.getState().focusReport(wsId, null);
-
-  // 2. Subsequent revision with the same viewId updates IN PLACE and pushes v1 onto undo stack
-  const v2Code = 'k = KpiStrip([{ label: "N", value: "240" }], "第二版")\nroot = Stack([k])';
-  const r2 = storeAny.upsertGenerativeStageView(wsId, {
-    viewId: 'cohort-overview',
-    title: '队列总览 v2',
-    code: v2Code,
-    sessionId: 'sess-1',
-    eventId: 'fence:sess-1:t1:b0',
-  });
-  assert.equal(r2.applied, true);
-  slice = store.getState().getWorkspaceSlice(wsId);
-  const idxAfter = slice.cards.findIndex((c) => c.id === 'cohort-overview');
-  assert.equal(idxAfter, idxBefore, 'viewId revision must update card in place');
-  assert.equal(slice.cards[idxAfter]!.title, '队列总览 v2');
-  assert.equal(slice.cards[idxAfter]!.pinned, true);
-  assert.notEqual(slice.cards[idxAfter]!.fingerprint, fpV1);
-
-  let meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
-  assert.deepEqual(
-    { v: meta?.versionNumber, total: meta?.totalVersions, undo: meta?.canUndo, redo: meta?.canRedo },
-    { v: 2, total: 2, undo: true, redo: false },
-  );
-
-  // 3. One-click Undo reverts to v1; re-ingesting same settled fence eventId does NOT clobber Undo
-  assert.equal(storeAny.undoStageViewRevision(wsId, 'cohort-overview'), true);
-  slice = store.getState().getWorkspaceSlice(wsId);
-  assert.equal(slice.cards[idxAfter]!.title, '队列总览 v1');
-  assert.equal(slice.cards[idxAfter]!.fingerprint, fpV1);
-
-  storeAny.upsertGenerativeStageView(wsId, {
-    viewId: 'cohort-overview',
-    title: '队列总览 v2',
-    code: v2Code,
-    sessionId: 'sess-1',
-    eventId: 'fence:sess-1:t1:b0',
-  });
-  assert.equal(
-    store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title,
-    '队列总览 v1',
-    'duplicate settled fence eventId must not clobber user Undo state',
-  );
-
-  // Redo restores v2
-  assert.equal(storeAny.redoStageViewRevision(wsId, 'cohort-overview'), true);
-  assert.equal(store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title, '队列总览 v2');
-
-  // 4. Bounded version stack cap (MAX_STAGE_VIEW_REVISIONS = 16)
-  for (let i = 3; i <= 20; i++) {
-    store.getState().applyStageAction(wsId, {
-      action: 'emit_composed_report',
-      viewId: 'cohort-overview',
-      title: `队列总览 v${i}`,
-      blocks: [
-        {
-          id: 'gen-1',
-          kind: 'generative_layout',
-          payload: { code: `k = KpiStrip([{ label: "Rev", value: "${i}" }])\nroot = Stack([k])` },
+  const transport = createHttpWorkspaceReportsTransport({
+    fetchImpl: async (input, init) => {
+      const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (parsed.pathname.endsWith('/reports/query')) sqlQueryCalls += 1;
+      if (parsed.pathname.endsWith('/reports/list')) listCalls += 1;
+      const rawBody = typeof init?.body === 'string' ? init.body : null;
+      const req = Readable.from(rawBody === null ? [] : [rawBody]) as Readable & {
+        method: string;
+        url: string;
+        headers: Record<string, string>;
+      };
+      req.method = method;
+      req.url = `${parsed.pathname}${parsed.search}`;
+      req.headers = {
+        host: '127.0.0.1:3080',
+        ...(method !== 'GET' ? { origin: 'http://127.0.0.1:3080', 'content-type': 'application/json' } : {}),
+      };
+      const chunks: Buffer[] = [];
+      let status = 200;
+      let headers: Record<string, string> = {};
+      const res = {
+        writeHead(s: number, h: Record<string, string> = {}) {
+          status = s;
+          headers = h;
         },
-      ],
+        end(chunk?: string | Buffer) {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        },
+      };
+      const targetHandler = parsed.pathname.includes('/generative-artifacts/')
+        ? artifactsHandler
+        : reportsHandler;
+      await targetHandler(req, res);
+      return new Response(Buffer.concat(chunks).toString('utf8'), { status, headers });
+    },
+  });
+
+  return {
+    transport,
+    getSqlQueryCalls: () => sqlQueryCalls,
+    getListCalls: () => listCalls,
+    dispose: () => artifactService.dispose(),
+  };
+}
+
+test('Slice 5 (#249): viewId live creation focuses Stage, subsequent revisions update in place with bounded Undo/Redo stack, and Save to Workspace Views persists .phytory/views/<viewId>.json without triggering SQL /query', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-stage-slice5-'));
+  try {
+    const wsId = 'ws-view-evolution';
+    const wsDir = join(rootDir, wsId);
+    await mkdir(wsDir, { recursive: true });
+    const bridge = await createRealHostStageTransportBridge(wsId, wsDir, join(rootDir, 'state'));
+
+    const store = createSessionStageStore(bridge.transport);
+    await store.getState().loadWorkspaceStage(wsId);
+
+    // 1. Creating a new viewId adds and focuses it on Workspace Report Stage
+    const v1Code = 'k = KpiStrip([{ label: "N", value: "120" }], "第一版")\nroot = Stack([k])';
+    const r1 = store.getState().upsertGenerativeStageView(wsId, {
+      viewId: 'cohort-overview',
+      title: '队列总览 v1',
+      code: v1Code,
+      sessionId: 'sess-1',
+      eventId: 'fence:sess-1:t0:b0',
     });
+    assert.equal(r1.applied, true);
+    let slice = store.getState().getWorkspaceSlice(wsId);
+    assert.equal(slice.focusedReportId, 'cohort-overview');
+    const idxBefore = slice.cards.findIndex((c) => c.id === 'cohort-overview');
+    assert.ok(idxBefore >= 0);
+    const fpV1 = slice.cards[idxBefore]!.fingerprint;
+    assert.ok(fpV1);
+
+    // Pin it and unfocus to verify in-place preservation on v2
+    store.getState().togglePinReport(wsId, 'cohort-overview', true);
+    store.getState().focusReport(wsId, null);
+
+    // 2. Subsequent revision with the same viewId updates IN PLACE and pushes v1 onto undo stack
+    const v2Code = 'k = KpiStrip([{ label: "N", value: "240" }], "第二版")\nroot = Stack([k])';
+    const r2 = store.getState().upsertGenerativeStageView(wsId, {
+      viewId: 'cohort-overview',
+      title: '队列总览 v2',
+      code: v2Code,
+      sessionId: 'sess-1',
+      eventId: 'fence:sess-1:t1:b0',
+    });
+    assert.equal(r2.applied, true);
+    slice = store.getState().getWorkspaceSlice(wsId);
+    const idxAfter = slice.cards.findIndex((c) => c.id === 'cohort-overview');
+    assert.equal(idxAfter, idxBefore, 'viewId revision must update card in place');
+    assert.equal(slice.cards[idxAfter]!.title, '队列总览 v2');
+    assert.equal(slice.cards[idxAfter]!.pinned, true);
+    assert.notEqual(slice.cards[idxAfter]!.fingerprint, fpV1);
+
+    let meta = store.getState().getStageViewVersionMeta(wsId, 'cohort-overview');
+    assert.deepEqual(
+      { v: meta?.versionNumber, total: meta?.totalVersions, undo: meta?.canUndo, redo: meta?.canRedo },
+      { v: 2, total: 2, undo: true, redo: false },
+    );
+
+    // 3. One-click Undo reverts to v1; re-ingesting same settled fence eventId does NOT clobber Undo
+    assert.equal(store.getState().undoStageViewRevision(wsId, 'cohort-overview'), true);
+    slice = store.getState().getWorkspaceSlice(wsId);
+    assert.equal(slice.cards[idxAfter]!.title, '队列总览 v1');
+    assert.equal(slice.cards[idxAfter]!.fingerprint, fpV1);
+
+    store.getState().upsertGenerativeStageView(wsId, {
+      viewId: 'cohort-overview',
+      title: '队列总览 v2',
+      code: v2Code,
+      sessionId: 'sess-1',
+      eventId: 'fence:sess-1:t1:b0',
+    });
+    assert.equal(
+      store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title,
+      '队列总览 v1',
+      'duplicate settled fence eventId must not clobber user Undo state',
+    );
+
+    // Redo restores v2
+    assert.equal(store.getState().redoStageViewRevision(wsId, 'cohort-overview'), true);
+    assert.equal(store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title, '队列总览 v2');
+
+    // 4. Bounded version stack cap (MAX_STAGE_VIEW_REVISIONS = 16)
+    for (let i = 3; i <= 20; i++) {
+      store.getState().applyStageAction(wsId, {
+        action: 'emit_composed_report',
+        viewId: 'cohort-overview',
+        title: `队列总览 v${i}`,
+        blocks: [
+          {
+            id: 'gen-1',
+            kind: 'generative_layout',
+            payload: { code: `k = KpiStrip([{ label: "Rev", value: "${i}" }])\nroot = Stack([k])` },
+          },
+        ],
+      });
+    }
+    meta = store.getState().getStageViewVersionMeta(wsId, 'cohort-overview');
+    assert.equal(meta?.totalVersions, 16);
+    assert.equal(meta?.versionNumber, 16);
+
+    // 5. Save to Workspace Views persists .phytory/views/cohort-overview.json on real mkdtemp host and reloads as Saved View
+    const saveRes = await store.getState().saveStageViewToWorkspace(wsId, 'cohort-overview');
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.relativePath, '.phytory/views/cohort-overview.json');
+    const savedOnDisk = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'cohort-overview.json'), 'utf8')) as Record<string, unknown>;
+    assert.equal(savedOnDisk.viewId, 'cohort-overview');
+    assert.equal(savedOnDisk.readOnly, true);
+    meta = store.getState().getStageViewVersionMeta(wsId, 'cohort-overview');
+    assert.equal(meta?.isSaved, true);
+
+    // Fresh store hydration loads saved view from real host /list without triggering retired /query
+    const freshStore = createSessionStageStore(bridge.transport);
+    await freshStore.getState().loadWorkspaceStage(wsId);
+    const reloadedCard = freshStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-overview');
+    assert.ok(reloadedCard);
+    assert.equal(reloadedCard.kind, 'saved_view');
+    assert.equal(reloadedCard.source, 'workspace_view');
+    assert.equal(bridge.getSqlQueryCalls(), 0);
+
+    await bridge.dispose();
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
   }
-  meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
-  assert.equal(meta?.totalVersions, 16);
-  assert.equal(meta?.versionNumber, 16);
+});
 
-  // 5. Save to Workspace Views persists .phytory/views/cohort-overview.json and reloads as non-SQL Preset
-  const saveRes = await storeAny.saveStageViewToWorkspace(wsId, 'cohort-overview');
-  assert.equal(saveRes.ok, true);
-  assert.equal(saveRes.relativePath, '.phytory/views/cohort-overview.json');
-  assert.equal(savedViewsOnDisk.has('cohort-overview'), true);
-  meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
-  assert.equal(meta?.isSaved, true);
+test('Ticket #257: saving a micro-app artifact view routes through session-stage-store & /reports/save-view, invalidates listCacheByWorkspace, updates saved state, and matches host /list ReportStageCard shape', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-stage-257-'));
+  try {
+    const wsId = 'ws-microapp-257';
+    const wsDir = join(rootDir, wsId);
+    const artifactDir = join(wsDir, '.phytory', 'artifacts', 'flow-field');
+    await mkdir(artifactDir, { recursive: true });
+    await writeFile(
+      join(artifactDir, 'index.html'),
+      '<!doctype html><html><head><title>二维流场微应用</title></head><body><canvas id="c"></canvas></body></html>',
+      'utf8',
+    );
+    await writeFile(join(artifactDir, 'sim.js'), 'const DT = 0.02;\n', 'utf8');
 
-  // Fresh store hydration loads saved view as Preset without triggering SQL queryReport
-  const freshStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => ({
-        workspaceId: wsId,
-        cards: [...savedViewsOnDisk.entries()].map(([viewId, saved]) => ({
-          id: viewId,
-          viewId,
-          title: String(saved.title ?? viewId),
-          badge: '工作区视图',
-          kind: 'preset' as const,
-          source: 'workspace_view' as const,
-          status: 'ready' as const,
-          pinned: false,
-          stale: false,
-          blocks: (saved.blocks as ReportStageCard['blocks']) ?? [],
-          provenance: { sourcePath: `.phytory/views/${viewId}.json` },
-        })),
-      }),
-      fetchQuery: () => {
-        sqlQueryCalls += 1;
-        throw new Error('Saved workspace_view preset must not trigger SQL /query');
+    const bridge = await createRealHostStageTransportBridge(wsId, wsDir, join(rootDir, 'state'));
+    const store = createSessionStageStore(bridge.transport);
+    const { emitGenerativeArtifactToStage, subscribeGenerativeArtifactRevision } = await import('./generative-artifacts-client.ts');
+
+    // 1. Prime listCacheByWorkspace with initial /list (0 saved views yet)
+    await store.getState().loadWorkspaceStage(wsId);
+    assert.equal(bridge.getListCalls(), 1);
+    await store.getState().loadWorkspaceStage(wsId);
+    assert.equal(bridge.getListCalls(), 1, 'TTL listCacheByWorkspace should serve cached list before save');
+
+    // 2. Project micro-app onto stage via browser turn-end projection & verify store-backed revision tracking
+    const revEvents: number[] = [];
+    const unsub = subscribeGenerativeArtifactRevision(wsId, 'flow-field', (rev) => revEvents.push(rev), store);
+    const emitted = emitGenerativeArtifactToStage({
+      workspaceId: wsId,
+      descriptor: {
+        artifactId: 'flow-field',
+        viewId: 'flow-field-view',
+        title: '二维流场微应用',
+        description: '实时切片与涡核追踪微应用',
+        entry: 'index.html',
       },
-    }),
-  );
-  await freshStore.getState().loadWorkspaceStage(wsId);
-  const reloadedCard = freshStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-overview');
-  assert.ok(reloadedCard);
-  assert.equal(reloadedCard.kind, 'preset');
-  assert.equal(reloadedCard.source, 'workspace_view');
-  assert.equal(isQueryablePresetCard(reloadedCard), false);
-  assert.equal(sqlQueryCalls, 0);
+      revision: 1,
+      stageStore: store,
+      pin: true,
+      focus: true,
+    });
+    assert.equal(emitted.applied, true);
+    assert.ok(emitted.card);
+    assert.equal(emitted.card.viewId, 'flow-field-view');
+    assert.equal(emitted.card.provenance?.artifactPath, '.phytory/artifacts/flow-field/index.html');
+    assert.equal(
+      emitted.card.provenance?.panelUrl,
+      '/workspace-assets/ws-microapp-257/.phytory/artifacts/flow-field/index.html?rev=1',
+    );
+    assert.deepEqual(revEvents, [1]);
+
+    // 3. Save micro-app view directly via session-stage-store (passes confirmed: true, rejects reserved slugs)
+    const reservedAttempt = await store.getState().saveStageViewToWorkspace(wsId, 'stage', {
+      artifactId: 'flow-field',
+      viewId: 'stage',
+      title: '试图覆盖 stage.json',
+    });
+    assert.equal(reservedAttempt.ok, false);
+
+    const savedRes = await store.getState().saveStageViewToWorkspace(wsId, 'flow-field-view');
+    assert.equal(savedRes.ok, true, savedRes.error);
+    assert.equal(savedRes.relativePath, '.phytory/views/flow-field-view.json');
+
+    // Saved card state & version meta update immediately inside session-stage-store
+    const metaAfterSave = store.getState().getStageViewVersionMeta(wsId, 'flow-field-view');
+    assert.equal(metaAfterSave?.isSaved, true);
+    const liveSavedCard = store.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'flow-field-view')!;
+    assert.equal(liveSavedCard.source, 'workspace_view');
+    assert.equal(liveSavedCard.viewId, 'flow-field-view');
+
+    // 4. listCacheByWorkspace was invalidated: loadWorkspaceStage() WITHOUT forceRefresh fetches fresh /list from host!
+    await store.getState().loadWorkspaceStage(wsId);
+    assert.equal(bridge.getListCalls(), 2, 'saveStageViewToWorkspace must invalidate listCacheByWorkspace');
+
+    // 5. Fresh store hydrating from host /list emits identical ReportStageCard shape (top-level viewId & provenance)
+    const freshStore = createSessionStageStore(bridge.transport);
+    await freshStore.getState().loadWorkspaceStage(wsId);
+    const hydratedCard = freshStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'flow-field-view')!;
+    assert.ok(hydratedCard);
+    assert.equal(hydratedCard.id, emitted.card.id);
+    assert.equal(hydratedCard.viewId, emitted.card.viewId);
+    assert.equal(hydratedCard.kind, emitted.card.kind);
+    assert.equal(hydratedCard.isolatedPanelUrl, emitted.card.isolatedPanelUrl);
+    assert.equal(hydratedCard.provenance?.artifactId, emitted.card.provenance?.artifactId);
+    assert.equal(hydratedCard.provenance?.viewId, emitted.card.provenance?.viewId);
+    assert.equal(hydratedCard.provenance?.artifactPath, emitted.card.provenance?.artifactPath);
+    assert.equal(hydratedCard.provenance?.panelUrl, emitted.card.provenance?.panelUrl);
+    assert.equal(hydratedCard.provenance?.entryUrl, emitted.card.provenance?.entryUrl);
+
+    // 6. Store-owned inspect + rollback updates revision state & resets cleanly on store.reset()
+    await writeFile(join(artifactDir, 'sim.js'), 'const DT = 0.005;\n', 'utf8');
+    const inspectedV2 = await store.getState().inspectGenerativeArtifact({ workspaceId: wsId, artifactId: 'flow-field' });
+    assert.equal(inspectedV2.ok, true);
+    if (inspectedV2.ok) assert.equal(inspectedV2.artifact.revision, 2);
+    const rolledBack = await store.getState().rollbackGenerativeArtifact({ workspaceId: wsId, artifactId: 'flow-field' });
+    assert.equal(rolledBack.ok, true);
+    if (rolledBack.ok) assert.equal(rolledBack.artifact.revision, 3);
+    assert.deepEqual(revEvents, [1, 2, 3]);
+
+    unsub();
+    store.getState().reset();
+    assert.deepEqual(store.getState().artifactRevisionsByKey, {});
+    await bridge.dispose();
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
 });

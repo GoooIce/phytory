@@ -7,10 +7,10 @@ import {
   syncDshTurnFromSession,
 } from './canvas-turn/index.ts';
 import { decodeGraph } from './model.ts';
-import { createInMemoryTurnLifecycleEnv, type InMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
+import { createTestCanvasTurnEnv, type TestCanvasTurnEnv } from './test-adapters.ts';
 
 async function waitForTurnState(
-  env: InMemoryTurnLifecycleEnv,
+  env: TestCanvasTurnEnv,
   projectId: string,
   nodeId: string,
   expected: string,
@@ -106,7 +106,7 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
     { now: '2026-12-03T01:00:01Z' },
   );
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       sessionLogs: { 'sess-carry-persist': multiTurnLog },
       resolveRpcId: () => 'rpc-child-2',
@@ -132,11 +132,11 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
   await sendDshTurn(
     branchRes.draftId!,
     '请结合 @docs/protocol.md 和 @scripts/verify.py 复核对照节点',
-    { preset: 'standard', ports: env.ports },
+    { preset: 'standard', ...env.deps },
   );
   await waitForTurnState(env, projectId, branchRes.draftId!, 'completed');
 
-  const reloaded = await env.ports.graph.loadProjectGraph(projectId);
+  const reloaded = await env.graph.loadProjectGraph(projectId);
   assert.equal(reloaded.error, null);
   const child = reloaded.graph.nodes.find(n => n.id === branchRes.draftId)!;
   assert.ok(child.data.turnProvenance, 'turnProvenance must be persisted');
@@ -241,7 +241,7 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
     { now: '2026-12-03T01:10:01Z' },
   );
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       sessionLogs: {
         'sess-fanin-1': noToolLog,
@@ -260,7 +260,7 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
   });
 
   // 1) Output Citation fan-in with zero tools -> honest empty receipt entries
-  await sendDshTurn('fanin-1', '请对比假说 A 与 B', { preset: 'standard', ports: env.ports });
+  await sendDshTurn('fanin-1', '请对比假说 A 与 B', { preset: 'standard', ...env.deps });
   await waitForTurnState(env, projectId, 'fanin-1', 'completed');
 
   const fanInNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'fanin-1')!;
@@ -271,7 +271,7 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
   assert.deepEqual(fanInNode.data.toolReadReceipt.entries, []);
 
   // 2) Manual syncDshTurnFromSession persists turn-2 scoped receipt (no turn-1 old.csv leak)
-  const syncStatus = await syncDshTurnFromSession('n-sync', { ports: env.ports });
+  const syncStatus = await syncDshTurnFromSession('n-sync', { ...env.deps });
   assert.equal(syncStatus, 'completed');
   const syncedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-sync')!;
   assert.ok(syncedNode.data.toolReadReceipt);
@@ -283,7 +283,7 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
 
   // 3) Blocked fork failure must clear turnProvenance back to undefined
   await assert.rejects(
-    sendDshTurn('blocked-fork-1', '分叉失败草稿', { preset: 'standard', ports: env.ports }),
+    sendDshTurn('blocked-fork-1', '分叉失败草稿', { preset: 'standard', ...env.deps }),
     (err: unknown) => err instanceof SessionCarryBlockedError,
   );
   const blockedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'blocked-fork-1')!;
@@ -368,7 +368,7 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
     ],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       sessionLogs: { 'sess-err-fanin': resumeLog },
       resolveRpcId: () => 'rpc-resume-ok',
@@ -395,12 +395,12 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
       preset: 'standard',
       resumeSessionId: 'sess-err-fanin',
       preserveQuestion: true,
-      ports: env.ports,
+      ...env.deps,
     },
   );
   await waitForTurnState(env, projectId, 'n-errored-fanin', 'completed');
 
-  const reloaded = await env.ports.graph.loadProjectGraph(projectId);
+  const reloaded = await env.graph.loadProjectGraph(projectId);
   assert.equal(reloaded.error, null);
   const resumedNode = reloaded.graph.nodes.find(n => n.id === 'n-errored-fanin')!;
   assert.equal(resumedNode.data.question, '综合比较来源 A、来源 B 与 @data/raw.csv');
@@ -460,7 +460,7 @@ test('pollCompletion decodes incremental streamEvents batches (including header-
     edges: [],
   })!;
 
-  const env = createInMemoryTurnLifecycleEnv({
+  const env = createTestCanvasTurnEnv({
     host: {
       sessionLogs: {
         'sess-inc-fallback': fallbackEvents.map(e => JSON.stringify(e)).join('\n'),
@@ -493,7 +493,7 @@ test('pollCompletion decodes incremental streamEvents batches (including header-
     },
   });
 
-  await sendDshTurn('n-inc-1', '增量读取', { preset: 'standard', ports: env.ports });
+  await sendDshTurn('n-inc-1', '增量读取', { preset: 'standard', ...env.deps });
   await waitForTurnState(env, projectId, 'n-inc-1', 'completed');
   const n1 = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-inc-1')!;
   assert.equal(env.host.logReads.length, 0);
@@ -505,7 +505,7 @@ test('pollCompletion decodes incremental streamEvents batches (including header-
   // Now run fallback session: tick 1 incremental -> tick 2 404 fallback to full log
   nextCreateId = 'sess-inc-fallback';
   activeRpc = 'rpc-fb-1';
-  await sendDshTurn('n-fb-1', '回退读取', { preset: 'standard', ports: env.ports });
+  await sendDshTurn('n-fb-1', '回退读取', { preset: 'standard', ...env.deps });
   await waitForTurnState(env, projectId, 'n-fb-1', 'completed');
   const nFb = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-fb-1')!;
   assert.ok(env.host.logReads.includes('sess-inc-fallback'));

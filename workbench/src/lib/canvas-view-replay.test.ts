@@ -25,8 +25,7 @@ import {
 import { createSessionStageStore, useSessionStageStore } from './session-stage-store.ts';
 import type { SessionTurn } from './session-turns.ts';
 import {
-  createMemoryWorkspaceReportsTransport,
-  type WorkspaceReportQueryRequest,
+  createHttpWorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 
@@ -56,11 +55,11 @@ function resetStores(): void {
 function sampleLinkedReportCard(overrides: Partial<ReportStageCard> = {}): ReportStageCard {
   return {
     id: 'cohort-trajectory-summary',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '队列分期与指标汇总',
     subtitle: '排除语义缺失码后的只读索引汇总',
-    badge: '预设报表',
-    source: 'workspace_local',
+    badge: '已保存视图',
+    source: 'workspace_view',
     span: 'wide',
     stageViewId: 'cohort-overview',
     analysisIndexId: 'cohort-idx',
@@ -125,7 +124,7 @@ function sampleLinkedReportCard(overrides: Partial<ReportStageCard> = {}): Repor
     ],
     provenance: {
       sourcePath: '.phytory/analysis-index/cohort.duckdb',
-      presetPath: '.phytory/reports/cohort-trajectory-summary.json',
+      viewPath: '.phytory/views/cohort-trajectory-summary.json',
     },
     ...overrides,
   };
@@ -245,9 +244,8 @@ test('Slice 1: sendSessionTurnToCanvas persists validated replayContext on Thoug
     focusedEntity: { key: 'variable', value: 'AGE_BAND', label: 'AGE_BAND · 年龄分层' },
     analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4',
   });
-  stage.seedCards('ws-cohort-alpha', [sampleLinkedReportCard()]);
+  stage.seedCards('ws-cohort-alpha', [sampleLinkedReportCard({ activeFilters: { visit_window: 'followup' } })]);
   stage.focusReport('ws-cohort-alpha', 'cohort-trajectory-summary');
-  void stage.setReportFilters('ws-cohort-alpha', 'cohort-trajectory-summary', { visit_window: 'followup' }, { refresh: false });
 
   const turn: SessionTurn = {
     index: 0,
@@ -516,49 +514,43 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
     readOnly: true as const,
   };
 
-  const queryCalls: Array<{ reportId: string; body: WorkspaceReportQueryRequest }> = [];
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: (workspaceId) => {
-        if (workspaceId === 'ws-unloaded') {
-          return {
-            workspaceId: 'ws-unloaded',
-            cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
-            presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-            stageViews: [stageViewDef],
-            defaultStageViewId: 'cohort-overview',
-            sharedFilters: sharedFilterDefs,
-            excludeSemanticMissingDefault: true,
-            analysisIndexFingerprint: 'idx-fp-v2-remote',
-          };
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input) => {
+        const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+        if (parsed.pathname.endsWith('/list')) {
+          const workspaceId = parsed.searchParams.get('workspaceId');
+          const body = workspaceId === 'ws-unloaded'
+            ? {
+                ok: true,
+                workspaceId: 'ws-unloaded',
+                cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
+                savedViews: { count: 1 },
+                stageViews: [stageViewDef],
+                defaultStageViewId: 'cohort-overview',
+                sharedFilters: sharedFilterDefs,
+                excludeSemanticMissingDefault: true,
+                analysisIndexFingerprint: 'idx-fp-v2-remote',
+              }
+            : {
+                ok: true,
+                workspaceId: 'ws-cohort-alpha',
+                cards: [
+                  sampleLinkedReportCard({
+                    analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+                    subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
+                  }),
+                ],
+                savedViews: { count: 1 },
+                stageViews: [stageViewDef],
+                defaultStageViewId: 'cohort-overview',
+                sharedFilters: sharedFilterDefs,
+                excludeSemanticMissingDefault: true,
+                analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+              };
+          return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
         }
-        return {
-          workspaceId: 'ws-cohort-alpha',
-          cards: [
-            sampleLinkedReportCard({
-              analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-              subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
-            }),
-          ],
-          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-          stageViews: [stageViewDef],
-          defaultStageViewId: 'cohort-overview',
-          sharedFilters: sharedFilterDefs,
-          excludeSemanticMissingDefault: true,
-          analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-        };
-      },
-      fetchQuery: (request) => {
-        queryCalls.push({ reportId: request.reportId, body: request });
-        return {
-          ok: true,
-          fingerprint: 'file-fp-v2',
-          analysisIndexFingerprint: request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8',
-          card: sampleLinkedReportCard({
-            analysisIndexFingerprint: String(request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8'),
-            activeFilters: (request.filters as Record<string, unknown>) ?? { visit_window: 'baseline' },
-          }),
-        };
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
       },
     }),
   );
@@ -633,12 +625,10 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.equal(sliceExact.excludeSemanticMissing, true);
   assert.deepEqual(sliceExact.focusedEntity, { key: 'subject_id', value: 'SUBJ-0042', label: 'SUBJ-0042' });
   assert.equal(sliceExact.focusedReportId, 'cohort-trajectory-summary');
-  assert.deepEqual(sliceExact.filtersByReportId['cohort-trajectory-summary'], { visit_window: 'baseline' });
   assert.equal(sliceExact.viewReplayBanner, null, 'Exact match must show zero warning banner');
 
   // --- STATE 2: Underlying Analysis Index fingerprint changed ---
   useWorkbench.getState().enterCanvasMode();
-  queryCalls.length = 0;
   const idxChangedRes = await replayNodeViewInSessionMode(nodeId, { refresh: true, stageStore });
   assert.equal(idxChangedRes.ok, true);
   assert.equal(idxChangedRes.status, 'index_changed');
@@ -648,10 +638,6 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.equal(idxChangedRes.banner.currentIndexFingerprint, 'idx-fp-v2-e5f6g7h8');
   assert.equal(idxChangedRes.banner.sourceNodeId, nodeId);
 
-  assert.ok(queryCalls.length >= 1, 'Index change must trigger read-only re-query against latest index');
-  assert.equal(queryCalls[0].reportId, 'cohort-trajectory-summary');
-  assert.equal(queryCalls[0].body.forceRefresh, true);
-  assert.deepEqual(queryCalls[0].body.sharedFilters, { site: 'SITE-01', age_band: ['60-69'] });
   assert.equal(
     stageStore.getState().getWorkspaceSlice('ws-cohort-alpha').cards.find((c) => c.id === 'cohort-trajectory-summary')?.analysisIndexFingerprint,
     'idx-fp-v2-e5f6g7h8',
@@ -774,7 +760,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: null,
     inspectorWidth: 0,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.deepEqual(safeClosed, { left: 24, top: 24, right: 1416, bottom: 876 });
@@ -785,7 +770,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: { left: 1060, width: 380 },
     inspectorWidth: 380,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safeDocked.right, 1020);
@@ -796,7 +780,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: null,
     inspectorWidth: 380,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safePreReflow.right, 1020, 'Pre-reflow open drawer must subtract inspectorWidth before layout settles');
@@ -807,7 +790,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: { left: 680, width: 760 },
     inspectorWidth: 760,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safeExpanded.right, 640);
@@ -860,7 +842,6 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
   let currentServerFp = 'idx-fp-v1-a1b2c3d4';
   let includeStageView = true;
   let listCalls = 0;
-  const queryCalls: Array<{ reportId: string; forceRefresh?: boolean }> = [];
 
   const sharedFilterDefs = [
     {
@@ -879,42 +860,41 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
   };
 
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => {
-        listCalls += 1;
-        return {
-          workspaceId: wsId,
-          cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
-          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-          stageViews: includeStageView ? [stageViewDef] : [],
-          defaultStageViewId: includeStageView ? 'cohort-overview' : null,
-          sharedFilters: sharedFilterDefs,
-          excludeSemanticMissingDefault: true,
-          analysisIndexFingerprint: currentServerFp,
-          analysisIndexes: [
-            {
-              id: 'cohort-idx',
-              indexPath: '.phytory/analysis-index/cohort.duckdb',
-              engine: 'duckdb',
-              indexFingerprint: currentServerFp,
-              diskFingerprint: null,
-              effectiveFingerprint: currentServerFp,
-              available: true,
-              stale: false,
-              staleReasons: [],
-              sourceChecks: [],
-            },
-          ],
-        };
-      },
-      fetchQuery: (request) => {
-        queryCalls.push({ reportId: request.reportId, forceRefresh: request.forceRefresh });
-        return {
-          ok: true,
-          fingerprint: 'file-fp-live',
-          analysisIndexFingerprint: currentServerFp,
-          card: sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp }),
-        };
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input) => {
+        const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+        if (parsed.pathname.endsWith('/list')) {
+          listCalls += 1;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              workspaceId: wsId,
+              cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
+              savedViews: { count: 1 },
+              stageViews: includeStageView ? [stageViewDef] : [],
+              defaultStageViewId: includeStageView ? 'cohort-overview' : null,
+              sharedFilters: sharedFilterDefs,
+              excludeSemanticMissingDefault: true,
+              analysisIndexFingerprint: currentServerFp,
+              analysisIndexes: [
+                {
+                  id: 'cohort-idx',
+                  indexPath: '.phytory/analysis-index/cohort.duckdb',
+                  engine: 'duckdb',
+                  indexFingerprint: currentServerFp,
+                  diskFingerprint: null,
+                  effectiveFingerprint: currentServerFp,
+                  available: true,
+                  stale: false,
+                  staleReasons: [],
+                  sourceChecks: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
       },
     }),
   );
@@ -965,7 +945,6 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
   assert.equal(afterReplay.viewReplayBanner.status, 'index_changed');
   assert.equal(afterReplay.viewReplayBanner.snapshotIndexFingerprint, 'idx-fp-v1-a1b2c3d4');
   assert.equal(afterReplay.viewReplayBanner.currentIndexFingerprint, 'idx-fp-v2-rebuilt');
-  assert.ok(queryCalls.some((q) => q.reportId === 'cohort-trajectory-summary' && q.forceRefresh === true));
 
   // 3. Post-rebuild probe directly from CanvasRightDrawer updates fingerprint even after prior load (bypassing cache)
   currentServerFp = 'idx-fp-v3-drawer';

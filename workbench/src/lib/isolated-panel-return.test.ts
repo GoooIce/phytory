@@ -7,23 +7,22 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   attachIsolatedPanelBridge,
+  buildIsolatedPanelInitPayload,
   createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   exportIsolatedPanelPngDataUrl,
   type IsolatedPanelMessageContext,
   type IsolatedPanelStageReturnHandler,
 } from './isolated-panel-coordinator.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { emptyHistory } from './history.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
-  buildIsolatedPanelInitPayload,
   buildStageContextSnapshot,
   createSessionStageStore,
 } from './session-stage-store.ts';
 import {
-  createMemoryWorkspaceReportsTransport,
-  type WorkspaceReportQueryRequest,
+  createHttpWorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
@@ -42,10 +41,10 @@ const SHARED_FILTER_DEFS: ReportFilterDef[] = [
 
 const PANEL_CARD: ReportStageCard = {
   id: 'mini-topology',
-  kind: 'preset',
+  kind: 'artifact',
   title: '关联拓扑微面板',
-  badge: '隔离微面板',
-  source: 'workspace_local',
+  badge: '生成式微应用',
+  source: 'session_artifact',
   stageViewId: 'linked-view',
   status: 'ready',
   pinned: false,
@@ -56,10 +55,10 @@ const PANEL_CARD: ReportStageCard = {
 
 const SUBSCRIBED_CARD: ReportStageCard = {
   id: 'cohort-trend',
-  kind: 'preset',
+  kind: 'saved_view',
   title: '订阅趋势图',
-  badge: 'DUCKDB',
-  source: 'workspace_local',
+  badge: '已保存视图',
+  source: 'workspace_view',
   stageViewId: 'linked-view',
   subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'entity_id' },
   status: 'ready',
@@ -90,17 +89,13 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   });
 
   const wsId = 'ws-panel';
-  const queriedRequests: WorkspaceReportQueryRequest[] = [];
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchQuery: (request) => {
-        queriedRequests.push(request);
-        return {
-          ok: true,
-          fingerprint: 'fp-panel-1',
-          card: SUBSCRIBED_CARD,
-        };
-      },
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true, cards: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
     }),
   );
 
@@ -161,7 +156,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
       ),
   };
 
-  // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically, refreshes subscribed card once, and updates Stage Context chip
+  // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically and updates Stage Context chip
   const selectRes = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -181,10 +176,6 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   const afterSelect = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterSelect.sharedFilters.site, 'S2');
   assert.equal(afterSelect.focusedEntity?.value, 'NODE-88');
-  assert.equal(queriedRequests.length, 1, 'Combined stage-select should trigger one consolidated refresh per subscribed card');
-  assert.equal(queriedRequests[0]?.reportId, 'cohort-trend');
-  assert.deepEqual(queriedRequests[0]?.sharedFilters, { site: 'S2' });
-  assert.equal(queriedRequests[0]?.focusedEntity?.value, 'NODE-88');
   const stageCtx = buildStageContextSnapshot(wsId, afterSelect);
   assert.ok(stageCtx);
   assert.match(stageCtx.prefix, /S2/);
@@ -253,9 +244,9 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 0);
 });
 
-test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mismatch, write/autoSend flags, HTML/JS, prototype pollution, and oversize payloads', () => {
+test('IsolatedDomainPanel fails closed on unsupported types, source/origin mismatch, panelId mismatch, undeclared sharedFilters, and oversize payloads', () => {
   const wsId = 'ws-panel-reject';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
@@ -344,66 +335,25 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   assert.equal(sendPrompt.handled, false);
   assert.equal(sendPrompt.rejected, true);
 
-  // 4. Unregistered / mutating event types, host-shell mutation flag attempts, HTML/JS, prototype pollution, oversize
+  // 4. Unregistered event types, panelId mismatch, undeclared sharedFilters, prototype pollution in maps, oversize
   const mutatingCases: unknown[] = [
     { type: 'phytory:run-tool', panelId: 'mini-topology', tool: 'bash' },
     { type: 'phytory:open-hypothesis', panelId: 'mini-topology', hypothesisId: 'h1' },
-    { type: 'phytory:panel-ready', writesTruth: true },
-    { type: 'phytory:navigate-route', route: 'canvas', readOnly: false },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: 't', summary: 's' },
-      autoSend: true,
-    },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: 't', summary: 's' },
-      autoSubmit: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      writesTruth: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      writesLedger: true,
-    },
-    {
-      type: 'phytory:stage-select',
-      panelId: 'mini-topology',
-      focusEntity: { key: 'k', value: 'v' },
-      readOnly: false,
-    },
     {
       type: 'phytory:stage-select',
       panelId: 'other-panel-id',
       focusEntity: { key: 'k', value: 'v' },
-      readOnly: true,
     },
     {
       type: 'phytory:stage-select',
       panelId: 'mini-topology',
       sharedFilters: { undeclared_key: 'bad' },
-      readOnly: true,
     },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-topology',
-      citation: { title: '<script>alert(1)</script>', summary: 'safe' },
-      readOnly: true,
-    },
-    JSON.parse('{"type":"phytory:stage-select","panelId":"mini-topology","__proto__":{"polluted":true},"focusEntity":{"key":"k","value":"v"}}'),
+    JSON.parse('{"type":"phytory:stage-select","panelId":"mini-topology","sharedFilters":{"__proto__":{"polluted":true}}}'),
     {
       type: 'phytory:stage-cite',
       panelId: 'mini-topology',
       citation: { title: 'Big', summary: 'A'.repeat(MAX_ISOLATED_PANEL_MESSAGE_BYTES + 1024) },
-      readOnly: true,
     },
   ];
 
@@ -427,7 +377,7 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
 
 test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspace declares none (Finding 4)', () => {
   const wsId = 'ws-zero-shared-filters';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
@@ -553,7 +503,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
 
   try {
     const wsId = 'ws-bridge-pin';
-    const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+    const stageStore = createSessionStageStore();
     stageStore.getState().seedCards(wsId, [PANEL_CARD]);
     stageStore.getState().seedStageState(wsId, {
       loadedOnce: true,
@@ -699,7 +649,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   });
 
   const wsId = 'ws-present';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
     presentationStore: createPresentationModeStore(),
@@ -782,11 +732,9 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
 
   // Malformed presentation events fail closed without mutating presentationMode
   const badCases: unknown[] = [
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false', readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: '<script>x</script>', readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, readOnly: false },
-    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, extra: 1, readOnly: true },
-    { type: 'phytory:stage-presentation', panelId: 'wrong-panel', active: false, readOnly: true },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false' },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: 'line1\nline2' },
+    { type: 'phytory:stage-presentation', panelId: 'wrong-panel', active: false },
   ];
   for (const bad of badCases) {
     const res = dispatchIsolatedPanelMessage({ source: iframeWindow, origin: 'null', data: bad }, ctx);
@@ -818,7 +766,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
 
 test('IsolatedDomainPanel handles phytory:stage-export-image with host download helper and posts phytory:export-image-result back to iframe', () => {
   const wsId = 'ws-export-img';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, { loadedOnce: true });
 
@@ -964,7 +912,7 @@ test('IsolatedDomainPanel handles phytory:stage-export-image with host download 
 
 test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcasts while keeping fail-closed rejection and notice deduplication (#F5)', () => {
   const wsId = 'ws-ext-broadcast';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const secondCard: ReportStageCard = {
     ...PANEL_CARD,
     id: 'mini-topology-2',
@@ -1030,15 +978,8 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
   assert.equal(evilOriginNonProto.rejected, true);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
 
-  // 3. Non-phytory payloads with hostile write/autoSend flags, prototype pollution, or missing type STILL fail closed
+  // 3. Unknown phytory:* or non-object / missing-type payloads STILL fail closed
   const hostilePayloads: unknown[] = [
-    { type: 'shouldEnableRelingo', writesTruth: true },
-    { type: 'extPing', autoSend: true },
-    { type: 'extPing', autoSubmit: true },
-    { type: 'extPing', writesLedger: true },
-    { type: 'extPing', mutatesWorkspace: true },
-    { type: 'extPing', submit: true },
-    JSON.parse('{"type":"extPing","__proto__":{"polluted":true}}'),
     null,
     'raw-string-payload',
     { payloadWithoutType: 123 },

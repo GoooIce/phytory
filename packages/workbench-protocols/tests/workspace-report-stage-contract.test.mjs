@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BASE_STAGE_ACTIONS,
+  BASE_STAGE_VIEWS,
   CHART_TOOL_NAMES,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
@@ -10,6 +11,7 @@ import {
   MAX_REPORT_QUERY_ROWS,
   MAX_SQL_IN_LIST_ITEMS,
   MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  REPORT_CARD_KINDS,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
   REPORT_FILTER_TYPES,
@@ -40,20 +42,18 @@ import {
   validateAnalysisIndexManifest,
   validateCanvasReplayContext,
   validateFocusEntityObject,
-  validateIsolatedPanelReturnMessage,
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
   validateKpiStripPayload,
   validateRankedCandidatesPayload,
-  validateReadOnlyReportSql,
   validateReportFilterDefs,
   validateReportFilterValues,
-  validateReportSlug,
   validateSharedFiltersMap,
   validateStageAction,
   validateStageContextChipPayload,
   validateStageViewDef,
   validateVariableDictionary,
   validateVariableDictionaryBlockPayload,
-  validateWorkspaceLocalReportPreset,
   validateWorkspaceStageConfig,
 } from '../src/workspace-report-stage-contract.mjs';
 
@@ -65,7 +65,6 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
   ]);
   assert.deepEqual(BASE_STAGE_ACTIONS, [
     'focus_report',
-    'set_report_filters',
     'emit_composed_report',
     'pin_report',
     'set_shared_filters',
@@ -73,6 +72,8 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
     'focus_entity',
   ]);
   assert.equal(Object.isFrozen(BASE_STAGE_ACTIONS), true);
+  assert.deepEqual(BASE_STAGE_VIEWS, ['overview', 'views', 'artifacts']);
+  assert.deepEqual(REPORT_CARD_KINDS, ['saved_view', 'artifact', 'db_probe', 'workspace_progress']);
   assert.deepEqual(REPORT_CARD_SPANS, ['full', 'wide', 'half', 'compact']);
   assert.deepEqual(REPORT_CARD_SPAN_COLS, { full: 12, wide: 8, half: 6, compact: 4 });
   assert.deepEqual(REPORT_FILTER_TYPES, ['select', 'multiselect', 'boolean', 'text', 'number', 'range']);
@@ -87,33 +88,39 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
   assert.deepEqual(ISOLATED_PANEL_RETURN_EVENT_TYPES, [
     'phytory:stage-select',
     'phytory:stage-cite',
+    'phytory:stage-prefill',
+    'phytory:stage-action-request',
     'phytory:stage-send-canvas',
     'phytory:stage-presentation',
     'phytory:stage-export-image',
+    'phytory:stage-read-asset',
   ]);
+  assert.strictEqual(SANDBOX_RETURN_MESSAGE_TYPES, ISOLATED_PANEL_RETURN_EVENT_TYPES);
   assert.equal(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES, 4 * 1024 * 1024);
 });
 
-test('validateReadOnlyReportSql allows single SELECT and WITH ... SELECT with named params and harmless literals', () => {
-  const simple = validateReadOnlyReportSql(
+test('bindReadOnlyReportSql allows single SELECT/CTE and rejects multi-statement semicolons, comments hiding writes, and all mutating/privileged keywords', () => {
+  const simple = bindReadOnlyReportSql(
     "SELECT id, updated_at, created_at FROM samples WHERE status = :status AND note != 'delete;me';",
+    { status: 'ok' },
   );
   assert.equal(simple.ok, true);
-  assert.equal(simple.sql, "SELECT id, updated_at, created_at FROM samples WHERE status = :status AND note != 'delete;me'");
   assert.deepEqual(simple.params, ['status']);
+  assert.deepEqual(simple.boundValues, ['ok']);
 
-  const cte = validateReadOnlyReportSql(`
+  const cte = bindReadOnlyReportSql(
+    `
     -- benign report note
     WITH filtered AS (
       SELECT cohort, score::DOUBLE AS score FROM measurements WHERE score >= :min_score
     )
     SELECT cohort, AVG(score) AS avg_score FROM filtered GROUP BY cohort ORDER BY avg_score DESC
-  `);
+  `,
+    { min_score: 0.5 },
+  );
   assert.equal(cte.ok, true);
   assert.deepEqual(cte.params, ['min_score']);
-});
 
-test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hiding writes, and all mutating/privileged keywords', () => {
   const forbidden = [
     'SELECT 1; SELECT 2',
     'SELECT 1; DROP TABLE users',
@@ -153,7 +160,7 @@ test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hid
   ];
 
   for (const sql of forbidden) {
-    const res = validateReadOnlyReportSql(sql);
+    const res = bindReadOnlyReportSql(sql, {});
     assert.equal(res.ok, false, `Expected SQL to be rejected: ${sql}`);
   }
 });
@@ -257,79 +264,14 @@ test('validateReportFilterDefs & validateReportFilterValues enforce typed fail-c
   assert.equal(validateReportFilterValues(defsRes.filters, { min_score: 10, search: '<script>alert(1)</script>' }).ok, false);
 });
 
-test('validateWorkspaceLocalReportPreset enforces workspace-relative paths, declared SQL params, and maxRows <= 500', () => {
-  const valid = validateWorkspaceLocalReportPreset({
-    id: 'metric-summary',
-    title: '实验指标汇总',
-    sourcePath: 'data/metrics.sqlite',
-    sql: 'SELECT group_name, AVG(score) AS mean_score FROM metrics WHERE score >= :min_score GROUP BY group_name',
-    filters: [{ key: 'min_score', label: '最低分', type: 'number', defaultValue: 0 }],
-    maxRows: 250,
-    chart: { chartType: 'Bar Chart', encodings: { x: 'group_name', y: 'mean_score' } },
-  });
-  assert.equal(valid.ok, true);
-  assert.equal(valid.preset.engine, 'sqlite');
-  assert.equal(valid.preset.maxRows, 250);
-
-  // Path traversal & unsupported extension rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-path',
-      title: 'Bad',
-      sourcePath: '../outside.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'abs-path',
-      title: 'Bad',
-      sourcePath: '/tmp/data.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-ext',
-      title: 'Bad',
-      sourcePath: 'data/secret.env',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  // maxRows > 500 rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'too-many',
-      title: 'Too Many',
-      sourcePath: 'data/a.csv',
-      sql: 'SELECT * FROM data',
-      maxRows: MAX_REPORT_QUERY_ROWS + 1,
-    }).ok,
-    false,
-  );
-  // Undeclared SQL param rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'undeclared-param',
-      title: 'Undeclared',
-      sourcePath: 'data/a.csv',
-      sql: 'SELECT * FROM data WHERE x = :missing_param',
-      filters: [],
-    }).ok,
-    false,
-  );
-});
-
-test('validateStageAction validates base read-only actions, blocks HTML/script, and rejects unknown or retired pack actions fail-closed', () => {
+test('validateStageAction validates base read-only actions, rejects retired set_report_filters & pack actions, and blocks HTML/script fail-closed', () => {
   // Validate base actions
   assert.equal(validateStageAction({ action: 'focus_report', reportId: 'cohort-qc' }).ok, true);
   assert.equal(validateStageAction({ action: 'pin_report', reportId: 'cohort-qc', pinned: true }).ok, true);
+  // Retired per-preset SQL filter action fails closed
   assert.equal(
     validateStageAction({ action: 'set_report_filters', reportId: 'cohort-qc', filters: { batch: 'B1', active: true } }).ok,
-    true,
+    false,
   );
   const composed = validateStageAction({
     action: 'emit_composed_report',
@@ -381,37 +323,34 @@ test('validateStageAction validates base read-only actions, blocks HTML/script, 
   );
 });
 
-test('normalizeReportStageCard normalizes valid cards and returns null fail-closed for malformed/unsafe cards', () => {
+test('normalizeReportStageCard normalizes valid cards and returns null fail-closed for retired preset kind or malformed/unsafe cards', () => {
   const card = normalizeReportStageCard({
     id: 'local-metrics',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '实验指标',
-    source: 'workspace_local',
+    source: 'workspace_view',
     stale: true,
     fingerprint: '1700000000:4096',
     blocks: [{ id: 's1', kind: 'summary', markdown: '总样本 n = 42' }],
   });
   assert.ok(card);
-  assert.equal(card.badge, '预设报表');
+  assert.equal(card.badge, '已保存视图');
   assert.equal(card.pinned, false);
   assert.equal(card.stale, true);
 
+  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'preset', title: 'Retired Preset', source: 'workspace_local' }), null);
   assert.equal(normalizeReportStageCard({ id: 'x', kind: 'unknown', title: 't', source: 's' }), null);
-  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'preset', title: '<script>x</script>', source: 's' }), null);
+  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'saved_view', title: '<script>x</script>', source: 's' }), null);
   assert.equal(
     normalizeReportStageCard({
       id: 'x',
-      kind: 'preset',
+      kind: 'saved_view',
       title: 'External Panel',
-      source: 'workspace_local',
+      source: 'workspace_view',
       isolatedPanelUrl: 'https://evil.example/panel.html',
     }),
     null,
   );
-
-  assert.equal(validateReportSlug('my-report-1').ok, true);
-  assert.equal(validateReportSlug('../escape').ok, false);
-  assert.equal(validateReportSlug('Upper_Case').ok, false);
 });
 
 test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extended charts, and /1 backward compatibility', () => {
@@ -457,72 +396,12 @@ test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extende
   assert.equal(validateReportFilterValues(filterDefs.filters, { age: { min: -5, max: 50 } }).ok, false);
   assert.equal(validateReportFilterValues(filterDefs.filters, { age: [50, 150] }).ok, false);
 
-  // Local preset with /2 fields (span, stageViewId, subscribesTo, analysisIndexId, extended chart type)
-  const localV2 = validateWorkspaceLocalReportPreset({
-    schemaVersion: 'workspace-report-stage/2',
-    id: 'trajectory-card',
-    title: '纵向轨迹',
-    span: 'wide',
-    stageViewId: 'cohort-overview',
-    analysisIndexId: 'cohort-idx',
-    sourcePath: '.phytory/index/cohort.duckdb',
-    sql: 'SELECT subject_id, visit_num, score FROM visits WHERE (:cohorts IS NULL OR cohort IN (:cohorts)) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) AND (:subject_id IS NULL OR subject_id = :subject_id)',
-    subscribesTo: {
-      sharedFilters: ['cohorts', 'age'],
-      focusEntity: true,
-      focusEntityKey: 'subject_id',
-      respectsSemanticMissing: true,
-    },
-    chart: {
-      chartType: 'longitudinal_trajectory',
-      encodings: { x: 'visit_num', y: 'score', series: 'subject_id' },
-    },
-  });
-  assert.equal(localV2.ok, true, localV2.ok ? '' : localV2.error);
-  assert.equal(localV2.preset.span, 'wide');
-  assert.equal(localV2.preset.stageViewId, 'cohort-overview');
-  assert.deepEqual(localV2.preset.subscribesTo.sharedFilters, ['cohorts', 'age']);
-  assert.equal(localV2.preset.subscribesTo.focusEntityKey, 'subject_id');
-  assert.equal(localV2.preset.subscribesTo.respectsSemanticMissing, true);
-
-  // /1 preset without schemaVersion or /2 fields stays 100% valid
-  const localV1 = validateWorkspaceLocalReportPreset({
-    schemaVersion: 'workspace-report-stage/1',
-    id: 'legacy-v1',
-    title: '旧版预设',
-    sourcePath: 'data/legacy.sqlite',
-    sql: 'SELECT id, score FROM metrics',
-  });
-  assert.equal(localV1.ok, true);
-
-  // Invalid span or schemaVersion rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-span',
-      title: 'Bad Span',
-      span: 'quarter',
-      sourcePath: 'data/a.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      schemaVersion: 'workspace-report-stage/99',
-      id: 'bad-ver',
-      title: 'Bad Ver',
-      sourcePath: 'data/a.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-
   // normalizeReportStageCard preserves /2 fields and rejects invalid span
   const cardV2 = normalizeReportStageCard({
     id: 'trajectory-card',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '纵向轨迹',
-    source: 'workspace_local',
+    source: 'workspace_view',
     span: 'wide',
     stageViewId: 'cohort-overview',
     subscribesTo: { sharedFilters: ['cohorts'], focusEntity: true, focusEntityKey: 'subject_id' },
@@ -539,7 +418,7 @@ test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extende
   assert.deepEqual(cardV2.focusedEntity, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' });
 
   assert.equal(
-    normalizeReportStageCard({ id: 'bad', kind: 'preset', title: 'X', source: 'workspace_local', span: 'mega' }),
+    normalizeReportStageCard({ id: 'bad', kind: 'saved_view', title: 'X', source: 'workspace_view', span: 'mega' }),
     null,
   );
 });
@@ -778,34 +657,68 @@ test('validateStageAction supports 3 new base read-only actions and 3 new contro
   );
 });
 
-test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and rejects send-prompt, HTML, prototype pollution, and oversized payloads', () => {
-  const selectOk = validateIsolatedPanelReturnMessage(
+test('parseSandboxReturnMessage enforces action allowlist, unified 128-char panelId, explicit field extraction, and read-asset confinement', () => {
+  const longPanelId = `artifact-${'x'.repeat(100)}`;
+  assert.ok(longPanelId.length > 64 && longPanelId.length <= 128);
+
+  const selectOk = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-select',
-      panelId: 'network-mini',
-      focusEntity: { key: 'node_id', value: 'N-42', label: 'Node 42' },
+      panelId: longPanelId,
+      focusEntity: { key: 'node_id', value: 'N-42', label: 'Node 42', ignoredExtra: true },
       sharedFilters: { cohort: ['A'], score: { min: 0.5, max: 1.0 } },
+      unknownExtraKey: 'ignored-safely',
+      writesTruth: true,
     },
-    { expectedPanelId: 'network-mini' },
+    { expectedPanelId: longPanelId },
   );
   assert.equal(selectOk.ok, true, selectOk.ok ? '' : selectOk.error);
-  assert.equal(selectOk.event.readOnly, true);
+  if (selectOk.ok && selectOk.event.type === 'phytory:stage-select') {
+    assert.equal(selectOk.event.readOnly, true);
+    assert.equal('unknownExtraKey' in selectOk.event, false);
+    assert.equal('writesTruth' in selectOk.event, false);
+    assert.deepEqual(selectOk.event.focusEntity, { key: 'node_id', value: 'N-42', label: 'Node 42' });
+  }
 
-  const citeOk = validateIsolatedPanelReturnMessage({
+  // Scientific angle-bracket text (e.g. p < 0.05 or <organoid>) is accepted without HTML regex false positives
+  const citeOk = parseSandboxReturnMessage({
     type: 'phytory:stage-cite',
     panelId: 'network-mini',
     citation: {
-      title: '节点 N-42 邻域摘要',
-      summary: '与 4 个高权重目标节点显著关联。',
+      title: '节点 N-42 邻域摘要 (p < 0.05)',
+      summary: '与 <group-A> 4 个高权重目标节点显著关联。',
       entityId: 'N-42',
       fields: { degree: 4, pValue: 0.002 },
     },
-    draftPrompt: '请复核节点 N-42 在不同队列中的稳健性。',
+    draftPrompt: '请复核节点 N-42 在 p < 0.05 条件下的稳健性。',
+    autoSend: true,
   });
   assert.equal(citeOk.ok, true, citeOk.ok ? '' : citeOk.error);
-  assert.equal(citeOk.event.draftPrompt, '请复核节点 N-42 在不同队列中的稳健性。');
+  if (citeOk.ok && citeOk.event.type === 'phytory:stage-cite') {
+    assert.equal(citeOk.event.draftPrompt, '请复核节点 N-42 在 p < 0.05 条件下的稳健性。');
+    assert.equal('autoSend' in citeOk.event, false);
+  }
 
-  const sendCanvasOk = validateIsolatedPanelReturnMessage({
+  const prefillOk = parseSandboxReturnMessage({
+    type: 'phytory:stage-prefill',
+    panelId: longPanelId,
+    draftPrompt: '比较 <cohort_1> 与对照组在 t < 2.0s 的差异',
+    submit: true,
+  }, { expectedPanelId: longPanelId });
+  assert.equal(prefillOk.ok, true, prefillOk.ok ? '' : prefillOk.error);
+  if (prefillOk.ok && prefillOk.event.type === 'phytory:stage-prefill') {
+    assert.equal(prefillOk.event.draftPrompt, '比较 <cohort_1> 与对照组在 t < 2.0s 的差异');
+    assert.equal('submit' in prefillOk.event, false);
+  }
+
+  const actionOk = parseSandboxReturnMessage({
+    type: 'phytory:stage-action-request',
+    panelId: 'network-mini',
+    stageAction: { action: 'focus_entity', entity: { key: 'node_id', value: 'N-42' } },
+  });
+  assert.equal(actionOk.ok, true, actionOk.ok ? '' : actionOk.error);
+
+  const sendCanvasOk = parseSandboxReturnMessage({
     type: 'phytory:stage-send-canvas',
     panelId: 'network-mini',
     report: {
@@ -820,13 +733,13 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
   });
   assert.equal(sendCanvasOk.ok, true, sendCanvasOk.ok ? '' : sendCanvasOk.error);
 
-  const presentEnterOk = validateIsolatedPanelReturnMessage(
+  const presentEnterOk = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-presentation',
       panelId: 'network-mini',
       active: true,
       notice: '演示态 · 仅供展示参考',
-      readOnly: true,
+      extraKey: 'ignored',
     },
     { expectedPanelId: 'network-mini' },
   );
@@ -841,109 +754,45 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
     });
   }
 
-  const presentExitOk = validateIsolatedPanelReturnMessage(
+  const readAssetOk = parseSandboxReturnMessage(
     {
-      type: 'phytory:stage-presentation',
-      panelId: 'network-mini',
-      active: false,
+      type: 'phytory:stage-read-asset',
+      panelId: longPanelId,
+      requestId: 'req-1',
+      relPath: './datasets/cohort.csv',
+      scope: 'workspace',
     },
-    { expectedPanelId: 'network-mini' },
+    { expectedPanelId: longPanelId },
   );
-  assert.equal(presentExitOk.ok, true, presentExitOk.ok ? '' : presentExitOk.error);
-  if (presentExitOk.ok) {
-    assert.deepEqual(presentExitOk.event, {
-      type: 'phytory:stage-presentation',
-      panelId: 'network-mini',
-      active: false,
-      readOnly: true,
-    });
+  assert.equal(readAssetOk.ok, true, readAssetOk.ok ? '' : readAssetOk.error);
+  if (readAssetOk.ok && readAssetOk.event.type === 'phytory:stage-read-asset') {
+    assert.equal(readAssetOk.event.relPath, 'datasets/cohort.csv');
+    assert.equal(readAssetOk.event.scope, 'workspace');
   }
 
-  // Fail-closed rejections for phytory:stage-presentation
-  const badPresentationCases = [
+  // Real guardrails: unsupported types, panelId mismatch / >128, malformed typed fields, read-asset path confinement, oversize
+  const invalidCases = [
+    { type: 'phytory:send-prompt', panelId: 'network-mini', prompt: 'Run rm -rf' },
+    { type: 'phytory:run-tool', panelId: 'network-mini', tool: 'bash' },
+    { type: 'phytory:stage-select', panelId: 'a'.repeat(129), focusEntity: { key: 'id', value: '1' } },
+    { type: 'phytory:stage-select', panelId: 'other-panel', focusEntity: { key: 'id', value: '1' } },
+    { type: 'phytory:stage-select', panelId: 'network-mini' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 'true' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 1 },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: null },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<script>alert(1)</script>' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<img src=x onerror=alert(1)>' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'javascript:alert(1)' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '   ' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'x'.repeat(201) },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'line1\nline2' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: null },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, extraField: 'nope' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: false },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: 'true' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, writesTruth: true },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, autoSend: true },
-    JSON.parse('{"type":"phytory:stage-presentation","panelId":"network-mini","active":true,"__proto__":{"polluted":true}}'),
-  ];
-  for (const bad of badPresentationCases) {
-    assert.equal(
-      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'network-mini' }).ok,
-      false,
-      `should reject malformed phytory:stage-presentation payload: ${JSON.stringify(bad)}`,
-    );
-  }
-  assert.equal(
-    validateIsolatedPanelReturnMessage(
-      { type: 'phytory:stage-presentation', panelId: 'other-panel', active: true, readOnly: true },
-      { expectedPanelId: 'network-mini' },
-    ).ok,
-    false,
-  );
-
-  // Fail-closed rejections: phytory:send-prompt, write flags, HTML/JS, prototype pollution, oversized, mismatched panelId
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:send-prompt',
-      panelId: 'network-mini',
-      prompt: 'Run rm -rf',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-cite',
-      panelId: 'network-mini',
-      citation: { title: 'T', summary: 'S' },
-      autoSend: true,
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-select',
-      panelId: 'network-mini',
-      focusEntity: { key: 'id', value: '1' },
-      readOnly: false,
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-cite',
-      panelId: 'network-mini',
-      citation: { title: 'T', summary: '<img src=x onerror=alert(1)>' },
-    }).ok,
-    false,
-  );
-  const protoPayload = JSON.parse('{"type":"phytory:stage-select","panelId":"network-mini","sharedFilters":{"__proto__":{"polluted":true}}}');
-  assert.equal(validateIsolatedPanelReturnMessage(protoPayload).ok, false);
-  assert.equal(
-    validateIsolatedPanelReturnMessage(
-      {
-        type: 'phytory:stage-select',
-        panelId: 'other-panel',
-        focusEntity: { key: 'id', value: '1' },
-      },
-      { expectedPanelId: 'network-mini' },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'x'.repeat(201) },
+    { type: 'phytory:stage-prefill', panelId: 'network-mini', draftPrompt: '   ' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: '../secret.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: '/etc/passwd' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'sub\\file.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'file:///tmp/a.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv?raw=1' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv#frag' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv', scope: 'root' },
+    JSON.parse('{"type":"phytory:stage-select","panelId":"network-mini","sharedFilters":{"__proto__":{"polluted":true}}}'),
+    JSON.parse('{"type":"phytory:stage-cite","panelId":"network-mini","citation":{"title":"T","summary":"S","fields":{"__proto__":"bad"}}}'),
+    {
       type: 'phytory:stage-send-canvas',
       panelId: 'network-mini',
       report: {
@@ -955,23 +804,29 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
           markdown: 'x'.repeat(15_000),
         })),
       },
-    }).ok,
-    false,
-  );
+    },
+  ];
+  for (const bad of invalidCases) {
+    assert.equal(
+      parseSandboxReturnMessage(bad, { expectedPanelId: 'network-mini' }).ok,
+      false,
+      `should reject invalid sandbox return payload: ${JSON.stringify(bad).slice(0, 140)}`,
+    );
+  }
 });
 
-test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up to 4MB and fails closed on unsafe payloads', () => {
+test('parseSandboxReturnMessage validates phytory:stage-export-image PNG format, basename, and 4MB cap', () => {
   const smallPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const smallPngUrl = `data:image/png;base64,${smallPngBase64}`;
 
-  const validSmall = validateIsolatedPanelReturnMessage(
+  const validSmall = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-export-image',
       panelId: 'figure-panel',
       filename: 'volcano_plot-2026.png',
       dataUrl: smallPngUrl,
       mimeType: 'image/png',
-      readOnly: true,
+      extraKey: 'ignored',
     },
     { expectedPanelId: 'figure-panel' },
   );
@@ -989,7 +844,7 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
 
   // Larger than 128KB general cap but under 4MB export cap succeeds cleanly
   const largePngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_MESSAGE_BYTES + 65_536)}`;
-  const validLarge = validateIsolatedPanelReturnMessage(
+  const validLarge = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-export-image',
       panelId: 'figure-panel',
@@ -999,28 +854,23 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
     { expectedPanelId: 'figure-panel' },
   );
   assert.equal(validLarge.ok, true, validLarge.ok ? '' : validLarge.error);
-  if (validLarge.ok) {
-    assert.equal(validLarge.event.mimeType, 'image/png');
-    assert.equal(validLarge.event.readOnly, true);
-  }
 
   // Exceeds 4MB cap -> fail-closed
   const oversizedPngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES + 64)}`;
   assert.equal(
-    validateIsolatedPanelReturnMessage(
+    parseSandboxReturnMessage(
       {
         type: 'phytory:stage-export-image',
         panelId: 'figure-panel',
         filename: 'too_big.png',
         dataUrl: oversizedPngUrl,
-        readOnly: true,
       },
       { expectedPanelId: 'figure-panel' },
     ).ok,
     false,
   );
 
-  // Non-PNG, path traversal, bad filename, short base64, readOnly: false, extra fields, HTML/script, proto pollution
+  // Non-PNG, path traversal, bad filename, short base64, mismatched panelId
   const invalidCases = [
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.jpg', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '../escape.png', dataUrl: smallPngUrl },
@@ -1029,22 +879,15 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'a..b.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '.hidden.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: `${'a'.repeat(121)}.png`, dataUrl: smallPngUrl },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '<script>.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', mimeType: 'image/jpeg', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/jpeg;base64,${smallPngBase64}` },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/svg+xml;base64,${smallPngBase64}` },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: 'data:image/png;base64,short' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: '<script>alert(1)</script>' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: false },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: 'true' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, writesTruth: true },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, extraKey: 'bad' },
     { type: 'phytory:stage-export-image', panelId: 'other-panel', filename: 'plot.png', dataUrl: smallPngUrl },
-    JSON.parse(`{"type":"phytory:stage-export-image","panelId":"figure-panel","filename":"plot.png","dataUrl":"${smallPngUrl}","__proto__":{"polluted":true}}`),
   ];
   for (const bad of invalidCases) {
     assert.equal(
-      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'figure-panel' }).ok,
+      parseSandboxReturnMessage(bad, { expectedPanelId: 'figure-panel' }).ok,
       false,
       `should reject invalid phytory:stage-export-image payload: ${JSON.stringify(bad).slice(0, 140)}`,
     );
@@ -1120,7 +963,7 @@ test('validateStageContextChipPayload and validateCanvasReplayContext enforce li
   );
 });
 
-test('protocol filter parity: set_report_filters supports multiselect/range, partial mode preserves null without defaults/unrelated required, and empty sharedFilterDefs fails closed (Finding 3)', () => {
+test('protocol filter parity: partial mode preserves null without defaults/unrelated required, and empty sharedFilterDefs fails closed (Finding 3)', () => {
   const filterDefsRes = validateReportFilterDefs([
     {
       key: 'cohort',
@@ -1156,18 +999,17 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   assert.equal(filterDefsRes.ok, true);
   const defs = filterDefsRes.filters;
 
-  // 1. set_report_filters supports string[] and { min, max } both WITHOUT and WITH filterDefs
-  const looseReportFilters = validateStageAction({
-    action: 'set_report_filters',
-    reportId: 'cohort-qc',
+  // 1. set_shared_filters supports string[] and { min, max } both WITHOUT and WITH sharedFilterDefs
+  const looseSharedFilters = validateStageAction({
+    action: 'set_shared_filters',
     filters: {
       sites: ['S1', 'S2'],
       age: { min: 45, max: 75 },
       note: null,
     },
   });
-  assert.equal(looseReportFilters.ok, true, looseReportFilters.ok ? '' : looseReportFilters.error);
-  assert.deepEqual(looseReportFilters.action.filters, {
+  assert.equal(looseSharedFilters.ok, true, looseSharedFilters.ok ? '' : looseSharedFilters.error);
+  assert.deepEqual(looseSharedFilters.action.filters, {
     sites: ['S1', 'S2'],
     age: { min: 45, max: 75 },
     note: null,
@@ -1176,31 +1018,28 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   // Malformed range / non-string array still rejected without filterDefs
   assert.equal(
     validateStageAction({
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { age: { min: 90, max: 40 } },
     }).ok,
     false,
   );
   assert.equal(
     validateStageAction({
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { bad: { nested: true } },
     }).ok,
     false,
   );
 
-  const typedReportFilters = validateStageAction(
+  const typedSharedFilters = validateStageAction(
     {
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { cohort: 'A', sites: ['S2'], age: { min: 50, max: 70 } },
     },
-    { filterDefs: defs },
+    { sharedFilterDefs: defs },
   );
-  assert.equal(typedReportFilters.ok, true, typedReportFilters.ok ? '' : typedReportFilters.error);
-  assert.deepEqual(typedReportFilters.action.filters, {
+  assert.equal(typedSharedFilters.ok, true, typedSharedFilters.ok ? '' : typedSharedFilters.error);
+  assert.deepEqual(typedSharedFilters.action.filters, {
     cohort: 'A',
     sites: ['S2'],
     age: { min: 50, max: 70 },
@@ -1251,7 +1090,7 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   assert.equal(sharedReplaceMissingReq.ok, false);
 
   // 4. phytory:stage-select partial patch preserves null & ignores unrelated required/defaults
-  const panelPatch = validateIsolatedPanelReturnMessage(
+  const panelPatch = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-select',
       panelId: 'network-mini',
@@ -1272,7 +1111,7 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
     true,
   );
   assert.equal(
-    validateIsolatedPanelReturnMessage(
+    parseSandboxReturnMessage(
       {
         type: 'phytory:stage-select',
         panelId: 'network-mini',
@@ -2155,7 +1994,7 @@ test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAct
   const cardOk = normCard({
     id: 'cohort-overview',
     viewId: 'cohort-overview',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '队列探索总览',
     source: 'workspace_view',
     blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
@@ -2166,7 +2005,7 @@ test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAct
     normCard({
       id: 'cohort-overview',
       viewId: '../bad',
-      kind: 'preset',
+      kind: 'saved_view',
       title: 'Bad',
       source: 'workspace_view',
     }),

@@ -27,7 +27,6 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const locale = useWorkbench((state) => state.locale);
 
   const [open, setOpen] = useState(defaultOpen);
@@ -41,7 +40,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const editableProjectId = canWriteGraph(
-    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery },
     'graph-edit',
     { requireProject: true },
   ).ok

@@ -9,7 +9,11 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { decodeGraph, encodeGraph, isContextEdge } from './model.ts';
 import { reopenFailedDshDraft } from './canvas-turn/index.ts';
 import { retryThoughtNodeRequest } from './canvas-turn/index.ts';
-import { isCompletedThoughtNode, openComparativeReplayDraft, setNodeRejectedExploration } from './canvas-draft-store.ts';
+import { isCompletedThoughtNode, openComparativeReplayDraft } from './canvas-draft-store.ts';
+const setNodeRejectedExploration = (nodeId: string, rejected: boolean, reason?: string) => {
+  useWorkbench.getState().setNodeRejectedExploration(nodeId, rejected, reason);
+  return useWorkbench.getState().nodes.find((n) => n.id === nodeId)?.data.rejectedExploration;
+};
 import { compileExecutionContext } from './execution-context.ts';
 import { supersedingNodeIds } from './graph.ts';
 
@@ -810,7 +814,7 @@ test('archived thought nodes enforce read-only gating across store, NodeContextM
 
 test('context-menu branch exclusion emits one-click undo toast that clears rejectedExploration and propagated Premise Drift, and emits zero toasts when blocked', async () => {
   const { computePremiseDriftMap } = await import('./premise-drift.ts');
-  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+  const { toggleNodeRejectedExplorationWithUndo } = await import('./canvas-node-actions.ts');
   const { FeedbackLayer } = await import('../FeedbackLayer.tsx');
   const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
   const React = await import('react');
@@ -843,7 +847,7 @@ test('context-menu branch exclusion emits one-click undo toast that clears rejec
       { id: 'e-cg', source: 'undo-child', target: 'undo-grandchild', data: { edgeRole: 'context', contextPassMode: 'output-citation' } },
     ],
   });
-  useWorkbench.setState({ locale: 'zh', toasts: [], tutorialActive: false });
+  useWorkbench.setState({ locale: 'zh', toasts: [] });
 
   // 1) Exclude from context menu -> marks rejected, propagates Premise Drift, emits undoable toast
   const resExclude = toggleNodeRejectedExplorationWithUndo('undo-root', 'zh');
@@ -904,27 +908,26 @@ test('context-menu branch exclusion emits one-click undo toast that clears rejec
   assert.equal(useWorkbench.getState().toasts[0]?.text, 'Restored branch');
   assert.equal(useWorkbench.getState().toasts[0]?.undoable, false);
 
-  // 4) Guarded read-only / archived / recordPresentation / tutorialActive states emit ZERO toasts
+  // 4) Guarded read-only / archived / recordPresentation states emit ZERO toasts
   for (const [label, nodeId, patch] of [
-    ['archived', 'undo-archived', { readOnly: false, recordPresentation: false, tutorialActive: false }],
-    ['readOnly', 'undo-root', { readOnly: true, recordPresentation: false, tutorialActive: false }],
-    ['recordPresentation', 'undo-root', { readOnly: false, recordPresentation: true, tutorialActive: false }],
-    ['tutorialActive', 'undo-root', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+    ['archived', 'undo-archived', { readOnly: false, recordPresentation: false }],
+    ['readOnly', 'undo-root', { readOnly: true, recordPresentation: false }],
+    ['recordPresentation', 'undo-root', { readOnly: false, recordPresentation: true }],
   ] as const) {
     useWorkbench.setState({ ...patch, toasts: [] });
     const blocked = toggleNodeRejectedExplorationWithUndo(nodeId, 'zh');
     assert.deepEqual(blocked, { changed: false, rejected: false }, `expected no change under ${label}`);
     assert.equal(useWorkbench.getState().toasts.length, 0, `expected zero toasts under ${label}`);
   }
-  useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false, toasts: [], locale: 'zh' });
+  useWorkbench.setState({ readOnly: false, recordPresentation: false, toasts: [], locale: 'zh' });
 });
 
-test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived/presentation/tutorial gates', async () => {
+test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived/presentation gates', async () => {
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const {
-    CanvasRightDrawer,
     createRejectedReasonAutoSaveSession,
     getRejectedExplorationSectionKey,
-  } = await import('../canvas/CanvasRightDrawer.tsx');
+  } = await import('./canvas-node-actions.ts');
   const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
   const { ReactFlowProvider } = await import('@xyflow/react');
   const React = await import('react');
@@ -968,7 +971,7 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
     ],
     edges: [],
   });
-  useWorkbench.setState({ locale: 'zh', tutorialActive: false, toasts: [] });
+  useWorkbench.setState({ locale: 'zh', toasts: [] });
 
   // 1) Mount key depends only on nodeId + rejectedAt (saving reason does NOT remount; switching node DOES)
   const keyBeforeSave = getRejectedExplorationSectionKey('rej-a', {
@@ -1082,14 +1085,13 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
   assert.equal(sessionB2.unmount(), false);
   assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'rej-b')?.data.rejectedExploration, undefined);
 
-  // 6) Strict zero write-back under readOnly, archived, recordPresentation, and tutorialActive
+  // 6) Strict zero write-back under readOnly, archived, and recordPresentation
   setNodeRejectedExploration('rej-a', true, '门禁基线说明');
   for (const [label, nodeId, propReadOnly, storePatch] of [
-    ['readOnly-prop', 'rej-a', true, { readOnly: false, recordPresentation: false, tutorialActive: false }],
-    ['readOnly-store', 'rej-a', false, { readOnly: true, recordPresentation: false, tutorialActive: false }],
-    ['recordPresentation', 'rej-a', false, { readOnly: false, recordPresentation: true, tutorialActive: false }],
-    ['tutorialActive', 'rej-a', false, { readOnly: false, recordPresentation: false, tutorialActive: true }],
-    ['archived-node', 'rej-archived', false, { readOnly: false, recordPresentation: false, tutorialActive: false }],
+    ['readOnly-prop', 'rej-a', true, { readOnly: false, recordPresentation: false }],
+    ['readOnly-store', 'rej-a', false, { readOnly: true, recordPresentation: false }],
+    ['recordPresentation', 'rej-a', false, { readOnly: false, recordPresentation: true }],
+    ['archived-node', 'rej-archived', false, { readOnly: false, recordPresentation: false }],
   ] as const) {
     useWorkbench.setState({ ...storePatch, dirty: false });
     const revBefore = useWorkbench.getState().revision;
@@ -1113,7 +1115,7 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
   }
 
   // 7) Bilingual zh/en SSR rendering of drawer auto-save hint (and zero Chinese leak in EN)
-  useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+  useWorkbench.setState({ readOnly: false, recordPresentation: false });
   const nodeA = useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')!;
   const init = useWorkbench.getInitialState();
   const prevInitLocale = init.locale;
@@ -1142,7 +1144,7 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
     init.locale = prevInitLocale;
     init.nodes = prevInitNodes;
     init.readOnly = prevInitReadOnly;
-    useWorkbench.setState({ locale: 'zh', readOnly: false, recordPresentation: false, tutorialActive: false, toasts: [] });
+    useWorkbench.setState({ locale: 'zh', readOnly: false, recordPresentation: false, toasts: [] });
   }
 });
 
@@ -1198,7 +1200,7 @@ test('store updateNodeRejectedExplorationReason & setNodeRejectedExploration ret
 });
 
 test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projectId and bindingEpoch', async () => {
-  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+  const { toggleNodeRejectedExplorationWithUndo } = await import('./canvas-node-actions.ts');
 
   mountTestGraph({
     nodes: [
@@ -1215,7 +1217,6 @@ test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projec
     bindingEpoch: 10,
     locale: 'zh',
     toasts: [],
-    tutorialActive: false,
     readOnly: false,
     recordPresentation: false,
   });

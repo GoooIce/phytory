@@ -640,3 +640,85 @@ test('Q14=A: 3-tier 409 ETAG_CONFLICT adjudication handles intent single-retry, 
     env.instance.dispose();
   }
 });
+
+test('flushAndReconcileReferences awaits an in-flight post-bind pipeline and adopts committed imported-copy patches without duplicate disk writes', async () => {
+  const initialNodes = decodeGraph({
+    nodes: [{
+      id: 'n-pending-copy',
+      data: {
+        kind: 'file',
+        question: 'notes.md',
+        sourceOrigin: 'local-preview',
+        workspacePathStatus: 'unmatched',
+      },
+    }],
+    edges: [],
+  })!.nodes;
+  const env = makeMemoryEnv(
+    { 'proj-flush-join': { nodes: initialNodes, edges: [] } },
+    { 'proj-flush-join': 'ws-join' },
+  );
+
+  let releaseFirstFlush!: () => void;
+  let actualDiskWrites = 0;
+  env.setCustomFlushHandlers({
+    flushImportedCopies: async (projectId, _workspaceId, options) => {
+      const pending = (options.nodes ?? []).filter((node) => node.data.sourceOrigin === 'local-preview');
+      if (pending.length === 0) return new Map();
+      actualDiskWrites += pending.length;
+      await new Promise<void>((resolve) => {
+        releaseFirstFlush = resolve;
+      });
+      await options.commitPatch?.({
+        projectId,
+        nodeId: 'n-pending-copy',
+        patch: {
+          sourceOrigin: 'imported-copy',
+          workspacePath: '.phytory/runtime/imports/notes.md',
+          workspacePathStatus: 'matched',
+        },
+      });
+      return new Map([['n-pending-copy', '.phytory/runtime/imports/notes.md']]);
+    },
+  });
+
+  try {
+    env.instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-flush-join',
+      phytoryWorkspaceId: 'ws-join',
+      readOnly: false,
+      nodes: initialNodes,
+      edges: [],
+    });
+    const epoch = env.instance.coordinator.bumpBindingEpoch();
+    const postBindPromise = env.instance.coordinator.runPostBindPipeline('proj-flush-join', 'ws-join', {
+      expectedEpoch: epoch,
+      notifyOnImportFlush: false,
+    });
+    await flushMicrotasks(6);
+
+    const preSubmitPromise = env.instance.coordinator.flushAndReconcileReferences({
+      projectId: 'proj-flush-join',
+      workspaceId: 'ws-join',
+      nodes: initialNodes,
+      targetNodeIds: ['n-pending-copy'],
+      skipReconcile: true,
+    });
+    await flushMicrotasks(6);
+    assert.equal(actualDiskWrites, 1, 'pre-submit flush must wait on active post-bind pipeline instead of double-writing');
+
+    releaseFirstFlush();
+    const [, preSubmitRes] = await Promise.all([postBindPromise, preSubmitPromise]);
+    assert.equal(actualDiskWrites, 1);
+    assert.equal(preSubmitRes.flushedImports.get('n-pending-copy'), '.phytory/runtime/imports/notes.md');
+    assert.equal(
+      preSubmitRes.effectiveNodes.find((n) => n.id === 'n-pending-copy')?.data.sourceOrigin,
+      'imported-copy',
+    );
+  } finally {
+    env.instance.dispose();
+  }
+});

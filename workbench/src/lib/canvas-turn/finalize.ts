@@ -10,18 +10,14 @@ import { extractDomainReceiptsFromLog, mergeDomainReceipts } from '../domain-mod
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { extractAnalysisChartsFromTurn } from '../figures/analysis-chart.ts';
 import { detectChartExtractionIntent, projectAnswerChartsToGraph } from '../figures/chart-node-projection.ts';
-import {
-  extractArtifactTouchPathsFromSessionEvents,
-  syncTurnArtifactTouchesToStage,
-} from '../generative-artifacts-client.ts';
-import type { ActiveStageViewInput, CanvasHostLiveAnswer } from '../host-bridge.ts';
+import type { CanvasHostLiveAnswer } from '../host-bridge.ts';
 import { placeNewNodes } from '../layout.ts';
 import { resolveArtifactWorkspaceId } from '../materials/mount-workspace-artifact.ts';
 import { decodeGraph, type WorkbenchEdge, type WorkbenchGraph, type WorkbenchNode } from '../model.ts';
+import { collectActiveStageViewsForTurn } from '../pre-turn-routing.ts';
 import { extractSessionQaRounds } from '../session-qa-rounds.ts';
 import {
-  extractGenerativeViewsFromMarkdown,
-  summarizeActiveStageViewsForRouting,
+  extractArtifactTouchPathsFromSessionEvents,
   useSessionStageStore,
 } from '../session-stage-store.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from '../session-turns.ts';
@@ -29,9 +25,9 @@ import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { extractToolReadReceiptFromLog } from '../tool-read-receipt.ts';
 import {
   isTurnContextWritable,
+  type CanvasTurnDeps,
   type FinalizeDshTurnInput,
   type FinalizeStructuredTurnInput,
-  type TurnLifecyclePorts,
 } from './types.ts';
 
 type PlaceAnswer = (nodes: WorkbenchNode[], edges: WorkbenchEdge[], ids: string[]) => WorkbenchNode[];
@@ -41,26 +37,17 @@ export function collectCanvasStageRoutingSummary(params: {
   candidateNodeIds: readonly string[];
   workspaceId?: string | null;
 }) {
-  const canvasUpstreamViews: ActiveStageViewInput[] = [];
-  for (const srcId of params.candidateNodeIds) {
-    const srcNode = params.nodes.find((item) => item.id === srcId);
-    if (!srcNode || srcNode.data.archived) continue;
-    if (typeof srcNode.data.response === 'string' && srcNode.data.response.includes('```')) {
-      const fromMd = extractGenerativeViewsFromMarkdown(srcNode.data.response);
-      for (const entry of fromMd) {
-        canvasUpstreamViews.push({
-          ...entry,
-          ...(canvasUpstreamViews.length === 0 ? { focused: true } : {}),
-        });
-      }
-    }
-  }
-  return summarizeActiveStageViewsForRouting(
-    params.workspaceId
+  const responseMarkdowns = params.candidateNodeIds
+    .map((srcId) => params.nodes.find((item) => item.id === srcId))
+    .filter((srcNode): srcNode is WorkbenchNode => Boolean(srcNode && !srcNode.data.archived))
+    .map((srcNode) => srcNode.data.response);
+  return collectActiveStageViewsForTurn({
+    stageSlice: params.workspaceId
       ? useSessionStageStore.getState().getWorkspaceSlice(params.workspaceId)
       : null,
-    canvasUpstreamViews,
-  );
+    responseMarkdowns,
+    focusFirstMarkdownView: true,
+  });
 }
 
 function syncCompletedTurnArtifactTouches(params: {
@@ -107,11 +94,12 @@ function syncCompletedTurnArtifactTouches(params: {
   }
   const paths = extractArtifactTouchPathsFromSessionEvents(rawCandidates);
   if (paths.length === 0) return [];
-  return syncTurnArtifactTouchesToStage({
-    workspaceId: params.workspaceId,
+  const turnEventPrefix = params.sessionId && params.turn
+    ? `artifact-touch:${params.sessionId}:t${params.turn.index}`
+    : undefined;
+  return useSessionStageStore.getState().syncArtifactTouchPaths(params.workspaceId, paths, {
     sessionId: params.sessionId ?? null,
-    paths,
-    stageStore: useSessionStageStore,
+    ...(turnEventPrefix ? { eventIdPrefix: turnEventPrefix } : {}),
   });
 }
 
@@ -252,7 +240,7 @@ export function attachCanvasAnswer(
 
 export async function finalizeDshTurnCompletion(
   input: FinalizeDshTurnInput,
-  ports: TurnLifecyclePorts,
+  deps: Pick<CanvasTurnDeps, 'store' | 'materials'>,
 ): Promise<boolean> {
   const {
     projectId,
@@ -292,11 +280,11 @@ export async function finalizeDshTurnCompletion(
     ? extractAcademicCardsFromTurn(turn)
     : { literatureAudits: [], paperReviews: [], academicArtifacts: [] };
 
-  const activeCtx = ports.graph.getActiveContext();
+  const activeCtx = deps.store.store.getState();
   const isTargetActive = activeCtx.source === 'project' && activeCtx.projectId === projectId;
   const contextNodes = isTargetActive
     ? activeCtx.nodes
-    : (await ports.graph.loadProjectGraph(projectId)).graph.nodes;
+    : (await deps.store.persistence.loadProjectById(projectId)).graph.nodes;
   const contextEdges = isTargetActive ? activeCtx.edges : [];
   const currentNodeData = contextNodes.find(item => item.id === nodeId)?.data;
 
@@ -326,7 +314,7 @@ export async function finalizeDshTurnCompletion(
       const targetWorkspaceId = workspaceId
         ?? resolveArtifactWorkspaceId(projectId, nodeId, contextNodes);
       if (targetWorkspaceId) {
-        const diskRes = await ports.materials.readWorkspaceText({
+        const diskRes = await deps.materials.readWorkspaceText({
           workspaceId: targetWorkspaceId,
           path: baseline.draftPath,
         });
@@ -379,7 +367,7 @@ export async function finalizeDshTurnCompletion(
   );
 
   // Post-await #118 TOCTOU check before graph persistence
-  if (!isTurnContextWritable(ports.graph.getActiveContext(), { targetProjectId: projectId })) {
+  if (!isTurnContextWritable(deps.store.store.getState(), { targetProjectId: projectId })) {
     return false;
   }
 
@@ -421,7 +409,7 @@ export async function finalizeDshTurnCompletion(
     phaseBoundaryDismissed: false,
   };
 
-  const committed = await ports.graph.updateProjectGraph(projectId, graph => {
+  const committed = await deps.store.updateCanvasProject(projectId, graph => {
     const target = graph.nodes.find(item => item.id === nodeId);
     if (!target || target.data.archived) return null;
     const now = new Date().toISOString();
@@ -469,7 +457,7 @@ export async function finalizeDshTurnCompletion(
 
 export async function finalizeStructuredTurnCompletion(
   input: FinalizeStructuredTurnInput,
-  ports: Pick<TurnLifecyclePorts, 'graph'>,
+  deps: Pick<CanvasTurnDeps, 'store'>,
 ): Promise<{ committed: boolean; projectionConflict: boolean; notice: BranchAnswerNotice | null }> {
   const { execution, observed, log, liveAnswers, investigation, declarations, predictions, completionHandled, placeNodes } = input;
   const turn = observed.turn;
@@ -491,14 +479,14 @@ export async function finalizeStructuredTurnCompletion(
     : undefined;
 
   let structuredAnchorWorkspaceId: string | null = null;
-  const committed = await ports.graph.updateProjectGraph(execution.projectId, graph => {
+  const committed = await deps.store.updateCanvasProject(execution.projectId, graph => {
     const anchorBefore = graph.nodes.find(
       item => item.id === execution.nodeId && item.data.canvasExecution?.attemptId === execution.attemptId,
     );
     if (!anchorBefore || anchorBefore.data.archived) return null;
     structuredAnchorWorkspaceId =
       anchorBefore.data.questionDraft?.workspaceId
-      ?? ports.graph.getActiveContext().phytoryWorkspaceId
+      ?? deps.store.store.getState().phytoryWorkspaceId
       ?? resolveArtifactWorkspaceId(execution.projectId, execution.nodeId, graph.nodes)
       ?? null;
 

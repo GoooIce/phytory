@@ -87,7 +87,7 @@ test('canvas draft card renders floating anchored / and @ popovers without mutat
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
-      import { createTestHostTurnPort, loadHostSkillsCatalog, withHostTurnPortAsync } from './host-turn-runtime.ts';
+      import { createInMemoryHostEnvironmentPort, withHostEnvironmentPortAsync } from './host-environment-port.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
 
@@ -137,18 +137,14 @@ test('canvas draft card renders floating anchored / and @ popovers without mutat
       }
 
       export async function renderFloatingDraftPopups() {
-        const port = createTestHostTurnPort({
-          listSkills: async () => ({
-            skills: [
-              { name: 'ask-phytory', description: '方法论路由', role: 'methodology', invocationPolicy: 'user-only', source: 'project-dsh' },
-            ],
-            workspaceSignals: [],
-            status: 'ok',
-          }),
+        const env = createInMemoryHostEnvironmentPort({
+          skills: [
+            { name: 'ask-phytory', description: '方法论路由', role: 'methodology', invocationPolicy: 'user-only', source: 'project-dsh' },
+          ],
         });
 
-        return withHostTurnPortAsync(port, async () => {
-          await loadHostSkillsCatalog({ workspaceId: 'ws-float', agentPreset: 'standard' });
+        return withHostEnvironmentPortAsync(env, async () => {
+          await env.catalog.loadSkills({ workspaceId: 'ws-float', agentPreset: 'standard' });
           const refNode = {
             id: 'ref-paper',
             position: { x: 0, y: 0 },

@@ -14,13 +14,20 @@ import type {
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type {
   EvaluatedAnalysisIndex,
+  GenerativeArtifactInspection,
   HydratedStageViewDef,
   VariableDictionarySlice,
   VariableDictionarySummary,
+  WorkspaceGenerativeArtifactInspectRequest,
+  WorkspaceGenerativeArtifactInspectResult,
+  WorkspaceGenerativeArtifactRollbackRequest,
+  WorkspaceGenerativeArtifactRollbackResult,
+  WorkspaceGenerativeArtifactsListRequest,
+  WorkspaceGenerativeArtifactsListResult,
   WorkspaceReportsListResult,
 } from '../workspace-reports-client.ts';
 
-export type StageCategory = 'overview' | 'presets' | 'artifacts';
+export type StageCategory = 'overview' | 'views' | 'artifacts';
 
 export interface SelectedVariableRef {
   name: string;
@@ -245,6 +252,34 @@ export interface UpsertGenerativeStageViewInput {
   pin?: boolean;
 }
 
+export interface UpsertGenerativeArtifactStageCardInput {
+  scopeId?: string | null;
+  sessionId?: string | null;
+  artifactId: string;
+  viewId?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  entry?: string | null;
+  revision?: number | null;
+  eventId?: string;
+  focus?: boolean;
+  pin?: boolean;
+}
+
+export interface SaveStageArtifactOverride {
+  artifactId: string;
+  viewId?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  entry?: string | null;
+  revision?: number | null;
+  hash?: string | null;
+}
+
 export interface SaveStageViewResult {
   ok: boolean;
   viewId?: string;
@@ -278,33 +313,28 @@ export interface WorkspaceStageSlice {
   composerPrefillDraft: ComposerPrefillDraft | null;
   focusedReportId: string | null;
   pinnedReportIds: string[];
-  filtersByReportId: Record<string, Record<string, ReportFilterValue>>;
-  agentUpdatedFilterReportIds: Record<string, boolean>;
   agentUpdatedSharedFilterKeys: Record<string, boolean>;
   agentUpdatedSemanticMissing: boolean;
   agentUpdatedFocusedEntity: boolean;
   agentUpdatedStageView: boolean;
   selectedRowsByReportId: Record<string, number[]>;
-  queryLoadingByReportId: Record<string, boolean>;
-  queryErrorByReportId: Record<string, string | null>;
   citedReports: CitedReportChip[];
   actionLog: StageActionLogEntry[];
   fallbackNotices: StageFallbackNotice[];
   appliedEventIds: Record<string, boolean>;
   viewHistoryByViewId: Record<string, StageViewHistoryEntry>;
   viewReplayBanner: StageViewReplayBanner | null;
-  /** True when background Stage Actions or turn completions queued deferred queries for this workspace slice (Q9=A). */
+  /** True when background turn completions queued a deferred stage metadata reload while off-screen (Q9=A). */
   pendingRefresh: boolean;
-  /** Report IDs queued for single-card query refresh once this workspace stage becomes visible. */
-  pendingRefreshReportIds: string[];
-  /** Coalesced shared-filter / focus-entity / semantic-missing refresh change deferred while off-screen. */
-  pendingRefreshChange: StageRefreshChange | null;
   /** True when a non-blocking stage metadata reload was deferred while off-screen. */
   pendingStageReload: boolean;
 }
 
 export interface SessionStageStoreState {
   byWorkspace: Record<string, WorkspaceStageSlice>;
+  artifactRevisionsByKey: Record<string, number>;
+  artifactInspectionsByKey: Record<string, GenerativeArtifactInspection>;
+  artifactRevisionSeq: number;
   lastCanvasHandoff: {
     kind: 'report' | 'turn';
     workspaceId: string | null;
@@ -328,15 +358,6 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     options?: VariableDictionaryQueryOptions,
   ) => Promise<VariableDictionarySlice | null>;
-  queryReportCard: (
-    workspaceId: string | null,
-    reportId: string,
-    options?: {
-      filters?: Record<string, unknown>;
-      forceRefresh?: boolean;
-      byAgent?: boolean;
-    },
-  ) => Promise<void>;
   setCategory: (workspaceId: string | null, category: StageCategory) => void;
   setActiveStageView: (
     workspaceId: string | null,
@@ -386,19 +407,8 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     notice: { message: string; action?: string; panelId?: string; dedupeKey?: string },
   ) => StageFallbackNotice;
-  refreshSubscribedVisibleCards: (
-    workspaceId: string | null,
-    change: StageRefreshChange,
-    options?: { debounceMs?: number },
-  ) => Promise<string[]>;
   focusReport: (workspaceId: string | null, reportId: string | null) => void;
   togglePinReport: (workspaceId: string | null, reportId: string, pinned?: boolean) => void;
-  setReportFilters: (
-    workspaceId: string | null,
-    reportId: string,
-    filters: Record<string, ReportFilterValue>,
-    options?: { byAgent?: boolean; refresh?: boolean },
-  ) => Promise<void>;
   toggleSelectedRow: (workspaceId: string | null, reportId: string, rowIndex: number) => void;
   clearSelectedRows: (workspaceId: string | null, reportId: string) => void;
   citeReport: (workspaceId: string | null, chip: Omit<CitedReportChip, 'citedAt'>) => void;
@@ -451,12 +461,43 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     input: UpsertGenerativeStageViewInput,
   ) => { applied: boolean; duplicate?: boolean; reportId?: string; viewId?: string; error?: string };
+  upsertGenerativeArtifactCard: (
+    workspaceId: string | null,
+    input: UpsertGenerativeArtifactStageCardInput,
+  ) => {
+    applied: boolean;
+    reportId?: string;
+    viewId?: string;
+    card: ReportStageCard | null;
+    fallbackNotice?: string;
+  };
+  getArtifactRevision: (scopeId: string, artifactId: string) => number | undefined;
+  getArtifactInspection: (scopeId: string, artifactId: string) => GenerativeArtifactInspection | null;
+  bumpArtifactRevision: (scopeId: string, artifactId: string, revision?: number) => number;
+  syncArtifactTouchPaths: (
+    workspaceId: string | null,
+    paths: readonly (string | null | undefined)[],
+    options?: {
+      sessionId?: string | null;
+      eventIdPrefix?: string;
+    },
+  ) => string[];
+  listGenerativeArtifacts: (
+    request: WorkspaceGenerativeArtifactsListRequest,
+  ) => Promise<WorkspaceGenerativeArtifactsListResult>;
+  inspectGenerativeArtifact: (
+    request: WorkspaceGenerativeArtifactInspectRequest,
+  ) => Promise<WorkspaceGenerativeArtifactInspectResult>;
+  rollbackGenerativeArtifact: (
+    request: WorkspaceGenerativeArtifactRollbackRequest,
+  ) => Promise<WorkspaceGenerativeArtifactRollbackResult>;
   undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => StageViewVersionMeta | null;
   saveStageViewToWorkspace: (
     workspaceId: string | null,
     cardIdOrViewId: string,
+    artifactOverride?: SaveStageArtifactOverride,
   ) => Promise<SaveStageViewResult>;
   ingestSessionLogEvents: (
     workspaceId: string | null,
@@ -465,13 +506,12 @@ export interface SessionStageStoreState {
       autoRefresh?: boolean;
       deferQueries?: boolean;
       sessionId?: string | null;
+      includeTurnEndProjections?: boolean;
     },
   ) => ExtractedSessionStageEvent[];
   markStagePendingRefresh: (
     workspaceId: string | null,
     options?: {
-      reportId?: string;
-      change?: StageRefreshChange;
       reloadStage?: boolean;
     },
   ) => void;
@@ -576,15 +616,11 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     composerPrefillDraft: null,
     focusedReportId: null,
     pinnedReportIds: [],
-    filtersByReportId: {},
-    agentUpdatedFilterReportIds: {},
     agentUpdatedSharedFilterKeys: {},
     agentUpdatedSemanticMissing: false,
     agentUpdatedFocusedEntity: false,
     agentUpdatedStageView: false,
     selectedRowsByReportId: {},
-    queryLoadingByReportId: {},
-    queryErrorByReportId: {},
     citedReports: [],
     actionLog: [],
     fallbackNotices: [],
@@ -592,8 +628,6 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     viewHistoryByViewId: {},
     viewReplayBanner: null,
     pendingRefresh: false,
-    pendingRefreshReportIds: [],
-    pendingRefreshChange: null,
     pendingStageReload: false,
   };
 }

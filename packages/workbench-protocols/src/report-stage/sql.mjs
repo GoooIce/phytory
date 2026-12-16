@@ -300,28 +300,6 @@ function tokenizeAndValidateReadOnlyReportSql(sql) {
 }
 
 /**
- * Strict read-only single-statement SQL validator allowing only `SELECT` or `WITH ... SELECT`.
- * Rejects multi-statement semicolons, comments hiding writes, unclosed literals/comments,
- * and any mutating or privileged SQL keywords.
- */
-export function validateReadOnlyReportSql(sql) {
-  const res = tokenizeAndValidateReadOnlyReportSql(sql);
-  if (!res.ok) return res;
-
-  let cleanedSql = '';
-  for (const piece of res.pieces) {
-    cleanedSql += piece.kind === 'param' ? piece.raw : piece.text;
-  }
-
-  return {
-    ok: true,
-    sql: cleanedSql.trim(),
-    params: res.params,
-    hasPositionalParams: res.hasPositionalParams,
-  };
-}
-
-/**
  * Validate read-only report SQL and rewrite named `:key` / `$key` parameters (outside SQL
  * string literals, quoted/bracketed identifiers, and comments) into positional `?`
  * placeholders, safely expanding `IN (:key)` for validated array parameters (max 100 items,

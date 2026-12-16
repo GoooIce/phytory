@@ -1,17 +1,16 @@
 /**
- * Host read-only Workspace Report Stage engine, preset query executor,
- * workspace artifact aggregator, and preset persistence routes (ADR-0016).
+ * Host read-only Workspace Report Stage engine, saved views hydration,
+ * read-only workspace data slice service, and session artifact aggregator (ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036).
  *
  * Mounted under `/thoughtdag/api/workbench/reports/*` behind `fence()`:
  *   - `GET  /list?workspaceId=...`
- *   - `POST /query`
- *   - `POST /save-preset`
+ *   - `POST /data-slice`
+ *   - `POST /save-view`
  *
  * Guarantees:
  *   - Strictly read-only execution (`PRAGMA query_only = ON` + `immutable=1`/WAL snapshot for SQLite;
  *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV).
  *   - Hard row cap `<= 500`, timeout cap `<= 10s`, zero shell execution (`shell: false`).
- *   - Non-blocking staleness detection via data file fingerprint (`mtimeMs:size`) without auto-rerunning queries.
  *   - Isolated from append-only ledgers (ADR-0002) and strictly domain-neutral (ADR-0008).
  */
 import { createHash } from 'node:crypto'
@@ -24,33 +23,17 @@ import {
   validateWorkspaceDataBinding,
 } from '../../packages/workbench-protocols/src/phytory-ui-contract.mjs'
 import {
-  GENERATIVE_ARTIFACT_EXTENSION_TYPE,
-  GENERATIVE_ARTIFACT_REVISIONS_DIRNAME,
-  buildGenerativeArtifactEntryUrl,
-} from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
-import {
-  DEFAULT_REPORT_QUERY_ROWS,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   MAX_REPORT_QUERY_ROWS,
-  REPORT_ID_RE,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-  canonicalizeReportFilters,
   extractSessionArtifactCards,
   normalizeReportStageCard,
   parseSessionLogJsonl,
   resolveVariableMissingCodes,
   sliceVariableDictionary,
   validateAnalysisIndexManifest,
-  validateFocusEntityObject,
-  validateReadOnlyReportSql,
-  validateReportFilterValues,
-  validateReportSlug,
-  validateSharedFiltersMap,
   validateStageViewDef,
   validateVariableDictionary,
-  validateViewSlug,
-  validateWorkspaceLocalReportPreset,
-  validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
@@ -66,7 +49,6 @@ import {
   trustedHostSet,
   validateWorkspaceId,
 } from './host-utils.mjs'
-import { atomicWriteText } from './phytory-store.mjs'
 import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 import {
   DB_PROBE_EXTENSIONS,
@@ -76,10 +58,15 @@ import {
   queryLocalDataFile,
   resolveStrictWorkspaceFile,
 } from './readonly-data-engine.mjs'
+import {
+  hydrateSavedViewStageCard,
+  loadWorkspaceSavedViews,
+  persistWorkspaceSavedView,
+} from './workspace-views-persistence.mjs'
 
-const MAX_QUERY_BODY_BYTES = 64 * 1024
+const MAX_DATA_SLICE_BODY_BYTES = 64 * 1024
 const MAX_SAVE_BODY_BYTES = 128 * 1024
-const MAX_PRESET_FILE_BYTES = 128 * 1024
+const MAX_STAGE_VIEW_FILE_BYTES = 128 * 1024
 const MAX_STAGE_CONFIG_BYTES = 256 * 1024
 const MAX_ANALYSIS_INDEX_BYTES = 512 * 1024
 const MAX_VARIABLE_DICTIONARY_BYTES = 8 * 1024 * 1024
@@ -87,20 +74,8 @@ const MAX_SOURCE_HASH_BYTES = 32 * 1024 * 1024
 const MAX_DATA_SLICE_TEXT_BYTES = 32 * 1024 * 1024
 const MAX_DATA_SLICE_JSON_BYTES = 16 * 1024 * 1024
 const MAX_DATA_SLICE_SCAN_ROWS = 250_000
-const MAX_LOCAL_PRESETS = 50
+const MAX_SAVED_VIEWS = 50
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-const RESERVED_REPORT_CONFIG_FILES = new Set([
-  'stage.json',
-  'analysis-index.json',
-  'variable-dictionary.json',
-])
-const RESERVED_REPORT_SLUGS = new Set([
-  'stage',
-  'analysis-index',
-  'variable-dictionary',
-])
-const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
-const MAX_CACHE_ENTRIES = 128
 const MAX_DISCOVERED_DBS = 6
 const MAX_SCAN_DEPTH = 2
 const MAX_SCAN_DIRS = 40
@@ -130,142 +105,6 @@ function toPosix(relPath) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * Load and validate workspace `.phytory/reports/*.json` presets without mutating anything.
- */
-async function loadWorkspaceLocalPresets(workspacePath) {
-  const presets = []
-  const warnings = []
-  const wsReal = await realpath(workspacePath).catch(() => null)
-  if (!wsReal) return { presets, warnings }
-
-  const phytoryDir = join(wsReal, '.phytory')
-  const phytoryLst = await lstat(phytoryDir).catch(() => null)
-  if (!phytoryLst || phytoryLst.isSymbolicLink() || !phytoryLst.isDirectory()) {
-    return { presets, warnings }
-  }
-
-  const reportsDir = join(phytoryDir, 'reports')
-  const reportsLst = await lstat(reportsDir).catch(() => null)
-  if (!reportsLst || reportsLst.isSymbolicLink() || !reportsLst.isDirectory()) {
-    return { presets, warnings }
-  }
-
-  const entries = await readdir(reportsDir, { withFileTypes: true }).catch(() => [])
-  const jsonFiles = entries
-    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json') && !RESERVED_REPORT_CONFIG_FILES.has(e.name))
-    .map((e) => e.name)
-    .sort()
-    .slice(0, MAX_LOCAL_PRESETS)
-
-  const seenIds = new Set()
-  for (const fileName of jsonFiles) {
-    const absPath = join(reportsDir, fileName)
-    const relPath = `.phytory/reports/${fileName}`
-    const st = await lstat(absPath).catch(() => null)
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_PRESET_FILE_BYTES) {
-      warnings.push(`跳过无效或过大的报表配置：${relPath}`)
-      continue
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(await readFile(absPath, 'utf8'))
-    } catch {
-      warnings.push(`报表配置 JSON 解析失败：${relPath}`)
-      continue
-    }
-    const slugFallback = fileName.slice(0, -'.json'.length)
-    const candidate = isPlainObject(parsed) && !parsed.id
-      ? { ...parsed, id: slugFallback }
-      : parsed
-    const check = validateWorkspaceLocalReportPreset(candidate)
-    if (!check.ok) {
-      warnings.push(`报表配置未通过校验（${relPath}）：${check.error}`)
-      continue
-    }
-    if (seenIds.has(check.preset.id)) {
-      warnings.push(`重复的本地预设报表 ID（${relPath}）：${check.preset.id}`)
-      continue
-    }
-    seenIds.add(check.preset.id)
-    presets.push({
-      ...check.preset,
-      presetPath: relPath,
-    })
-  }
-
-  return { presets, warnings }
-}
-
-/**
- * Load and validate workspace `.phytory/views/*.json` saved generative exploration views
- * alongside `.phytory/reports/*.json` strictly read-only.
- */
-async function loadWorkspaceSavedViews(workspacePath) {
-  const views = []
-  const warnings = []
-  const wsReal = await realpath(workspacePath).catch(() => null)
-  if (!wsReal) return { views, warnings }
-
-  const phytoryDir = join(wsReal, '.phytory')
-  const phytoryLst = await lstat(phytoryDir).catch(() => null)
-  if (!phytoryLst || phytoryLst.isSymbolicLink() || !phytoryLst.isDirectory()) {
-    return { views, warnings }
-  }
-
-  const viewsDir = join(phytoryDir, 'views')
-  const viewsLst = await lstat(viewsDir).catch(() => null)
-  if (!viewsLst || viewsLst.isSymbolicLink() || !viewsLst.isDirectory()) {
-    return { views, warnings }
-  }
-
-  const entries = await readdir(viewsDir, { withFileTypes: true }).catch(() => [])
-  const jsonFiles = entries
-    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json'))
-    .map((e) => e.name)
-    .sort()
-    .slice(0, MAX_LOCAL_PRESETS)
-
-  const seenIds = new Set()
-  for (const fileName of jsonFiles) {
-    const absPath = join(viewsDir, fileName)
-    const relPath = `.phytory/views/${fileName}`
-    const st = await lstat(absPath).catch(() => null)
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_PRESET_FILE_BYTES) {
-      warnings.push(`跳过无效或过大的工作区视图配置：${relPath}`)
-      continue
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(await readFile(absPath, 'utf8'))
-    } catch {
-      warnings.push(`工作区视图 JSON 解析失败：${relPath}`)
-      continue
-    }
-    const slugFallback = fileName.slice(0, -'.json'.length)
-    const candidate = isPlainObject(parsed) && !parsed.viewId && !parsed.id
-      ? { ...parsed, viewId: slugFallback }
-      : parsed
-    const check = validateWorkspaceSavedView(candidate)
-    if (!check.ok) {
-      warnings.push(`工作区视图未通过校验（${relPath}）：${check.error}`)
-      continue
-    }
-    if (seenIds.has(check.view.viewId)) {
-      warnings.push(`重复的工作区视图 ID（${relPath}）：${check.view.viewId}`)
-      continue
-    }
-    seenIds.add(check.view.viewId)
-    views.push({
-      ...check.view,
-      viewPath: relPath,
-      fingerprint: `${Math.trunc(st.mtimeMs)}:${st.size}`,
-    })
-  }
-
-  return { views, warnings }
 }
 
 const STRICT_NUMERIC_LITERAL_RE = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/
@@ -704,7 +543,7 @@ async function loadWorkspaceStageAssets(workspacePath) {
 
   // 2. `.phytory/reports/views/*.json`
   for (const relPath of await listStrictReportSubdirJsonFiles(workspacePath, 'views', 16)) {
-    const file = await readStrictWorkspaceJsonFile(workspacePath, relPath, MAX_PRESET_FILE_BYTES, '舞台视角配置')
+    const file = await readStrictWorkspaceJsonFile(workspacePath, relPath, MAX_STAGE_VIEW_FILE_BYTES, '舞台视角配置')
     if (!file.found) continue
     if (file.error) {
       warnings.push(file.error)
@@ -873,16 +712,12 @@ function computeWorkspaceAnalysisIndexFingerprint(evaluatedIndexes) {
   return `ws-idx:${createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 24)}`
 }
 
-function collectMissingCodesByColumn(dictionaries, preset) {
+function collectMissingCodesByColumn(dictionaries) {
   if (!Array.isArray(dictionaries) || dictionaries.length === 0) return {}
-  const allowedColumns = Array.isArray(preset?.subscribesTo?.missingCodeColumns) && preset.subscribesTo.missingCodeColumns.length > 0
-    ? new Set(preset.subscribesTo.missingCodeColumns.map((c) => c.toLowerCase()))
-    : null
   const out = {}
   for (const dict of dictionaries) {
     for (const v of dict.variables ?? []) {
       if (!v?.name || !SAFE_SQL_IDENT_RE.test(v.name)) continue
-      if (allowedColumns && !allowedColumns.has(v.name.toLowerCase())) continue
       const codes = resolveVariableMissingCodes(dict, v.name)
       if (codes.length === 0) continue
       const existing = out[v.name] ?? []
@@ -914,76 +749,9 @@ function collectAllSharedFilterDefs(stageConfig, stageViews) {
   return [...byKey.values()]
 }
 
-function validateQueryFocusedEntity(raw) {
-  if (raw === undefined) return { ok: true, entity: null }
-  return validateFocusEntityObject(raw, { label: 'focusedEntity', allowNull: true })
-}
-
-function validateQuerySharedFilters(rawSharedFilters, declaredDefs) {
-  if (rawSharedFilters === undefined || rawSharedFilters === null) {
-    return { ok: true, values: {} }
-  }
-  const check = validateSharedFiltersMap(rawSharedFilters, {
-    label: 'sharedFilters',
-    filterDefs: Array.isArray(declaredDefs) ? declaredDefs : null,
-    partial: true,
-  })
-  if (!check.ok) return { ok: false, error: check.error }
-  return { ok: true, values: check.filters }
-}
-
-function buildEffectiveQueryParams(preset, cardFilters, sharedFilters, focusedEntity, excludeSemanticMissing) {
-  const effective = {}
-  const subscribedShared = {}
-  const subscribedKeys = new Set(preset?.subscribesTo?.sharedFilters ?? [])
-
-  const assignFilterParam = (key, val) => {
-    if (isPlainObject(val) && (Object.hasOwn(val, 'min') || Object.hasOwn(val, 'max'))) {
-      effective[key] = val
-      effective[`${key}_min`] = typeof val.min === 'number' ? val.min : null
-      effective[`${key}_max`] = typeof val.max === 'number' ? val.max : null
-    } else {
-      effective[key] = val
-    }
-  }
-
-  for (const key of subscribedKeys) {
-    if (Object.hasOwn(sharedFilters, key) && sharedFilters[key] !== undefined && sharedFilters[key] !== null) {
-      subscribedShared[key] = sharedFilters[key]
-      assignFilterParam(key, sharedFilters[key])
-    } else {
-      effective[key] = null
-      effective[`${key}_min`] = null
-      effective[`${key}_max`] = null
-    }
-  }
-
-  for (const [k, v] of Object.entries(cardFilters ?? {})) {
-    assignFilterParam(k, v)
-  }
-
-  let effectiveFocusedEntity = null
-  if (preset?.subscribesTo?.focusEntity) {
-    const expectedKey = preset.subscribesTo.focusEntityKey
-    if (focusedEntity && (!expectedKey || focusedEntity.key === expectedKey)) {
-      effectiveFocusedEntity = focusedEntity
-      effective[focusedEntity.key] = focusedEntity.value
-      effective.focused_entity = focusedEntity.value
-      effective.focus_entity = focusedEntity.value
-    } else {
-      if (expectedKey && !Object.hasOwn(effective, expectedKey)) effective[expectedKey] = null
-      effective.focused_entity = null
-      effective.focus_entity = null
-    }
-  }
-
-  effective.exclude_semantic_missing = excludeSemanticMissing
-  return { effectiveParams: effective, subscribedSharedFilters: subscribedShared, effectiveFocusedEntity }
-}
-
 /**
  * Shallow bounded scan for `.sqlite/.sqlite3/.db/.duckdb/.parquet` files when a workspace
- * has no `.phytory/reports/*.json` presets yet.
+ * has no saved views and no Analysis Index yet.
  */
 async function discoverWorkspaceDataFiles(workspacePath) {
   const wsReal = await realpath(workspacePath).catch(() => null)
@@ -1357,52 +1125,13 @@ async function extractHistoricalSessionArtifacts(ctx, workspacePath, config = {}
     .slice(0, MAX_SESSION_ARTIFACTS)
 }
 
-function buildFlintChartFromQueryResult(preset, queryResult) {
-  if (!preset.chart) return undefined
-  const flintSpec = {
-    data: { values: queryResult.rows },
-    chart_spec: {
-      chartType: preset.chart.chartType,
-      encodings: preset.chart.encodings,
-    },
-    ...(preset.chart.fieldDisplayNames ? { field_display_names: preset.chart.fieldDisplayNames } : {}),
-    ...(preset.chart.options ? { options: preset.chart.options } : {}),
-  }
-  const dataSha256 = createHash('sha256')
-    .update(JSON.stringify(queryResult.rows), 'utf8')
-    .digest('hex')
-  return {
-    schema_version: 'analysis-chart/1',
-    id: preset.id,
-    title: preset.chart.title || preset.title,
-    ...(preset.chart.subtitle ? { subtitle: preset.chart.subtitle } : {}),
-    renderer: 'flint',
-    flint_spec: flintSpec,
-    provenance: {
-      stat_engine: 'none',
-      script_ref: preset.presetPath || `.phytory/reports/${preset.id}.json`,
-      data_sha256: dataSha256,
-      dataset_source: 'workspace',
-      packages: ['flint-chart/vegalite'],
-    },
-  }
-}
-
 /**
  * Create the host HTTP handler for `/thoughtdag/api/workbench/reports/*`.
  */
 export function createWorkspaceReportsHandler(ctx, config = {}) {
   const prefix = `${normalizeMountPrefix(config.mountPrefix)}/api/workbench/reports`
   const trusted = trustedHostSet(config.trustedHosts)
-  const cacheTtlMs = Number.isFinite(config.cacheTtlMs) && config.cacheTtlMs >= 0
-    ? config.cacheTtlMs
-    : DEFAULT_CACHE_TTL_MS
   const nowFn = typeof config.now === 'function' ? config.now : () => Date.now()
-
-  // Short-lived in-memory query cache keyed by `(workspaceId, reportId, canonicalFilters)`
-  const queryCache = new Map()
-  // Latest queried fingerprint per `(workspaceId, reportId)` for non-blocking `stale: true` detection on `/list`
-  const lastQueriedByReport = new Map()
 
   const phytoryHub = getOrCreatePhytoryWorkspaceHub(ctx, config)
 
@@ -1411,35 +1140,6 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       return config.detectWorkspaceSignals(workspacePath) ?? []
     }
     return detectGitWorkspaceSignals(workspacePath)
-  }
-
-  function cacheKey(workspaceId, reportId, canonicalScope) {
-    return `${workspaceId || '__unbound__'}::${reportId}::${canonicalScope}`
-  }
-
-  function reportScopeKey(workspaceId, reportId) {
-    return `${workspaceId || '__unbound__'}::${reportId}`
-  }
-
-  function setCacheEntry(key, scopeKey, entry) {
-    if (queryCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = queryCache.keys().next().value
-      if (oldestKey !== undefined) queryCache.delete(oldestKey)
-    }
-    queryCache.set(key, entry)
-    lastQueriedByReport.set(scopeKey, {
-      fingerprint: entry.fingerprint,
-      cachedAt: entry.cachedAt,
-      card: entry.response?.card ?? null,
-    })
-  }
-
-  function invalidateReportCache(workspaceId, reportId) {
-    const scopePrefix = `${workspaceId || '__unbound__'}::${reportId}::`
-    for (const key of [...queryCache.keys()]) {
-      if (key.startsWith(scopePrefix)) queryCache.delete(key)
-    }
-    lastQueriedByReport.delete(reportScopeKey(workspaceId, reportId))
   }
 
   async function handleList(req, res, url) {
@@ -1458,8 +1158,8 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const cards = []
     const workspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
 
-    // 1. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
-    let localPresetCount = 0
+    // 1. Workspace stage orchestration, Analysis Index, Variable Dictionary, and saved views
+    let savedViewCount = 0
     let stageConfig = null
     let workspaceStageViews = []
     let evaluatedIndexes = []
@@ -1483,8 +1183,6 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         evaluatedIndexes.push(await evaluateAnalysisIndex(workspace.path, idxDef))
       }
       analysisIndexFingerprint = computeWorkspaceAnalysisIndexFingerprint(evaluatedIndexes)
-      const indexById = new Map(evaluatedIndexes.map((idx) => [idx.id, idx]))
-      const indexByPath = new Map(evaluatedIndexes.map((idx) => [idx.indexPath, idx]))
 
       if (stageAssets.variableDictionaries.length > 0) {
         variableDictionary = sliceVariableDictionary(stageAssets.variableDictionaries[0], {
@@ -1501,231 +1199,34 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         }))
       }
 
-      const { presets: localPresets, warnings: localWarnings } = await loadWorkspaceLocalPresets(workspace.path)
-      warnings.push(...localWarnings)
-      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path)
+      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path, {
+        maxViews: MAX_SAVED_VIEWS,
+        maxFileBytes: MAX_STAGE_VIEW_FILE_BYTES,
+      })
       warnings.push(...savedViewWarnings)
       const seenCardIds = new Set()
-      let loadedPresetCardCount = 0
-
-      for (const preset of localPresets) {
-        let status = 'ready'
-        let statusReason
-        let fingerprint
-        let stale = false
-        const linkedIndex = (preset.analysisIndexId ? indexById.get(preset.analysisIndexId) : null)
-          ?? indexByPath.get(preset.sourcePath)
-          ?? null
-        try {
-          const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, preset.sourcePath, {
-            allowedExtensions: REPORT_DATA_EXTENSIONS,
-          })
-          fingerprint = await computeDataFileFingerprint(targetReal, preset.engine)
-          const effectiveFp = linkedIndex?.effectiveFingerprint || fingerprint
-          const lastQueried = lastQueriedByReport.get(reportScopeKey(workspaceId, preset.id))
-          if (lastQueried && lastQueried.fingerprint && lastQueried.fingerprint !== effectiveFp && lastQueried.fingerprint !== fingerprint) {
-            stale = true
-          }
-          if (linkedIndex?.stale) {
-            stale = true
-          }
-        } catch (error) {
-          status = 'unavailable'
-          statusReason = error instanceof HostRouteError ? error.message : '数据文件不可用'
-        }
-
-        const card = normalizeReportStageCard({
-          id: preset.id,
-          kind: 'preset',
-          title: preset.title,
-          ...(preset.description ? { description: preset.description } : {}),
-          badge: preset.badge || `${preset.engine.toUpperCase()} 预设报表`,
-          source: 'workspace_local',
-          ...(preset.span ? { span: preset.span } : {}),
-          ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-          ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-          ...(linkedIndex ? { analysisIndexId: linkedIndex.id, analysisIndexFingerprint: linkedIndex.effectiveFingerprint } : {}),
-          status,
-          ...(statusReason ? { statusReason } : {}),
-          stale,
-          ...(fingerprint ? { fingerprint } : {}),
-          filters: preset.filters,
-          provenance: {
-            presetPath: preset.presetPath,
-            sourcePath: preset.sourcePath,
-            engine: preset.engine,
-            maxRows: preset.maxRows,
-            view: preset.view,
-            ...(linkedIndex ? { analysisIndexId: linkedIndex.id, analysisIndexFingerprint: linkedIndex.effectiveFingerprint } : {}),
-          },
-        })
-        if (card) {
-          seenCardIds.add(card.id)
-          loadedPresetCardCount += 1
-          cards.push(card)
-        }
-      }
 
       for (const savedView of savedViews) {
-        if (seenCardIds.has(savedView.viewId)) {
-          warnings.push(`跳过与既有预设报表同名的工作区视图（${savedView.viewPath}）：${savedView.viewId}`)
-          continue
-        }
-
-        if (savedView.kind === 'generative_artifact' && savedView.artifactId) {
-          const entry = savedView.entry || 'index.html'
-          let status = 'ready'
-          let statusReason
-          let diskRevision = null
-
-          const artifactsDir = join(workspace.path, '.phytory', 'artifacts')
-          const artifactDir = join(artifactsDir, savedView.artifactId)
-          const entryAbs = join(artifactDir, ...entry.split('/'))
-          const artifactsSt = await lstat(artifactsDir).catch(() => null)
-          const artifactDirSt = await lstat(artifactDir).catch(() => null)
-          const entrySt = await lstat(entryAbs).catch(() => null)
-          if (
-            !artifactsSt
-            || artifactsSt.isSymbolicLink()
-            || !artifactsSt.isDirectory()
-            || !artifactDirSt
-            || artifactDirSt.isSymbolicLink()
-            || !artifactDirSt.isDirectory()
-            || !entrySt
-            || entrySt.isSymbolicLink()
-            || !entrySt.isFile()
-          ) {
-            status = 'unavailable'
-            statusReason = `微应用入口文件不可用：${savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`}`
-          } else {
-            const manifestPath = join(artifactDir, GENERATIVE_ARTIFACT_REVISIONS_DIRNAME, 'manifest.json')
-            const manifestSt = await lstat(manifestPath).catch(() => null)
-            if (manifestSt && !manifestSt.isSymbolicLink() && manifestSt.isFile()) {
-              try {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-                if (typeof manifest?.currentRevision === 'number' && Number.isInteger(manifest.currentRevision) && manifest.currentRevision >= 1) {
-                  diskRevision = manifest.currentRevision
-                }
-              } catch {
-                /* ignore malformed manifest on read-only list */
-              }
-            }
-          }
-
-          const revision = diskRevision ?? savedView.savedRevision ?? 1
-          const entryUrl = buildGenerativeArtifactEntryUrl({
-            scopeId: workspaceId,
-            artifactId: savedView.artifactId,
-            entry,
-            revision,
-          })
-          const summaryMarkdown = savedView.description
-            || savedView.subtitle
-            || `离线生成式微应用：\`${savedView.artifactId}/${entry}\``
-          const artifactPayload = {
-            schemaVersion: 'generative-artifact/1',
-            artifactId: savedView.artifactId,
-            scopeId: workspaceId,
-            viewId: savedView.viewId,
-            title: savedView.title,
-            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-            ...(savedView.description ? { description: savedView.description } : {}),
-            entry,
-            revision,
-            ...(entryUrl ? { entryUrl, panelUrl: entryUrl } : {}),
-            ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
-          }
-
-          const card = normalizeReportStageCard({
-            id: savedView.viewId,
-            viewId: savedView.viewId,
-            kind: 'artifact',
-            title: savedView.title,
-            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-            ...(savedView.description ? { description: savedView.description } : {}),
-            badge: savedView.badge || '生成式微应用',
-            source: 'workspace_view',
-            span: savedView.span || 'full',
-            ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
-            status,
-            ...(statusReason ? { statusReason } : {}),
-            stale: false,
-            fingerprint: savedView.fingerprint || `generative-artifact:${workspaceId}:${savedView.artifactId}:rev-${revision}`,
-            ...(entryUrl ? { isolatedPanelUrl: entryUrl } : {}),
-            blocks: [
-              {
-                id: 'artifact-1',
-                kind: 'extension',
-                extensionType: GENERATIVE_ARTIFACT_EXTENSION_TYPE,
-                title: savedView.title,
-                markdown: summaryMarkdown,
-                payload: artifactPayload,
-              },
-            ],
-            provenance: {
-              ...(savedView.provenance ?? {}),
-              generativeArtifact: true,
-              artifactId: savedView.artifactId,
-              scopeId: workspaceId,
-              viewId: savedView.viewId,
-              viewPath: savedView.viewPath,
-              entry,
-              artifactPath: savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`,
-              revision,
-              ...(entryUrl ? { panelUrl: entryUrl, entryUrl } : {}),
-              ...(savedView.savedRevision !== undefined ? { savedRevision: savedView.savedRevision } : {}),
-              ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
-              ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
-            },
-          })
-          if (card) {
-            seenCardIds.add(card.id)
-            loadedPresetCardCount += 1
-            cards.push(card)
-          }
-          continue
-        }
-
-        const card = normalizeReportStageCard({
-          id: savedView.viewId,
-          viewId: savedView.viewId,
-          kind: 'preset',
-          title: savedView.title,
-          ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-          ...(savedView.description ? { description: savedView.description } : {}),
-          badge: savedView.badge || '工作区探索视图',
-          source: 'workspace_view',
-          ...(savedView.span ? { span: savedView.span } : {}),
-          ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
-          status: 'ready',
-          stale: false,
-          ...(savedView.fingerprint ? { fingerprint: savedView.fingerprint } : {}),
-          ...(savedView.blocks ? { blocks: savedView.blocks } : {}),
-          ...(savedView.chart ? { chart: savedView.chart } : {}),
-          ...(savedView.table ? { table: savedView.table } : {}),
-          ...(savedView.isolatedPanelUrl ? { isolatedPanelUrl: savedView.isolatedPanelUrl } : {}),
-          provenance: {
-            ...(savedView.provenance ?? {}),
-            viewId: savedView.viewId,
-            viewPath: savedView.viewPath,
-            ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
-          },
+        if (seenCardIds.has(savedView.viewId)) continue
+        const card = await hydrateSavedViewStageCard({
+          savedView,
+          workspacePath: workspace.path,
+          workspaceId,
         })
         if (card) {
           seenCardIds.add(card.id)
-          loadedPresetCardCount += 1
+          savedViewCount += 1
           cards.push(card)
         }
       }
-      localPresetCount = loadedPresetCardCount
 
-      // 3. Auto-discovered read-only db-probe summary cards ONLY when no local presets and no Analysis Index exist
-      if (localPresetCount === 0 && evaluatedIndexes.length === 0) {
+      // 2. Auto-discovered read-only db-probe summary cards ONLY when no saved views and no Analysis Index exist
+      if (savedViewCount === 0 && evaluatedIndexes.length === 0) {
         const probeCards = await buildDbProbeCards(workspace.path, config, warnings)
         cards.push(...probeCards)
       }
 
-      // 4. `.phytory/` work-item frontier & delivery summary card if `.phytory/` exists
+      // 3. `.phytory/` work-item frontier & delivery summary card if `.phytory/` exists
       const progressCard = await buildWorkspaceProgressCard(workspaceId, workspace.path, phytoryHub)
       if (progressCard) cards.push(progressCard)
     }
@@ -1741,8 +1242,8 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       workspaceId,
       workspaceBound: Boolean(workspace),
       cards,
-      presets: {
-        workspaceLocalCount: localPresetCount,
+      savedViews: {
+        count: savedViewCount,
       },
       workspaceSignals,
       stageViews: workspaceStageViews,
@@ -1759,290 +1260,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     })
   }
 
-  async function handleQuery(req, res) {
-    const body = await readHostJsonBody(req, {
-      maxBytes: MAX_QUERY_BODY_BYTES,
-      allowEmpty: false,
-      allowedFields: [
-        'workspaceId',
-        'reportId',
-        'filters',
-        'sharedFilters',
-        'focusedEntity',
-        'excludeSemanticMissing',
-        'forceRefresh',
-      ],
-      messages: {
-        tooLarge: 'request body too large',
-        invalidJson: 'invalid JSON',
-        objectRequired: 'JSON object required',
-        unknownField: 'unknown field',
-      },
-    })
-
-    const reportId = typeof body.reportId === 'string' ? body.reportId.trim() : ''
-    if (!reportId || !REPORT_ID_RE.test(reportId)) {
-      fail(400, 'invalid reportId')
-    }
-    const forceRefresh = body.forceRefresh === true
-    if (body.excludeSemanticMissing !== undefined && typeof body.excludeSemanticMissing !== 'boolean') {
-      fail(400, 'excludeSemanticMissing must be a boolean')
-    }
-    const focusedEntityCheck = validateQueryFocusedEntity(body.focusedEntity)
-    if (!focusedEntityCheck.ok) {
-      fail(400, focusedEntityCheck.error)
-    }
-
-    let workspaceId = null
-    let workspace = null
-    if (body.workspaceId !== undefined && body.workspaceId !== null && String(body.workspaceId).trim() !== '') {
-      workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
-      workspace = resolveWorkspace(ctx, workspaceId, {
-        registryUnavailableMessage: 'workspace registry unavailable',
-        notFoundMessage: 'workspace not found',
-      })
-    }
-
-    const stageAssets = workspace
-      ? await loadWorkspaceStageAssets(workspace.path)
-      : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }
-    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, stageAssets.stageViews)
-    const sharedFilterCheck = validateQuerySharedFilters(body.sharedFilters, allSharedFilterDefs)
-    if (!sharedFilterCheck.ok) {
-      fail(400, sharedFilterCheck.error)
-    }
-    const requestedExcludeMissing = body.excludeSemanticMissing !== undefined
-      ? body.excludeSemanticMissing
-      : (stageAssets.stageConfig?.excludeSemanticMissingDefault ?? true)
-
-    // Locate preset: workspace local first (if bound), then installed domain pack presets
-    let localPreset = null
-    if (workspace) {
-      const { presets } = await loadWorkspaceLocalPresets(workspace.path)
-      localPreset = presets.find((p) => p.id === reportId) ?? null
-    }
-
-    if (localPreset) {
-      const filterCheck = validateReportFilterValues(localPreset.filters, body.filters)
-      if (!filterCheck.ok) {
-        fail(400, filterCheck.error)
-      }
-
-      const sqlCheck = validateReadOnlyReportSql(localPreset.sql)
-      if (!sqlCheck.ok) {
-        fail(400, sqlCheck.error)
-      }
-
-      const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, localPreset.sourcePath, {
-        allowedExtensions: REPORT_DATA_EXTENSIONS,
-      })
-      const fileFingerprint = await computeDataFileFingerprint(targetReal, localPreset.engine)
-      const matchedIndexDef = (localPreset.analysisIndexId
-        ? stageAssets.analysisIndexes.find((i) => i.id === localPreset.analysisIndexId)
-        : null)
-        ?? stageAssets.analysisIndexes.find((i) => i.indexPath === localPreset.sourcePath)
-        ?? null
-      const evaluatedIndex = matchedIndexDef
-        ? await evaluateAnalysisIndex(workspace.path, matchedIndexDef)
-        : null
-      const effectiveIndexFingerprint = evaluatedIndex?.effectiveFingerprint ?? fileFingerprint
-
-      const effectiveExcludeMissing = localPreset.subscribesTo?.respectsSemanticMissing === false
-        ? false
-        : requestedExcludeMissing
-      const {
-        effectiveParams,
-        subscribedSharedFilters,
-        effectiveFocusedEntity,
-      } = buildEffectiveQueryParams(
-        localPreset,
-        filterCheck.values,
-        sharedFilterCheck.values,
-        focusedEntityCheck.entity,
-        effectiveExcludeMissing,
-      )
-
-      const missingCodesByCol = effectiveExcludeMissing
-        ? collectMissingCodesByColumn(stageAssets.variableDictionaries, localPreset)
-        : {}
-
-      const canonicalScope = canonicalizeReportFilters({
-        indexFingerprint: effectiveIndexFingerprint,
-        sharedFilters: subscribedSharedFilters,
-        focusedEntity: effectiveFocusedEntity,
-        excludeSemanticMissing: effectiveExcludeMissing,
-        cardFilters: filterCheck.values,
-      })
-      const cKey = cacheKey(workspaceId, reportId, canonicalScope)
-      const sKey = reportScopeKey(workspaceId, reportId)
-      const cached = queryCache.get(cKey)
-      const now = nowFn()
-
-      if (!forceRefresh && cached && cached.fingerprint === effectiveIndexFingerprint && (now - cached.cachedAt) <= cacheTtlMs) {
-        return send(res, 200, {
-          ...cached.response,
-          cached: true,
-          stale: false,
-        })
-      }
-
-      const maxRows = Math.min(localPreset.maxRows ?? DEFAULT_REPORT_QUERY_ROWS, MAX_REPORT_QUERY_ROWS)
-      const queryResult = await queryLocalDataFile(
-        localPreset.engine,
-        targetReal,
-        sqlCheck.sql,
-        effectiveParams,
-        maxRows,
-        config,
-        missingCodesByCol,
-      )
-
-      const table = {
-        columns: queryResult.columns,
-        rows: queryResult.rows,
-        totalRows: queryResult.rowCount,
-        truncated: queryResult.truncated,
-      }
-      const chart = buildFlintChartFromQueryResult(localPreset, queryResult)
-      const blocks = []
-      if (chart && (localPreset.view === 'chart' || localPreset.view === 'table_and_chart')) {
-        blocks.push({ id: 'chart-1', kind: 'chart', title: chart.title, payload: chart })
-      }
-      if (!chart || localPreset.view === 'table' || localPreset.view === 'table_and_chart') {
-        blocks.push({ id: 'table-1', kind: 'table', title: localPreset.title, payload: table })
-      }
-
-      const card = normalizeReportStageCard({
-        id: localPreset.id,
-        kind: 'preset',
-        title: localPreset.title,
-        ...(localPreset.description ? { description: localPreset.description } : {}),
-        badge: localPreset.badge || `${localPreset.engine.toUpperCase()} 预设报表`,
-        source: 'workspace_local',
-        ...(localPreset.span ? { span: localPreset.span } : {}),
-        ...(localPreset.stageViewId ? { stageViewId: localPreset.stageViewId } : {}),
-        ...(localPreset.subscribesTo ? { subscribesTo: localPreset.subscribesTo } : {}),
-        ...(evaluatedIndex ? { analysisIndexId: evaluatedIndex.id, analysisIndexFingerprint: evaluatedIndex.effectiveFingerprint } : {}),
-        excludeSemanticMissing: effectiveExcludeMissing,
-        ...(effectiveFocusedEntity !== null ? { focusedEntity: effectiveFocusedEntity } : {}),
-        status: 'ready',
-        stale: false,
-        fingerprint: fileFingerprint,
-        filters: localPreset.filters,
-        activeFilters: { ...subscribedSharedFilters, ...filterCheck.values },
-        blocks,
-        ...(chart ? { chart } : {}),
-        table,
-        provenance: {
-          presetPath: localPreset.presetPath,
-          sourcePath: localPreset.sourcePath,
-          engine: queryResult.engine,
-          rowCount: queryResult.rowCount,
-          truncated: queryResult.truncated,
-          excludeSemanticMissing: effectiveExcludeMissing,
-          ...(evaluatedIndex ? { analysisIndexId: evaluatedIndex.id, analysisIndexFingerprint: evaluatedIndex.effectiveFingerprint } : {}),
-        },
-        updatedAt: now,
-      })
-
-      const response = {
-        ok: true,
-        cached: false,
-        stale: false,
-        fingerprint: fileFingerprint,
-        analysisIndexFingerprint: effectiveIndexFingerprint,
-        excludeSemanticMissing: effectiveExcludeMissing,
-        card,
-        table,
-        ...(chart ? { chart } : {}),
-        warnings: queryResult.warnings,
-      }
-      setCacheEntry(cKey, sKey, { fingerprint: effectiveIndexFingerprint, cachedAt: now, response })
-      return send(res, 200, response)
-    }
-
-    fail(404, `report preset not found: ${reportId}`)
-  }
-
-  async function handleSavePreset(req, res) {
-    const body = await readHostJsonBody(req, {
-      maxBytes: MAX_SAVE_BODY_BYTES,
-      allowEmpty: false,
-      allowedFields: ['workspaceId', 'slug', 'preset', 'confirmed'],
-      messages: {
-        tooLarge: 'request body too large',
-        invalidJson: 'invalid JSON',
-        objectRequired: 'JSON object required',
-        unknownField: 'unknown field',
-      },
-    })
-
-    if (body.confirmed !== true) {
-      fail(400, 'explicit confirmation (confirmed: true) is required to save a report preset')
-    }
-
-    const workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
-    const workspace = resolveWorkspace(ctx, workspaceId, {
-      registryUnavailableMessage: 'workspace registry unavailable',
-      notFoundMessage: 'workspace not found',
-    })
-
-    const slugCheck = validateReportSlug(body.slug)
-    if (!slugCheck.ok) {
-      fail(400, slugCheck.error)
-    }
-    if (RESERVED_REPORT_SLUGS.has(slugCheck.slug)) {
-      fail(400, `slug "${slugCheck.slug}" is reserved for workspace stage configuration`)
-    }
-
-    if (!isPlainObject(body.preset)) {
-      fail(400, 'preset must be a JSON object')
-    }
-
-    const presetCandidate = {
-      ...body.preset,
-      id: typeof body.preset.id === 'string' && body.preset.id.trim() ? body.preset.id.trim() : slugCheck.slug,
-    }
-    const presetCheck = validateWorkspaceLocalReportPreset(presetCandidate)
-    if (!presetCheck.ok) {
-      fail(400, presetCheck.error)
-    }
-
-    const toPersist = {
-      ...(presetCheck.preset.schemaVersion ? { schemaVersion: presetCheck.preset.schemaVersion } : {}),
-      id: presetCheck.preset.id,
-      title: presetCheck.preset.title,
-      ...(presetCheck.preset.description ? { description: presetCheck.preset.description } : {}),
-      ...(presetCheck.preset.badge ? { badge: presetCheck.preset.badge } : {}),
-      ...(presetCheck.preset.span ? { span: presetCheck.preset.span } : {}),
-      ...(presetCheck.preset.stageViewId ? { stageViewId: presetCheck.preset.stageViewId } : {}),
-      ...(presetCheck.preset.subscribesTo ? { subscribesTo: presetCheck.preset.subscribesTo } : {}),
-      ...(presetCheck.preset.analysisIndexId ? { analysisIndexId: presetCheck.preset.analysisIndexId } : {}),
-      sourcePath: presetCheck.preset.sourcePath,
-      sql: presetCheck.preset.sql,
-      filters: presetCheck.preset.filters,
-      maxRows: presetCheck.preset.maxRows,
-      view: presetCheck.preset.view,
-      ...(presetCheck.preset.chart ? { chart: presetCheck.preset.chart } : {}),
-      ...(presetCheck.preset.table ? { table: presetCheck.preset.table } : {}),
-      readOnly: true,
-    }
-
-    const relativeParts = ['.phytory', 'reports', `${slugCheck.slug}.json`]
-    await atomicWriteText(workspace.path, relativeParts, `${JSON.stringify(toPersist, null, 2)}\n`)
-    invalidateReportCache(workspaceId, presetCheck.preset.id)
-
-    return send(res, 201, {
-      ok: true,
-      slug: slugCheck.slug,
-      relativePath: relativeParts.join('/'),
-      preset: presetCheck.preset,
-    })
-  }
-
   async function handleDataSlice(req, res) {
     const body = await readHostJsonBody(req, {
-      maxBytes: MAX_QUERY_BODY_BYTES,
+      maxBytes: MAX_DATA_SLICE_BODY_BYTES,
       allowEmpty: false,
       allowedFields: [
         'workspaceId',
@@ -2188,7 +1408,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const params = hasFilter ? { filter_val: binding.filterValue } : {}
     const effectiveExcludeMissing = body.excludeSemanticMissing !== false
     const missingCodesByCol = effectiveExcludeMissing
-      ? collectMissingCodesByColumn(stageAssets.variableDictionaries, null)
+      ? collectMissingCodesByColumn(stageAssets.variableDictionaries)
       : {}
 
     const queryResult = await queryLocalDataFile(
@@ -2238,56 +1458,22 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       },
     })
 
-    if (body.confirmed !== true) {
-      fail(400, 'explicit confirmation (confirmed: true) is required to save a workspace view')
-    }
-
-    const workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
-    const workspace = resolveWorkspace(ctx, workspaceId, {
-      registryUnavailableMessage: 'workspace registry unavailable',
-      notFoundMessage: 'workspace not found',
+    const saved = await persistWorkspaceSavedView({
+      ctx,
+      workspaceId: body.workspaceId,
+      viewId: body.viewId,
+      slug: body.slug,
+      view: body.view,
+      confirmed: body.confirmed,
+      generativeArtifactsService: config.generativeArtifactsService ?? null,
+      nowFn,
     })
-
-    const rawSlug = body.viewId !== undefined ? body.viewId : body.slug
-    const slugCheck = validateViewSlug(rawSlug)
-    if (!slugCheck.ok) {
-      fail(400, slugCheck.error)
-    }
-    if (RESERVED_REPORT_SLUGS.has(slugCheck.slug.toLowerCase())) {
-      fail(400, `viewId "${slugCheck.slug}" is reserved for workspace stage configuration`)
-    }
-
-    if (!isPlainObject(body.view)) {
-      fail(400, 'view must be a JSON object')
-    }
-
-    const nowIso = new Date(nowFn()).toISOString()
-    const viewCandidate = {
-      ...body.view,
-      viewId: slugCheck.slug,
-      id: slugCheck.slug,
-      savedAt: body.view.savedAt ?? body.view.updatedAt ?? nowIso,
-    }
-    const viewCheck = validateWorkspaceSavedView(viewCandidate)
-    if (!viewCheck.ok) {
-      fail(400, viewCheck.error)
-    }
-
-    const toPersist = {
-      ...viewCheck.view,
-      savedAt: viewCheck.view.savedAt ?? nowIso,
-      readOnly: true,
-    }
-
-    const relativeParts = ['.phytory', 'views', `${slugCheck.slug}.json`]
-    await atomicWriteText(workspace.path, relativeParts, `${JSON.stringify(toPersist, null, 2)}\n`)
-    invalidateReportCache(workspaceId, viewCheck.view.viewId)
 
     return send(res, 201, {
       ok: true,
-      viewId: slugCheck.slug,
-      relativePath: relativeParts.join('/'),
-      view: viewCheck.view,
+      viewId: saved.viewId,
+      relativePath: saved.relativePath,
+      view: saved.view,
     })
   }
 
@@ -2311,12 +1497,6 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
       if (req.method === 'GET' && subpath === '/list') {
         return await handleList(req, res, url)
-      }
-      if (req.method === 'POST' && subpath === '/query') {
-        return await handleQuery(req, res)
-      }
-      if (req.method === 'POST' && subpath === '/save-preset') {
-        return await handleSavePreset(req, res)
       }
       if (req.method === 'POST' && subpath === '/data-slice') {
         return await handleDataSlice(req, res)

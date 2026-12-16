@@ -63,9 +63,11 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
-      import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
-      import { dispatchIsolatedPanelMessage } from './isolated-panel-coordinator.ts';
-      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+      import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
+      import {
+        dispatchIsolatedPanelMessage,
+        workbenchPanelCoordinator,
+      } from './isolated-panel-coordinator.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
@@ -93,7 +95,6 @@ const harnessPromise = (async () => {
           projectId: 'proj-host-ux',
           projectName: '宿主交互测试画布',
           readOnly: false,
-          tutorialActive: false,
           recordPresentation: false,
           switchingProject: false,
           locale: 'zh',
@@ -153,10 +154,10 @@ const harnessPromise = (async () => {
 
         const stageCard = {
           id: 'ext-viewer',
-          kind: 'preset',
+          kind: 'saved_view',
           title: '隔离微面板',
           badge: 'WORKSPACE',
-          source: 'workspace_local',
+          source: 'workspace_view',
           status: 'ready',
           pinned: false,
           stale: false,
@@ -278,7 +279,6 @@ const harnessPromise = (async () => {
           projectId: 'proj-panel-gate',
           projectName: '面板门禁测试画布',
           readOnly: false,
-          tutorialActive: false,
           recordPresentation: false,
           switchingProject: false,
           theme: 'archival-light',
@@ -289,37 +289,45 @@ const harnessPromise = (async () => {
 
         const loadingZhHtml = withSsrPatch({ ...baseState, locale: 'zh', route: 'canvas' }, () =>
           renderToStaticMarkup(
-            React.createElement(IsolatedDomainPanel, {
+            React.createElement(GenerativeArtifactSurface, {
+              artifactId: 'demo-panel',
+              workspaceId: 'ws-demo',
               panelId: 'demo-panel',
               title: '示例面板',
-              url: '/workspace-assets/ws-demo/panels/index.html',
+              locale: 'zh',
             }),
           ),
         );
         const loadingEnHtml = withSsrPatch({ ...baseState, locale: 'en', route: 'canvas' }, () =>
           renderToStaticMarkup(
-            React.createElement(IsolatedDomainPanel, {
+            React.createElement(GenerativeArtifactSurface, {
+              artifactId: 'demo-panel',
+              workspaceId: 'ws-demo',
               panelId: 'demo-panel',
               title: 'Demo Panel',
-              url: '/workspace-assets/ws-demo/panels/index.html',
+              locale: 'en',
             }),
           ),
         );
         const invalidUrlZhHtml = withSsrPatch({ ...baseState, locale: 'zh', route: 'canvas' }, () =>
           renderToStaticMarkup(
-            React.createElement(IsolatedDomainPanel, {
+            React.createElement(GenerativeArtifactSurface, {
+              artifactId: '../evil',
+              workspaceId: 'ws-demo',
               panelId: 'bad-panel',
               title: '异常面板',
-              url: 'https://evil.example.com/panel.html',
+              locale: 'zh',
             }),
           ),
         );
         const invalidUrlEnHtml = withSsrPatch({ ...baseState, locale: 'en', route: 'canvas' }, () =>
           renderToStaticMarkup(
-            React.createElement(IsolatedDomainPanel, {
+            React.createElement(GenerativeArtifactSurface, {
+              artifactId: '../evil',
+              workspaceId: 'ws-demo',
               panelId: 'bad-panel',
               title: 'Bad Panel',
-              url: 'https://evil.example.com/panel.html',
+              locale: 'en',
             }),
           ),
         );
@@ -431,7 +439,7 @@ test('Model Connection Modal CSS defines dark-theme tokens AFTER base rules with
   assert.match(commandRule, /color-scheme:\s*dark/);
 });
 
-test('IsolatedDomainPanel renders loading overlay and localized invalid-URL alert (#F4/#F5)', async () => {
+test('GenerativeArtifactSurface renders internal iframe loading overlay and localized invalid-route alert (#F4/#F5)', async () => {
   const harness = await harnessPromise;
   const out = harness.runIsolatedPanelLoadingAndInvalidUrlScenario();
 
@@ -439,12 +447,12 @@ test('IsolatedDomainPanel renders loading overlay and localized invalid-URL aler
   assert.match(out.loadingZhHtml, /data-isolated-panel-loading="demo-panel"/);
   assert.match(out.loadingZhHtml, /role="status"/);
   assert.match(out.loadingZhHtml, /正在加载隔离面板…/);
-  assert.match(out.loadingZhHtml, /<iframe\b[^>]*src="\/workspace-assets\/ws-demo\/panels\/index\.html"/);
+  assert.match(out.loadingZhHtml, /<iframe\b[^>]*src="\/workspace-assets\/ws-demo\/\.phytory\/artifacts\/demo-panel\/index\.html/);
 
   assert.match(out.loadingEnHtml, /data-isolated-panel-loading="demo-panel"/);
   assert.match(out.loadingEnHtml, /Loading isolated panel…/);
 
-  // Localized invalid / cross-origin panel URL error
-  assert.match(out.invalidUrlZhHtml, /无效或非同源的隔离面板地址/);
-  assert.match(out.invalidUrlEnHtml, /Invalid or cross-origin isolated panel URL/);
+  // Localized invalid confined artifact route error
+  assert.match(out.invalidUrlZhHtml, /无效的受控微应用资源路径/);
+  assert.match(out.invalidUrlEnHtml, /Invalid confined artifact route/);
 });

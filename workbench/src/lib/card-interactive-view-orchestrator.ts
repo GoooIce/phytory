@@ -14,8 +14,8 @@
  *        and response fingerprint before persisting `cardInteractiveView` with `record = false`.
  *      - Local fail-closed re-validation (`validateCardViewDecision` + `normalizeCardInteractiveViewRecord`);
  *        never mutates `response` or triggers Premise Drift.
- *   4. Manual regeneration (`regenerateCardInteractiveView(nodeId)`):
- *      - Listens for `wb-regenerate-card-view` (`{ detail: { nodeId } }`) from `NodeContextMenu`.
+ *   4. Manual regeneration (`regenerateCardInteractiveView(nodeId)` / `regenerateNodeCardInteractiveView(nodeId)`):
+ *      - Invoked directly through the headless Canvas Node Actions interface (no window CustomEvent glue).
  *      - Works on both new and historical completed free Thought Nodes, ignoring prior
  *        `cardInteractiveView`, respecting current strategy/model settings, and reporting crisp toasts.
  */
@@ -36,13 +36,10 @@ import { isTruthProjectedNodeData, type WorkbenchNode } from './model.ts';
 import { resolveCardViewFallbackModelOverride } from './settings.ts';
 import { useWorkbench, type WorkbenchState } from '../store.ts';
 
-export const CARD_VIEW_REGENERATE_EVENT = 'wb-regenerate-card-view';
-
 export interface CardInteractiveViewOrchestratorDeps {
   client?: CardInteractiveViewClient;
   store?: typeof useWorkbench;
   now?: () => Date;
-  eventTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
 }
 
 export interface CardInteractiveViewOrchestrator {
@@ -112,9 +109,6 @@ export function createCardInteractiveViewOrchestrator(
   const client = deps.client ?? defaultCardInteractiveViewClient;
   const store = deps.store ?? useWorkbench;
   const nowFn = deps.now ?? (() => new Date());
-  const eventTarget = deps.eventTarget !== undefined
-    ? deps.eventTarget
-    : (typeof window !== 'undefined' ? window : null);
 
   let started = false;
   let unsubscribeStore: (() => void) | null = null;
@@ -349,7 +343,6 @@ export function createCardInteractiveViewOrchestrator(
       || previous.switchingProject
       || previous.source !== 'project'
       || previous.projectId !== projectId
-      || previous.tutorialActive
       || previous.readOnly
     );
 
@@ -407,33 +400,30 @@ export function createCardInteractiveViewOrchestrator(
     if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok || state.projectId === null) {
       return false;
     }
-    return runCardViewDecision(state.projectId, nodeId, { manual: true });
+    return trackPromise(runCardViewDecision(state.projectId, nodeId, { manual: true }));
   }
 
-  const handleRegenerateEvent = (event: Event) => {
-    const detail = (event as CustomEvent<{ nodeId?: unknown }>).detail;
-    const nodeId = typeof detail?.nodeId === 'string' ? detail.nodeId.trim() : '';
-    if (!nodeId) return;
-    void trackPromise(regenerateCardInteractiveView(nodeId));
-  };
-
-  return {
+  const orchestrator: CardInteractiveViewOrchestrator = {
     start() {
       if (started) return;
       started = true;
+      activeOrchestrator = orchestrator;
       const initial = store.getState();
       if (canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
         tracking = captureProjectBaseline(initial);
       }
       unsubscribeStore = store.subscribe(handleStoreTransition);
-      eventTarget?.addEventListener(CARD_VIEW_REGENERATE_EVENT, handleRegenerateEvent);
     },
     stop() {
       if (!started) return;
       started = false;
       unsubscribeStore?.();
       unsubscribeStore = null;
-      eventTarget?.removeEventListener(CARD_VIEW_REGENERATE_EVENT, handleRegenerateEvent);
+      if (activeOrchestrator === orchestrator) {
+        activeOrchestrator = singletonOrchestrator && singletonOrchestrator !== orchestrator
+          ? singletonOrchestrator
+          : null;
+      }
       tracking = null;
       inFlightKeys.clear();
       settledAutoKeys.clear();
@@ -445,9 +435,12 @@ export function createCardInteractiveViewOrchestrator(
     },
     regenerateCardInteractiveView,
   };
+
+  return orchestrator;
 }
 
 let singletonOrchestrator: CardInteractiveViewOrchestrator | null = null;
+let activeOrchestrator: CardInteractiveViewOrchestrator | null = null;
 
 /** Start the page-level Card Interactive View orchestrator singleton (idempotent). */
 export function startCardInteractiveViewOrchestrator(): CardInteractiveViewOrchestrator {
@@ -456,4 +449,12 @@ export function startCardInteractiveViewOrchestrator(): CardInteractiveViewOrche
   }
   singletonOrchestrator.start();
   return singletonOrchestrator;
+}
+
+/** Trigger manual Card Interactive View re-evaluation against the active orchestrator. */
+export function regenerateNodeCardInteractiveView(nodeId: string): Promise<boolean> {
+  const trimmed = typeof nodeId === 'string' ? nodeId.trim() : '';
+  if (!trimmed) return Promise.resolve(false);
+  const target = activeOrchestrator ?? startCardInteractiveViewOrchestrator();
+  return target.regenerateCardInteractiveView(trimmed);
 }

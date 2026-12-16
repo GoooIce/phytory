@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { canWriteGraph, useWorkbench } from '../store.ts';
+import { canWriteGraph, defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import {
@@ -43,10 +43,6 @@ import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import {
   inspectReferenceSourcesForSubmission,
 } from '../lib/materials/reference-submission-gate.ts';
-import {
-  flushPendingImportedCopiesForProject,
-  probeWorkspaceReferencePaths,
-} from '../lib/materials/workspace-reference.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
@@ -329,10 +325,13 @@ export function ResearchCanvasDraftInput({
     autoSyncAttemptedRef.current.add(attemptKey);
     let cancelled = false;
     setSyncingLocalPreview(true);
-    void flushPendingImportedCopiesForProject(projectId, skillWorkspaceId)
-      .then((flushed) => {
-        if (!cancelled && flushed.size > 0) {
-          useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+    void defaultWorkspaceBindingCoordinator.flushAndReconcileReferences({
+      projectId,
+      workspaceId: skillWorkspaceId,
+      notifyOnImportFlush: true,
+    })
+      .then((res) => {
+        if (!cancelled && res.flushedImports.size > 0) {
           setError(null);
         }
       })
@@ -572,12 +571,14 @@ export function ResearchCanvasDraftInput({
     if (readOnly || !projectId || !skillWorkspaceId || recheckingNodeId) return;
     setRecheckingNodeId(targetNodeId);
     try {
-      const res = await probeWorkspaceReferencePaths(projectId, skillWorkspaceId, {
+      const res = await defaultWorkspaceBindingCoordinator.flushAndReconcileReferences({
+        projectId,
+        workspaceId: skillWorkspaceId,
         targetNodeIds: [targetNodeId],
-        includeHash: true,
+        skipFlush: true,
       });
       const wb = useWorkbench.getState();
-      if (res.ok && res.restoredNodeIds.includes(targetNodeId)) {
+      if (res.restoredNodeIds.includes(targetNodeId)) {
         wb.notify('success', '原路径已恢复可用，可继续发送');
         setError(null);
       } else {
@@ -593,12 +594,13 @@ export function ResearchCanvasDraftInput({
     setSyncingLocalPreview(true);
     setError(null);
     try {
-      const flushed = await flushPendingImportedCopiesForProject(projectId, skillWorkspaceId);
-      const wb = useWorkbench.getState();
-      if (flushed.size > 0) {
-        wb.notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
-      } else {
-        wb.notify('info', '未能找到可同步的本地副本，可重新导入文件或移除此引用');
+      const res = await defaultWorkspaceBindingCoordinator.flushAndReconcileReferences({
+        projectId,
+        workspaceId: skillWorkspaceId,
+        notifyOnImportFlush: true,
+      });
+      if (res.flushedImports.size === 0) {
+        useWorkbench.getState().notify('info', '未能找到可同步的本地副本，可重新导入文件或移除此引用');
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

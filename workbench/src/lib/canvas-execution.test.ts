@@ -3,7 +3,7 @@ import { after, beforeEach, test } from 'node:test';
 import { clearActiveProject, createWorkbenchProject, deleteWorkbenchProject, loadProjectById, readProjectCatalog,
   renameWorkbenchProject, saveWorkbenchGraph, setActiveProject, setWorkbenchProjectArchived } from './graph-storage.ts';
 import { PROJECTS_KEY, PROJECT_KEY_PREFIX, decodeGraph } from './model.ts';
-import { readSessionAssociations, referenceCanvasSession, subscribeSessionAssociations } from './session-associations.ts';
+import { createSessionAssociationsStore, readSessionAssociations, referenceCanvasSession, subscribeSessionAssociations } from './session-associations.ts';
 import { rememberCanvasCardSize, updateCanvasProject, useWorkbench } from '../store.ts';
 import { hasWaitingBranchSource, prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
@@ -322,7 +322,7 @@ test('new direct dispatch durably links the captured origin before submit despit
   await dispatch;
   assert.deepEqual(submissions, ['native-origin-session']);
   assert.equal(useWorkbench.getState().projectId, other.projectId);
-  const reloaded = await import(`./session-associations.ts?dispatch=${Date.now()}`);
+  const reloaded = createSessionAssociationsStore();
   assert.equal(reloaded.readSessionAssociations()[0].projectId, origin.projectId);
   assert.equal(reloaded.readSessionAssociations().length, 1);
 });
@@ -402,8 +402,7 @@ test('failed request enrichment remains pending across reload and exact repair n
   assert.equal(durableAtLink[1][0].associationIntent?.state, 'pending');
   const partialLink = readSessionAssociations()[0];
   assert.equal(partialLink.source === 'execution' && partialLink.requestId, undefined);
-  const reloaded = await import(`./sidebar-bridge.ts?pending-request=${Date.now()}`);
-  const pending = (await reloaded.readSidebarSessionAssociations())[0];
+  const pending = (await readSidebarSessionAssociations())[0];
   assert.equal(pending.associationState, 'pending');
   assert.equal(pending.repairIdentity!.requestId, 'rpc-retained');
   const originalIdentity = pending.repairIdentity!;
@@ -757,7 +756,7 @@ test('host request identity enriches one durable association before admission an
   assert.deepEqual(admitted, [{ ...identity, requestId: 'rpc-admission' }]);
   assert.equal(execution.observation, 'completed');
   referenceCanvasSession(origin.projectId, 'Exact request', 'native-admission');
-  const reloaded = await import(`./session-associations.ts?admission=${Date.now()}`);
+  const reloaded = createSessionAssociationsStore();
   assert.deepEqual(reloaded.readSessionAssociations(), [{ ...identity, requestId: 'rpc-admission' }]);
   assert.ok(useWorkbench.getState().nodes.length > 1, 'answer projection ran through the real coordinator');
 });

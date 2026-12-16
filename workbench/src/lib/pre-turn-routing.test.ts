@@ -5,15 +5,19 @@ import test, { after, afterEach, beforeEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
+import { resolveBuiltinPresetOptions } from './execution-channel.ts';
+import { createProductionHostTurnPort } from './host-turn-runtime.ts';
 import {
   BUILTIN_GENERAL_PRESET_IDS,
   classifyLocalPreMount,
-  ensureBlankSessionTargetPreset,
+  collectActiveStageViewsForTurn,
   isBuiltinPresetId,
-  partitionExecutionModePresets,
+  runDynamicSkillMountForTurn,
   sanitizeDynamicSkillMountRecord,
-} from './domain-mode-mounting.ts';
-import { createProductionHostTurnPort } from './host-turn-runtime.ts';
+  sanitizeMountedSkillList,
+  sanitizeMountedSkillSummary,
+} from './pre-turn-routing.ts';
+import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
 
 const originalFetch = globalThis.fetch;
 
@@ -26,7 +30,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test('partitionExecutionModePresets exposes the 4 clean built-in presets (standard, ptc, minimal, cordis) with zero custom domain presets', () => {
+test('resolveBuiltinPresetOptions exposes the 4 clean built-in presets (standard, ptc, minimal, cordis) with zero custom domain presets', () => {
   assert.deepEqual(BUILTIN_GENERAL_PRESET_IDS, ['standard', 'ptc', 'minimal', 'cordis']);
   assert.equal(isBuiltinPresetId('standard'), true);
   assert.equal(isBuiltinPresetId('ptc'), true);
@@ -34,15 +38,14 @@ test('partitionExecutionModePresets exposes the 4 clean built-in presets (standa
   assert.equal(isBuiltinPresetId('cordis'), true);
   assert.equal(isBuiltinPresetId('retired-domain-mode'), false);
 
-  const grouped = partitionExecutionModePresets(
+  const builtinOptions = resolveBuiltinPresetOptions(
     [
       { id: 'standard', name: '标准模式' },
       { id: 'retired-domain-mode', name: '退役领域模式' },
     ],
     'zh',
   );
-  assert.deepEqual(grouped.builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
-  assert.equal('domainOptions' in grouped, false);
+  assert.deepEqual(builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
 });
 
 test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing precedence under built-in presets', () => {
@@ -103,7 +106,36 @@ test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing prec
   }
 });
 
-test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid payloads', () => {
+test('sanitizeMountedSkillSummary, sanitizeMountedSkillList, and sanitizeDynamicSkillMountRecord share single bounds & deduplication', () => {
+  assert.equal(sanitizeMountedSkillSummary({ id: '   ' }), null);
+  assert.deepEqual(
+    sanitizeMountedSkillSummary({
+      id: '  matrix-qc  ',
+      subdomain: '  质控  ',
+      source: '  workspace  ',
+      summary: '  核查实验矩阵完整性  ',
+      group: '  qc  ',
+      titleZh: '  矩阵质控  ',
+    }),
+    {
+      id: 'matrix-qc',
+      subdomain: '质控',
+      source: 'workspace',
+      summary: '核查实验矩阵完整性',
+      group: 'qc',
+      titleZh: '矩阵质控',
+    },
+  );
+
+  const list = sanitizeMountedSkillList([
+    { id: 's1', subdomain: 'A', summary: '1' },
+    { id: 's1', subdomain: 'duplicate', summary: 'ignored' },
+    { id: 's2', subdomain: 'B', summary: '2' },
+    { id: 's3', subdomain: 'C', summary: '3' },
+    { id: 's4-overflow', subdomain: 'D', summary: '4' },
+  ]);
+  assert.deepEqual(list.map((item) => item.id), ['s1', 's2', 's3']);
+
   const sanitized = sanitizeDynamicSkillMountRecord({
     phase: 'mounted',
     routeKind: 'two_stage',
@@ -120,6 +152,79 @@ test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid pa
   assert.equal(sanitized.phase, 'mounted');
   assert.equal(sanitized.mountedSkills.length, 3);
   assert.equal(sanitizeDynamicSkillMountRecord({ phase: 'invalid' }), undefined);
+});
+
+test('collectActiveStageViewsForTurn unifies stage cards and markdown scraping across Canvas and Session Mode', () => {
+  const slice = createEmptyWorkspaceStageSlice();
+  slice.cards = [
+    {
+      id: 'card-cohort',
+      viewId: 'cohort-overview',
+      kind: 'artifact',
+      title: '队列总览',
+      badge: '探索视图',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [
+        {
+          id: 'blk-1',
+          kind: 'generative_layout',
+          layout: { root: { type: 'Stack', children: [] } },
+        },
+      ],
+      updatedAt: 1,
+    } as any,
+  ];
+
+  const artifactReplyMd = [
+    '已完成二维流场仿真微应用：',
+    '```phytory-artifact',
+    JSON.stringify({
+      artifactId: 'flow-sim',
+      viewId: 'artifact-flow-sim',
+      title: '二维流场仿真',
+      entry: 'index.html',
+    }),
+    '```',
+  ].join('\n');
+
+  // Canvas Mode upstream node scraping sets focusFirstMarkdownView: true when no stage card is focused
+  const canvasSummary = collectActiveStageViewsForTurn({
+    stageSlice: slice,
+    responseMarkdowns: [artifactReplyMd],
+    focusFirstMarkdownView: true,
+  });
+  assert.equal(canvasSummary.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal(canvasSummary.activeStageViews.length, 2);
+  assert.equal(canvasSummary.activeStageViews[0]?.viewId, 'artifact-flow-sim');
+  assert.equal(canvasSummary.activeStageViews[0]?.focused, true);
+
+  // Session Mode respects stage focusedReportId over prior-turn markdown
+  slice.focusedReportId = 'cohort-overview';
+  const sessionSummary = collectActiveStageViewsForTurn({
+    stageSlice: slice,
+    responseMarkdowns: [artifactReplyMd],
+  });
+  assert.equal(sessionSummary.focusedStageViewId, 'cohort-overview');
+  assert.equal(sessionSummary.activeStageViews[0]?.viewId, 'cohort-overview');
+  assert.equal(sessionSummary.activeStageViews[0]?.focused, true);
+});
+
+test('runDynamicSkillMountForTurn uses single fail-open HTTP boundary when calling default fetch transport directly', async () => {
+  globalThis.fetch = (async () => {
+    throw new Error('ECONNREFUSED');
+  }) as typeof fetch;
+
+  const outcome = await runDynamicSkillMountForTurn({
+    agentPreset: 'standard',
+    displayPrompt: '构建三维网格热传导模拟视图',
+  });
+  assert.equal(outcome.didCallHost, true);
+  assert.equal(outcome.resolved.phase, 'fail_open');
+  assert.equal(outcome.resolved.routeKind, 'two_stage');
+  assert.deepEqual(outcome.resolved.mountedSkills, []);
 });
 
 const RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -150,7 +255,7 @@ after(async () => {
 
 const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
   resolveDir: RESOLVE_DIR,
-  sourcefile: 'domain-mode-ui-harness.tsx',
+  sourcefile: 'pre-turn-routing-ui-harness.tsx',
   portalInline: true,
   contents: `
     import React from 'react';
@@ -162,12 +267,11 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
     import { clearDomainExtensions } from './domain-extensions.ts';
-    import { getFallbackDshPresets } from './canvas-turn/index.ts';
     import {
-      createTestHostTurnPort,
-      loadHostSkillsCatalog,
-      withHostTurnPortAsync,
-    } from './host-turn-runtime.ts';
+      createInMemoryHostEnvironmentPort,
+      getFallbackDshPresets,
+      withHostEnvironmentPortAsync,
+    } from './host-environment-port.ts';
     import {
       resetSessionComposerDrafts,
       setSessionComposerDraft,
@@ -497,17 +601,14 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           },
         };
 
-        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostTurnPortAsync(
-          createTestHostTurnPort({
-            listSkills: async () => ({
-              skills: UNREADY_SKILLS,
-              workspaceSignals: [],
-              status: 'ok',
-            }),
-          }),
+        const unreadyEnv = createInMemoryHostEnvironmentPort({
+          skills: UNREADY_SKILLS,
+        });
+        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostEnvironmentPortAsync(
+          unreadyEnv,
           async () => {
-            await loadHostSkillsCatalog({ agentPreset: 'standard' });
-            await loadHostSkillsCatalog({ workspaceId: 'ws-neutral', agentPreset: 'standard' });
+            await unreadyEnv.catalog.loadSkills({ agentPreset: 'standard' });
+            await unreadyEnv.catalog.loadSkills({ workspaceId: 'ws-neutral', agentPreset: 'standard' });
             setSessionComposerDraft('ws-neutral', null, '/disabled');
             try {
               const canvasHtml = withWorkbenchPatch({
@@ -709,62 +810,6 @@ test('Slice 3 regression: production host streamTurnFallback forwards agentPrese
   assert.equal((capturedBody as Record<string, unknown>).reasoningEffort, 'high');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'ptc');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
-});
-
-test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session preset cleanly before submit and guards locked sessions', async () => {
-  // 1) Existing blank session switched to a different preset uses selectPreset in-place
-  const calls1: string[] = [];
-  const sid1 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-blank-1',
-    turnsCount: 0,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async () => { calls1.push('create'); return 'sess-recreated'; },
-      selectPreset: async (sid, preset) => { calls1.push(`select:${sid}:${preset}`); return { ok: true, preset }; },
-    },
-    onSelectSession: (sid) => { calls1.push(`onSelect:${sid}`); },
-  });
-  assert.equal(sid1, 'sess-blank-1');
-  assert.deepEqual(calls1, ['select:sess-blank-1:ptc']);
-
-  // 2) Existing blank session falls back to recreating a clean session if selectPreset fails
-  const calls2: string[] = [];
-  const sid2 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-blank-2',
-    turnsCount: 0,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async (opts) => { calls2.push(`create:${opts?.agentPreset}`); return 'sess-fresh-2'; },
-      selectPreset: async () => { calls2.push('select:fail'); return { ok: false, error: 'unsupported' }; },
-    },
-    onSelectSession: (sid) => { calls2.push(`onSelect:${sid}`); },
-  });
-  assert.equal(sid2, 'sess-fresh-2');
-  assert.deepEqual(calls2, ['select:fail', 'create:ptc', 'onSelect:sess-fresh-2']);
-
-  // 3) Locked session (turnsCount > 0) NEVER calls selectPreset or create
-  const calls3: string[] = [];
-  const sid3 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-locked-3',
-    turnsCount: 2,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async () => { calls3.push('create'); return 'never'; },
-      selectPreset: async () => { calls3.push('select'); return { ok: true }; },
-    },
-    onSelectSession: () => { calls3.push('onSelect'); },
-  });
-  assert.equal(sid3, 'sess-locked-3');
-  assert.deepEqual(calls3, []);
 });
 
 test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not inherit .wb-portal-popover gap-2.5', () => {

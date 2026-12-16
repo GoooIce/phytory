@@ -21,7 +21,6 @@ export interface CanvasBackupContext {
   readonly source: string | null;
   readonly projectId: string | null;
   readonly projectName: string | null;
-  readonly tutorialActive: boolean;
   readonly nodes: readonly WorkbenchNode[];
   readonly edges: readonly WorkbenchEdge[];
 }
@@ -31,10 +30,10 @@ export function countEvidenceNodes(nodes: readonly WorkbenchNode[]): number {
 }
 
 export function resolveCanvasBackupLabel(
-  input: Pick<CanvasBackupContext, 'projectName' | 'tutorialActive' | 'source'>,
+  input: Pick<CanvasBackupContext, 'projectName' | 'source'>,
   fallbackUntitled = '当前画布',
 ): string {
-  return input.projectName ?? (input.tutorialActive ? '教程导览' : input.source === 'corpus' ? '默认画布' : fallbackUntitled);
+  return input.projectName ?? (input.source === 'corpus' ? '默认画布' : fallbackUntitled);
 }
 
 function escapeHtml(value: unknown): string {

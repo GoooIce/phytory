@@ -419,7 +419,7 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
       triggerRef,
       popoverDataAttr: 'session',
       title: 'Workspace scope',
-      description: 'Controls preset reports and session working directory.',
+      description: 'Controls saved views and session working directory.',
       listAriaLabel: 'Workspace scope options',
       emptyOptionLabel: 'All workspaces',
       activeValue: '',

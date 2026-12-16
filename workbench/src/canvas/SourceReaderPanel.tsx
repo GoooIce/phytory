@@ -46,7 +46,7 @@ import type {
 } from '../lib/materials/types.ts';
 import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import {
   excerptSourceText,
   formatSourceExcerptAnchorLabel,
@@ -161,11 +161,6 @@ export function SourceReaderPanel({
   const theme = useWorkbench((state) => state.theme);
   const locale = useWorkbench((state) => state.locale);
   const copy = getCanvasCopy(locale).sourceReader;
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
@@ -208,42 +203,19 @@ export function SourceReaderPanel({
     [node, activeEntry, nodeMeta],
   );
 
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(node, {
-      readOnly: Boolean(readOnlyProp || storeReadOnly),
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      tutorialActive,
-      projectId,
-      workspaceId,
-      sourceTarget: {
-        isFolder,
-        hasActiveEntry: Boolean(activeEntry),
-        sourceOrigin: targetDescriptor.sourceOrigin,
-        hasWorkspacePath: targetDescriptor.hasWorkspacePath,
-        handleId: targetDescriptor.handleId,
-        degradationCode: degradation?.code ?? null,
-      },
-    }),
-    [
-      node,
-      readOnlyProp,
-      storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      tutorialActive,
-      projectId,
-      workspaceId,
+  const capabilities = useNodeCapabilities(node, {
+    readOnly: readOnlyProp,
+    projectId,
+    workspaceId,
+    sourceTarget: {
       isFolder,
-      activeEntry,
-      targetDescriptor.sourceOrigin,
-      targetDescriptor.hasWorkspacePath,
-      targetDescriptor.handleId,
-      degradation?.code,
-    ],
-  );
+      hasActiveEntry: Boolean(activeEntry),
+      sourceOrigin: targetDescriptor.sourceOrigin,
+      hasWorkspacePath: targetDescriptor.hasWorkspacePath,
+      handleId: targetDescriptor.handleId,
+      degradationCode: degradation?.code ?? null,
+    },
+  });
   const readOnly = !capabilities.canMutateNode;
   const canRefreshMetadataRef = useRef(capabilities.canRefreshSourceMetadata);
   useEffect(() => {

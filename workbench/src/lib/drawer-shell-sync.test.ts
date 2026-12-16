@@ -2,12 +2,19 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { decodeGraph } from './model.ts';
 import {
-  OPEN_CARD_FULLSCREEN_EVENT,
-  emitOpenCardFullscreen,
+  RIGHT_DRAWER_TABS,
+  clampInspectorDrawerWidth,
+  createInspectorShellController,
+  defaultInspectorShell,
+  isRightDrawerTab,
   nodeSupportsCardFullscreenModal,
   resolveDrawerNodeIdentity,
   resolveDrawerSelectionFollowTarget,
+  resolveInspectorShellView,
+  type InspectorShellStorePort,
+  type InspectorShellStoreSlice,
 } from './drawer-shell-sync.ts';
+import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
 import { resetWorkbenchStore, syncWorkbenchSsrState } from './test-adapters.ts';
 import { enableTsxSsrEnvironment } from './test-tsx-ssr.ts';
 
@@ -252,7 +259,7 @@ test('resolveDrawerSelectionFollowTarget follows unpinned single non-file non-ar
   );
 });
 
-test('nodeSupportsCardFullscreenModal matches cards with CardFullscreenModal and emitOpenCardFullscreen dispatches event', () => {
+test('nodeSupportsCardFullscreenModal matches cards that mount CardFullscreenModal', () => {
   assert.equal(nodeSupportsCardFullscreenModal(makeNode('t1', { kind: 'thought', question: 'Q' })), true);
   assert.equal(nodeSupportsCardFullscreenModal(makeNode('n1', { kind: 'note', question: 'Note' })), true);
   assert.equal(nodeSupportsCardFullscreenModal(makeNode('l1', { kind: 'link', linkUrl: 'https://a.test' })), true);
@@ -262,6 +269,10 @@ test('nodeSupportsCardFullscreenModal matches cards with CardFullscreenModal and
   })), true);
   assert.equal(nodeSupportsCardFullscreenModal(makeNode('f1', { kind: 'file' })), false);
   assert.equal(nodeSupportsCardFullscreenModal(makeNode('fr1', { kind: 'frame' })), false);
+  assert.equal(nodeSupportsCardFullscreenModal(makeNode(
+    'deliv-1',
+    { kind: 'thought', phytoryPinnedArtifactPath: '.phytory/artifacts/deliveries/brief-1.md' },
+  )), false);
   assert.equal(nodeSupportsCardFullscreenModal(makeNode(
     'd1',
     { kind: 'thought', dshTurnState: 'draft' },
@@ -291,23 +302,338 @@ test('nodeSupportsCardFullscreenModal matches cards with CardFullscreenModal and
       },
     },
   )), false);
-
-  const dispatched: CustomEvent<{ nodeId: string }>[] = [];
-  const fakeWindow = {
-    dispatchEvent(event: Event) {
-      dispatched.push(event as CustomEvent<{ nodeId: string }>);
-      return true;
-    },
-  };
-  emitOpenCardFullscreen('t1', { target: fakeWindow as unknown as Window });
-  assert.equal(dispatched.length, 1);
-  assert.equal(dispatched[0].type, OPEN_CARD_FULLSCREEN_EVENT);
-  assert.equal(dispatched[0].detail.nodeId, 't1');
 });
 
-test('ActiveDrawerNodeContext exposes activeDrawerNodeId and CanvasRoute wires selection-follow + pin', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
+function createHarnessStore(initial?: Partial<InspectorShellStoreSlice>): {
+  port: InspectorShellStorePort;
+  setState: (patch: Partial<InspectorShellStoreSlice>) => void;
+  getState: () => InspectorShellStoreSlice;
+} {
+  const listeners = new Set<(state: InspectorShellStoreSlice, prev: InspectorShellStoreSlice) => void>();
+  let state: InspectorShellStoreSlice = {
+    nodes: [],
+    selectedId: null,
+    selectedIds: [],
+    sourceReader: null,
+    recordPresentation: false,
+    projectId: 'p-1',
+    source: 'project',
+    focusRequest: null,
+    focusHandledNonce: 0,
+    select(id: string | null) {
+      setState({
+        selectedId: id,
+        selectedIds: id ? [id] : [],
+      });
+    },
+    openSourceReader(nodeId, options) {
+      setState({
+        sourceReader: {
+          nodeId,
+          mode: options?.mode ?? 'drawer',
+          highlight: options?.highlight ?? null,
+          nonce: (state.sourceReader?.nonce ?? 0) + 1,
+        },
+      });
+    },
+    closeSourceReader() {
+      if (state.sourceReader === null) return;
+      setState({ sourceReader: null });
+    },
+    ...initial,
+  };
+
+  function setState(patch: Partial<InspectorShellStoreSlice>): void {
+    const prev = state;
+    state = { ...state, ...patch };
+    for (const listener of [...listeners]) {
+      listener(state, prev);
+    }
+  }
+
+  return {
+    port: {
+      getState: () => state,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+    setState,
+    getState: () => state,
+  };
+}
+
+test('InspectorShellController dispatches all 8 drawer tabs including first-class delivery slug routing and file-to-SourceReader routing', () => {
+  const nThought = makeNode('n-1', { kind: 'thought', question: 'Q1', response: 'R1' });
+  const nWork = makeNode('work:SLI-1', { kind: 'thought', question: 'Slice' });
+  const nBrief = makeNode('n-brief', {
+    kind: 'thought',
+    question: 'Brief',
+    phytoryPinnedArtifactPath: '.phytory/artifacts/deliveries/release-alpha.md',
+  });
+  const nFile = makeNode('n-file', { kind: 'file', attachmentNames: ['paper.pdf'] });
+
+  const env = createInMemoryHostEnvironmentPort();
+  const harness = createHarnessStore({
+    nodes: [nThought, nWork, nBrief, nFile],
+    selectedId: 'n-1',
+    selectedIds: ['n-1'],
+  });
+  const shell = createInspectorShellController({
+    store: harness.port,
+    env,
+    scheduleFocus: (cb) => cb(),
+  });
+  shell.start();
+
+  assert.deepEqual(RIGHT_DRAWER_TABS, [
+    'content',
+    'qa',
+    'delivery',
+    'charts',
+    'literature',
+    'review',
+    'evidence',
+    'execution',
+  ]);
+  for (const tab of RIGHT_DRAWER_TABS) {
+    assert.equal(isRightDrawerTab(tab), true);
+    env.events.emitOpenDrawer({ nodeId: 'n-1', tab });
+    assert.equal(shell.getSnapshot().drawer?.nodeId, 'n-1');
+    assert.equal(shell.getSnapshot().drawer?.tab, tab);
+  }
+  assert.equal(isRightDrawerTab('unknown-tab'), false);
+
+  // Unknown tab falls back to 'content', while section & monotonic anchorNonce propagate cleanly
+  shell.openDrawer({ nodeId: 'n-1', tab: 'bogus', section: 'premise-drift', anchorId: 'cite-1' });
+  const firstAnchorNonce = shell.getSnapshot().drawer?.anchorNonce ?? 0;
+  assert.equal(shell.getSnapshot().drawer?.tab, 'content');
+  assert.equal(shell.getSnapshot().drawer?.section, 'premise-drift');
+  assert.equal(shell.getSnapshot().drawer?.anchorId, 'cite-1');
+  assert.ok(firstAnchorNonce >= 1);
+
+  env.events.emitOpenDrawer({ nodeId: 'n-1', tab: 'content', anchorId: 'cite-2' });
+  assert.equal(shell.getSnapshot().drawer?.anchorId, 'cite-2');
+  assert.equal(shell.getSnapshot().drawer?.anchorNonce, firstAnchorNonce + 1);
+
+  // First-class 'delivery' tab resolves pinned brief node by deliverySlug first
+  harness.setState({ selectedId: 'work:SLI-1', selectedIds: ['work:SLI-1'] });
+  shell.openDrawer({ deliverySlug: 'release-alpha', tab: 'delivery' });
+  assert.equal(shell.getSnapshot().drawer?.nodeId, 'n-brief');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'delivery');
+
+  // Falls back to selectedId when delivery brief is not pinned as a canvas artifact node
+  env.events.emitOpenDrawer({ deliverySlug: 'unpinned-slice-brief', tab: 'delivery' });
+  assert.equal(shell.getSnapshot().drawer?.nodeId, 'work:SLI-1');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'delivery');
+
+  // Opening a file node clears drawer/pin and routes directly to Source Reader
+  shell.setPinned(true);
+  assert.equal(shell.getSnapshot().pinned, true);
+  shell.openDrawer({ nodeId: 'n-file', tab: 'content' });
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(shell.getSnapshot().pinned, false);
+  assert.equal(harness.getState().sourceReader?.nodeId, 'n-file');
+
+  shell.stop();
+});
+
+test('InspectorShellController enforces pin vs selection-follow, Source Reader mutual exclusion, drawer <-> fullscreen switching, focus restoration, and single guarded savedEvidence', () => {
+  const n1 = makeNode('n-1', { kind: 'thought', question: 'Q1', response: 'R1' });
+  const n2 = makeNode('n-2', { kind: 'thought', question: 'Q2', response: 'R2' });
+  const nFile = makeNode('n-file', { kind: 'file', attachmentNames: ['ref.pdf'] });
+  const nArch = makeNode('n-arch', { kind: 'thought', question: 'Archived', archived: true });
+
+  const focusedCanvasNodes: string[] = [];
+  const fakePortalRoot = { host: {} } as unknown as ShadowRoot;
+  const harness = createHarnessStore({
+    nodes: [n1, n2, nFile, nArch],
+    selectedId: 'n-1',
+    selectedIds: ['n-1'],
+    focusHandledNonce: 2,
+  });
+  const shell = createInspectorShellController({
+    store: harness.port,
+    env: createInMemoryHostEnvironmentPort(),
+    surface: {
+      getPortalRoot: () => fakePortalRoot,
+      getViewportWidth: () => 1440,
+      focusCanvasNode: (nodeId) => {
+        focusedCanvasNodes.push(nodeId);
+      },
+    },
+    scheduleFocus: (cb) => cb(),
+  });
+  shell.start();
+
+  // Closed drawer never auto-opens on single selection
+  harness.port.getState().select('n-2');
+  assert.equal(shell.getSnapshot().drawer, null);
+
+  // Unpinned open drawer follows single non-file, non-archived selection and ignores blank/multi/file/archived
+  harness.port.getState().select('n-1');
+  shell.openDrawer({ nodeId: 'n-1', tab: 'evidence' });
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-1');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'evidence');
+
+  harness.port.getState().select('n-2');
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'content');
+
+  harness.setState({ selectedId: null, selectedIds: [] }); // blank pane click
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+
+  harness.setState({ selectedId: 'n-1', selectedIds: ['n-1', 'n-2'] }); // multi-select
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+
+  harness.port.getState().select('n-file'); // file node select
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+
+  harness.port.getState().select('n-arch'); // archived node select
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+
+  // Pinned drawer locks onto target across selection changes; unpinning restores follow
+  assert.equal(shell.togglePin(), true);
+  assert.equal(shell.getSnapshot().pinned, true);
+  harness.port.getState().select('n-1');
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-2');
+
+  assert.equal(shell.togglePin(), false);
+  harness.port.getState().select('n-2');
+  harness.port.getState().select('n-1');
+  assert.equal(shell.resolveView().activeDrawerNodeId, 'n-1');
+
+  // Strict single-instance mutual exclusion with Source Reader in both directions
+  shell.setPinned(true);
+  harness.port.getState().openSourceReader('n-file');
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(shell.getSnapshot().pinned, false);
+  assert.equal(shell.resolveView().sourceReaderOpen, true);
+
+  shell.openDrawer({ nodeId: 'n-1', tab: 'qa' });
+  assert.equal(harness.getState().sourceReader, null);
+  assert.equal(shell.resolveView().sourceReaderOpen, false);
+  assert.equal(shell.resolveView().drawerOpen, true);
+
+  // Source Reader close restores focus to file node
+  shell.openSourceReader('n-file');
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(harness.getState().sourceReader?.nodeId, 'n-file');
+  focusedCanvasNodes.length = 0;
+  shell.closeSourceReader({ restoreFocus: true });
+  assert.equal(harness.getState().sourceReader, null);
+  assert.deepEqual(focusedCanvasNodes, ['n-file']);
+
+  // Drawer <-> Card Fullscreen bidirectional switching & focus restoration
+  let triggerFocusCount = 0;
+  let triggerConnected = true;
+  const triggerRoot = { host: { id: 'shadow-host' } } as unknown as ShadowRoot;
+  const drawerFullscreenTrigger = {
+    get isConnected() {
+      return triggerConnected;
+    },
+    focus() {
+      triggerFocusCount += 1;
+    },
+    getRootNode: () => triggerRoot,
+  };
+
+  shell.openDrawer({ nodeId: 'n-1', tab: 'evidence' });
+  assert.equal(
+    shell.switchDrawerToFullscreen('n-1', { returnFocusEl: drawerFullscreenTrigger }),
+    true,
+  );
+  assert.equal(shell.getSnapshot().fullscreen?.nodeId, 'n-1');
+  assert.equal(shell.getSnapshot().fullscreen?.root, triggerRoot);
+  assert.equal(shell.getCardFullscreenSnapshot('n-1').isOpen, true);
+  assert.equal(shell.getCardFullscreenSnapshot('n-2').isOpen, false);
+  assert.equal(
+    shell.getCardFullscreenSnapshot('n-2'),
+    shell.getCardFullscreenSnapshot('n-2'),
+    'closed card slice snapshot must stay referentially stable across reads',
+  );
+
+  // Closing fullscreen normally restores focus to connected returnFocusEl
+  shell.closeCardFullscreen();
+  assert.equal(shell.getSnapshot().fullscreen, null);
+  assert.equal(triggerFocusCount, 1);
+
+  // If returnFocusEl disconnected, closeCardFullscreen falls back to focusCanvasNode
+  focusedCanvasNodes.length = 0;
+  triggerConnected = false;
+  shell.openCardFullscreen('n-2', { returnFocusEl: drawerFullscreenTrigger });
+  shell.closeCardFullscreen();
+  assert.equal(triggerFocusCount, 1);
+  assert.deepEqual(focusedCanvasNodes, ['n-2']);
+
+  // Switching fullscreen -> drawer selects target node, opens drawer, and does NOT yank focus back to card trigger
+  triggerConnected = true;
+  harness.port.getState().openSourceReader('n-file');
+  assert.equal(shell.openCardFullscreen('n-2', { returnFocusEl: drawerFullscreenTrigger }), true);
+  assert.equal(harness.getState().sourceReader, null, 'opening card fullscreen must close Source Reader atomically');
+  assert.equal(shell.switchFullscreenToDrawer('n-2', 'content'), true);
+  assert.equal(shell.getSnapshot().fullscreen, null);
+  assert.equal(harness.getState().selectedId, 'n-2');
+  assert.equal(shell.getSnapshot().drawer?.nodeId, 'n-2');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'content');
+  assert.equal(triggerFocusCount, 1);
+
+  // closeDrawer resets pin and restores focus to inspected canvas card
+  focusedCanvasNodes.length = 0;
+  shell.setPinned(true);
+  shell.closeDrawer({ restoreFocus: true });
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(shell.getSnapshot().pinned, false);
+  assert.deepEqual(focusedCanvasNodes, ['n-2']);
+
+  // Single guarded focusRequest.savedEvidence handler: checks nonce > focusHandledNonce & closes Source Reader atomically
+  harness.port.getState().openSourceReader('n-file');
+  harness.setState({
+    focusRequest: { id: 'n-1', nonce: 2, savedEvidence: true }, // stale: nonce <= focusHandledNonce (2)
+  });
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(harness.getState().sourceReader?.nodeId, 'n-file');
+
+  harness.setState({
+    focusRequest: { id: 'n-1', nonce: 3, savedEvidence: true }, // fresh: 3 > 2
+  });
+  assert.equal(harness.getState().sourceReader, null, 'savedEvidence navigation must close Source Reader atomically');
+  assert.equal(shell.getSnapshot().drawer?.nodeId, 'n-1');
+  assert.equal(shell.getSnapshot().drawer?.tab, 'evidence');
+  assert.equal(harness.getState().focusHandledNonce, 2, 'controller must leave focusHandledNonce for camera pan');
+
+  // Closing drawer while focusRequest object/nonce is still on store must NOT re-open drawer
+  shell.closeDrawer({ restoreFocus: false });
+  harness.setState({ selectedId: 'n-2', selectedIds: ['n-2'] });
+  assert.equal(shell.getSnapshot().drawer, null);
+
+  // Width clamping, expand toggles, presentation suppression, and project switch reset
+  assert.equal(clampInspectorDrawerWidth(200, 1440), 340);
+  assert.equal(clampInspectorDrawerWidth(2000, 1000), 720);
+  assert.equal(shell.toggleDrawerExpand(1440), 760);
+  assert.equal(shell.toggleDrawerExpand(1440), 380);
+  assert.equal(shell.toggleSourceReaderExpand(1440), 820);
+  assert.equal(shell.toggleSourceReaderExpand(1440), 460);
+
+  shell.openDrawer({ nodeId: 'n-1', tab: 'content' });
+  shell.setPinned(true);
+  shell.openCardFullscreen('n-1');
+  assert.equal(
+    resolveInspectorShellView(shell.getSnapshot(), { ...harness.getState(), recordPresentation: true }).drawerOpen,
+    false,
+  );
+  harness.setState({ projectId: 'p-2' });
+  assert.equal(shell.getSnapshot().drawer, null);
+  assert.equal(shell.getSnapshot().pinned, false);
+  assert.equal(shell.getSnapshot().fullscreen, null);
+
+  shell.stop();
+});
+
+test('ActiveDrawerNodeContext exposes activeDrawerNodeId derived from resolveInspectorShellView', async () => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
   const ctxMod = await import('../canvas/CanvasSemanticContexts.tsx') as Record<string, unknown>;
@@ -333,10 +659,22 @@ test('ActiveDrawerNodeContext exposes activeDrawerNodeId and CanvasRoute wires s
     });
   }
 
+  const n1 = makeNode('n-1', { kind: 'thought', question: 'Q1' });
+  const resolved = resolveInspectorShellView(
+    {
+      drawer: { nodeId: 'n-1', tab: 'content', anchorNonce: 0 },
+      pinned: false,
+      width: 380,
+      fullscreen: null,
+    },
+    { nodes: [n1], sourceReader: null, recordPresentation: false },
+  );
+  assert.equal(resolved.activeDrawerNodeId, 'n-1');
+
   const activeHtml = renderToStaticMarkup(
     React.createElement(
       Provider,
-      { semanticLineage: null, premiseDriftMap: null, activeDrawerNodeId: 'n-1' },
+      { semanticLineage: null, premiseDriftMap: null, activeDrawerNodeId: resolved.activeDrawerNodeId },
       React.createElement(Probe, { id: 'n-1' }),
       React.createElement(Probe, { id: 'n-2' }),
     ),
@@ -346,18 +684,6 @@ test('ActiveDrawerNodeContext exposes activeDrawerNodeId and CanvasRoute wires s
 
   const defaultHtml = renderToStaticMarkup(React.createElement(Probe, { id: 'n-1' }));
   assert.match(defaultHtml, /data-active="none" data-inspecting="no"/);
-
-  const canvasRouteSrc = readFileSync(resolve(import.meta.dirname, '../canvas/CanvasRoute.tsx'), 'utf8');
-  assert.match(canvasRouteSrc, /drawerPinned/);
-  assert.match(canvasRouteSrc, /resolveDrawerSelectionFollowTarget/);
-  assert.match(canvasRouteSrc, /activeDrawerNodeId=\{drawerOpen/);
-  assert.match(canvasRouteSrc, /pinned=\{drawerPinned\}/);
-  assert.match(canvasRouteSrc, /onTogglePin=/);
-  assert.match(
-    canvasRouteSrc,
-    /if\s*\(\s*sourceReader\s*!==\s*null\s*&&\s*drawerState\s*!==\s*null\s*\)\s*\{[\s\S]*?setDrawerPinned\(false\)[\s\S]*?setDrawerState\(null\)/,
-    'Source Reader opening must reset drawerPinned along with drawerState',
-  );
 });
 
 test('CanvasRightDrawer displays node identity, Pin toggle, Fullscreen bridge, hides expand on overlay, and removes host chat footer (zh/en)', async () => {
@@ -523,9 +849,7 @@ test('CardFullscreenModal renders optional headerActions alongside Exit Fullscre
   assert.match(head, /data-card-fullscreen-close=""/);
 });
 
-test('ThoughtNodeCard, WorkItemNodeCard, and CanvasComposedViewCard highlight active inspecting state and wire fullscreen bridge', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
+test('ThoughtNodeCard, WorkItemNodeCard, ContentNodeCard, and CanvasComposedViewCard highlight active inspecting state and open fullscreen through defaultInspectorShell', async () => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
   const { ReactFlowProvider } = await import('@xyflow/react');
@@ -662,20 +986,32 @@ test('ThoughtNodeCard, WorkItemNodeCard, and CanvasComposedViewCard highlight ac
     assert.match(noteActiveEn, /data-card-inspecting-badge=""[^>]*>Viewing</);
     assert.match(frameActiveEn, /data-card-inspecting-badge=""[^>]*>Viewing</);
 
-    // Source-level verification of shared useCardFullscreenBridge + fullscreen headerActions across the 3 fullscreen-capable cards
-    const modalSrc = readFileSync(resolve(import.meta.dirname, '../canvas/CardFullscreenModal.tsx'), 'utf8');
-    const thoughtSrc = readFileSync(resolve(import.meta.dirname, '../canvas/nodes/ThoughtNodeCard.tsx'), 'utf8');
-    const contentSrc = readFileSync(resolve(import.meta.dirname, '../canvas/nodes/ContentNodeCard.tsx'), 'utf8');
-    const composedSrc = readFileSync(resolve(import.meta.dirname, '../canvas/CanvasComposedViewCard.tsx'), 'utf8');
-    assert.match(modalSrc, /export function useCardFullscreenBridge/, 'CardFullscreenModal must export shared useCardFullscreenBridge');
-    assert.match(modalSrc, /OPEN_CARD_FULLSCREEN_EVENT/, 'useCardFullscreenBridge must listen for wb-open-card-fullscreen');
-    for (const [label, src] of [['ThoughtNodeCard', thoughtSrc], ['ContentNodeCard', contentSrc], ['CanvasComposedViewCard', composedSrc]] as const) {
-      assert.match(src, /useCardFullscreenBridge\(/, `${label} must use shared useCardFullscreenBridge`);
-      assert.match(src, /data-fullscreen-open-drawer=""/, `${label} fullscreen modal must offer 返回详情`);
-    }
-    assert.match(thoughtSrc, /data-fullscreen-copy-response=""/, 'ThoughtNodeCard fullscreen modal must offer 复制回答');
+    // Direct controller -> SSR verification of fullscreen modals across ThoughtNodeCard, ContentNodeCard, and CanvasComposedViewCard
+    const fakeRoot = {} as unknown as ShadowRoot;
+    assert.equal(defaultInspectorShell.openCardFullscreen('t-inspect', { root: fakeRoot }), true);
+    const thoughtFsHtml = wrap(null, React.createElement(ThoughtNodeCard, { id: 't-inspect', data: thought.data as never, selected: false } as never));
+    const noteClosedWhileThoughtFs = wrap(null, React.createElement(ContentNodeCard, { id: 'n-inspect', data: noteNode.data as never, selected: false } as never));
+    assert.match(thoughtFsHtml, /data-card-fullscreen-dialog=""/);
+    assert.match(thoughtFsHtml, /data-fullscreen-copy-response=""/);
+    assert.match(thoughtFsHtml, /data-fullscreen-open-drawer=""/);
+    assert.doesNotMatch(noteClosedWhileThoughtFs, /data-card-fullscreen-dialog=""/);
+
+    assert.equal(defaultInspectorShell.openCardFullscreen('n-inspect', { root: fakeRoot }), true);
+    const noteFsHtml = wrap(null, React.createElement(ContentNodeCard, { id: 'n-inspect', data: noteNode.data as never, selected: false } as never));
+    const thoughtClosedAfterSwitch = wrap(null, React.createElement(ThoughtNodeCard, { id: 't-inspect', data: thought.data as never, selected: false } as never));
+    assert.match(noteFsHtml, /data-card-fullscreen-dialog=""/);
+    assert.match(noteFsHtml, /data-fullscreen-open-drawer=""/);
+    assert.doesNotMatch(thoughtClosedAfterSwitch, /data-card-fullscreen-dialog=""/);
+
+    assert.equal(defaultInspectorShell.openCardFullscreen('f-inspect', { root: fakeRoot }), false, 'file card uses Source Reader, never CardFullscreenModal');
+
+    assert.equal(defaultInspectorShell.openCardFullscreen('c-inspect', { root: fakeRoot }), true);
+    const composedFsHtml = wrap(null, React.createElement(CanvasComposedViewCard, { id: 'c-inspect', data: composed.data as never, selected: false } as never));
+    assert.match(composedFsHtml, /data-card-fullscreen-dialog=""/);
+    assert.match(composedFsHtml, /data-fullscreen-open-drawer=""/);
   } finally {
     resetWorkbenchStore();
+    assert.equal(defaultInspectorShell.getSnapshot().fullscreen, null, 'resetWorkbenchStore must reset defaultInspectorShell');
   }
 });
 

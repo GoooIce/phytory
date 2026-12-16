@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
-import { Icon } from './canvas/icons.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
 import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
@@ -24,8 +23,8 @@ import { getCorpora } from './lib/corpus.ts';
 import {
   isPresentationActiveForContext,
   usePresentationMode,
+  workbenchPanelCoordinator,
 } from './lib/isolated-panel-coordinator.ts';
-import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
 import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
 import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
@@ -130,9 +129,6 @@ export function WorkbenchApp() {
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
   const readOnly = useWorkbench((state) => state.readOnly);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
-  const exitGuidedTutorial = useWorkbench((state) => state.exitGuidedTutorial);
   const locale = useWorkbench((state) => state.locale);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setRoute = useWorkbench((state) => state.setRoute);
@@ -262,17 +258,13 @@ export function WorkbenchApp() {
   }, []);
 
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
-  const currentTitle = tutorialActive
-    ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
-    : source === 'project'
-      ? (projectName ?? labels.untitled)
-      : source === 'share'
-        ? labels.share
-        : source === 'corpus'
-          ? (corpusId === 'guided-tutorial'
-            ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
-            : `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`)
-          : labels.loading;
+  const currentTitle = source === 'project'
+    ? (projectName ?? labels.untitled)
+    : source === 'share'
+      ? labels.share
+      : source === 'corpus'
+        ? `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`
+        : labels.loading;
 
   const showPrimaryTabs = visiblePrimaryTabs.length > 1;
   const mainAriaLabelledBy = showPrimaryTabs && visiblePrimaryTabs.includes(activePrimary)
@@ -280,9 +272,7 @@ export function WorkbenchApp() {
     : undefined;
   const mainAriaLabel = mainAriaLabelledBy
     ? undefined
-    : (tutorialActive
-      ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
-      : labels.primary[activePrimary]);
+    : labels.primary[activePrimary];
 
   return (
     <div
@@ -321,7 +311,7 @@ export function WorkbenchApp() {
             ) : route === 'aux' ? null : (
               <>
                 <CanvasTitlePill currentTitle={currentTitle} />
-                {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
+                {source === 'project' && !readOnly ? <WorkspaceBindingChip /> : null}
               </>
             )}
           </div>
@@ -503,28 +493,6 @@ export function WorkbenchApp() {
                 locale={locale}
                 onSelectTheme={setTheme}
               />
-            ) : null}
-            {!recordPresentation && !tutorialActive ? (
-              <button
-                type="button"
-                className="wb-toolbar-icon-btn wb-header-tutorial-btn"
-                data-header-tutorial-trigger=""
-                aria-label={locale === 'zh' ? '打开教程导览' : 'Open guided tutorial'}
-                data-tooltip={locale === 'zh' ? '教程导览' : 'Guided tutorial'}
-                onClick={() => openGuidedTutorial()}
-              >
-                <Icon name="help" size={14} />
-              </button>
-            ) : null}
-            {!recordPresentation && tutorialActive ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-header-tutorial-exit-btn"
-                data-header-tutorial-exit=""
-                onClick={() => exitGuidedTutorial()}
-              >
-                {locale === 'zh' ? '退出教程' : 'Exit tutorial'}
-              </button>
             ) : null}
           </div>
         </div>

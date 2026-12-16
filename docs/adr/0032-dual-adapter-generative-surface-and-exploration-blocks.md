@@ -12,11 +12,10 @@ status: accepted
    - 从 `workbench/package.json` 彻底移除 `@copilotkit/react-core` 及 `WorkbenchCopilotProvider` / `<CopilotSurface>` 命名桥接，消除为防范底层框架品牌词外泄而维护的间接层。
    - 6 类块拓扑在编译期固定的受控表面——**交付证据摘要**（`DeliveryBrief`）、文献审计与论文审阅（`AcademicCard`）、出版级统计图表（`AnalysisChart`）、**卡面交互视图**（`CardInteractiveSurface`）、画布核验读数（`CanvasResearchSurface`）与研究范围预览（`ResearchPreview`）——退出 `createSurface` / `updateDataModel` 消息总线回环，收敛为直接接收强类型校验结果与显式上下文的纯 React 投影（完整保留原有的 Zod schema 门禁、`createResearchPreviewSurface` 范围归属核验与 fail-closed 回退）。
 
-2. **在动态多块宿主下方建立双适配器真实接缝（`BlockCatalog` + `SurfaceActionSink`）**：
-   - 在真正需要运行时动态拼装多块视图的宿主——**工作区报表台**、**组合视图节点**及**会话模式**右侧回复流内联探索卡——下方建立单一深模块 `generative-surface`。
-   - 同一份受控块目录声明（块名、Schema、显式位置参数顺序表 `positionalArgs`、提示词签名描述与纯渲染实现）同时驱动两个真实适配器：
-     - **`StructuredBlocksAdapter`（确定性结构块适配器）**：消费既有 `COMPOSED_VIEW_BLOCK_KINDS` 结构化 JSON 块与 `.phytorypack` **领域包**声明扩展块，保持零解析开销与原样溯源指针。
-     - **`OpenUILangStreamAdapter`（流式行式语法适配器）**：消费 `{ code, isStreaming }` 的紧凑行式位置参数声明流（语法兼容 OpenUI Lang 核心结构子集，如 `root = Stack([kpis, table, actions])`），在流式回合中按行增量解析、先出骨架再填数据，降低约半数以上的界面结构 token 开销。
+2. **单一流式生成式视图深模块（`BlockCatalog` + `SurfaceActionSink`；原双适配器第 2 条修订）**：
+   - **2026 修订（承接 [ADR-0034](./0034-generative-exploration-artifacts-and-domain-pack-retirement.md) / Issue #263）**：因 ADR-0034 已退役 `.phytorypack` 扩展块，生产代码中仅剩的 2 处 `StructuredBlocksAdapter` 调用方（`ReportStageCard` 与 `CanvasComposedViewCard`）均不共享 `DEFAULT_EXPLORATION_CATALOG`，而是重复构造一次性空壳 `z.custom` 目录、合成扁平有向无环图与平行 React Context 旁路（`StageSurfaceContext` / `Owner` + `PairChoice`），并在 `generative_layout` 块中二次嵌套挂载 `<GenerativeSurface>`。我们正式退役 `StructuredBlocksAdapter` 与 `evaluateStructuredBlocks`：
+     - **工作区报表台（`ReportStageCard`）与组合视图节点（`CanvasComposedViewCard`）**与第 1 条的 6 类静态表面保持一致，直接作为纯 React 投影通过强类型 props 渲染已经契约校验的结构化块/槽位，仅在遇到 `'generative_layout'`（`phytory-ui`）块时单次直接挂载 `<GenerativeSurface>`。
+     - **`generative-surface` 深模块（`<GenerativeSurface>` + `evaluateSurface` + `BlockCatalog` + `SurfaceActionSink`）**收敛为专责流式 `phytory-ui` **生成式探索块**的单职责深模块：消费 `{ kind: 'phytory-ui', code, isStreaming }` 的紧凑行式位置参数声明流（语法兼容 OpenUI Lang 核心结构子集，如 `root = Stack([kpis, table, actions])`），在流式回合中按行增量解析、先出骨架再填数据，降低约半数以上的界面结构 token 开销。
 
 3. **仓内零依赖只读子集解析器与领域中立载荷标识（不引入 `@openuidev/lang-core`）**：
    - 严禁引入带 `postinstall` 匿名遥测钩子、`zod/v4` 跨版本耦合及异步读写副作用原语的上游 `@openuidev/lang-core` / `@openuidev/react-lang` npm 包。
@@ -36,7 +35,7 @@ status: accepted
    - **流结束落定（`isStreaming: false`）**：强制执行完整性与预算硬校验——`root` 节点必须存在、所有子节点引用闭合且有向无环、总节点数不超过单卡块预算上限（对齐 `MAX_STAGE_BLOCKS`）、无被禁原语且每个节点的实参通过对应块 Schema 校验。任一条件不满足即确定性 fail-closed 回退为可读原始文本/摘要与非阻断诊断提示，绝不白屏或渲染半截畸形树。
 
 6. **正式科研存证防伪隔离与双模式承载边界**：
-   - 凡绑定**实读回执**、**科学预测**、配对核验或 S/A 级**交付证据摘要**的正式科研存证块，一律不声明 `positionalArgs` 且不导出至生成式语法提示词目录，仅限 `StructuredBlocksAdapter` 由宿主核验数据实例化，防止模型在自由流式语法中伪造已核验科研存证徽章。
+   - 凡绑定**实读回执**、**科学预测**、配对核验或 S/A 级**交付证据摘要**的正式科研存证块，一律不声明 `positionalArgs`（并保持 `provenanceLocked: true`）且不导出至生成式语法提示词目录，仅由宿主核验数据直接经强类型 React 投影实例化，严禁通过 `phytory-ui` 流式语法求值器实例化，防止模型在自由流式语法中伪造已核验科研存证徽章。
    - **会话模式**右侧回复流与节点详情/全屏抽屉支持实时流式渲染 ```` ```phytory-ui ```` **生成式探索块**，并提供一键「固定到**工作区报表台**」与「发送到当前画布（生成**组合视图节点**）」及后续**视角回放**；**画布模式** `408px` **思维节点**工作档卡面维持 ADR-0015 流式限高与最多 2 个确定性 AST 交互块预算，不在窄卡面直接铺开任意高度的**生成式探索块**（仅展示紧凑查看/派生入口）。当包含 ```` ```phytory-ui ```` 的节点作为**输出引用**向下游传递时，原样保留纯文本声明而不混入前端瞬态 `$var` 状态。
 
 ## Considered Options
@@ -49,6 +48,6 @@ status: accepted
 ## Consequences
 
 - **共享协议层（`packages/workbench-protocols/`）**：新增零依赖纯 ESM 的 `phytory-ui` 行式流式解析器、受限 AST/有向无环图与位置参数校验器、被禁原语（`Query` / `Mutation` / `@Run` / `@OpenUrl`）拦截器及系统提示词生成器；`COMPOSED_VIEW_BLOCK_KINDS` 与 `workspace-report-stage/2` 扩展支持 `'generative_layout'` 块契约。
-- **工作台深模块与宿主重构（`workbench/src/`）**：新增 `generative-surface` 深模块（统一 `BlockCatalog`、`StructuredBlocksAdapter`、`OpenUILangStreamAdapter`、`SurfaceActionSink` 及纯函数 `evaluateSurface` 测试入口）接入 `ReportStageCard.tsx`、`CanvasComposedViewCard.tsx` 与 `SessionChatPane` Markdown 围栏渲染槽；6 个静态表面移除 `SurfaceProcessor` 样板；删除 `copilotkit-bridge.tsx` 与 `workbench/package.json` 中的 `@copilotkit/react-core`。
+- **工作台深模块与宿主重构（`workbench/src/`）**：保留并收敛 `generative-surface` 为专责流式 `phytory-ui` 的深模块（`BlockCatalog`、`SurfaceActionSink` 及纯函数 `evaluateSurface` 测试入口），由 `ReportStageCard.tsx`（`generative_layout` 块）、`CanvasComposedViewCard.tsx`（`generative_layout` 块）与 `SessionChatPane` / `SafeMarkdownView` 围栏渲染槽单次直接挂载；`ReportStageCard` 与 `CanvasComposedViewCard` 的确定性结构化块与 6 个静态表面一致收敛为纯 React 强类型投影（退役 `StructuredBlocksAdapter` 与 `evaluateStructuredBlocks`，删除空壳 `z.custom` 目录与旁路 React Context）；删除 `copilotkit-bridge.tsx` 与 `workbench/package.json` 中的 `@copilotkit/react-core`。
 - **测试面迁移**：以跨 `evaluateSurface` 与协议层接口的行为测试（流式半截容错、落定 fail-closed、被禁原语拒绝、`@ToAssistant` 降级预填、存证块防伪、零品牌词门禁）替代针对旧 `SurfaceProcessor` 中间消息信封的浅层测试。
 - **术语同步**：新术语**生成式探索块（Generative Exploration Block）**已录入根目录 [GLOSSARY.md](../../GLOSSARY.md)，并同步更新**组合视图节点**词条。

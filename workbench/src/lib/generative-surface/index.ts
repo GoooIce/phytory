@@ -7,7 +7,6 @@ export type {
   GenerativeSurfaceSource,
   PhytoryUiStateBinding,
   PhytoryUiWorkspaceDataBinding,
-  StructuredBlockInput,
   SurfaceEnv,
   SurfaceEvaluation,
   SurfaceIntent,

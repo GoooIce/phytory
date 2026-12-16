@@ -14,11 +14,11 @@ import {
   GENERATIVE_ARTIFACTS_INSPECT_PATH,
   GENERATIVE_ARTIFACTS_LIST_PATH,
   GENERATIVE_ARTIFACTS_ROLLBACK_PATH,
-  GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH,
   createGenerativeArtifactsFetchHandler,
   createGenerativeArtifactsHandler,
   createGenerativeArtifactsService,
 } from './generative-artifacts.mjs';
+import { createWorkspaceReportsHandler } from './workspace-reports.mjs';
 import { extractArtifactTouchesFromPaths } from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 
 function mockNodeReq(method, url, body = null, headers = {}) {
@@ -215,13 +215,26 @@ test('generative-artifacts service tracks native disk file edits as revisions, b
   assert.equal(rolledBack.artifact.revision, 3);
   assert.equal(await readFile(join(artifactDir, 'app.js'), 'utf8'), v1Js);
 
-  // 5. Save to workspace preset views writes <workspace>/.phytory/views/<viewId>.json
-  const saved = await service.saveArtifactView({
-    workspaceId,
-    artifactId: 'flow-field',
-    viewId: 'flow-field-saved',
-    title: '已保存涡量场探索视图',
+  // 5. Save to workspace preset views goes exclusively through guarded /thoughtdag/api/workbench/reports/save-view
+  const reportsHandler = createWorkspaceReportsHandler(ctx, {
+    stateDir,
+    generativeArtifactsService: service,
   });
+  const savedRes = await callNodeHandler(
+    reportsHandler,
+    mockNodeReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+      workspaceId,
+      viewId: 'flow-field-saved',
+      confirmed: true,
+      view: {
+        kind: 'generative_artifact',
+        artifactId: 'flow-field',
+        title: '已保存涡量场探索视图',
+      },
+    }),
+  );
+  assert.equal(savedRes.status, 201, savedRes.text);
+  const saved = savedRes.json();
   assert.equal(saved.ok, true);
   assert.equal(saved.relativePath, '.phytory/views/flow-field-saved.json');
   const savedJson = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'flow-field-saved.json'), 'utf8'));
@@ -366,13 +379,25 @@ test('unbound session temporary sandbox (__session__:<sessionId>) authors, previ
   );
   assert.equal(afterRollbackJs.text, 'const G = 9.81;\n');
 
-  // 6. Attempting save-view without a bound workspace returns 400
-  const saveUnboundRes = await callNodeHandler(
+  // 6. Removed /api/workbench/generative-artifacts/save-view route returns 404 across both transports
+  const removedSaveViewNodeRes = await callNodeHandler(
     nodeHandler,
-    mockNodeReq('POST', `/thoughtdag${GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH}`, {
+    mockNodeReq('POST', '/thoughtdag/api/workbench/generative-artifacts/save-view', {
       scopeId: '__session__:sess-unbound-42',
       artifactId: 'pendulum-lab',
     }),
   );
-  assert.equal(saveUnboundRes.status, 400);
+  assert.equal(removedSaveViewNodeRes.status, 404);
+  const removedSaveViewFetchRes = await fetchHandler(
+    new Request('http://127.0.0.1:3080/api/workbench/generative-artifacts/save-view', {
+      method: 'POST',
+      headers: {
+        host: '127.0.0.1:3080',
+        origin: 'http://127.0.0.1:3080',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ workspaceId: 'ws-any', artifactId: 'pendulum-lab' }),
+    }),
+  );
+  assert.equal(removedSaveViewFetchRes.status, 404);
 });

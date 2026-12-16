@@ -20,23 +20,71 @@ export interface TitleActionHandlers {
   suggestFrameTitle?: (frameId: string) => Promise<boolean>;
 }
 
-let registeredHandlers: TitleActionHandlers = {};
+export interface TitleActionRegistry {
+  /** Register async LLM-backed title action handlers on a store instance. Returns an unregister callback. */
+  register: (handlers: TitleActionHandlers) => () => void;
+  get: () => Readonly<TitleActionHandlers>;
+  reset: () => void;
+}
 
 /**
- * Register async LLM-backed title action handlers (used by Slice 4 #130 to wire
- * host `ctx.llm` naming routes into Header, Sidebar, and NodeContextMenu without
- * altering UI menu structures). Returns an unregister callback.
+ * Instance-scoped title action handler registry (zero module-level mutable globals).
+ * Each `createWorkbenchStore()` owns its own registry and clears it on `reset()` / `dispose()`.
  */
-export function registerTitleActionHandlers(handlers: TitleActionHandlers): () => void {
-  const previous = registeredHandlers;
-  registeredHandlers = { ...registeredHandlers, ...handlers };
-  return () => {
-    registeredHandlers = previous;
+export function createTitleActionRegistry(): TitleActionRegistry {
+  let handlers: TitleActionHandlers = {};
+  return {
+    register(next: TitleActionHandlers): () => void {
+      const previous = handlers;
+      handlers = { ...handlers, ...next };
+      return () => {
+        handlers = previous;
+      };
+    },
+    get(): Readonly<TitleActionHandlers> {
+      return handlers;
+    },
+    reset(): void {
+      handlers = {};
+    },
   };
 }
 
-export function getTitleActionHandlers(): Readonly<TitleActionHandlers> {
-  return registeredHandlers;
+export interface ExecuteCanvasTitleRegenerationOptions {
+  projectId: string;
+  handlers: Readonly<TitleActionHandlers>;
+  loadNodes: () => Promise<readonly WorkbenchNode[]>;
+  resolveWorkspaceName?: (nodes: readonly WorkbenchNode[]) => string | undefined;
+  applyFallbackTitle: (title: string) => Promise<boolean>;
+  onEmpty?: () => void;
+  onRenamed?: (title: string) => void;
+}
+
+/**
+ * Unified canvas-title regeneration fallback chain shared by `store.ts` and `sidebar-bridge.ts`:
+ *   1. Delegate to instance-registered async LLM handler when present.
+ *   2. Otherwise compute deterministic fallback from loaded nodes + optional workspace name.
+ *   3. Persist fallback title (unlocked) or signal empty-content no-op.
+ */
+export async function executeCanvasTitleRegeneration(
+  options: ExecuteCanvasTitleRegenerationOptions,
+): Promise<boolean> {
+  const customHandler = options.handlers.regenerateCanvasTitle;
+  if (typeof customHandler === 'function') {
+    return customHandler(options.projectId);
+  }
+  const nodes = await options.loadNodes();
+  const workspaceName = options.resolveWorkspaceName?.(nodes);
+  const nextTitle = buildDeterministicCanvasTitleFallback(nodes, { workspaceName });
+  if (nextTitle === DEFAULT_CANVAS_TITLE) {
+    options.onEmpty?.();
+    return false;
+  }
+  const renamed = await options.applyFallbackTitle(nextTitle);
+  if (renamed) {
+    options.onRenamed?.(nextTitle);
+  }
+  return renamed;
 }
 
 export interface ResolvedThoughtTitle {

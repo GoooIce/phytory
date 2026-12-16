@@ -9,7 +9,7 @@ import {
   summarizeFindings,
 } from '../lib/evidence/audit.ts';
 import { replayEvidenceNode } from '../lib/canvas-turn/index.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
@@ -90,32 +90,13 @@ export function InspectorPanel({
   const savedEvidence = useWorkbench((state) => state.focusRequest?.id === state.selectedId && state.focusRequest?.savedEvidence === true);
   const focusRequest = useWorkbench((state) => state.focusRequest);
   const nodes = useWorkbench((state) => state.nodes);
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
   const startPresentation = useWorkbench((state) => state.startPresentation);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const source = useWorkbench((state) => state.source);
   const node = selectedId === null ? undefined : nodes.find((candidate) => candidate.id === selectedId);
-  const capabilities = useMemo(
-    () => (node
-      ? resolveNodeActionCapabilities(node, {
-          readOnly: Boolean(readOnlyProp || storeReadOnly),
-          recordPresentation,
-          switchingProject,
-          projectRecovery,
-          tutorialActive,
-          projectId,
-          workspaceId: phytoryWorkspaceId,
-        })
-      : null),
-    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities(node, { readOnly: readOnlyProp });
   const canMutate = Boolean(!readOnlyProp && capabilities?.canMutateNode);
   const record = node?.data.record ?? null;
   const researchIdentity = useMemo(() => node ? researchNodeIdentity(node, nodes, projectId) : null, [node, nodes, projectId]);

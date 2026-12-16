@@ -46,6 +46,10 @@ import {
 } from './host-environment-port.ts';
 import { HostApiError } from './host-json-transport.ts';
 import type { MaterialsHost } from './materials/host.ts';
+import {
+  diffReferenceSourceNodePatch,
+  reconcileWorkspaceReferences,
+} from './materials/reference-lifecycle.ts';
 import type { WorkbenchGraph, WorkbenchNode, WorkbenchNodeData } from './model.ts';
 import { mergeWorkItemProjection } from './phytory-projection.ts';
 import {
@@ -125,6 +129,7 @@ export interface FlushPipelineHandlers {
       nodes?: WorkbenchNode[];
       host?: MaterialsHost;
       shouldContinue?: () => boolean;
+      onNodeUpdated?: (nodeId: string, patch: Partial<WorkbenchNodeData>) => void;
       commitPatch?: (target: DiskWriteCommitTarget) => Promise<void> | void;
     },
   ) => Promise<Map<string, string>>;
@@ -158,6 +163,27 @@ export interface PostBindFlushResult {
   flushedExcerpts: Map<string, string>;
   flushedImports: Map<string, string>;
   probed: boolean;
+}
+
+export interface ReferenceFlushAndReconcileInput {
+  projectId: string;
+  workspaceId: string;
+  nodes?: readonly WorkbenchNode[];
+  targetNodeIds?: readonly string[];
+  host?: MaterialsHost;
+  notifyOnImportFlush?: boolean;
+  skipFlush?: boolean;
+  skipReconcile?: boolean;
+}
+
+export interface ReferenceFlushAndReconcileResult {
+  effectiveNodes: WorkbenchNode[];
+  flushedExcerpts: Map<string, string>;
+  flushedImports: Map<string, string>;
+  driftedNodeIds: Set<string>;
+  restoredNodeIds: string[];
+  missingNodeIds: string[];
+  didAsyncPrep: boolean;
 }
 
 export interface WorkItemWriteContext {
@@ -226,6 +252,9 @@ export interface WorkspaceBindingCoordinator {
     workspaceId: string,
     options?: { expectedEpoch?: number; notifyOnImportFlush?: boolean; force?: boolean },
   ): Promise<PostBindFlushResult>;
+  flushAndReconcileReferences(
+    input: ReferenceFlushAndReconcileInput,
+  ): Promise<ReferenceFlushAndReconcileResult>;
   commitDiskWriteBack(target: DiskWriteCommitTarget): Promise<boolean>;
   applyProjectionSnapshot(
     snapshot: PhytoryWorkspaceSnapshot | null,
@@ -540,7 +569,7 @@ export function createWorkspaceBindingCoordinator(config: {
     const isActiveAtStart = stateAtStart.source === 'project' && stateAtStart.projectId === projectId;
     const capturedEpoch = options.expectedEpoch ?? (isActiveAtStart ? stateAtStart.bindingEpoch : getBindingEpoch());
 
-    // Refuse starting a new flush while the target active canvas is strictly read-only / tutorial / recovery.
+    // Refuse starting a new flush while the target active canvas is strictly read-only / recovery.
     if (isActiveAtStart && !canWriteGraph(stateAtStart, 'graph-edit').ok) {
       return { flushedExcerpts: new Map(), flushedImports: new Map(), probed: false };
     }
@@ -634,6 +663,209 @@ export function createWorkspaceBindingCoordinator(config: {
     return work;
   }
 
+  async function flushAndReconcileReferences(
+    input: ReferenceFlushAndReconcileInput,
+  ): Promise<ReferenceFlushAndReconcileResult> {
+    const baseNodes = [...(input.nodes ?? store.getState().nodes)];
+    if (
+      !input.projectId
+      || !input.workspaceId
+      || disposed
+      || (input.targetNodeIds !== undefined && input.targetNodeIds.length === 0)
+    ) {
+      return {
+        effectiveNodes: baseNodes,
+        flushedExcerpts: new Map(),
+        flushedImports: new Map(),
+        driftedNodeIds: new Set(),
+        restoredNodeIds: [],
+        missingNodeIds: [],
+        didAsyncPrep: false,
+      };
+    }
+
+    const pipelineKey = `${input.projectId}:${input.workspaceId}`;
+    const existingPipeline = inFlightPipelines.get(pipelineKey);
+    let priorFlushedExcerpts: Map<string, string> | null = null;
+    let priorFlushedImports: Map<string, string> | null = null;
+    if (existingPipeline) {
+      const settled = await existingPipeline.catch(() => null);
+      if (settled) {
+        priorFlushedExcerpts = settled.flushedExcerpts;
+        priorFlushedImports = settled.flushedImports;
+      }
+    }
+
+    const stateAtStart = store.getState();
+    const isActiveAtStart = stateAtStart.source === 'project' && stateAtStart.projectId === input.projectId;
+    const capturedEpoch = isActiveAtStart ? stateAtStart.bindingEpoch : getBindingEpoch();
+
+    // If an in-flight post-bind pipeline committed flushed paths onto the active project store,
+    // adopt the store's latest node data for matching IDs before running pre-submit checks.
+    let effectiveNodes = isActiveAtStart && existingPipeline
+      ? (() => {
+        const liveById = new Map(store.getState().nodes.map((node) => [node.id, node]));
+        return input.nodes
+          ? baseNodes.map((node) => liveById.get(node.id) ?? node)
+          : [...store.getState().nodes];
+      })()
+      : baseNodes;
+    const baselineById = new Map(effectiveNodes.map((node) => [node.id, node]));
+
+    const deps = resolveDeps();
+    const host = input.host ?? deps.host;
+    const handlers = await deps.getFlushHandlers();
+    const shouldContinue = () => {
+      if (disposed) return false;
+      if (!isActiveAtStart) return true;
+      return canWriteGraph(store.getState(), 'graph-edit').ok;
+    };
+    const commitPatch = async (target: DiskWriteCommitTarget) => {
+      await commitDiskWriteBack(target);
+    };
+
+    const flushedExcerpts = new Map<string, string>(priorFlushedExcerpts ?? []);
+    const flushedImports = new Map<string, string>(priorFlushedImports ?? []);
+
+    if (!input.skipFlush) {
+      const excerptsMap = await handlers.flushExcerpts(input.projectId, input.workspaceId, {
+        nodes: effectiveNodes,
+        host,
+        shouldContinue,
+        commitPatch,
+      }).catch(() => new Map<string, string>());
+      for (const [id, relPath] of excerptsMap.entries()) {
+        flushedExcerpts.set(id, relPath);
+      }
+      if (excerptsMap.size > 0) {
+        effectiveNodes = effectiveNodes.map((node) => {
+          const relativePath = excerptsMap.get(node.id);
+          if (!relativePath || !node.data.researchExcerpt || typeof node.data.researchExcerpt !== 'object') return node;
+          return {
+            ...node,
+            data: {
+              ...node.data,
+              researchExcerpt: {
+                ...(node.data.researchExcerpt as Record<string, unknown>),
+                persistedPath: relativePath,
+                workspaceId: input.workspaceId,
+                persistenceStatus: 'persisted',
+              },
+            },
+          };
+        });
+      }
+
+      const targetSet = input.targetNodeIds ? new Set(input.targetNodeIds) : null;
+      const importCandidateNodes = targetSet
+        ? effectiveNodes.filter((node) => targetSet.has(node.id))
+        : effectiveNodes;
+      const flushedPatches = new Map<string, Partial<WorkbenchNodeData>>();
+      const importsMap = await handlers.flushImportedCopies(input.projectId, input.workspaceId, {
+        nodes: importCandidateNodes,
+        host,
+        shouldContinue,
+        onNodeUpdated: (updatedId, patch) => {
+          flushedPatches.set(updatedId, patch);
+        },
+        commitPatch,
+      }).catch(() => new Map<string, string>());
+      for (const [id, relPath] of importsMap.entries()) {
+        flushedImports.set(id, relPath);
+      }
+      if (importsMap.size > 0) {
+        effectiveNodes = effectiveNodes.map((node) => {
+          const relativePath = importsMap.get(node.id);
+          if (!relativePath) return node;
+          const fullPatch = flushedPatches.get(node.id);
+          return {
+            ...node,
+            data: {
+              ...node.data,
+              sourceOrigin: 'imported-copy',
+              workspacePath: relativePath,
+              workspacePathStatus: 'matched',
+              workspacePathCandidates: [relativePath],
+              ...(fullPatch ?? {}),
+            },
+          };
+        });
+      }
+
+      if (
+        input.notifyOnImportFlush
+        && importsMap.size > 0
+        && !disposed
+        && isBindingCurrent(input.projectId, input.workspaceId, capturedEpoch)
+      ) {
+        store.getState().notify('success', `已将 ${importsMap.size} 份导入副本同步至工作区，@path 已生效`);
+      }
+    }
+
+    const driftedNodeIds = new Set<string>();
+    let restoredNodeIds: string[] = [];
+    let missingNodeIds: string[] = [];
+
+    if (!input.skipReconcile) {
+      const reconciled = await reconcileWorkspaceReferences({
+        nodes: effectiveNodes,
+        workspaceId: input.workspaceId,
+        ...(input.targetNodeIds ? { targetNodeIds: [...input.targetNodeIds] } : {}),
+        includeHash: true,
+        refreshFolders: false,
+        host,
+      });
+      if (reconciled.ok) {
+        effectiveNodes = reconciled.updatedNodes;
+        restoredNodeIds = reconciled.restoredNodeIds;
+        missingNodeIds = reconciled.missingNodeIds;
+        for (const driftedId of reconciled.driftedNodeIds) {
+          driftedNodeIds.add(driftedId);
+        }
+      }
+    }
+
+    const activeAfter = store.getState();
+    if (!disposed && activeAfter.source === 'project' && activeAfter.projectId === input.projectId) {
+      const patchById = new Map<string, Partial<WorkbenchNodeData>>();
+      for (const updated of effectiveNodes) {
+        const orig = baselineById.get(updated.id);
+        if (!orig) continue;
+        const patch = diffReferenceSourceNodePatch(orig, updated);
+        if (Object.keys(patch).length > 0) {
+          patchById.set(updated.id, patch);
+        }
+      }
+      if (patchById.size > 0) {
+        activeAfter.transactGraph(
+          'graph-edit',
+          { projectId: input.projectId, requireProject: true },
+          (state) => {
+            let anyChanged = false;
+            const nextNodes = state.nodes.map((node) => {
+              const patch = patchById.get(node.id);
+              if (!patch || node.data.archived) return node;
+              anyChanged = true;
+              return { ...node, data: { ...node.data, ...patch } };
+            });
+            if (!anyChanged) return null;
+            return { nodes: nextNodes, recordHistory: false, markDirty: true, bumpRevision: true };
+          },
+        );
+      }
+    }
+
+    return {
+      effectiveNodes,
+      flushedExcerpts,
+      flushedImports,
+      driftedNodeIds,
+      restoredNodeIds,
+      missingNodeIds,
+      didAsyncPrep: true,
+    };
+  }
+
   function syncOnboardingAndDefaultWorkspace(): void {
     if (disposed) return;
     const state = store.getState();
@@ -697,7 +929,7 @@ export function createWorkspaceBindingCoordinator(config: {
     if (disposed) return;
     const state = store.getState();
 
-    if (state.switchingProject || state.projectRecovery !== null || state.tutorialActive) {
+    if (state.switchingProject || state.projectRecovery !== null) {
       teardownSse();
       return;
     }
@@ -823,8 +1055,7 @@ export function createWorkspaceBindingCoordinator(config: {
         || state.readOnly !== prev.readOnly
         || state.recordPresentation !== prev.recordPresentation
         || state.switchingProject !== prev.switchingProject
-        || state.projectRecovery !== prev.projectRecovery
-        || state.tutorialActive !== prev.tutorialActive;
+        || state.projectRecovery !== prev.projectRecovery;
 
       if (bindingChanged || lockOrRouteChanged) {
         syncActiveBinding();
@@ -1115,6 +1346,7 @@ export function createWorkspaceBindingCoordinator(config: {
     syncActiveBinding,
     bindProjectWorkspace,
     runPostBindPipeline,
+    flushAndReconcileReferences,
     commitDiskWriteBack,
     applyProjectionSnapshot,
     adoptWorkItemSnapshot,

@@ -29,8 +29,7 @@ test('一会话读取一次，两个画布各复制一份；停用后延迟读�
 
 test('移除副本保留分支上下文并可撤销，自动复制不会复活，手动加入可恢复', async () => {
   const { useWorkbench } = await import('../store.ts');
-  const { removeSessionCopyTurn } = await import('./session-copy-runtime.ts');
-  const { copySessionTurns } = await import('./session-copies.ts');
+  const { copySessionTurns, removeSessionCopyTurn } = await import('./session-copies.ts');
   const initial = useWorkbench.getState();
   const copied = copySessionTurns(graph('a'), 's', [turn(1)])!;
   const source = copied.nodes[0];
@@ -133,9 +132,8 @@ test('无序列号的宿主结束事件仍标记完成，未结束回答不算�
 });
 
 test('移除后分支仍携带当时问答，其他画布不受影响，新轮继续加入', async () => {
-  const { removeSessionCopyTurn } = await import('./session-copy-runtime.ts');
   const { useWorkbench } = await import('../store.ts');
-  const { copySessionTurns } = await import('./session-copies.ts');
+  const { copySessionTurns, removeSessionCopyTurn } = await import('./session-copies.ts');
   const { compileExecutionContext } = await import('./execution-context.ts');
   const a = copySessionTurns(graph('a'), 's', [turn(1)])!;
   const b = copySessionTurns(graph('b'), 's', [turn(1)])!;

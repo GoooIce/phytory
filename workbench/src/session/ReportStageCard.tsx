@@ -1,13 +1,10 @@
 import {
   Fragment,
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useState,
 } from 'react';
-import { z } from 'zod';
 import type {
   FocusedEntityRef,
   ReportCardSpan,
@@ -19,26 +16,22 @@ import type {
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
-import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
 import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
-import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
-import type {
-  IsolatedPanelReturnRejectedInfo,
-  IsolatedPanelReturnResult,
-  IsolatedPanelStageReturnHandler,
+import {
+  buildIsolatedPanelInitPayload,
+  workbenchPanelCoordinator,
+  type IsolatedPanelReturnRejectedInfo,
+  type IsolatedPanelReturnResult,
+  type IsolatedPanelStageReturnHandler,
 } from '../lib/isolated-panel-coordinator.ts';
 import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import {
   GenerativeSurface,
-  createBlockCatalog,
-  defineBlockSpec,
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
-  buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
-  isQueryablePresetCard,
   type SelectedVariableRef,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
@@ -47,10 +40,9 @@ import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import {
-  dispatchSessionSurfaceIntent,
-  isSessionPrefillBlocked,
-  isSessionReadOnlyLocked,
-} from './session-surface-intent.ts';
+  dispatchGenerativeSurfaceIntent,
+  resolveGenerativeSurfaceHostBinding,
+} from '../lib/generative-surface-host.ts';
 import {
   StageKpiStripBlockView,
   StageRankedCandidatesBlockView,
@@ -58,23 +50,7 @@ import {
   type StageEntityCitePayload,
 } from './stage-blocks.tsx';
 
-const STAGE_SURFACE_CATALOG_ID = 'urn:phytory:workspace-report-stage:1';
-
-const BLOCK_COMPONENT_BY_KIND: Record<ReportStageBlock['kind'], string> = {
-  summary: 'StageSummaryBlock',
-  table: 'StageTableBlock',
-  chart: 'StageChartBlock',
-  checklist: 'StageChecklistBlock',
-  source: 'StageSourceBlock',
-  delivery_brief: 'StageDeliveryBriefBlock',
-  kpi_strip: 'StageKpiStripBlock',
-  ranked_candidates: 'StageRankedCandidatesBlock',
-  variable_dictionary: 'StageVariableDictionaryBlock',
-  generative_layout: 'StageGenerativeLayoutBlock',
-  extension: 'StageExtensionBlock',
-};
-
-interface StageSurfaceContextValue {
+interface StageSurfaceRenderContext {
   cardId: string;
   focused: boolean;
   locale: WorkbenchLocale;
@@ -95,15 +71,6 @@ interface StageSurfaceContextValue {
   entityKeyHint?: string | null;
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }
-
-const StageSurfaceContext = createContext<StageSurfaceContextValue>({
-  cardId: '',
-  focused: false,
-  locale: 'zh',
-  readOnly: false,
-  workspaceId: null,
-  selectedRows: [],
-});
 
 export function resolveCardSpan(card: Pick<ReportStageCard, 'span'>): ReportCardSpan {
   if (card.span === 'full' || card.span === 'wide' || card.span === 'half' || card.span === 'compact') {
@@ -407,8 +374,13 @@ function StageChartRenderer({
   );
 }
 
-function StageTableBlockRenderer({ block }: { block: ReportStageBlock }) {
-  const ctx = useContext(StageSurfaceContext);
+function StageTableBlockRenderer({
+  block,
+  ctx,
+}: {
+  block: ReportStageBlock;
+  ctx: StageSurfaceRenderContext;
+}) {
   const payloadRec = asRecord(block.payload);
   if (payloadRec && Array.isArray(payloadRec.columns) && Array.isArray(payloadRec.rows)) {
     const table: ReportStageTable = {
@@ -439,8 +411,13 @@ function StageTableBlockRenderer({ block }: { block: ReportStageBlock }) {
   );
 }
 
-function StageChecklistBlockRenderer({ block }: { block: ReportStageBlock }) {
-  const ctx = useContext(StageSurfaceContext);
+function StageChecklistBlockRenderer({
+  block,
+  ctx,
+}: {
+  block: ReportStageBlock;
+  ctx: StageSurfaceRenderContext;
+}) {
   const payloadRec = asRecord(block.payload);
   const rawItems = Array.isArray(payloadRec?.items) ? payloadRec.items : [];
   const items = rawItems.filter((item): item is { id?: string; label: string; checked?: boolean } => (
@@ -520,9 +497,14 @@ function StageSourceBlockRenderer({ block }: { block: ReportStageBlock }) {
   );
 }
 
-function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
+function StageExtensionBlockRenderer({
+  block,
+  locale,
+}: {
+  block: ReportStageBlock;
+  locale: WorkbenchLocale;
+}) {
   const registeredBlocks = useDomainComposedViewBlocks();
-  const ctx = useContext(StageSurfaceContext);
   const extType = block.extensionType ?? '';
   const descriptor = registeredBlocks.find((item) => item.extensionType === extType);
 
@@ -547,7 +529,7 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
   }
 
   const fallbackMarkdown = block.markdown
-    || (ctx.locale === 'en'
+    || (locale === 'en'
       ? `Extension block "${extType || 'unknown'}" is not registered; safely rendered as text summary.`
       : `领域扩展块「${extType || 'unknown'}」尚未注册，已按只读文本安全回退。`);
   return (
@@ -558,37 +540,36 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
 }
 
 function StageBlockSurfaceSlot({
-  expectedKind,
   block,
+  ctx,
 }: {
-  expectedKind: ReportStageBlock['kind'];
   block: ReportStageBlock;
+  ctx: StageSurfaceRenderContext;
 }) {
-  const surfaceCtx = useContext(StageSurfaceContext);
-  if (!block || block.kind !== expectedKind) return null;
+  if (!block) return null;
 
   let body: React.ReactNode = null;
-  switch (expectedKind) {
+  switch (block.kind) {
     case 'summary':
       body = block.markdown ? <SafeMarkdownView text={block.markdown} /> : null;
       break;
     case 'table':
-      body = <StageTableBlockRenderer block={block} />;
+      body = <StageTableBlockRenderer block={block} ctx={ctx} />;
       break;
     case 'chart':
       body = (
         <StageChartRenderer
           block={block}
-          cardId={surfaceCtx.cardId}
-          focused={surfaceCtx.focused}
-          locale={surfaceCtx.locale}
-          entityKeyHint={surfaceCtx.entityKeyHint}
-          onFocusEntity={surfaceCtx.onFocusEntity}
+          cardId={ctx.cardId}
+          focused={ctx.focused}
+          locale={ctx.locale}
+          entityKeyHint={ctx.entityKeyHint}
+          onFocusEntity={ctx.onFocusEntity}
         />
       );
       break;
     case 'checklist':
-      body = <StageChecklistBlockRenderer block={block} />;
+      body = <StageChecklistBlockRenderer block={block} ctx={ctx} />;
       break;
     case 'source':
       body = <StageSourceBlockRenderer block={block} />;
@@ -601,43 +582,43 @@ function StageBlockSurfaceSlot({
         <StageKpiStripBlockView
           payload={block.payload}
           markdown={block.markdown}
-          locale={surfaceCtx.locale}
-          excludeSemanticMissing={surfaceCtx.excludeSemanticMissing}
-          focusedEntity={surfaceCtx.focusedEntity}
-          onFocusEntity={surfaceCtx.onFocusEntity}
+          locale={ctx.locale}
+          excludeSemanticMissing={ctx.excludeSemanticMissing}
+          focusedEntity={ctx.focusedEntity}
+          onFocusEntity={ctx.onFocusEntity}
         />
       );
       break;
     case 'ranked_candidates':
       body = (
         <StageRankedCandidatesBlockView
-          cardId={surfaceCtx.cardId}
+          cardId={ctx.cardId}
           payload={block.payload}
           markdown={block.markdown}
-          focused={surfaceCtx.focused}
-          locale={surfaceCtx.locale}
-          focusedEntity={surfaceCtx.focusedEntity}
-          onFocusEntity={surfaceCtx.onFocusEntity}
-          onCiteEntity={surfaceCtx.onCiteEntity}
+          focused={ctx.focused}
+          locale={ctx.locale}
+          focusedEntity={ctx.focusedEntity}
+          onFocusEntity={ctx.onFocusEntity}
+          onCiteEntity={ctx.onCiteEntity}
         />
       );
       break;
     case 'variable_dictionary':
       body = (
         <StageVariableDictionaryBlockView
-          cardId={surfaceCtx.cardId}
+          cardId={ctx.cardId}
           payload={block.payload}
           markdown={block.markdown}
-          workspaceDictionary={surfaceCtx.workspaceDictionary}
-          dictionaryLoading={surfaceCtx.dictionaryLoading}
-          onQueryVariableDictionary={surfaceCtx.onQueryVariableDictionary}
-          focused={surfaceCtx.focused}
-          locale={surfaceCtx.locale}
-          selectedVariable={surfaceCtx.selectedVariable}
-          focusedEntity={surfaceCtx.focusedEntity}
-          onSelectVariable={surfaceCtx.onSelectVariable}
-          onFocusEntity={surfaceCtx.onFocusEntity}
-          onCiteEntity={surfaceCtx.onCiteEntity}
+          workspaceDictionary={ctx.workspaceDictionary}
+          dictionaryLoading={ctx.dictionaryLoading}
+          onQueryVariableDictionary={ctx.onQueryVariableDictionary}
+          focused={ctx.focused}
+          locale={ctx.locale}
+          selectedVariable={ctx.selectedVariable}
+          focusedEntity={ctx.focusedEntity}
+          onSelectVariable={ctx.onSelectVariable}
+          onFocusEntity={ctx.onFocusEntity}
+          onCiteEntity={ctx.onCiteEntity}
         />
       );
       break;
@@ -648,18 +629,18 @@ function StageBlockSurfaceSlot({
       const code = typeof payloadRec?.code === 'string' ? payloadRec.code : '';
       const fallbackMd = (typeof payloadRec?.fallbackMarkdown === 'string' && payloadRec.fallbackMarkdown)
         || block.markdown
-        || (surfaceCtx.locale === 'en'
+        || (ctx.locale === 'en'
           ? 'Exploration block fell back to summary mode.'
           : '生成式探索块未通过视图校验，已安全回退。');
       body = (
         <GenerativeSurface
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
-          locale={surfaceCtx.locale}
-          readOnly={surfaceCtx.readOnly}
-          workspaceId={surfaceCtx.workspaceId}
+          locale={ctx.locale}
+          readOnly={ctx.readOnly}
+          workspaceId={ctx.workspaceId}
           containerSurface="stage"
-          canDispatchIntent={surfaceCtx.canDispatchIntent}
-          onIntent={surfaceCtx.onSurfaceIntent}
+          canDispatchIntent={ctx.canDispatchIntent}
+          onIntent={ctx.onSurfaceIntent}
           fallback={() => (
             <div className="wb-report-block-fallback" data-report-block-fallback="generative_layout" role="status">
               <SafeMarkdownView text={fallbackMd} />
@@ -670,7 +651,8 @@ function StageBlockSurfaceSlot({
       break;
     }
     case 'extension':
-      body = <StageExtensionBlockRenderer block={block} />;
+    default:
+      body = <StageExtensionBlockRenderer block={block} locale={ctx.locale} />;
       break;
   }
 
@@ -680,36 +662,13 @@ function StageBlockSurfaceSlot({
       data-report-block-id={block.id}
       data-report-block-kind={block.kind}
     >
-      {block.title && expectedKind !== 'chart' ? (
+      {block.title && block.kind !== 'chart' ? (
         <h3 className="wb-report-block-title">{block.title}</h3>
       ) : null}
       {body}
     </section>
   );
 }
-
-const stageSurfaceCatalog = createBlockCatalog(
-  STAGE_SURFACE_CATALOG_ID,
-  [
-    defineBlockSpec({
-      name: 'ReportStageStack',
-      schema: z.object({ children: z.array(z.string().min(1)) }).strict(),
-      render: ({ props, renderChildren }) => (
-        <div className="wb-report-blocks-stack" data-report-blocks-stack="">
-          {renderChildren(props.children)}
-        </div>
-      ),
-    }),
-    ...(Object.entries(BLOCK_COMPONENT_BY_KIND) as Array<[ReportStageBlock['kind'], string]>).map(
-      ([kind, name]) =>
-        defineBlockSpec({
-          name,
-          schema: z.object({ block: z.custom<ReportStageBlock>((v) => Boolean(v && typeof v === 'object')) }).strict(),
-          render: ({ props }) => <StageBlockSurfaceSlot expectedKind={kind} block={props.block} />,
-        }),
-    ),
-  ],
-);
 
 export function dispatchReportStageSurfaceIntent(
   intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
@@ -722,22 +681,25 @@ export function dispatchReportStageSurfaceIntent(
     onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
   },
 ): 'blocked' | 'delegated' | 'applied' {
-  const result = dispatchSessionSurfaceIntent(intent, {
+  const result = dispatchGenerativeSurfaceIntent(intent, {
+    kind: 'stage-card',
+    cardId: options.cardId,
     workspaceId: options.workspaceId,
     fallbackWorkspaceId: options.fallbackWorkspaceId,
-    citationSourceId: options.cardId,
     readOnly: options.readOnly,
     onCiteEntity: options.onCiteEntity,
     onSurfaceIntent: options.onSurfaceIntent,
-    prefillTarget: { mode: 'stage-queue' },
   });
-  return result === 'queued_prefill' ? 'applied' : result;
+  if (result.status === 'blocked' || result.status === 'delegated') {
+    return result.status;
+  }
+  return 'applied';
 }
 
 /**
- * Headless `<GenerativeSurface>` block renderer for Workspace Report Stage cards and focused views.
- * Evaluates its validated surface synchronously in `useMemo` so both SSR and browser rendering succeed
- * without exposing any third-party framework brand names.
+ * Pure React projection renderer for validated Workspace Report Stage blocks.
+ * Renders deterministic structured blocks directly with typed props and mounts
+ * `<GenerativeSurface>` directly and once for `generative_layout` (`phytory-ui`) blocks.
  */
 export function ReportStageBlocksSurface({
   cardId,
@@ -781,118 +743,80 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
-  const storePrefillBlocked = useWorkbench((state) => isSessionPrefillBlocked(state));
-  const storeReadOnlyBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
+  const wbReadOnly = useWorkbench((state) => state.readOnly);
+  const wbRecordPresentation = useWorkbench((state) => state.recordPresentation);
+  const wbSwitchingProject = useWorkbench((state) => state.switchingProject);
+  const wbProjectRecovery = useWorkbench((state) => state.projectRecovery);
   const callerReadOnly = Boolean(readOnly);
-  const effectiveReadOnly = Boolean(callerReadOnly || storePrefillBlocked);
-  const readOnlyIntentBlocked = Boolean(callerReadOnly || storeReadOnlyBlocked);
 
-  const canDispatchStageIntent = useCallback(
-    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
-      intent.type === 'prefill_followup' ? !effectiveReadOnly : !readOnlyIntentBlocked,
-    [effectiveReadOnly, readOnlyIntentBlocked],
-  );
-
-  const handleSurfaceIntent = useCallback(
-    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
-      dispatchReportStageSurfaceIntent(intent, {
+  const stageHostBinding = useMemo(
+    () => {
+      void wbReadOnly;
+      void wbRecordPresentation;
+      void wbSwitchingProject;
+      void wbProjectRecovery;
+      return resolveGenerativeSurfaceHostBinding({
+        kind: 'stage-card',
         cardId,
         workspaceId,
         fallbackWorkspaceId: activeWsId,
+        locale,
         readOnly: callerReadOnly,
         onCiteEntity,
         onSurfaceIntent,
       });
     },
-    [activeWsId, callerReadOnly, cardId, onCiteEntity, onSurfaceIntent, workspaceId],
-  );
-
-  const structuredSource = useMemo(
-    () => ({
-      kind: 'structured-blocks' as const,
-      rootIds: ['root'],
-      blocks: [
-        {
-          id: 'root',
-          blockName: 'ReportStageStack',
-          props: { children: blocks.map((_, index) => `b${index}`) },
-          children: blocks.map((_, index) => `b${index}`),
-        },
-        ...blocks.map((block, index) => ({
-          id: `b${index}`,
-          blockName: BLOCK_COMPONENT_BY_KIND[block.kind] ?? 'StageExtensionBlock',
-          props: { block },
-        })),
-      ],
-    }),
-    [blocks],
-  );
-
-  const ctxValue = useMemo<StageSurfaceContextValue>(
-    () => ({
-      cardId,
-      focused,
-      locale,
-      readOnly: effectiveReadOnly,
-      workspaceId: workspaceId ?? activeWsId ?? null,
-      canDispatchIntent: canDispatchStageIntent,
-      selectedRows,
-      onToggleRow,
-      focusedEntity,
-      onFocusEntity,
-      selectedVariable,
-      onSelectVariable,
-      onCiteEntity,
-      excludeSemanticMissing,
-      workspaceDictionary,
-      dictionaryLoading,
-      onQueryVariableDictionary,
-      entityKeyHint,
-      onSurfaceIntent: handleSurfaceIntent,
-    }),
     [
-      cardId,
-      focused,
-      locale,
-      effectiveReadOnly,
-      workspaceId,
       activeWsId,
-      canDispatchStageIntent,
-      selectedRows,
-      onToggleRow,
-      focusedEntity,
-      onFocusEntity,
-      selectedVariable,
-      onSelectVariable,
+      callerReadOnly,
+      cardId,
+      locale,
       onCiteEntity,
-      excludeSemanticMissing,
-      workspaceDictionary,
-      dictionaryLoading,
-      onQueryVariableDictionary,
-      entityKeyHint,
-      handleSurfaceIntent,
+      onSurfaceIntent,
+      wbProjectRecovery,
+      wbReadOnly,
+      wbRecordPresentation,
+      wbSwitchingProject,
+      workspaceId,
     ],
   );
+
+  const surfaceCtx: StageSurfaceRenderContext = {
+    cardId,
+    focused,
+    locale,
+    readOnly: stageHostBinding.readOnly,
+    workspaceId: stageHostBinding.workspaceId,
+    canDispatchIntent: stageHostBinding.canDispatchIntent,
+    selectedRows,
+    onToggleRow,
+    focusedEntity,
+    onFocusEntity,
+    selectedVariable,
+    onSelectVariable,
+    onCiteEntity,
+    excludeSemanticMissing,
+    workspaceDictionary,
+    dictionaryLoading,
+    onQueryVariableDictionary,
+    entityKeyHint,
+    onSurfaceIntent: stageHostBinding.onIntent,
+  };
 
   if (blocks.length === 0) return null;
 
   return (
-    <StageSurfaceContext.Provider value={ctxValue}>
-      <div className="wb-report-surface" data-report-stage-surface={cardId}>
-        <GenerativeSurface
-          source={structuredSource}
-          catalog={stageSurfaceCatalog}
-          locale={locale}
-          fallback={() => (
-            <p className="wb-report-empty-note" role="status">
-              {locale === 'en'
-                ? 'Controlled report blocks fell back to summary mode.'
-                : '受控报表区块未通过视图校验，已安全回退。'}
-            </p>
-          )}
-        />
+    <div className="wb-report-surface" data-report-stage-surface={cardId}>
+      <div className="wb-report-blocks-stack" data-report-blocks-stack="">
+        {blocks.map((block, index) => (
+          <StageBlockSurfaceSlot
+            key={block.id || `b-${index}`}
+            block={block}
+            ctx={surfaceCtx}
+          />
+        ))}
       </div>
-    </StageSurfaceContext.Provider>
+    </div>
   );
 }
 
@@ -931,15 +855,15 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
   const isEn = locale === 'en';
   if (card.badge && card.badge.trim()) return card.badge.trim();
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
-  if (card.source === 'workspace_view') return isEn ? 'Workspace View' : '工作区视图';
+  if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
-  if (card.source === 'workspace_local') return isEn ? 'Local Preset · Read-only' : '本地预设 · 只读';
-  return isEn ? 'Preset Report' : '预设报表';
+  return isEn ? 'Saved View' : '已保存视图';
 }
 
 export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
-  if (isIsolatedPanelCard(card) || extractGenerativeArtifactRefFromCard(card)) return false;
+  if (extractGenerativeArtifactRefFromCard(card)) return true;
+  if (isIsolatedPanelCard(card)) return false;
   if (card.viewId) return true;
   return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
 }
@@ -1033,13 +957,11 @@ export function ReportStageCard({
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
-  const isolated = isIsolatedPanelCard(card);
-  const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
   const isCompactSpan = resolvedSpan === 'compact';
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
-  const hasContent = blocks.length > 0 || isolated;
+  const hasContent = blocks.length > 0;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
   const cardShowsMissingPill = Boolean(
     (card.subscribesTo && card.subscribesTo.respectsSemanticMissing !== false)
@@ -1131,7 +1053,7 @@ export function ReportStageCard({
     <article
       className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
       data-report-stage-card={card.id}
-      data-report-preset-card={card.kind === 'preset' ? card.id : undefined}
+      data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
       data-card-span={resolvedSpan}
       data-report-card-pinned={pinned ? 'true' : 'false'}
@@ -1253,27 +1175,7 @@ export function ReportStageCard({
             <p className="wb-report-degraded-reason">
               {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源暂不可用。')}
             </p>
-            {queryable ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-card-retry={card.id}
-                onClick={() => onRefresh(card)}
-              >
-                {isEn ? 'Retry' : '重试加载'}
-              </button>
-            ) : null}
           </div>
-        ) : isolated && card.isolatedPanelUrl ? (
-          <IsolatedDomainPanel
-            panelId={card.id}
-            title={card.title}
-            url={card.isolatedPanelUrl}
-            payload={isolatedPanelPayload}
-            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
-            compact
-            presentationMode={presentationMode}
-          />
         ) : hasContent ? (
           <ReportStageBlocksSurface
             cardId={card.id}
@@ -1294,24 +1196,9 @@ export function ReportStageCard({
             entityKeyHint={resolvedCardEntityKey}
           />
         ) : (
-          <div className="wb-report-preset-idle">
+          <div className="wb-report-card-empty">
             {card.description ? (
               <p className="wb-report-stage-card-desc">{card.description}</p>
-            ) : null}
-            {queryable ? (
-              <div className="wb-report-preset-idle-row">
-                <span className="wb-report-stage-kind">
-                  {isEn ? 'On-demand read-only preset' : '按需加载只读预设报表'}
-                </span>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-report-card-load={card.id}
-                  onClick={() => onRefresh(card)}
-                >
-                  {isEn ? 'Load data' : '加载报表'}
-                </button>
-              </div>
             ) : null}
           </div>
         )}

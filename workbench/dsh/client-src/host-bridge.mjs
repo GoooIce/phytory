@@ -46,17 +46,6 @@ export function resolveWorkbenchDevOrigin({ storage = null, transport = null } =
   }
 }
 
-export function collectProtocolPresets(extensions) {
-  const map = {}
-  for (const ext of Array.isArray(extensions) ? extensions : []) {
-    if (!ext || typeof ext !== 'object' || !ext.protocolPresets || typeof ext.protocolPresets !== 'object') continue
-    for (const [key, val] of Object.entries(ext.protocolPresets)) {
-      if (typeof val === 'string' && val.trim()) map[key] = val.trim()
-    }
-  }
-  return map
-}
-
 export function foldLiveCanvasAnswers(sessionId, entries) {
   const settled = new Set()
   const attempts = new Map()
@@ -395,14 +384,6 @@ export function createHostBridge(adapter = {}) {
   }
 
   const canvasExecution = {
-    getRegisteredPresets: async () => {
-      const presets = await canvasExecution.listPresets()
-      return {
-        extensions: [],
-        protocolPresets: {},
-        presets,
-      }
-    },
     listPresets: async () => {
       try {
         const remotePresets = getRemotePresets()
@@ -437,38 +418,6 @@ export function createHostBridge(adapter = {}) {
       const sessionId = typeof input === 'string'
         ? (input.trim() || undefined)
         : (typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined)
-      const workspaceId = typeof input === 'object' && input !== null && typeof input.workspaceId === 'string' && input.workspaceId.trim()
-        ? input.workspaceId.trim()
-        : undefined
-      const agentPreset = typeof input === 'object' && input !== null && typeof input.agentPreset === 'string' && input.agentPreset.trim()
-        ? input.agentPreset.trim()
-        : undefined
-
-      if (typeof fetchImpl === 'function') {
-        try {
-          const params = new URLSearchParams()
-          if (workspaceId) params.set('workspaceId', workspaceId)
-          if (sessionId) params.set('sessionId', sessionId)
-          if (agentPreset) params.set('agentPreset', agentPreset)
-          const qs = params.toString()
-          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(4000)
-            : undefined
-          const response = await fetchImpl(`/thoughtdag/api/skills${qs ? `?${qs}` : ''}`, {
-            method: 'GET',
-            credentials: 'same-origin',
-            ...(signal ? { signal } : {}),
-          })
-          if (response.ok) {
-            const payload = await response.json().catch(() => null)
-            if (Array.isArray(payload?.skills)) {
-              return payload.skills
-                .filter(skill => skill && typeof skill.name === 'string' && skill.name.trim())
-                .map(normalizeHostSkill)
-            }
-          }
-        } catch { /* fall back to remote.skills */ }
-      }
 
       try {
         const remoteSkills = getRemoteSkills()
@@ -526,75 +475,6 @@ export function createHostBridge(adapter = {}) {
         ...(cwd ? { cwd } : {}),
         ...(preset ? { agentPreset: preset } : {}),
       })
-    },
-    streamEvents: async (sessionId, options = {}) => {
-      if (typeof sessionId !== 'string' || !sessionId.trim()) {
-        return { ok: false, events: [], nextSeq: 0, totalTokens: 0, smartZone: 'normal' }
-      }
-      const sid = sessionId.trim()
-      const since = typeof options?.since === 'number' && Number.isFinite(options.since) && options.since >= 0
-        ? Math.floor(options.since)
-        : 0
-      const response = await fetchImpl(`/thoughtdag/api/session-events/${encodeURIComponent(sid)}?since=${since}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-      })
-      const payload = await response.json().catch(() => null)
-      if (!response.ok || !payload) {
-        return {
-          ok: false,
-          status: response.status,
-          events: [],
-          nextSeq: since,
-          totalTokens: 0,
-          smartZone: 'normal',
-          error: payload?.error ?? translate('hbErrStreamEventsHttp', { status: response.status }),
-        }
-      }
-      return { ok: true, ...payload }
-    },
-    subagents: {
-      list: async () => {
-        const response = await fetchImpl('/thoughtdag/api/subagents', { method: 'GET', credentials: 'same-origin' })
-        const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) throw new Error(payload?.error ?? translate('hbErrSubagentsListHttp', { status: response.status }))
-        return payload
-      },
-      dispatch: async (input) => {
-        const response = await fetchImpl('/thoughtdag/api/subagents/dispatch', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(input ?? {}),
-        })
-        const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) {
-          const err = new Error(payload?.error ?? translate('hbErrSubagentsDispatchHttp', { status: response.status }))
-          if (payload?.code) err.code = payload.code
-          throw err
-        }
-        return payload
-      },
-      status: async (jobId) => {
-        const response = await fetchImpl(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ''))}`, {
-          method: 'GET',
-          credentials: 'same-origin',
-        })
-        const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) throw new Error(payload?.error ?? translate('hbErrSubagentsStatusHttp', { status: response.status }))
-        return payload
-      },
-      cancel: async (jobId) => {
-        const response = await fetchImpl(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ''))}/cancel`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({}),
-        })
-        const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) return { ok: false, error: payload?.error ?? translate('hbErrSubagentsCancelHttp', { status: response.status }) }
-        return payload
-      },
     },
     cancel: async (sessionId) => {
       if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -1035,7 +915,6 @@ export function createHostBridge(adapter = {}) {
     renameSession,
     canvasExecution,
     researchMaterials,
-    subagents: canvasExecution.subagents,
     openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
     openModelConnection: (options) => openModelConnectionImpl(options),
     getModelConnectionSummary: () => readModelConnectionSummaryImpl(),

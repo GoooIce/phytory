@@ -8,20 +8,19 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  buildIsolatedPanelInitPayload,
   createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   handleStagePresentationKeyDown,
+  workbenchPanelCoordinator,
   type IsolatedPanelMessageContext,
 } from './isolated-panel-coordinator.ts';
-import {
-  createWorkbenchPanelCoordinator,
-  workbenchPanelCoordinator,
-} from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
-import { runSessionModeTurn } from './host-turn-runtime.ts';
-import { createInMemoryTurnExecutionPort } from './thought-turn-test-adapters.ts';
+import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
+import { createSessionTurnRegistry } from './session-turn-registry.ts';
 import {
   replayNodeViewInPresentationMode,
   replayNodeViewInSessionMode,
@@ -29,13 +28,11 @@ import {
   sendReportCardToCanvas,
 } from './session-canvas-handoff.ts';
 import {
-  buildIsolatedPanelInitPayload,
   createSessionStageStore,
   useSessionStageStore,
 } from './session-stage-store.ts';
 import { readWorkbenchMode, subscribeWorkbenchMode } from './sidebar-bridge.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
@@ -172,11 +169,11 @@ const INLINE_PANEL_JS = `
 function makeSmokePanelCard(overrides: Partial<ReportStageCard> = {}): ReportStageCard {
   return {
     id: 'smoke-stage-panel',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '中性烟测隔离面板',
-    description: '验证沙箱不透明源握手、受控资产读取与工作区报表台演示态切换的中性隔离面板预设。',
+    description: '验证沙箱不透明源握手、受控资产读取与工作区报表台演示态切换的中性隔离面板视图。',
     badge: '烟测微面板',
-    source: 'workspace_local',
+    source: 'workspace_view',
     span: 'wide',
     stageViewId: 'smoke-view',
     status: 'ready',
@@ -240,7 +237,7 @@ const harnessPromise = (async () => {
         setSessionComposerDraft,
       } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
-      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+      import { workbenchPanelCoordinator } from './isolated-panel-coordinator.ts';
 
       async function withSsrEnv<T>(run: () => Promise<T>): Promise<T> {
         const g = globalThis as Record<string, unknown>;
@@ -300,18 +297,25 @@ const harnessPromise = (async () => {
           const wsId = 'ws-smoke-e2e';
           const smokeCard = {
             id: 'smoke-stage-panel',
-            kind: 'preset' as const,
+            viewId: 'smoke-stage-panel',
+            kind: 'artifact' as const,
             title: '中性烟测隔离面板',
             badge: '烟测微面板',
-            source: 'workspace_local' as const,
+            source: 'session_artifact' as const,
             span: 'wide' as const,
             stageViewId: 'smoke-view',
             status: 'ready' as const,
             pinned: false,
             stale: false,
             fingerprint: 'smoke-panel-fp-v1',
-            isolatedPanelUrl: '/workspace-assets/ws-smoke-e2e/panels/index.html',
-            provenance: { mode: 'isolated-panel' },
+            isolatedPanelUrl: '/workspace-assets/ws-smoke-e2e/.phytory/artifacts/smoke-stage-panel/index.html',
+            provenance: {
+              mode: 'generative-artifact',
+              artifactId: 'smoke-stage-panel',
+              scopeId: wsId,
+              viewId: 'smoke-stage-panel',
+              entry: 'index.html',
+            },
           };
 
           const stage = useSessionStageStore.getState();
@@ -476,7 +480,7 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
   );
 
   const wsId = 'ws-smoke-e2e';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const presentationStore = createPresentationModeStore();
   const coordinator = createWorkbenchPanelCoordinator({ stageStore, presentationStore });
   const smokeCard = makeSmokePanelCard();
@@ -942,7 +946,7 @@ test('ADR-0034 Clauses 2 & 5 × ADR-0022 E2E (3): built-in preset dispatches fre
   try {
     const rawPrompt = '机构：北辰实验中心\n姓名：张明，手机号：13812345678，参考影像 @scans/raw-01.png 与三维文件 @models/specimen.glb 及表格 @data/summary.csv';
 
-    const directHost = createInMemoryTurnExecutionPort({
+    const directHost = createInMemoryHostTurnPort({
       available: true,
       onCreateSession: async () => 'sess-smoke-direct',
       onMountDynamicDomainSkills: async (req) => ({
@@ -974,16 +978,20 @@ test('ADR-0034 Clauses 2 & 5 × ADR-0022 E2E (3): built-in preset dispatches fre
       },
     });
 
-    const result = await runSessionModeTurn({
+    const registry = createSessionTurnRegistry({
+      host: directHost,
+      stageStore: createSessionStageStore(),
+    });
+    const result = await registry.sendTurn({
       sessionId: null,
-      turnsCount: 0,
+      workspaceId: 'ws-smoke-e2e',
       displayPrompt: rawPrompt,
       outgoingPrompt: rawPrompt,
       agentPreset: 'standard',
       model: 'harness/agent',
       pollDelayMs: () => 10,
-      host: directHost,
     });
+    assert.equal(result.ok, true);
     assert.equal(result.cancelled, false);
     assert.equal(directHost.mountSkillCalls.length, 1);
     assert.equal(directHost.submittedPrompts.length, 1);

@@ -1,6 +1,6 @@
 /**
- * Shared pure protocol contract for ADR-0016 Workspace Report Stage (`工作区报表台`),
- * Preset Reports (`预设报表`), and Read-Only Stage Actions (`舞台动作`).
+ * Shared pure protocol contract for ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036 Workspace Report
+ * Stage (`工作区报表台`), Saved Exploration Views (`已保存视图`), and Read-Only Stage Actions (`舞台动作`).
  *
  * Guarantees:
  * - Pure zero-dependency ESM module shared across browser workbench, host `workbench/dsh/`,
@@ -36,9 +36,9 @@ export {
   REPORT_FILTER_TYPES,
   REPORT_ID_RE,
   REPORT_LOCAL_DATA_EXTENSIONS,
-  REPORT_SLUG_RE,
   REPORT_STAGE_BLOCK_KINDS,
   REPORT_STAGE_EXTENDED_CHART_TYPES,
+  SANDBOX_RETURN_MESSAGE_TYPES,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
   VIEW_SLUG_RE,
@@ -57,7 +57,6 @@ export {
 export {
   bindReadOnlyReportSql,
   filterMissingCodesForSqlColType,
-  validateReadOnlyReportSql,
 } from './report-stage/sql.mjs';
 
 export {
@@ -80,10 +79,8 @@ export {
 } from './report-stage/filters-and-dictionary.mjs';
 
 export {
-  validateReportSlug,
   validateStageViewDef,
   validateViewSlug,
-  validateWorkspaceLocalReportPreset,
   validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from './report-stage/presets-and-views.mjs';
@@ -95,11 +92,12 @@ export {
   validateStageBlock,
   validateVariableDictionaryBlockPayload,
 } from './report-stage/blocks-and-cards.mjs';
+export { buildReportStageCardFromArtifact } from './generative-artifact-contract.mjs';
 export { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs';
 
 export {
+  parseSandboxReturnMessage,
   validateCanvasReplayContext,
-  validateIsolatedPanelReturnMessage,
   validateStageAction,
   validateStageContextChipPayload,
 } from './report-stage/actions-and-bridge.mjs';

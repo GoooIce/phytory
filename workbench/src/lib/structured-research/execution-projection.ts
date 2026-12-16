@@ -54,6 +54,7 @@ import {
 /** Read one admitted request from the durable host log or decoded session. EOF is not an end event. */
 export function observeExecution(input: string | ParsedSession, requestId: string): ExecutionObservation {
   const parsed = typeof input === 'string' ? parseSessionJsonl(input) : input;
+  const rawLog = typeof input === 'string' ? input : undefined;
   const matches = parsed.turns.filter((turn) => turn.requestId === requestId);
   if (matches.length !== 1) {
     return {
@@ -62,6 +63,7 @@ export function observeExecution(input: string | ParsedSession, requestId: strin
       turn: null,
       approvals: [],
       session: parsed,
+      ...(rawLog !== undefined ? { rawLog } : {}),
     };
   }
   const turn = matches[0];
@@ -76,6 +78,7 @@ export function observeExecution(input: string | ParsedSession, requestId: strin
     turnSeq: turn.startSeq,
     approvals,
     session: parsed,
+    ...(rawLog !== undefined ? { rawLog } : {}),
   };
 }
 

@@ -1,3 +1,4 @@
+import { DYNAMIC_SKILL_BUILTIN_PRESETS } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import type {
   DshPresetOption,
   HostModel,
@@ -111,6 +112,28 @@ export function localizePresetLabel(
   locale: WorkbenchLocale = 'zh',
 ): string {
   return localizePresetOption({ id: presetId, name: fallbackName ?? '' }, locale).name;
+}
+
+/** Resolve the 4 canonical built-in execution presets with localized copy. */
+export function resolveBuiltinPresetOptions(
+  presets: readonly DshPresetOption[],
+  locale: WorkbenchLocale = 'zh',
+): DshPresetOption[] {
+  const hostById = new Map<string, DshPresetOption>();
+  for (const preset of presets) {
+    if (!preset || typeof preset.id !== 'string' || !preset.id.trim()) continue;
+    hostById.set(preset.id.trim(), preset);
+  }
+
+  return DYNAMIC_SKILL_BUILTIN_PRESETS.map((id) => {
+    const fromHost = hostById.get(id);
+    return localizePresetOption(
+      fromHost
+        ? { ...fromHost, id }
+        : { id, name: id, isDefault: id === 'standard' },
+      locale,
+    );
+  });
 }
 
 export const REASONING_EFFORT_LOCALIZATION: Readonly<Record<string, Readonly<Record<WorkbenchLocale, string>>>> = {

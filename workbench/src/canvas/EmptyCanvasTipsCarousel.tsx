@@ -145,7 +145,6 @@ export interface CanvasEmptyOverlayProps {
   onNewThought: () => void;
   onNewNote: () => void;
   onImport: () => void;
-  onOpenTutorial: () => void;
   onDraftTip: (tip: EmptyCanvasTip) => void;
 }
 
@@ -156,7 +155,6 @@ export function CanvasEmptyOverlay({
   onNewThought,
   onNewNote,
   onImport,
-  onOpenTutorial,
   onDraftTip,
 }: CanvasEmptyOverlayProps) {
   const locale = useWorkbench((state) => state.locale);
@@ -182,14 +180,6 @@ export function CanvasEmptyOverlay({
             </button>
             <button type="button" className="wb-toolbar-btn" onClick={onImport}>
               <Icon name="paperclip" /><span>{copy.empty.addSources}</span>
-            </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-workbench-empty-tutorial=""
-              onClick={onOpenTutorial}
-            >
-              <Icon name="book" /><span>{copy.empty.tutorial}</span>
             </button>
           </div>
           <div className="h-px w-full bg-line" aria-hidden="true" />

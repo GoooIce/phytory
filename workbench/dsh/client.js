@@ -468,7 +468,6 @@
       openInHostSession: "在宿主原会话中打开",
       canvases: "画布",
       corpus: "默认画布",
-      tutorialCanvas: "教程导览",
       sessions: "会话",
       noCanvases: "还没有画布",
       noSessions: "没有可读会话",
@@ -606,11 +605,6 @@
       hbErrPresetSwitchUnsupported: "当前宿主不支持切换空白会话 preset",
       hbErrPresetSwitchFailed: "切换 Agent preset 失败",
       hbErrForkUnsupported: "当前宿主不支持原生会话分叉",
-      hbErrStreamEventsHttp: "读取增量会话事件失败：HTTP {status}",
-      hbErrSubagentsListHttp: "读取子代理列表失败：HTTP {status}",
-      hbErrSubagentsDispatchHttp: "派发子代理失败：HTTP {status}",
-      hbErrSubagentsStatusHttp: "读取子代理状态失败：HTTP {status}",
-      hbErrSubagentsCancelHttp: "取消子代理失败：HTTP {status}",
       hbErrMissingSessionId: "缺少会话 ID",
       hbErrCancelSessionFailed: "取消会话失败",
       hbErrCancelSessionUnsupported: "当前宿主会话不支持取消操作",
@@ -756,7 +750,6 @@
       openInHostSession: "Open in host chat",
       canvases: "Canvases",
       corpus: "Default canvas",
-      tutorialCanvas: "Guided tutorial",
       sessions: "Sessions",
       noCanvases: "No canvases yet",
       noSessions: "No sessions",
@@ -894,11 +887,6 @@
       hbErrPresetSwitchUnsupported: "Host does not support switching preset on an empty session",
       hbErrPresetSwitchFailed: "Failed to switch Agent preset",
       hbErrForkUnsupported: "Host does not support native session forking",
-      hbErrStreamEventsHttp: "Failed to fetch incremental session events: HTTP {status}",
-      hbErrSubagentsListHttp: "Failed to list subagents: HTTP {status}",
-      hbErrSubagentsDispatchHttp: "Failed to dispatch subagent: HTTP {status}",
-      hbErrSubagentsStatusHttp: "Failed to read subagent status: HTTP {status}",
-      hbErrSubagentsCancelHttp: "Failed to cancel subagent: HTTP {status}",
       hbErrMissingSessionId: "Missing session ID",
       hbErrCancelSessionFailed: "Failed to cancel session",
       hbErrCancelSessionUnsupported: "Host session does not support cancellation",
@@ -1400,14 +1388,6 @@
       return opened;
     };
     const canvasExecution = {
-      getRegisteredPresets: async () => {
-        const presets = await canvasExecution.listPresets();
-        return {
-          extensions: [],
-          protocolPresets: {},
-          presets
-        };
-      },
       listPresets: async () => {
         try {
           const remotePresets = getRemotePresets();
@@ -1440,30 +1420,6 @@
       },
       listSkills: async (input) => {
         const sessionId = typeof input === "string" ? input.trim() || void 0 : typeof input?.sessionId === "string" && input.sessionId.trim() ? input.sessionId.trim() : void 0;
-        const workspaceId = typeof input === "object" && input !== null && typeof input.workspaceId === "string" && input.workspaceId.trim() ? input.workspaceId.trim() : void 0;
-        const agentPreset = typeof input === "object" && input !== null && typeof input.agentPreset === "string" && input.agentPreset.trim() ? input.agentPreset.trim() : void 0;
-        if (typeof fetchImpl === "function") {
-          try {
-            const params = new URLSearchParams();
-            if (workspaceId) params.set("workspaceId", workspaceId);
-            if (sessionId) params.set("sessionId", sessionId);
-            if (agentPreset) params.set("agentPreset", agentPreset);
-            const qs = params.toString();
-            const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(4e3) : void 0;
-            const response = await fetchImpl(`/thoughtdag/api/skills${qs ? `?${qs}` : ""}`, {
-              method: "GET",
-              credentials: "same-origin",
-              ...signal ? { signal } : {}
-            });
-            if (response.ok) {
-              const payload = await response.json().catch(() => null);
-              if (Array.isArray(payload?.skills)) {
-                return payload.skills.filter((skill) => skill && typeof skill.name === "string" && skill.name.trim()).map(normalizeHostSkill);
-              }
-            }
-          } catch {
-          }
-        }
         try {
           const remoteSkills = getRemoteSkills();
           if (remoteSkills && typeof remoteSkills.list === "function" && sessionId) {
@@ -1521,73 +1477,6 @@
           ...cwd ? { cwd } : {},
           ...preset ? { agentPreset: preset } : {}
         });
-      },
-      streamEvents: async (sessionId, options = {}) => {
-        if (typeof sessionId !== "string" || !sessionId.trim()) {
-          return { ok: false, events: [], nextSeq: 0, totalTokens: 0, smartZone: "normal" };
-        }
-        const sid = sessionId.trim();
-        const since = typeof options?.since === "number" && Number.isFinite(options.since) && options.since >= 0 ? Math.floor(options.since) : 0;
-        const response = await fetchImpl(`/thoughtdag/api/session-events/${encodeURIComponent(sid)}?since=${since}`, {
-          method: "GET",
-          credentials: "same-origin"
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok || !payload) {
-          return {
-            ok: false,
-            status: response.status,
-            events: [],
-            nextSeq: since,
-            totalTokens: 0,
-            smartZone: "normal",
-            error: payload?.error ?? translate("hbErrStreamEventsHttp", { status: response.status })
-          };
-        }
-        return { ok: true, ...payload };
-      },
-      subagents: {
-        list: async () => {
-          const response = await fetchImpl("/thoughtdag/api/subagents", { method: "GET", credentials: "same-origin" });
-          const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) throw new Error(payload?.error ?? translate("hbErrSubagentsListHttp", { status: response.status }));
-          return payload;
-        },
-        dispatch: async (input) => {
-          const response = await fetchImpl("/thoughtdag/api/subagents/dispatch", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(input ?? {})
-          });
-          const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) {
-            const err = new Error(payload?.error ?? translate("hbErrSubagentsDispatchHttp", { status: response.status }));
-            if (payload?.code) err.code = payload.code;
-            throw err;
-          }
-          return payload;
-        },
-        status: async (jobId) => {
-          const response = await fetchImpl(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ""))}`, {
-            method: "GET",
-            credentials: "same-origin"
-          });
-          const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) throw new Error(payload?.error ?? translate("hbErrSubagentsStatusHttp", { status: response.status }));
-          return payload;
-        },
-        cancel: async (jobId) => {
-          const response = await fetchImpl(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ""))}/cancel`, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({})
-          });
-          const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) return { ok: false, error: payload?.error ?? translate("hbErrSubagentsCancelHttp", { status: response.status }) };
-          return payload;
-        }
       },
       cancel: async (sessionId) => {
         if (typeof sessionId !== "string" || !sessionId.trim()) {
@@ -2000,7 +1889,6 @@
       renameSession,
       canvasExecution,
       researchMaterials,
-      subagents: canvasExecution.subagents,
       openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
       openModelConnection: (options) => openModelConnectionImpl(options),
       getModelConnectionSummary: () => readModelConnectionSummaryImpl()

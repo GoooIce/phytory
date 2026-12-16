@@ -28,6 +28,7 @@ import {
 } from '../lib/phytory-review-delivery.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { getExecutionAndDeliveryCopy } from '../lib/canvas-specialty-i18n.ts';
+import { defaultInspectorShell } from '../lib/drawer-shell-sync.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { DeliveryBriefCopilotSurface } from './DeliveryBriefCopilotSurface.tsx';
@@ -312,7 +313,7 @@ export function SpecReviewDeliveryPanel({
     } else if (!readOnly) {
       handlePinBriefToCanvas();
     }
-    window.dispatchEvent(new CustomEvent('phytory:open-delivery-drawer', { detail: { slug: brief.slug } }));
+    defaultInspectorShell.openDrawer({ deliverySlug: brief.slug, tab: 'delivery' });
   };
 
   const handleSignoff = async (action: 'keep_branch_copy_pr' | 'merge_to_base' | 'signoff_non_git', boundaryConfirmed = false) => {
@@ -631,7 +632,7 @@ export function SliceReviewDeliveryPanel({
           onOpenDrawer={() => {
             const nodeId = workItemNodeId(item.id);
             useWorkbench.getState().select(nodeId);
-            window.dispatchEvent(new CustomEvent('phytory:open-delivery-drawer', { detail: { slug: brief.slug } }));
+            defaultInspectorShell.openDrawer({ deliverySlug: brief.slug, tab: 'delivery' });
           }}
         />
       ) : null}

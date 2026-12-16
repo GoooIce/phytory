@@ -2,7 +2,6 @@ import { Fragment, useState, type ReactNode } from 'react';
 import {
   PHYTORY_ARTIFACT_FENCE_LANG,
   parsePhytoryArtifactDescriptor,
-  type GenerativeArtifactMetadata,
 } from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
   PHYTORY_UI_FENCE_LANG,
@@ -11,10 +10,12 @@ import {
 import { GenerativeArtifactSurface } from '../../components/generative/GenerativeArtifactSurface.tsx';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import {
-  GenerativeSurface,
-  type GenerativeContainerSurface,
-  type SurfaceIntent,
-} from '../../lib/generative-surface/index.ts';
+  resolveGenerativeSurfaceHostBinding,
+  type GenerativeSurfaceHostTarget,
+  type PhytoryUiFenceActionPayload,
+  type ResolvedGenerativeSurfaceHostBinding,
+} from '../../lib/generative-surface-host.ts';
+import { GenerativeSurface } from '../../lib/generative-surface/index.ts';
 import type { InlineCitationContext, ResolvedInlineCitation } from '../../lib/inline-citations.ts';
 import { slugifyHeadingText } from '../../lib/materials/plugins/markdown.ts';
 import {
@@ -35,43 +36,29 @@ export interface MarkdownCitationContext extends InlineCitationContext {
   onSelectCitation?: (citation: ResolvedInlineCitation) => void;
 }
 
-export interface PhytoryUiFenceActionPayload {
-  code: string;
-  blockIndex: number;
-  viewId?: string;
-  title?: string;
-  span?: 'full' | 'wide' | 'half' | 'compact';
-}
+export type { PhytoryUiFenceActionPayload };
 
-export interface MarkdownGenerativeUiOptions {
-  mode: 'interactive' | 'compact-chip';
-  isStreaming?: boolean;
-  readOnly?: boolean;
-  workspaceId?: string | null;
-  sessionId?: string | null;
-  containerSurface?: GenerativeContainerSurface;
-  canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
-  onIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
-  onPinToStage?: (payload: PhytoryUiFenceActionPayload) => void;
-  onSendToCanvas?: (payload: PhytoryUiFenceActionPayload) => void;
-  onPinArtifactToStage?: (payload: { descriptor: GenerativeArtifactMetadata; blockIndex: number }) => void;
-  onSendArtifactToCanvas?: (payload: { descriptor: GenerativeArtifactMetadata; blockIndex: number }) => void;
-  onOpenDetail?: () => void;
-}
+export type MarkdownGenerativeUiOptions =
+  | {
+      mode: 'compact-chip';
+      onOpenDetail?: () => void;
+    }
+  | {
+      mode: 'interactive';
+      host: GenerativeSurfaceHostTarget;
+      isStreaming?: boolean;
+    };
 
-export function dispatchMarkdownArtifactPrefill(
-  draftPrompt: string,
-  generativeUi: Pick<MarkdownGenerativeUiOptions, 'readOnly' | 'canDispatchIntent' | 'onIntent'>,
-): boolean {
-  if (!generativeUi.onIntent) return false;
-  const intent = { type: 'prefill_followup' as const, prompt: draftPrompt };
-  const allowed = generativeUi.canDispatchIntent
-    ? generativeUi.canDispatchIntent(intent)
-    : !generativeUi.readOnly;
-  if (!allowed) return false;
-  generativeUi.onIntent(intent);
-  return true;
-}
+type ResolvedMarkdownGenerativeUi =
+  | {
+      mode: 'compact-chip';
+      onOpenDetail?: () => void;
+    }
+  | {
+      mode: 'interactive';
+      isStreaming: boolean;
+      binding: ResolvedGenerativeSurfaceHostBinding;
+    };
 
 export function hasPhytoryUiFence(text: string): boolean {
   if (!text || !text.toLowerCase().includes(PHYTORY_UI_FENCE_LANG)) return false;
@@ -399,7 +386,7 @@ function renderBlocks(
   cardAnchors?: ReadonlyMap<number, string>,
   highlightedAnchorId?: string | null,
   locale: WorkbenchLocale = 'zh',
-  generativeUi?: MarkdownGenerativeUiOptions,
+  generativeUi?: ResolvedMarkdownGenerativeUi,
   lastFenceUnclosed = false,
 ): ReactNode[] {
   return blocks.map((block, index) => {
@@ -517,6 +504,7 @@ function renderBlocks(
             );
           }
           const desc = parsedArtifact.descriptor;
+          const { binding } = generativeUi;
           return (
             <div
               key={key}
@@ -531,24 +519,21 @@ function renderBlocks(
                 subtitle={desc.subtitle}
                 description={desc.description}
                 entry={desc.entry}
-                workspaceId={generativeUi.workspaceId ?? null}
-                sessionId={generativeUi.sessionId ?? null}
+                workspaceId={binding.workspaceId}
+                sessionId={binding.sessionId}
                 locale={locale}
                 compact
-                readOnly={generativeUi.readOnly}
-                onPrefillFollowup={
-                  generativeUi.onIntent
-                    ? (draftPrompt) => dispatchMarkdownArtifactPrefill(draftPrompt, generativeUi)
-                    : undefined
-                }
+                readOnly={binding.readOnly}
+                onPrefillFollowup={binding.onArtifactPrefillFollowup}
+                onCite={binding.onArtifactCite}
                 onPinToStage={
-                  !generativeUi.readOnly && generativeUi.onPinArtifactToStage
-                    ? () => generativeUi.onPinArtifactToStage?.({ descriptor: desc, blockIndex: index })
+                  !binding.readOnly && binding.onPinArtifactFence
+                    ? () => binding.onPinArtifactFence?.({ descriptor: desc, blockIndex: index })
                     : undefined
                 }
                 onSendToCanvas={
-                  !generativeUi.readOnly && generativeUi.onSendArtifactToCanvas
-                    ? () => generativeUi.onSendArtifactToCanvas?.({ descriptor: desc, blockIndex: index })
+                  !binding.readOnly && binding.onSendArtifactFenceToCanvas
+                    ? () => binding.onSendArtifactFenceToCanvas?.({ descriptor: desc, blockIndex: index })
                     : undefined
                 }
               />
@@ -581,6 +566,7 @@ function renderBlocks(
               </button>
             );
           }
+          const { binding } = generativeUi;
           const blockStreaming = Boolean(
             generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
           );
@@ -609,16 +595,16 @@ function renderBlocks(
                     : (en ? 'Generative Exploration' : '生成式探索块')}
                   {fenceInfo.viewId ? ` · ${fenceInfo.title ? `${fenceInfo.title} (${fenceInfo.viewId})` : fenceInfo.viewId}` : ''}
                 </span>
-                {!blockStreaming && !generativeUi.readOnly && (generativeUi.onPinToStage || generativeUi.onSendToCanvas) ? (
+                {!blockStreaming && !binding.readOnly && (binding.onPinUiFence || binding.onSendUiFenceToCanvas) ? (
                   <div className="wb-gen-fence-actions nodrag nopan">
-                    {generativeUi.onPinToStage ? (
+                    {binding.onPinUiFence ? (
                       <button
                         type="button"
                         className="wb-gen-mini-btn"
                         data-gen-pin-stage={index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          generativeUi.onPinToStage?.(actionPayload);
+                          binding.onPinUiFence?.(actionPayload);
                         }}
                       >
                         {fenceInfo.viewId
@@ -626,14 +612,14 @@ function renderBlocks(
                           : (en ? 'Pin to Stage' : '固定到报表台')}
                       </button>
                     ) : null}
-                    {generativeUi.onSendToCanvas ? (
+                    {binding.onSendUiFenceToCanvas ? (
                       <button
                         type="button"
                         className="wb-gen-mini-btn"
                         data-gen-send-canvas={index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          generativeUi.onSendToCanvas?.(actionPayload);
+                          binding.onSendUiFenceToCanvas?.(actionPayload);
                         }}
                       >
                         {en ? 'Send to Canvas' : '发送到当前画布'}
@@ -645,11 +631,11 @@ function renderBlocks(
               <GenerativeSurface
                 source={{ kind: 'phytory-ui', code: block.code, isStreaming: blockStreaming }}
                 locale={locale}
-                readOnly={generativeUi.readOnly}
-                workspaceId={generativeUi.workspaceId}
-                containerSurface={generativeUi.containerSurface ?? 'chat'}
-                canDispatchIntent={generativeUi.canDispatchIntent}
-                onIntent={generativeUi.onIntent}
+                readOnly={binding.readOnly}
+                workspaceId={binding.workspaceId}
+                containerSurface={binding.containerSurface}
+                canDispatchIntent={binding.canDispatchIntent}
+                onIntent={binding.onIntent}
                 fallback={(diagnostics) => (
                   <div
                     className="wb-report-block-fallback"
@@ -795,19 +781,30 @@ export function SafeMarkdownView({
   generativeUi?: MarkdownGenerativeUiOptions;
 }) {
   const locale = useWorkbench((state) => state.locale);
-  const defaultWorkspaceId = useWorkbench((state) =>
-    state.route === 'session'
-      ? (state.sessionModeWorkspaceId ?? state.phytoryWorkspaceId)
-      : (state.phytoryWorkspaceId ?? state.sessionModeWorkspaceId),
-  );
-  const resolvedGenerativeUi = generativeUi
-    ? {
-        ...generativeUi,
-        workspaceId: generativeUi.workspaceId !== undefined ? generativeUi.workspaceId : defaultWorkspaceId,
-      }
-    : undefined;
+  useWorkbench((state) => (
+    generativeUi?.mode === 'interactive'
+      ? `${state.readOnly ? 1 : 0}|${state.switchingProject ? 1 : 0}|${state.projectRecovery ? 1 : 0}|${state.recordPresentation ? 1 : 0}|${state.phytoryWorkspaceId ?? ''}|${state.sessionModeWorkspaceId ?? ''}|${state.sessionModeSessionId ?? ''}`
+      : ''
+  ));
+  const resolvedGenerativeUi: ResolvedMarkdownGenerativeUi | undefined = !generativeUi
+    ? undefined
+    : generativeUi.mode === 'compact-chip'
+      ? generativeUi
+      : {
+          mode: 'interactive',
+          isStreaming: Boolean(generativeUi.isStreaming),
+          binding: resolveGenerativeSurfaceHostBinding(
+            generativeUi.isStreaming
+              ? { ...generativeUi.host, readOnly: true }
+              : generativeUi.host,
+          ),
+        };
   const blocks = parseSafeMarkdown(text);
-  const lastFenceUnclosed = Boolean(resolvedGenerativeUi?.isStreaming && isLastCodeFenceUnclosed(text));
+  const lastFenceUnclosed = Boolean(
+    resolvedGenerativeUi?.mode === 'interactive'
+    && resolvedGenerativeUi.isStreaming
+    && isLastCodeFenceUnclosed(text),
+  );
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
       {renderBlocks(

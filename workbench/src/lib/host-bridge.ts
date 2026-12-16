@@ -10,27 +10,20 @@ import {
   WORKBENCH_STATE_PATHS,
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 import {
-  DYNAMIC_SKILL_AUDIT_PATH,
-  DYNAMIC_SKILL_MOUNT_PATH,
-  DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
-  isValidDynamicSkillDriver,
-  isValidDynamicSkillMountPhase,
-  isValidDynamicSkillRouteKind,
-  sanitizeDynamicSkillAuditEntry,
+  fetchDynamicSkillAudit,
+  mountDynamicDomainSkills,
+  type ActiveStageViewInput,
+  type ActiveStageViewSummary,
   type DynamicSkillAuditEntry,
   type DynamicSkillDriver,
+  type DynamicSkillMountClientDeps,
   type DynamicSkillMountPhase,
+  type DynamicSkillMountRequest,
   type DynamicSkillMountResult,
   type DynamicSkillRouteKind,
   type MountedSkillSummary,
-} from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import {
-  normalizeActiveStageViews,
-  normalizeTurnUiRoutingDecision,
-  type ActiveStageViewInput,
-  type ActiveStageViewSummary,
   type TurnUiRoutingDecision,
-} from '../../../packages/workbench-protocols/src/turn-ui-routing-contract.mjs';
+} from './pre-turn-routing.ts';
 import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-execution-state.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 import {
@@ -323,29 +316,9 @@ export interface ThoughtDagHost {
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string; cwd?: string }): Promise<string>;
     observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
-    streamEvents?(sessionId: string, options?: { since?: number }): Promise<IncrementalSessionEventsResult>;
-    subagents?: {
-      list(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>;
-      dispatch(input: {
-        lane?: 'foreground' | 'background';
-        prompt: string;
-        skill?: string;
-        callerSkill?: string;
-        cwd?: string;
-        workspaceId?: string;
-        parentSessionId?: string;
-        agentPreset?: string;
-        metadata?: Record<string, unknown>;
-      }): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
-      status(jobId: string): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
-      cancel(jobId: string): Promise<{ ok: boolean; job?: SubagentJobSummary; stats?: SubagentQueueStats; error?: string }>;
-    };
   };
-  subagents?: NonNullable<ThoughtDagHost['canvasExecution']>['subagents'];
   openSession?: (sessionId: string) => boolean;
   currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
-  /** Optional draft hand-off; hosts without it degrade to a copied prompt. */
-  startDraft?: (options: { preset: string; prompt: string }) => boolean | Promise<boolean>;
   /** Open the unified host Model Connection modal (ADR-0014). */
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   /** Read non-secret host Model Connection summary (ADR-0014). */
@@ -514,22 +487,11 @@ export async function listSessions(): Promise<{ sessions: HostSession[]; error: 
   return { sessions, error };
 }
 
-export async function readSessionLog(session: HostSession): Promise<string> {
-  const prefix = session.live ? '/sessions/' : '/disksessions/';
-  const response = await fetch(`${API}${prefix}${encodeURIComponent(session.id)}/log`, { credentials: 'same-origin' });
-  if (!response.ok) throw new Error(`session log: HTTP ${response.status}`);
-  return response.text();
-}
-
 /** Read only events after `sinceSeq` from the host incremental session stream. */
 export async function readSessionEventsSince(
   sessionId: string,
   sinceSeq = 0,
 ): Promise<IncrementalSessionEventsResult> {
-  const hostStream = window.__dshThoughtDagHost?.canvasExecution?.streamEvents;
-  if (typeof hostStream === 'function') {
-    return hostStream(sessionId, { since: sinceSeq });
-  }
   const response = await fetch(
     `${API}/session-events/${encodeURIComponent(sessionId)}?since=${Math.max(0, Math.floor(sinceSeq))}`,
     { credentials: 'same-origin' },
@@ -1590,8 +1552,6 @@ export async function dispatchSubagent(input: {
   agentPreset?: string;
   metadata?: Record<string, unknown>;
 }): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.dispatch) return hostSub.dispatch(input);
   return hostJson<{ job: SubagentJobSummary; stats: SubagentQueueStats }>('/subagents/dispatch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1600,14 +1560,10 @@ export async function dispatchSubagent(input: {
 }
 
 export async function listSubagents(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.list) return hostSub.list();
   return hostJson<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>('/subagents');
 }
 
 export async function cancelSubagent(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.cancel) return hostSub.cancel(jobId);
   return hostJson<{ ok: boolean; error?: string }>(`/subagents/${encodeURIComponent(jobId)}/cancel`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1770,18 +1726,29 @@ function parseHostModelDefault(value: unknown): HostModelDefault | null {
   };
 }
 
-export async function listModels(): Promise<{
+export async function listModels(fetchImpl?: typeof fetch): Promise<{
   models: HostModel[];
   default: string | null;
   defaultSelection: HostModelDefault | null;
   capabilities: Record<string, unknown> | null;
 }> {
-  const payload = await json<{
+  let payload: {
     models?: unknown;
     default?: unknown;
     defaultSelection?: unknown;
     capabilities?: unknown;
-  }>('/models');
+  };
+  if (typeof fetchImpl === 'function') {
+    const response = await fetchImpl(`${API}/models`, { credentials: 'same-origin' });
+    if (!response.ok) {
+      let detail = '';
+      try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+      throw new HostHttpError('/models', response.status, detail);
+    }
+    payload = await response.json() as typeof payload;
+  } else {
+    payload = await json<typeof payload>('/models');
+  }
   const models = Array.isArray(payload.models)
     ? payload.models.map((entry): HostModel | null => {
       const record = asRecord(entry);
@@ -1821,213 +1788,18 @@ export async function hostVersion(): Promise<{ version: string | null; latest: s
   return { version: asText(payload.version), latest: asText(payload.latest), checkedAt: asText(payload.checkedAt) };
 }
 
-/** Research Lab prefill. The host may expose a draft hand-off; when it does
- *  not, the caller copies the prompt and says so instead of pretending. */
-export async function startResearchLabDraft(prompt: string): Promise<boolean> {
-  const start = window.__dshThoughtDagHost?.startDraft;
-  if (typeof start !== 'function') return false;
-  try {
-    return (await start({ preset: 'research', prompt })) !== false;
-  } catch {
-    return false;
-  }
-}
-
-export type {
-  ActiveStageViewInput,
-  ActiveStageViewSummary,
-  DynamicSkillAuditEntry,
-  DynamicSkillDriver,
-  DynamicSkillMountPhase,
-  DynamicSkillMountResult,
-  DynamicSkillRouteKind,
-  MountedSkillSummary,
-  TurnUiRoutingDecision,
+export {
+  fetchDynamicSkillAudit,
+  mountDynamicDomainSkills,
+  type ActiveStageViewInput,
+  type ActiveStageViewSummary,
+  type DynamicSkillAuditEntry,
+  type DynamicSkillDriver,
+  type DynamicSkillMountClientDeps,
+  type DynamicSkillMountPhase,
+  type DynamicSkillMountRequest,
+  type DynamicSkillMountResult,
+  type DynamicSkillRouteKind,
+  type MountedSkillSummary,
+  type TurnUiRoutingDecision,
 };
-
-export interface DynamicSkillMountRequest {
-  agentPreset: string;
-  prompt: string;
-  sessionId?: string;
-  turnKey?: string;
-  workspaceId?: string;
-  workspaceSignals?: readonly string[];
-  activeStageViews?: readonly ActiveStageViewInput[];
-  focusedStageViewId?: string | null;
-  signal?: AbortSignal;
-}
-
-export interface DynamicSkillMountClientDeps {
-  apiBase?: string;
-  fetchImpl?: typeof fetch;
-  timeoutMs?: number;
-}
-
-function normalizeMountedSkillSummary(raw: unknown): MountedSkillSummary | null {
-  const rec = asRecord(raw);
-  const id = asText(rec?.id)?.trim();
-  if (!id) return null;
-  const subdomain = typeof rec?.subdomain === 'string' ? rec.subdomain.trim() : '';
-  const source = asText(rec?.source)?.trim() || undefined;
-  const summary = typeof rec?.summary === 'string' ? rec.summary.trim() : '';
-  const group = asText(rec?.group)?.trim() || undefined;
-  const titleZh = asText(rec?.titleZh)?.trim() || undefined;
-  return {
-    id,
-    subdomain,
-    ...(source ? { source } : {}),
-    summary,
-    ...(group ? { group } : {}),
-    ...(titleZh ? { titleZh } : {}),
-  };
-}
-
-/**
- * Request per-turn host Dual-Driver Dynamic Skill Mounting (`POST /thoughtdag/api/domain-skills/mount`).
- * Strictly fail-open on any network, timeout, HTTP, or payload error so message submission is never blocked.
- */
-export async function mountDynamicDomainSkills(
-  request: DynamicSkillMountRequest,
-  deps: DynamicSkillMountClientDeps = {},
-): Promise<DynamicSkillMountResult> {
-  const startedAt = Date.now();
-  const agentPreset = typeof request.agentPreset === 'string' && request.agentPreset.trim()
-    ? request.agentPreset.trim()
-    : 'standard';
-  const fallbackRouteKind: DynamicSkillRouteKind = 'two_stage';
-
-  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (typeof fetchFn !== 'function') {
-    return {
-      ok: true,
-      phase: 'fail_open',
-      routeKind: fallbackRouteKind,
-      agentPreset,
-      mountedSkills: [],
-      decisionDurationMs: 0,
-      reasonCode: 'host_unavailable',
-      driver: 'fallback',
-    };
-  }
-
-  const apiBase = deps.apiBase ?? API;
-  const endpoint = `${apiBase}${DYNAMIC_SKILL_MOUNT_PATH.replace(/^\/api/, '')}`;
-  const clientTimeoutMs = typeof deps.timeoutMs === 'number' && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
-    ? Math.floor(deps.timeoutMs)
-    : DYNAMIC_SKILL_TOTAL_TIMEOUT_MS + 1000;
-  const signal = makeTimeoutSignal(clientTimeoutMs, request.signal);
-
-  const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
-    focusedStageViewId: request.focusedStageViewId,
-  });
-  const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId
-    ?? (typeof request.focusedStageViewId === 'string' && request.focusedStageViewId.trim()
-      ? request.focusedStageViewId.trim()
-      : null);
-
-  try {
-    const response = await fetchFn(endpoint, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        agentPreset,
-        prompt: typeof request.prompt === 'string' ? request.prompt : '',
-        ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-        ...(request.turnKey ? { turnKey: request.turnKey } : {}),
-        ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
-        ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
-        ...(normalizedStageViews.length > 0 ? { activeStageViews: normalizedStageViews } : {}),
-        ...(focusedStageViewId ? { focusedStageViewId } : {}),
-      }),
-      ...(signal ? { signal } : {}),
-    });
-
-    const raw = await response.json().catch(() => null);
-    const rec = asRecord(raw);
-    if (!response.ok || !rec || rec.ok !== true) {
-      return {
-        ok: true,
-        phase: 'fail_open',
-        routeKind: fallbackRouteKind,
-        agentPreset,
-        mountedSkills: [],
-        decisionDurationMs: Math.max(0, Date.now() - startedAt),
-        reasonCode: response.ok ? 'invalid_payload' : `host_http_${response.status}`,
-        driver: 'fallback',
-      };
-    }
-
-    const phase: DynamicSkillMountPhase = isValidDynamicSkillMountPhase(rec.phase) ? rec.phase : 'fail_open';
-    const routeKind: DynamicSkillRouteKind = isValidDynamicSkillRouteKind(rec.routeKind) ? rec.routeKind : fallbackRouteKind;
-    const driver: DynamicSkillDriver = isValidDynamicSkillDriver(rec.driver) ? rec.driver : 'fallback';
-    const mountedSkills = Array.isArray(rec.mountedSkills)
-      ? rec.mountedSkills
-        .map(normalizeMountedSkillSummary)
-        .filter((item): item is MountedSkillSummary => item !== null)
-      : [];
-    const decisionDurationMs = asNumber(rec.decisionDurationMs) ?? Math.max(0, Date.now() - startedAt);
-    const reasonCode = asText(rec.reasonCode)?.trim() || 'unknown';
-    const injectionToken = asText(rec.injectionToken)?.trim() || undefined;
-    const turnUiHint = rec.turnUiHint !== undefined
-      ? (normalizeTurnUiRoutingDecision(rec.turnUiHint, normalizedStageViews) ?? undefined)
-      : undefined;
-
-    return {
-      ok: true,
-      phase,
-      routeKind,
-      agentPreset: asText(rec.agentPreset)?.trim() || agentPreset,
-      mountedSkills,
-      decisionDurationMs: Math.max(0, Math.floor(decisionDurationMs)),
-      reasonCode,
-      driver,
-      ...(injectionToken ? { injectionToken } : {}),
-      ...(turnUiHint ? { turnUiHint } : {}),
-    };
-  } catch (error) {
-    const isAbort = error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
-    return {
-      ok: true,
-      phase: 'fail_open',
-      routeKind: fallbackRouteKind,
-      agentPreset,
-      mountedSkills: [],
-      decisionDurationMs: Math.max(0, Date.now() - startedAt),
-      reasonCode: isAbort ? 'timeout' : 'host_unreachable',
-      driver: 'fallback',
-    };
-  }
-}
-
-/**
- * Fetch recent redacted Dynamic Skill Mounting audit entries (`GET /thoughtdag/api/domain-skills/audit`).
- */
-export async function fetchDynamicSkillAudit(
-  limit = 50,
-  deps: DynamicSkillMountClientDeps = {},
-): Promise<{ ok: boolean; entries: DynamicSkillAuditEntry[] }> {
-  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (typeof fetchFn !== 'function') return { ok: false, entries: [] };
-  const apiBase = deps.apiBase ?? API;
-  const boundedLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 50)));
-  const endpoint = `${apiBase}${DYNAMIC_SKILL_AUDIT_PATH.replace(/^\/api/, '')}?limit=${boundedLimit}`;
-  try {
-    const response = await fetchFn(endpoint, {
-      method: 'GET',
-      credentials: 'same-origin',
-    });
-    const raw = await response.json().catch(() => null);
-    const rec = asRecord(raw);
-    if (!response.ok || !rec || rec.ok !== true || !Array.isArray(rec.entries)) {
-      return { ok: false, entries: [] };
-    }
-    const entries = rec.entries
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => item !== null)
-      .map((item) => sanitizeDynamicSkillAuditEntry(item));
-    return { ok: true, entries };
-  } catch {
-    return { ok: false, entries: [] };
-  }
-}
