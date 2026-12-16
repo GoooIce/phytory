@@ -97,6 +97,7 @@ import {
   type UpdateWorkbenchProjectTitleMetaPatch,
 } from './lib/graph-storage.ts';
 import {
+  DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
@@ -106,7 +107,6 @@ import {
   normalizeCardViewFallbackModel,
   normalizeWorkbenchTheme,
   saveAgentModel,
-  saveAgentPreset,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
@@ -115,18 +115,13 @@ import {
   saveCardViewDecisionModel,
   saveCardViewDecisionStrategy,
   saveCardViewFallbackModel,
-  saveExecutionBudget,
-  saveAgentRole,
   saveLocale,
   savePaper,
   saveTheme,
   saveRecordPresentation,
-  saveTutorialDone,
-  type AgentRoleChoice,
   type CardViewDecisionStrategy,
   type WorkbenchLocale,
   type WorkbenchTheme,
-  type ExecutionBudget,
 } from './lib/settings.ts';
 import {
   bindDefaultSessionCopyRuntime,
@@ -336,15 +331,11 @@ export interface WorkbenchState {
   projects: ProjectMeta[];
   switchingProject: boolean;
   agentModel: string;
-  agentPreset: string;
   agentReasoningEffort: string;
-  executionBudget: ExecutionBudget;
-  agentRole: AgentRoleChoice | null;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
-  tutorialDone: boolean;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
@@ -579,14 +570,10 @@ export interface WorkbenchState {
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
-  setAgentPreset: (preset: string) => void;
   setAgentReasoningEffort: (effort: string) => void;
-  setExecutionBudget: (budget: ExecutionBudget) => void;
-  setAgentRole: (role: AgentRoleChoice | null) => void;
   setRecordPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
-  setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -1006,13 +993,9 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const settings = loadSettings();
     return {
       agentModel: settings.agentModel,
-      agentPreset: settings.agentPreset,
       agentReasoningEffort: settings.agentReasoningEffort,
-      executionBudget: settings.executionBudget,
-      agentRole: settings.agentRole,
       recordPresentation: settings.recordPresentation,
       presentationRecordId: null,
-      tutorialDone: settings.tutorialDone,
       paper: settings.paper,
       theme: settings.theme,
       sidebarCollapsed: false,
@@ -2215,22 +2198,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     saveAgentModel(normalized);
     set({ agentModel: normalized });
   },
-  setAgentPreset: (preset) => {
-    saveAgentPreset(preset);
-    set({ agentPreset: preset });
-  },
   setAgentReasoningEffort: (effort) => {
     const normalized = effort.trim();
     saveAgentReasoningEffort(normalized);
     set({ agentReasoningEffort: normalized });
-  },
-  setExecutionBudget: (budget) => {
-    saveExecutionBudget(budget);
-    set({ executionBudget: budget });
-  },
-  setAgentRole: (agentRole) => {
-    saveAgentRole(agentRole);
-    set({ agentRole });
   },
   setRecordPresentation: (recordPresentation) => {
     saveRecordPresentation(recordPresentation);
@@ -2252,10 +2223,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   stopPresentation: () => {
     saveRecordPresentation(false);
     set({ recordPresentation: false, presentationRecordId: null });
-  },
-  setTutorialDone: (tutorialDone) => {
-    saveTutorialDone(tutorialDone);
-    set({ tutorialDone });
   },
   setPaper: (paper) => {
     savePaper(paper);
@@ -3702,7 +3669,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       command,
       {
         now: commitOptions.now,
-        defaultLimits: state.executionBudget,
+        defaultLimits: DEFAULT_EXECUTION_BUDGET,
         placeNodes,
       },
     );

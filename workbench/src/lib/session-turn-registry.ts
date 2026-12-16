@@ -468,13 +468,14 @@ async function alignBlankSessionPreset(args: {
     sessionId,
     turnsCount,
     recordedAgentPreset,
-    targetAgentPreset,
+    targetAgentPreset: rawTargetAgentPreset,
     workspaceId,
     cwd,
     host,
     checkNotCancelled,
     onSessionSelected,
   } = args;
+  const targetAgentPreset = rawTargetAgentPreset.trim() || 'standard';
 
   const createFresh = async (): Promise<string> => {
     const nextId = await host.createSession({

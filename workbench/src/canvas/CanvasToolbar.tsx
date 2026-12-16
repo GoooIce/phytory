@@ -21,9 +21,8 @@ import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
-import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
+import { useHostModelCatalog } from '../lib/host-environment-port.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import {
@@ -116,17 +115,14 @@ export function CanvasToolbar({
   const openTriageCreatePrompt = useWorkbench((state) => state.openTriageCreatePrompt);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const phytoryInitialized = useWorkbench((state) => state.phytorySnapshot?.initialized === true);
-  const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
-  const setAgentPreset = useWorkbench((state) => state.setAgentPreset);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const locale = useWorkbench((state) => state.locale);
   const isEn = locale === 'en';
 
-  const presets = useHostPresets(locale);
   const normalizedModel = toCanvasModelId(agentModel);
   const catalog = useHostModelCatalog().catalog;
   const [checkingDrift, setCheckingDrift] = useState(false);
@@ -152,7 +148,7 @@ export function CanvasToolbar({
   });
   const foldHostDrift = showHostDrift && overflowViewHelpers;
   const hasActiveOverflowHelper = overflowViewHelpers && ((hasNodes && canvasLens === 'all') || lineageActive);
-  const showMoreMenu = !canvasBlocked && (hasWorkspaceTools || hiddenWorkItemIds.length > 0 || overflowViewHelpers || foldHostDrift);
+  const showMoreMenu = !canvasBlocked;
 
   useEffect(() => {
     void probeHostDriftOnce();
@@ -301,6 +297,12 @@ export function CanvasToolbar({
     })();
   };
 
+  const handleOpenTriage = () => {
+    setMoreOpen(false);
+    if (canvasBlocked) return;
+    openTriageCreatePrompt();
+  };
+
   const handleOpenWizard = () => {
     setMoreOpen(false);
     if (canvasBlocked) return;
@@ -345,11 +347,6 @@ export function CanvasToolbar({
     } finally {
       setCheckingDrift(false);
     }
-  };
-
-  const handleSelectToolbarPreset = (nextPresetId: string) => {
-    if (canvasBlocked) return;
-    setAgentPreset(nextPresetId);
   };
 
   const viewHelperActions: CanvasViewHelperAction[] = [
@@ -414,9 +411,7 @@ export function CanvasToolbar({
   ];
 
   const moreMenuLabel = overflowViewHelpers
-    ? (hasWorkspaceTools || hiddenWorkItemIds.length > 0 || foldHostDrift
-      ? (isEn ? 'More canvas & workspace tools' : '更多画布与工作区工具')
-      : (isEn ? 'More view tools' : '更多视图工具'))
+    ? (isEn ? 'More canvas & workspace tools' : '更多画布与工作区工具')
     : (isEn ? 'More workspace tools' : '更多工作区工具');
 
   const moreMenuNode = showMoreMenu && moreOpen ? (
@@ -457,11 +452,21 @@ export function CanvasToolbar({
               <span className="wb-toolbar-more-item-desc">{action.menuDesc}</span>
             </button>
           ))}
-          {hasWorkspaceTools || hiddenWorkItemIds.length > 0 ? (
-            <div className="wb-toolbar-more-sep" role="separator" />
-          ) : null}
+          <div className="wb-toolbar-more-sep" role="separator" />
         </>
       ) : null}
+      <button
+        type="button"
+        role="menuitem"
+        className="wb-toolbar-more-item"
+        data-canvas-new-triage=""
+        onClick={handleOpenTriage}
+      >
+        <span className="wb-toolbar-more-item-title">{isEn ? 'New triage item' : '新建接诊单'}</span>
+        <span className="wb-toolbar-more-item-desc">
+          {isEn ? 'Create a triage item or run /triage' : '手动新建接诊单，或直接输入 /triage 分诊'}
+        </span>
+      </button>
       {hasWorkspaceTools ? (
         <>
           <button
@@ -490,7 +495,7 @@ export function CanvasToolbar({
           </button>
         </>
       ) : null}
-      {hasWorkspaceTools && hiddenWorkItemIds.length > 0 ? (
+      {hiddenWorkItemIds.length > 0 ? (
         <div className="wb-toolbar-more-sep" role="separator" />
       ) : null}
       {hiddenWorkItemIds.length > 0 ? (
@@ -513,9 +518,7 @@ export function CanvasToolbar({
       ) : null}
       {foldHostDrift ? (
         <>
-          {overflowViewHelpers || hasWorkspaceTools || hiddenWorkItemIds.length > 0 ? (
-            <div className="wb-toolbar-more-sep" role="separator" />
-          ) : null}
+          <div className="wb-toolbar-more-sep" role="separator" />
           <button
             type="button"
             role="menuitem"
@@ -622,20 +625,6 @@ export function CanvasToolbar({
         </button>
       ) : null}
       {!canvasBlocked ? (
-        <button
-          type="button"
-          className="wb-toolbar-icon-btn"
-          data-canvas-new-triage=""
-          data-tooltip={isEn ? 'New triage item (or run /triage)' : '新建接诊单（或启动 /triage 分诊）'}
-          aria-label={isEn ? 'New triage item' : '新建接诊单'}
-          onClick={() => {
-            if (!canvasBlocked) openTriageCreatePrompt();
-          }}
-        >
-          <Icon name="triage" />
-        </button>
-      ) : null}
-      {!canvasBlocked ? (
         <>
           <span className="wb-toolbar-sep" aria-hidden="true" />
           <div
@@ -644,14 +633,6 @@ export function CanvasToolbar({
             role="group"
             aria-label={isEn ? 'Canvas default execution channel' : '画布默认执行通道'}
           >
-            <DomainModePresetSelector
-              scope="toolbar"
-              value={agentPreset}
-              presets={presets}
-              locale={locale}
-              disabled={canvasBlocked}
-              onSelect={handleSelectToolbarPreset}
-            />
             <ExecutionChannelPicker
               catalog={catalog}
               modelId={normalizedModel}

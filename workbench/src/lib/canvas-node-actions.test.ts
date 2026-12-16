@@ -222,7 +222,6 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
   } as unknown as HostModelCatalog;
 
   const picker = resolveExecutionChannelPickerView({
-    agentPreset: 'research',
     agentModel: 'harness/agent',
     agentReasoningEffort: 'medium',
     catalog,
@@ -231,21 +230,18 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
   assert.equal(picker.currentModel, 'harness/agent');
   assert.equal(picker.reconciledEffort, 'medium');
   assert.ok(picker.hostDefaultLabel.length > 0);
+  assert.equal('currentPreset' in picker, false);
 
-  // Matching global defaults produces undefined override fields
+  // Matching global defaults produces undefined override fields (narrowed to model + effort tuple)
   assert.deepEqual(
     computeExecutionChannelOverridePatch({
-      presetDraft: 'research',
       modelDraft: 'harness/agent',
       effortDraft: 'medium',
-      agentPreset: 'research',
       agentModel: 'harness/agent',
       agentReasoningEffort: 'medium',
       catalog,
-      presets: [{ id: 'research', name: 'Research' }, { id: 'code', name: 'Code' }],
     }),
     {
-      dshPreset: undefined,
       dshModel: undefined,
       dshReasoningEffort: undefined,
     },
@@ -259,7 +255,6 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
       agentModel: 'harness/agent',
       agentReasoningEffort: 'medium',
       catalog,
-      includePreset: false,
     }),
     {
       dshModel: 'openai/gpt-fast',

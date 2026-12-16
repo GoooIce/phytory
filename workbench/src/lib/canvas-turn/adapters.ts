@@ -46,10 +46,8 @@ export function snapshotStoreTurnContext(
     nodes: state.nodes,
     edges: state.edges,
     phytoryWorkspaceId: state.phytoryWorkspaceId,
-    agentPreset: state.agentPreset,
     agentModel: state.agentModel,
     agentReasoningEffort: state.agentReasoningEffort,
-    agentRole: state.agentRole,
   };
 }
 

@@ -193,25 +193,7 @@ const harnessPromise = (async () => {
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
 
-          // Scenario 1: Bound workspace with saved views, isolated-panel card, extension block, degraded card, stale pill, and pinned card
-          registerDomainExtension({
-            id: 'metrics-ext',
-            name: '指标视图扩展',
-            composedViewBlocks: [
-              {
-                extensionType: 'metrics-pack:kpi-strip',
-                label: 'KPI 摘要带',
-                component: ({ title, payload }) => React.createElement(
-                  'div',
-                  { 'data-custom-ext-kpi': 'true' },
-                  title || 'KPI',
-                  ' · ',
-                  String(payload?.stageAction?.action ?? 'idle'),
-                ),
-              },
-            ],
-          });
-
+          // Scenario 1: Bound workspace with saved views, isolated-panel card, extension block fallback, degraded card, stale pill, and pinned card
           useSessionStageStore.getState().seedCards('ws-pack', [
             {
               id: 'throughput-trend',
@@ -1282,7 +1264,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-report-card-stale-pill="throughput-trend"/);
   assert.match(boundWithPackGridHtml, /数据已变更 · 刷新/);
   assert.match(boundWithPackGridHtml, /data-report-stage-stale-banner=""/);
-  assert.match(boundWithPackGridHtml, /data-custom-ext-kpi="true"/);
+  assert.match(boundWithPackGridHtml, /data-report-extension-fallback="metrics-pack:kpi-strip"/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-custom-ext-kpi="true"/);
   assert.match(boundWithPackGridHtml, /metrics-pack:highlight_window/);
   assert.match(boundWithPackGridHtml, /data-report-card-degraded="degraded-pack-card"/);
   assert.doesNotMatch(boundWithPackGridHtml, /data-report-card-bind-dataset=|data-report-stage-tab="pack:/);
@@ -1338,9 +1321,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /实读回执/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data\/metrics\.csv/);
   assert.match(chatWithReceiptsAndApprovalHtml, /external \/ not_evidence/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-preset-locked="true"/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-new-to-switch-mode=""/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /新建会话切换模式/);
+  // ADR-0037 / #274: First-turn preset lock bar and execution mode selector must not render in SessionChatPane
+  assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-preset-locked|data-session-new-to-switch-mode|新建会话切换模式|data-domain-mode-trigger/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-stage-chip="sess-2:stage:8"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-chat-send-canvas="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-cited-chips=""/);

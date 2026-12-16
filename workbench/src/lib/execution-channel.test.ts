@@ -251,11 +251,10 @@ test('shortModelDisplayName and formatExecutionChannelTrigger format compact too
   );
 });
 
-test('getNodeChannelOverride detects and localizes preset, model, and reasoningEffort overrides', () => {
+test('getNodeChannelOverride narrows to (model, reasoningEffort) tuple and ignores legacy dshPreset', () => {
   assert.deepEqual(
-    getNodeChannelOverride({ dshPreset: 'standard', dshModel: 'harness/agent' }, 'standard', 'harness/agent'),
+    getNodeChannelOverride({ dshModel: 'harness/agent' }, 'harness/agent'),
     {
-      hasPresetOverride: false,
       hasModelOverride: false,
       hasReasoningEffortOverride: false,
       isOverridden: false,
@@ -263,9 +262,18 @@ test('getNodeChannelOverride detects and localizes preset, model, and reasoningE
     },
   );
 
+  // Legacy dshPreset alone must NOT surface as an override badge
+  const legacyPresetOnly = getNodeChannelOverride(
+    { dshPreset: 'ptc' } as { dshPreset?: string; dshModel?: string; dshReasoningEffort?: string },
+    'harness/agent',
+    '',
+    'zh',
+  );
+  assert.equal(legacyPresetOnly.isOverridden, false);
+  assert.equal(legacyPresetOnly.label, null);
+
   const effortOnly = getNodeChannelOverride(
     { dshReasoningEffort: 'high' },
-    'standard',
     'harness/agent',
     '',
     'zh',
@@ -275,29 +283,25 @@ test('getNodeChannelOverride detects and localizes preset, model, and reasoningE
   assert.equal(effortOnly.label, '高');
 
   const fullZh = getNodeChannelOverride(
-    { dshPreset: 'ptc', dshModel: 'openai::o3', dshReasoningEffort: 'xhigh' },
-    'standard',
+    { dshPreset: 'ptc', dshModel: 'openai::o3', dshReasoningEffort: 'xhigh' } as { dshPreset?: string; dshModel?: string; dshReasoningEffort?: string },
     'harness/agent',
     'medium',
     'zh',
   );
-  assert.equal(fullZh.hasPresetOverride, true);
   assert.equal(fullZh.hasModelOverride, true);
   assert.equal(fullZh.hasReasoningEffortOverride, true);
-  assert.equal(fullZh.label, 'PTC 模式 · o3 · 极高');
+  assert.equal(fullZh.label, 'o3 · 极高');
 
   const fullEn = getNodeChannelOverride(
-    { dshPreset: 'cordis', dshModel: 'openai::o3', dshReasoningEffort: 'high' },
-    'standard',
+    { dshPreset: 'cordis', dshModel: 'openai::o3', dshReasoningEffort: 'high' } as { dshPreset?: string; dshModel?: string; dshReasoningEffort?: string },
     'harness/agent',
     '',
     'en',
   );
-  assert.equal(fullEn.label, 'Creator mode · o3 · High');
+  assert.equal(fullEn.label, 'o3 · High');
 
   const providerPrefixed = getNodeChannelOverride(
     { dshModel: 'deepseek-account::deepseek-r1' },
-    'standard',
     'harness/agent',
     '',
     'zh',
@@ -308,7 +312,6 @@ test('getNodeChannelOverride detects and localizes preset, model, and reasoningE
 
   const settingsPrefixed = getNodeChannelOverride(
     { dshModel: 'harness/agent/deepseek-account/deepseek-chat' },
-    'standard',
     'harness/agent',
     '',
     'zh',
@@ -317,7 +320,6 @@ test('getNodeChannelOverride detects and localizes preset, model, and reasoningE
 
   const backToHostDefault = getNodeChannelOverride(
     { dshModel: 'harness/agent' },
-    'standard',
     'openai::o3',
     '',
     'zh',

@@ -4601,8 +4601,12 @@
 
   .wb-settings-grid {
     align-items: start;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     @apply mx-auto grid w-full min-w-0 max-w-[1120px] items-start gap-4 p-6;
+  }
+
+  .wb-settings-col {
+    @apply flex min-w-0 flex-col gap-4;
   }
 
   .wb-settings-section,
@@ -4713,35 +4717,6 @@
     @apply flex flex-wrap items-center gap-2;
   }
 
-  .wb-settings-prompt {
-    @apply m-0 max-h-[140px] overflow-auto whitespace-pre-wrap rounded-[var(--radius-control)] border border-line bg-paper p-2.5 font-mono text-[11.5px] text-ink-muted;
-  }
-
-  .wb-role-editor {
-    @apply rounded-[var(--radius-control)] border border-line bg-paper/70 px-3 py-2 text-[12px];
-  }
-
-  .wb-role-editor summary {
-    @apply cursor-pointer font-medium text-ink;
-  }
-
-  .wb-role-form {
-    @apply mt-2.5 flex flex-col gap-2;
-  }
-
-  .wb-role-lib {
-    @apply mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-2.5;
-  }
-
-  .wb-role-check,
-  .wb-role-custom {
-    @apply inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 py-1 text-[11.5px] text-ink;
-  }
-
-  .wb-settings-steps {
-    @apply m-0 flex flex-col gap-1.5 pl-4 text-[12.5px] leading-relaxed text-ink-muted;
-  }
-
   .wb-release-list,
   .wb-runs-root-list {
     @apply m-0 flex list-none flex-col gap-1.5 p-0 text-[12px];
@@ -4773,6 +4748,12 @@
     @apply m-0 mt-2;
   }
 
+  @container wb-settings (max-width: 760px) {
+    .wb-settings-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   @container wb-settings (max-width: 480px) {
     .wb-index-head {
       gap: 10px;
@@ -4786,6 +4767,10 @@
     .wb-settings-grid {
       gap: 12px;
       padding: 16px;
+    }
+
+    .wb-settings-col {
+      gap: 12px;
     }
 
     .wb-settings-section,
@@ -7053,183 +7038,8 @@
   }
 
   /* =========================================================================
-     Variant A Unified Execution Mode Selector, Quick Tasks Popover &
-     Lab-Restraint Three-State Dynamic Skill Mounting Strip (#165)
+     Quick Tasks Popover & Lab-Restraint Three-State Dynamic Skill Mounting Strip (#165)
      ========================================================================= */
-  .wb-dm-anchor {
-    @apply relative inline-flex items-center;
-  }
-
-  .wb-dm-trigger {
-    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6px] border border-line-strong bg-surface px-2.5 text-[12px] font-medium whitespace-nowrap text-ink hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-55;
-  }
-
-  .wb-dm-trigger.is-compact {
-    @apply h-[25px] px-2 text-[11.5px];
-  }
-
-  .wb-dm-trigger.is-domain {
-    @apply border-botanical bg-botanical-tint font-semibold text-botanical-hover hover:bg-botanical-tint/90;
-  }
-
-  .wb-dm-trigger.is-open {
-    @apply border-botanical;
-  }
-
-  .wb-dm-trigger-label {
-    @apply max-w-[140px] truncate;
-  }
-
-  .wb-dm-trigger-chevron {
-    @apply shrink-0 opacity-70;
-  }
-
-  .wb-dm-dot {
-    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
-  }
-
-  .wb-dm-dot.is-on {
-    @apply bg-status-ok;
-  }
-
-  .wb-dm-count-chip {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    @apply inline-flex items-center rounded-[4px] bg-botanical/12 px-1.5 py-0 text-[10.5px] leading-4 font-medium text-botanical-hover;
-  }
-
-  .wb-dm-override-tag {
-    @apply inline-flex items-center rounded-[4px] border border-status-warn/35 bg-status-warn-tint px-1 text-[10px] leading-4 font-medium text-status-warn;
-  }
-
-  .wb-dm-lock-wrap {
-    @apply inline-flex flex-wrap items-center gap-1.5;
-  }
-
-  .wb-dm-lock-pill {
-    @apply inline-flex h-[25px] items-center gap-1 rounded-[6px] border border-line bg-wash px-2 text-[11.5px] font-medium whitespace-nowrap text-ink-muted;
-  }
-
-  .wb-dm-lock-pill.is-domain {
-    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical-hover;
-  }
-
-  .wb-dm-lock-name {
-    @apply max-w-[120px] truncate;
-  }
-
-  .wb-dm-lock-tag {
-    font-family: var(--font-mono);
-    @apply text-[10.5px] opacity-80;
-  }
-
-  .wb-dm-lock-switch-btn {
-    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply inline-flex h-[25px] cursor-pointer items-center rounded-[6px] border border-line-strong bg-surface px-2 text-[11px] font-medium whitespace-nowrap text-botanical-hover hover:border-botanical hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
-  }
-
-  .wb-dm-popover {
-    width: 388px;
-    max-width: calc(100vw - 24px);
-    @apply flex flex-col gap-0 overflow-hidden rounded-[10px] border border-line-strong bg-surface p-0 text-ink shadow-lg;
-  }
-
-  .wb-dm-pop-head {
-    @apply flex items-start justify-between gap-2.5 border-b border-line bg-paper px-3 py-2.5;
-  }
-
-  .wb-dm-pop-title {
-    @apply text-[12.5px] font-semibold leading-snug text-ink;
-  }
-
-  .wb-dm-pop-sub {
-    @apply mt-0.5 text-[11px] leading-snug text-ink-muted;
-  }
-
-  .wb-dm-pop-close {
-    @apply cursor-pointer border-0 bg-transparent px-1 text-[15px] leading-none text-ink-faint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
-  }
-
-  .wb-dm-pop-scroll {
-    max-height: 360px;
-    @apply flex flex-col overflow-y-auto;
-  }
-
-  .wb-dm-group {
-    @apply flex flex-col;
-  }
-
-  .wb-dm-group-title {
-    font-family: var(--font-mono);
-    @apply bg-surface px-3 pt-2 pb-1 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase;
-  }
-
-  .wb-dm-sep {
-    @apply m-0 border-0 border-t border-line;
-  }
-
-  .wb-dm-option {
-    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply flex w-full cursor-pointer flex-col items-start gap-0.5 border-0 border-b border-wash bg-surface px-3 py-2 text-left hover:bg-paper focus-visible:bg-botanical-tint/70 focus-visible:outline-none;
-  }
-
-  .wb-dm-option.is-selected {
-    @apply bg-botanical-tint;
-  }
-
-  .wb-dm-option-top {
-    @apply flex w-full items-center justify-between gap-2;
-  }
-
-  .wb-dm-option-name {
-    @apply inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink;
-  }
-
-  .wb-dm-option.is-selected .wb-dm-option-name {
-    @apply text-botanical-hover;
-  }
-
-  .wb-dm-option-current {
-    font-family: var(--font-mono);
-    @apply shrink-0 text-[11px] font-medium text-botanical;
-  }
-
-  .wb-dm-option-base {
-    font-family: var(--font-mono);
-    @apply shrink-0 text-[10.5px] text-ink-faint;
-  }
-
-  .wb-dm-option-desc {
-    @apply text-[11.5px] leading-snug text-ink-muted;
-  }
-
-  .wb-dm-option-desc.is-single-line {
-    @apply w-full truncate whitespace-nowrap;
-  }
-
-  .wb-dm-metrics {
-    @apply mt-1 flex flex-wrap gap-1;
-  }
-
-  .wb-dm-metric-pill {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    @apply inline-flex items-center rounded-[4px] border border-botanical-line bg-surface/90 px-1.5 py-0.5 text-[10.5px] leading-tight text-botanical-hover;
-  }
-
-  .wb-dm-empty {
-    @apply px-3 py-3 text-center text-[11.5px] text-ink-faint;
-  }
-
-  .wb-dm-pop-foot {
-    @apply border-t border-line bg-paper px-3 py-2;
-  }
-
-  .wb-dm-reset-btn {
-    @apply cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-botanical hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
-  }
-
   /* Quick Tasks Popover */
   .wb-qt-trigger {
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
@@ -8057,23 +7867,6 @@
       gap: 4px;
     }
 
-    .wb-dm-anchor {
-      min-width: 0;
-      flex: 0 1 auto;
-    }
-
-    .wb-dm-trigger {
-      max-width: 175px;
-      min-width: 0;
-      padding-left: 7px;
-      padding-right: 7px;
-      gap: 4px;
-    }
-
-    .wb-dm-trigger-label {
-      max-width: 96px;
-    }
-
     .wb-qt-trigger {
       max-width: 128px;
       min-width: 0;
@@ -8112,24 +7905,6 @@
 
     .wb-toolbar-channel-group {
       gap: 3px;
-    }
-
-    .wb-dm-trigger {
-      max-width: 116px;
-      min-width: 0;
-      flex: 0 1 auto;
-      padding-left: 5px;
-      padding-right: 5px;
-      gap: 3px;
-    }
-
-    .wb-dm-trigger-label {
-      min-width: 0;
-      max-width: 82px;
-    }
-
-    .wb-dm-trigger .wb-dm-count-chip {
-      display: none;
     }
 
     .wb-qt-trigger {

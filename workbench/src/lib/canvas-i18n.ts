@@ -387,8 +387,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       reevaluateCardView: en ? 'Re-evaluate card view' : '重新决策卡面视图',
       overrideChannel: en ? 'Override execution channel…' : '覆盖本节点执行通道…',
       overrideChannelTitle: en ? 'Override execution channel' : '覆盖本节点执行通道',
-      overrideMode: en ? 'Mode' : '模式',
-      overrideModeAria: en ? 'Override node mode' : '覆盖本节点模式',
       overrideModel: en ? 'Model' : '模型',
       overrideModelAria: en ? 'Override node model' : '覆盖本节点模型',
       overrideEffort: en ? 'Reasoning' : '推理强度',
@@ -662,7 +660,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       readingVersion: en ? 'Reading version…' : '读取版本中…',
       strategyNewSession: en ? 'New independent session' : '新建独立会话',
       strategyWaitingParent: en ? 'Will carry session after parent completes' : '等待父轮完成后续接',
-      strategyBlockedPreset: en ? 'Cannot carry session · mode mismatch' : '当前无法续接 · 执行模式不兼容',
+      strategyBlockedPreset: en ? 'Cannot carry session · incompatible parent session' : '当前无法续接 · 父会话模式不兼容',
       strategyBlockedMissing: en ? 'Cannot carry session · parent session unavailable' : '当前无法续接 · 父会话不可延续',
       strategyContinueNamed: (label: string, extra: number) => (
         en

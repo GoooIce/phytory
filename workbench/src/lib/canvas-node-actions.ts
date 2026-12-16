@@ -66,7 +66,7 @@ import {
   shortModelDisplayName,
   type ResolvedModelCatalogEntry,
 } from './execution-channel.ts';
-import type { DshPresetOption, HostModelCatalog } from './host-bridge.ts';
+import type { HostModelCatalog } from './host-bridge.ts';
 import type { InlineCitationContext, ResolvedInlineCitation } from './inline-citations.ts';
 import type { SourceExcerptAnchor, SourceHighlightTarget } from './materials/types.ts';
 import type { RejectedExplorationState, WorkbenchNode, WorkbenchNodeData } from './model.ts';
@@ -163,7 +163,6 @@ export async function recoverFailedThoughtTurn(
       return 'resumed';
     }
     await sendFn(nodeId, data.question, {
-      preset: data.dshPreset,
       model: data.dshModel,
       reasoningEffort: data.dshReasoningEffort,
     });
@@ -569,7 +568,6 @@ export function createRejectedReasonAutoSaveSession(
 // ── 4. Execution Channel Override Resolution & Diffing ───────────────────────
 
 export interface ExecutionChannelPickerView {
-  readonly currentPreset: string;
   readonly currentModel: string;
   readonly currentEffort: string;
   readonly resolvedModel: ResolvedModelCatalogEntry;
@@ -579,26 +577,21 @@ export interface ExecutionChannelPickerView {
 }
 
 export function resolveExecutionChannelPickerView(params: {
-  dshPreset?: string;
   dshModel?: string;
   dshReasoningEffort?: string;
-  agentPreset: string;
   agentModel: string;
   agentReasoningEffort: string;
   catalog: HostModelCatalog;
   locale: WorkbenchLocale;
 }): ExecutionChannelPickerView {
   const {
-    dshPreset,
     dshModel,
     dshReasoningEffort,
-    agentPreset,
     agentModel,
     agentReasoningEffort,
     catalog,
     locale,
   } = params;
-  const currentPreset = dshPreset ?? agentPreset;
   const currentModel = toCanvasModelId(dshModel ?? agentModel);
   const currentEffort = dshReasoningEffort !== undefined ? dshReasoningEffort : agentReasoningEffort;
   const resolvedModel = resolveModelCatalogEntry(currentModel, catalog);
@@ -613,7 +606,6 @@ export function resolveExecutionChannelPickerView(params: {
     : (fallbackDefaultModel ? shortModelDisplayName(fallbackDefaultModel, locale) : '');
 
   return {
-    currentPreset,
     currentModel,
     currentEffort,
     resolvedModel,
@@ -624,20 +616,16 @@ export function resolveExecutionChannelPickerView(params: {
 }
 
 export interface ComputeExecutionChannelOverridePatchInput {
-  presetDraft?: string;
   modelDraft: string;
   effortDraft: string;
-  agentPreset?: string;
   agentModel: string;
   agentReasoningEffort: string;
   catalog: HostModelCatalog;
-  presets?: readonly DshPresetOption[];
-  includePreset?: boolean;
 }
 
 export type ExecutionChannelOverridePatch = Pick<
   Partial<WorkbenchNodeData>,
-  'dshPreset' | 'dshModel' | 'dshReasoningEffort'
+  'dshModel' | 'dshReasoningEffort'
 >;
 
 /**
@@ -648,15 +636,11 @@ export function computeExecutionChannelOverridePatch(
   input: ComputeExecutionChannelOverridePatchInput,
 ): ExecutionChannelOverridePatch {
   const {
-    presetDraft,
     modelDraft,
     effortDraft,
-    agentPreset,
     agentModel,
     agentReasoningEffort,
     catalog,
-    presets,
-    includePreset = true,
   } = input;
 
   const normalizedCanvasModel = toCanvasModelId(modelDraft);
@@ -672,17 +656,7 @@ export function computeExecutionChannelOverridePatch(
     : (resolvedModel.supportsReasoning ? reconciledEffort : '');
   const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
 
-  if (!includePreset) {
-    return {
-      dshModel: nextModel,
-      dshReasoningEffort: nextEffort,
-    };
-  }
-
-  const canDiffPreset = (presets?.length ?? 0) >= 2 && typeof presetDraft === 'string' && typeof agentPreset === 'string';
-  const nextPreset = canDiffPreset && presetDraft !== agentPreset ? presetDraft : undefined;
   return {
-    dshPreset: nextPreset,
     dshModel: nextModel,
     dshReasoningEffort: nextEffort,
   };

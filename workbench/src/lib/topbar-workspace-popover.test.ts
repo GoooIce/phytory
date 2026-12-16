@@ -654,7 +654,6 @@ test('TopBar popover deduplication: shared folder icon, single popover-menu help
   const sessionHeaderSrc = readFileSync(resolve(srcDir, 'session/SessionHeaderIdentity.tsx'), 'utf8');
   const workspacePopoverSrc = readFileSync(resolve(srcDir, 'components/WorkspaceListPopover.tsx'), 'utf8');
   const toolbarSrc = readFileSync(resolve(srcDir, 'canvas/CanvasToolbar.tsx'), 'utf8');
-  const modeSelectorSrc = readFileSync(resolve(srcDir, 'components/DomainModePresetSelector.tsx'), 'utf8');
   const titlePillSrc = readFileSync(resolve(srcDir, 'canvas/CanvasTitlePill.tsx'), 'utf8');
   const iconsSrc = readFileSync(resolve(srcDir, 'canvas/icons.tsx'), 'utf8');
 
@@ -673,17 +672,16 @@ test('TopBar popover deduplication: shared folder icon, single popover-menu help
   assert.doesNotMatch(bindingChipSrc, /\banchorCoords\b|\bportalTarget\b/);
   assert.doesNotMatch(sessionHeaderSrc, /\banchorCoords\b|\bportalTarget\b/);
 
-  // CanvasToolbar focus lifecycle: Retro & RestoreHidden restore focus to moreTriggerRef, Wizard does NOT
+  // CanvasToolbar focus lifecycle: Retro & RestoreHidden restore focus to moreTriggerRef, Wizard & Triage dialog do NOT
   const retroBody = toolbarSrc.match(/const handleOpenRetro = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
   const restoreBody = toolbarSrc.match(/const handleRestoreHidden = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
   const wizardBody = toolbarSrc.match(/const handleOpenWizard = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
+  const triageBody = toolbarSrc.match(/const handleOpenTriage = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
   assert.match(retroBody, /closeMoreAndFocusTrigger\(\)/);
   assert.match(restoreBody, /closeMoreAndFocusTrigger\(\)/);
   assert.doesNotMatch(wizardBody, /closeMoreAndFocusTrigger|restorePopoverTriggerFocus|moreTriggerRef/);
-
-  // DomainModePresetSelector focuses active/first menuitemradio on open and restores trigger focus on close button
-  assert.match(modeSelectorSrc, /focusPopoverItemOnOpen\(popoverRef\.current,\s*MODE_MENU_ITEM_SELECTOR\)/);
-  assert.match(modeSelectorSrc, /className="wb-dm-pop-close"[\s\S]*?onClick=\{closeAndFocusTrigger\}/);
+  assert.match(triageBody, /openTriageCreatePrompt\(\)/);
+  assert.doesNotMatch(triageBody, /closeMoreAndFocusTrigger|restorePopoverTriggerFocus|moreTriggerRef/);
 
   // CanvasTitlePill focuses first enabled menuitem consistently on open (not gated by event.detail === 0)
   assert.doesNotMatch(titlePillSrc, /focusMenuOnOpenRef/);

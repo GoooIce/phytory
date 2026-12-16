@@ -7,20 +7,23 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 type ChannelHarness = Record<string, unknown> & {
-  renderToolbarSingleMode: () => string;
-  renderToolbarMultiMode: () => string;
+  renderToolbarChannelOnly: () => string;
   renderToolbarFullChrome: () => string;
+  renderToolbarMoreOpen: () => string;
+  renderContextMenuOverridePanel: () => string;
   verifyDefaultChangePreservesHistory: () => {
-    nextPreset: string;
     nextModel: string;
+    nextEffort: string;
     catalogRoundTripSettingsModel: string;
     catalogRoundTripCanvasModel: string;
     nestedCatalogRoundTripSettingsModel: string;
     defaultNodePreset: string | undefined;
+    overrideNodePreset: string | undefined;
     overrideNodeModel: string | undefined;
   };
   renderThoughtOverrideStates: () => {
     defaultHtml: string;
+    legacyPresetOnlyHtml: string;
     overrideHtml: string;
     effortOverrideHtml: string;
   };
@@ -40,10 +43,11 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
     import { ReactFlowProvider } from '@xyflow/react';
     import { CanvasToolbar } from '../canvas/CanvasToolbar.tsx';
     import { CanvasDraftNodeCard } from '../canvas/CanvasDraftNodeCard.tsx';
+    import { ContextMenuChannelOverridePanel } from '../canvas/NodeContextMenuPanels.tsx';
+    import { getCanvasCopy } from './canvas-i18n.ts';
     import { useWorkbench } from '../store.ts';
     import { toCanvasModelId } from './dsh-model-id.ts';
     import { emptyHistory } from './history.ts';
-    import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 
     function makeBaseData(overrides = {}) {
       return {
@@ -89,8 +93,7 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
       }
     }
 
-    export function renderToolbarSingleMode() {
-      clearDomainExtensions();
+    export function renderToolbarChannelOnly() {
       return withWorkbenchSsrState({
         ready: true,
         source: 'project',
@@ -99,7 +102,6 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
         recordPresentation: false,
         readOnly: false,
         locale: 'zh',
-        agentPreset: 'standard',
         agentModel: 'harness/agent',
         agentReasoningEffort: '',
         phytoryWorkspaceId: null,
@@ -113,79 +115,93 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
       ));
     }
 
-    export function renderToolbarMultiMode() {
-      clearDomainExtensions();
-      registerDomainExtension({
-        id: 'test-pack-multi-mode',
-        presets: [{ id: 'scientific', name: '科研证据模式', description: '带证据校验', scientific: true }],
-      });
-      try {
-        return withWorkbenchSsrState({
-          ready: true,
-          source: 'project',
-          projectId: 'proj-channel-toolbar',
-          projectName: '通道测试',
-          recordPresentation: false,
-          readOnly: false,
-          locale: 'zh',
-          agentPreset: 'standard',
-          agentModel: 'harness/agent',
-          agentReasoningEffort: '',
-          phytoryWorkspaceId: null,
-          phytorySnapshot: null,
-          hiddenWorkItemIds: [],
-          nodes: [],
-          edges: [],
-          history: emptyHistory(),
-        }, () => renderToStaticMarkup(
-          React.createElement(ReactFlowProvider, null, React.createElement(CanvasToolbar, {})),
-        ));
-      } finally {
-        clearDomainExtensions();
-      }
+    export function renderToolbarFullChrome() {
+      return withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-chrome-toolbar',
+        projectName: '工具栏瘦身测试',
+        recordPresentation: false,
+        readOnly: false,
+        locale: 'zh',
+        selectedId: 'n1',
+        agentModel: 'harness/agent/deepseek-account/deepseek-chat',
+        agentReasoningEffort: 'high',
+        phytoryWorkspaceId: 'ws-chrome',
+        phytorySnapshot: { initialized: true },
+        hiddenWorkItemIds: ['wi-1', 'wi-2'],
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(
+        React.createElement(
+          ReactFlowProvider,
+          null,
+          React.createElement(CanvasToolbar, {
+            lineageActive: false,
+            onToggleLineage: () => {},
+            onNewQuestion: () => {},
+            onImportMaterials: () => {},
+            onQuickSearch: () => {},
+          }),
+        ),
+      ));
     }
 
-    export function renderToolbarFullChrome() {
-      clearDomainExtensions();
-      registerDomainExtension({
-        id: 'test-pack-full-chrome',
-        presets: [{ id: 'scientific', name: '科研证据模式', description: '带证据校验', scientific: true }],
-      });
-      try {
-        return withWorkbenchSsrState({
-          ready: true,
-          source: 'project',
-          projectId: 'proj-chrome-toolbar',
-          projectName: '工具栏瘦身测试',
-          recordPresentation: false,
-          readOnly: false,
+    export function renderToolbarMoreOpen() {
+      return withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-more-triage',
+        projectName: '更多菜单接诊单测试',
+        recordPresentation: false,
+        readOnly: false,
+        locale: 'zh',
+        agentModel: 'harness/agent',
+        agentReasoningEffort: '',
+        phytoryWorkspaceId: null,
+        phytorySnapshot: null,
+        hiddenWorkItemIds: [],
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(
+        React.createElement(
+          ReactFlowProvider,
+          null,
+          React.createElement(CanvasToolbar, {
+            defaultMoreOpen: true,
+          }),
+        ),
+      ));
+    }
+
+    export function renderContextMenuOverridePanel() {
+      return renderToStaticMarkup(
+        React.createElement(ContextMenuChannelOverridePanel, {
           locale: 'zh',
-          selectedId: 'n1',
-          agentPreset: 'standard',
-          agentModel: 'harness/agent/deepseek-account/deepseek-chat',
-          agentReasoningEffort: 'high',
-          phytoryWorkspaceId: 'ws-chrome',
-          phytorySnapshot: { initialized: true },
-          hiddenWorkItemIds: ['wi-1', 'wi-2'],
-          nodes: [],
-          edges: [],
-          history: emptyHistory(),
-        }, () => renderToStaticMarkup(
-          React.createElement(
-            ReactFlowProvider,
-            null,
-            React.createElement(CanvasToolbar, {
-              lineageActive: false,
-              onToggleLineage: () => {},
-              onNewQuestion: () => {},
-              onImportMaterials: () => {},
-              onQuickSearch: () => {},
-            }),
-          ),
-        ));
-      } finally {
-        clearDomainExtensions();
-      }
+          copy: getCanvasCopy('zh').contextMenu,
+          catalog: {
+            models: [
+              { id: 'harness/agent', name: '宿主默认模型', provider: 'dsh' },
+              {
+                id: 'openai::o3',
+                name: 'o3',
+                provider: 'openai',
+                reasoning: { defaultEffort: 'medium', efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }] },
+              },
+            ],
+            default: { provider: 'openai', model: 'o3' },
+            defaultSelection: { provider: 'openai', model: 'o3', reasoningEffort: 'medium' },
+          },
+          modelDraft: 'openai::o3',
+          effortDraft: 'high',
+          onModelChange: () => {},
+          onEffortChange: () => {},
+          onApply: () => {},
+          onReset: () => {},
+        }),
+      );
     }
 
     export function verifyDefaultChangePreservesHistory() {
@@ -194,19 +210,18 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
         source: 'project',
         projectId: 'proj-channel-test',
         projectName: '通道测试',
-        agentPreset: 'standard',
         agentModel: 'harness/agent',
         agentReasoningEffort: '',
         nodes: [
           { id: 'node-default', position: { x: 0, y: 0 }, data: makeBaseData({ question: '默认节点' }) },
-          { id: 'node-overridden', position: { x: 100, y: 100 }, data: makeBaseData({ question: '覆盖节点', dshPreset: 'research', dshModel: 'harness/agent/deepseek-r1' }) },
+          { id: 'node-overridden', position: { x: 100, y: 100 }, data: makeBaseData({ question: '覆盖节点', dshPreset: 'ptc', dshModel: 'harness/agent/deepseek-r1' }) },
         ],
         edges: [],
         history: emptyHistory(),
       });
       const state = useWorkbench.getState();
-      state.setAgentPreset('research');
       state.setAgentModel('deepseek-account::deepseek-chat');
+      state.setAgentReasoningEffort('high');
       const catalogRoundTripSettingsModel = useWorkbench.getState().agentModel;
       const catalogRoundTripCanvasModel = toCanvasModelId(catalogRoundTripSettingsModel);
       state.setAgentModel('magpie::auto/deepseek-v4.1-flash');
@@ -214,12 +229,13 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
       state.setAgentModel('harness/agent/claude-3.7');
       const updated = useWorkbench.getState();
       return {
-        nextPreset: updated.agentPreset,
         nextModel: updated.agentModel,
+        nextEffort: updated.agentReasoningEffort,
         catalogRoundTripSettingsModel,
         catalogRoundTripCanvasModel,
         nestedCatalogRoundTripSettingsModel,
         defaultNodePreset: updated.nodes.find((n) => n.id === 'node-default')?.data.dshPreset,
+        overrideNodePreset: updated.nodes.find((n) => n.id === 'node-overridden')?.data.dshPreset,
         overrideNodeModel: updated.nodes.find((n) => n.id === 'node-overridden')?.data.dshModel,
       };
     }
@@ -244,7 +260,6 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
         projectId: 'proj-override-badge',
         projectName: '覆盖标签测试',
         locale: 'zh',
-        agentPreset: 'standard',
         agentModel: 'harness/agent',
         agentReasoningEffort: '',
         nodes: [],
@@ -270,6 +285,7 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
       );
       return {
         defaultHtml: wrap('n-def', makeBaseData({ questionDraft: { ...draftBase, requestId: 'n-def' }, dshPreset: 'standard', dshModel: 'harness/agent' })),
+        legacyPresetOnlyHtml: wrap('n-leg', makeBaseData({ questionDraft: { ...draftBase, requestId: 'n-leg' }, dshPreset: 'ptc' })),
         overrideHtml: wrap('n-ovr', makeBaseData({ questionDraft: { ...draftBase, requestId: 'n-ovr' }, dshModel: 'deepseek/r1' })),
         effortOverrideHtml: wrap('n-eff', makeBaseData({ questionDraft: { ...draftBase, requestId: 'n-eff' }, dshReasoningEffort: 'high' })),
       };
@@ -280,24 +296,23 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
   return loaded.exports;
 });
 
-test('CanvasToolbar renders Variant A grouped mode selector with localized preset + ExecutionChannelPicker and hides quick tasks on builtin modes', async () => {
+test('CanvasToolbar narrows execution channel to ExecutionChannelPicker without DomainModePresetSelector and ContextMenuChannelOverridePanel exposes (model, reasoningEffort) only', async () => {
   const harness = await harnessPromise;
-  const singleModeHtml = harness.renderToolbarSingleMode();
-  assert.match(singleModeHtml, /data-canvas-default-channel-group=""/);
-  assert.match(singleModeHtml, /data-toolbar-channel-trigger=""/);
-  assert.match(singleModeHtml, /data-toolbar-model-trigger=""/);
-  assert.match(singleModeHtml, /data-toolbar-preset-select=""/);
-  assert.match(singleModeHtml, /data-domain-mode-trigger="toolbar"/);
-  assert.match(singleModeHtml, /标准模式/);
-  assert.doesNotMatch(singleModeHtml, /data-toolbar-model-select=""/);
-  assert.doesNotMatch(singleModeHtml, /data-quick-tasks-trigger=/);
+  const toolbarHtml = harness.renderToolbarChannelOnly();
+  assert.match(toolbarHtml, /data-canvas-default-channel-group=""/);
+  assert.match(toolbarHtml, /data-toolbar-channel-trigger=""/);
+  assert.match(toolbarHtml, /data-toolbar-model-trigger=""/);
+  assert.doesNotMatch(toolbarHtml, /data-toolbar-preset-select/);
+  assert.doesNotMatch(toolbarHtml, /data-domain-mode-trigger/);
+  assert.doesNotMatch(toolbarHtml, /标准模式|PTC 模式|极简模式|创造模式|执行模式/);
+  assert.doesNotMatch(toolbarHtml, /data-toolbar-model-select=""/);
+  assert.doesNotMatch(toolbarHtml, /data-quick-tasks-trigger=/);
 
-  const multiModeHtml = harness.renderToolbarMultiMode();
-  assert.match(multiModeHtml, /data-toolbar-preset-select=""/);
-  assert.match(multiModeHtml, /data-domain-mode-active="standard"/);
-  assert.match(multiModeHtml, /标准模式/);
-  assert.doesNotMatch(multiModeHtml, /dsh 通用模式/);
-  assert.match(multiModeHtml, /data-toolbar-channel-trigger=""/);
+  const overridePanelHtml = harness.renderContextMenuOverridePanel();
+  assert.match(overridePanelHtml, /data-node-override-model-select=""/);
+  assert.match(overridePanelHtml, /data-node-override-effort-select=""/);
+  assert.doesNotMatch(overridePanelHtml, /data-node-override-preset-select/);
+  assert.doesNotMatch(overridePanelHtml, /执行模式|PTC 模式|极简模式|创造模式/);
 });
 
 test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without duplicate title, removed legacy items, and More menu badge', async () => {
@@ -311,17 +326,24 @@ test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without 
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="undo"[^>]*data-tooltip="撤销（⌘Z）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="redo"[^>]*data-tooltip="重做（⇧⌘Z）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-research-materials-trigger=""[^>]*data-tooltip="添加引用资料"/);
-  assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-canvas-new-triage=""[^>]*data-tooltip="新建接诊单（或启动 \/triage 分诊）"/);
+  // ADR-0037 / #274: New triage moved out of primary toolbar strip into right More menu
+  assert.doesNotMatch(html, /data-canvas-new-triage=""/, 'New triage icon button must be removed from primary toolbar strip');
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="layout"[^>]*data-tooltip="整理布局（自动横向排布）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-canvas-lens-toggle=""[^>]*data-tooltip=/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-highlight-lineage=""[^>]*data-tooltip=/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-canvas-quick-search-trigger=""[^>]*data-tooltip="速查节点或命令（⌘K）"/);
 
   const tooltipTags = html.match(/<[^>]+data-tooltip="[^"]*"[^>]*>/g) ?? [];
-  assert.ok(tooltipTags.length >= 9, `expected at least 9 [data-tooltip] elements in toolbar, got ${tooltipTags.length}`);
+  assert.ok(tooltipTags.length >= 8, `expected at least 8 [data-tooltip] elements in toolbar, got ${tooltipTags.length}`);
   for (const tag of tooltipTags) {
     assert.equal(/\btitle=/.test(tag), false, `element with data-tooltip must not duplicate native title: ${tag}`);
   }
+
+  // More menu exposes New triage item even on an unbound canvas when writable
+  const moreOpenHtml = harness.renderToolbarMoreOpen();
+  assert.match(moreOpenHtml, /data-toolbar-more-menu=""/);
+  assert.match(moreOpenHtml, /role="menuitem"[^>]*data-canvas-new-triage=""/);
+  assert.match(moreOpenHtml, /新建接诊单/);
 
   // Removed legacy toolbar entries
   assert.doesNotMatch(html, /合并提问/);
@@ -338,22 +360,26 @@ test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without 
   assert.match(html, /<span class="wb-toolbar-badge">2<\/span>/);
 });
 
-test('Canvas channel control: default model/preset updates round-trip provider::model without mutating historic nodes', async () => {
+test('Canvas channel control: default (model, reasoningEffort) updates round-trip provider::model without mutating historic nodes', async () => {
   const harness = await harnessPromise;
   const result = harness.verifyDefaultChangePreservesHistory();
-  assert.equal(result.nextPreset, 'research');
+  assert.equal(result.nextEffort, 'high');
   assert.equal(result.catalogRoundTripSettingsModel, 'harness/agent/deepseek-account/deepseek-chat');
   assert.equal(result.catalogRoundTripCanvasModel, 'deepseek-account::deepseek-chat');
   assert.equal(result.nestedCatalogRoundTripSettingsModel, 'harness/agent/magpie/auto/deepseek-v4.1-flash');
   assert.equal(result.nextModel, 'harness/agent/claude-3.7');
   assert.equal(result.defaultNodePreset, undefined);
+  assert.equal(result.overrideNodePreset, 'ptc');
   assert.equal(result.overrideNodeModel, 'harness/agent/deepseek-r1');
 });
 
-test('ThoughtNodeCard renders override badge only when node deviates from canvas defaults (model or reasoning effort)', async () => {
+test('ThoughtNodeCard / CanvasDraftNodeCard render override badge only when node deviates in model or reasoning effort (ignoring legacy dshPreset)', async () => {
   const harness = await harnessPromise;
-  const { defaultHtml, overrideHtml, effortOverrideHtml } = harness.renderThoughtOverrideStates();
+  const { defaultHtml, legacyPresetOnlyHtml, overrideHtml, effortOverrideHtml } = harness.renderThoughtOverrideStates();
   assert.doesNotMatch(defaultHtml, /data-node-override-badge=""/);
+  assert.doesNotMatch(legacyPresetOnlyHtml, /data-node-override-badge=""/);
+  assert.doesNotMatch(legacyPresetOnlyHtml, /PTC 模式|执行模式/);
+  assert.doesNotMatch(defaultHtml, /data-domain-mode-trigger|data-draft-preset-select/);
   assert.match(overrideHtml, /data-node-override-badge=""/);
   assert.match(overrideHtml, /deepseek\/r1/);
   assert.match(effortOverrideHtml, /data-node-override-badge=""/);

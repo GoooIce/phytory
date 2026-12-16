@@ -13,7 +13,6 @@ import {
 import { compositionQuestion, type ResearchComposition } from '../lib/canvas-drafts.ts';
 import { datasetVersion, searchEntities } from '../lib/host-bridge.ts';
 import { Icon } from '../canvas/icons.tsx';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 
 export type EntityType = 'gene' | 'metabolite' | 'microbe' | 'root_trait' | 'variant';
@@ -178,7 +177,6 @@ export function useResearchComposer(initial?: ResearchComposition) {
 }
 
 export function ResearchComposer({ controller }: { controller: ReturnType<typeof useResearchComposer> }) {
-  useDomainExtensions();
   const exampleLabel = getResearchExampleLabel();
   const { mode, setMode, side, setSide, condition, setCondition, direction, setDirection, type, setType, query, setQuery, results, setResults, selected, loading, searched, error, search, pick, chooseSide, remove, version, versionError, liveVersion, setVersion, identityIssues, exampleLoading, fillExample, refreshVersion, versionLoading } = controller;
   return (

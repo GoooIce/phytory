@@ -1,4 +1,3 @@
-import { useSyncExternalStore, type ComponentType } from 'react';
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { ResearchEntity } from './structured-research/index.ts';
 
@@ -20,22 +19,6 @@ export interface DomainCanvasExampleSourceReturn {
   fixture: boolean;
 }
 
-export interface DomainCanvasExampleSignalPanelRow {
-  id: string;
-  name: string;
-  cells: readonly string[];
-}
-
-export interface DomainCanvasExampleSignalPanel {
-  signalSummary: string;
-  signalCaption: string;
-  signalAriaLabel: string;
-  points: ReadonlyArray<readonly [number, number]>;
-  tableSummary: string;
-  tableHeaders: readonly string[];
-  rows: readonly DomainCanvasExampleSignalPanelRow[];
-}
-
 export interface DomainCanvasExampleDescriptor {
   id: string;
   optionLabel: string;
@@ -55,7 +38,6 @@ export interface DomainCanvasExampleDescriptor {
     expectedSources: string[];
   }) => string;
   sourceReturns?: (node: WorkbenchNode, nodes: WorkbenchNode[]) => DomainCanvasExampleSourceReturn[];
-  signalPanel?: (step?: string) => DomainCanvasExampleSignalPanel | null;
 }
 
 export interface DomainCorpusDescriptor {
@@ -99,29 +81,6 @@ export interface DomainLegacyEntityAlias {
 
 export type DomainCisProvenanceValidator = (value: Record<string, unknown>) => boolean;
 
-export interface DomainComposedViewBlockDescriptor {
-  extensionType: string;
-  label: string;
-  component: ComponentType<{
-    id: string;
-    kind: string;
-    title?: string;
-    markdown?: string;
-    source?: unknown;
-    payload?: unknown;
-    readOnly?: boolean;
-  }>;
-}
-
-export interface DomainDraftFormDescriptor {
-  id: string;
-  label: string;
-  component: ComponentType<{
-    nodeId: string;
-    readOnly: boolean;
-  }>;
-}
-
 export interface DomainExtensionDescriptor {
   id: string;
   name?: string;
@@ -133,15 +92,12 @@ export interface DomainExtensionDescriptor {
   researchExample?: DomainResearchExampleDescriptor;
   legacyEntityAliases?: readonly DomainLegacyEntityAlias[];
   cisProvenanceValidator?: DomainCisProvenanceValidator;
-  composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
-  draftForms?: readonly DomainDraftFormDescriptor[];
 }
 
 export interface DomainExtensionRegistryApi {
   registerDomainExtension: (descriptor: DomainExtensionDescriptor) => void;
   clearDomainExtensions: () => void;
   getDomainExtensions: () => readonly DomainExtensionDescriptor[];
-  useDomainExtensions: () => readonly DomainExtensionDescriptor[];
   getDomainCanvasExamples: () => readonly DomainCanvasExampleDescriptor[];
   getDomainCorpora: () => readonly DomainCorpusDescriptor[];
   getDomainSlashSkills: () => readonly DomainSlashSkillDescriptor[];
@@ -150,25 +106,10 @@ export interface DomainExtensionRegistryApi {
   getDomainPredictionPolicy: () => DomainPredictionPolicyDescriptor | null;
   getDomainResearchExample: () => DomainResearchExampleDescriptor | null;
   getDomainCisProvenanceValidator: () => DomainCisProvenanceValidator | null;
-  getDomainComposedViewBlocks: () => readonly DomainComposedViewBlockDescriptor[];
-  getDomainDraftForms: () => readonly DomainDraftFormDescriptor[];
 }
 
 let registeredExtensions: readonly DomainExtensionDescriptor[] = [];
-let cachedComposedViewBlocks: readonly DomainComposedViewBlockDescriptor[] = Object.freeze([]);
-let cachedDraftForms: readonly DomainDraftFormDescriptor[] = Object.freeze([]);
 const listeners = new Set<() => void>();
-
-function rebuildDerivedSnapshots(): void {
-  const blocks: DomainComposedViewBlockDescriptor[] = [];
-  const forms: DomainDraftFormDescriptor[] = [];
-  for (const ext of registeredExtensions) {
-    if (Array.isArray(ext.composedViewBlocks)) blocks.push(...ext.composedViewBlocks);
-    if (Array.isArray(ext.draftForms)) forms.push(...ext.draftForms);
-  }
-  cachedComposedViewBlocks = Object.freeze(blocks);
-  cachedDraftForms = Object.freeze(forms);
-}
 
 function emitChange(): void {
   for (const listener of listeners) {
@@ -187,10 +128,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function getSnapshot(): readonly DomainExtensionDescriptor[] {
-  return registeredExtensions;
-}
-
 export function registerDomainExtension(descriptor: DomainExtensionDescriptor): void {
   if (!descriptor || typeof descriptor.id !== 'string' || descriptor.id.trim() === '') return;
   const id = descriptor.id.trim();
@@ -203,13 +140,11 @@ export function registerDomainExtension(descriptor: DomainExtensionDescriptor): 
   } else {
     registeredExtensions = Object.freeze([...registeredExtensions, normalized]);
   }
-  rebuildDerivedSnapshots();
   emitChange();
 }
 
 export function clearDomainExtensions(): void {
   registeredExtensions = [];
-  rebuildDerivedSnapshots();
   emitChange();
 }
 
@@ -219,10 +154,6 @@ export function getDomainExtensions(): readonly DomainExtensionDescriptor[] {
 
 export function subscribeDomainExtensions(listener: () => void): () => void {
   return subscribe(listener);
-}
-
-export function useDomainExtensions(): readonly DomainExtensionDescriptor[] {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function getDomainCanvasExamples(): readonly DomainCanvasExampleDescriptor[] {
@@ -331,27 +262,10 @@ export function getDomainCisProvenanceValidator(): DomainCisProvenanceValidator 
   return null;
 }
 
-export function getDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
-  return cachedComposedViewBlocks;
-}
-
-export function useDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
-  return useSyncExternalStore(subscribe, getDomainComposedViewBlocks, getDomainComposedViewBlocks);
-}
-
-export function getDomainDraftForms(): readonly DomainDraftFormDescriptor[] {
-  return cachedDraftForms;
-}
-
-export function useDomainDraftForms(): readonly DomainDraftFormDescriptor[] {
-  return useSyncExternalStore(subscribe, getDomainDraftForms, getDomainDraftForms);
-}
-
 export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
   registerDomainExtension,
   clearDomainExtensions,
   getDomainExtensions,
-  useDomainExtensions,
   getDomainCanvasExamples,
   getDomainCorpora,
   getDomainSlashSkills,
@@ -360,6 +274,4 @@ export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.fre
   getDomainPredictionPolicy,
   getDomainResearchExample,
   getDomainCisProvenanceValidator,
-  getDomainComposedViewBlocks,
-  getDomainDraftForms,
 });
