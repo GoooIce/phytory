@@ -30,7 +30,6 @@ import {
   localizeReasoningEffortLabel,
   shortModelDisplayName,
 } from '../lib/execution-channel.ts';
-import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -71,7 +70,6 @@ function DraftRetryChannelStrip({
   } = resolveExecutionChannelPickerView({
     dshModel,
     dshReasoningEffort,
-    agentPreset: '',
     agentModel,
     agentReasoningEffort,
     catalog,
@@ -96,7 +94,6 @@ function DraftRetryChannelStrip({
               agentModel,
               agentReasoningEffort,
               catalog,
-              includePreset: false,
             }),
             true,
           );
@@ -184,14 +181,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
   const title = issue ?? goal ?? draft.question;
   const agentModel = useWorkbench(state => state.agentModel);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
-  const draftForms = useDomainDraftForms();
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
     data,
-    agentPreset,
     agentModel,
     agentReasoningEffort,
     locale,
@@ -383,14 +377,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           />
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
-        {!sent && draftForms.length > 0 ? (
-          <div className="wb-draft-extension-forms nodrag nopan" data-draft-extension-forms={id}>
-            {draftForms.map(form => {
-              const FormComponent = form.component;
-              return <FormComponent key={form.id} nodeId={id} readOnly={readOnly} />;
-            })}
-          </div>
-        ) : null}
         {data.waitWhatResult ? (
           <WaitWhatInlineBox
             nodeId={id}

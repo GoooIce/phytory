@@ -2,7 +2,7 @@ import { defaultWorkbench, type WorkbenchStoreInstance } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
-import { localizePresetLabel, localizeReasoningEffortLabel, shortModelDisplayName } from '../execution-channel.ts';
+import { localizeReasoningEffortLabel, shortModelDisplayName } from '../execution-channel.ts';
 import { observeExecution } from '../structured-research/index.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
 import {
@@ -614,13 +614,11 @@ export async function sendDshTurn(
 }
 
 export function getNodeChannelOverride(
-  data: Pick<WorkbenchNode['data'], 'dshPreset' | 'dshModel' | 'dshReasoningEffort'>,
-  defaultPreset: string,
+  data: Pick<WorkbenchNode['data'], 'dshModel' | 'dshReasoningEffort'>,
   defaultModel: string,
   defaultReasoningEffort = '',
   locale: WorkbenchLocale = 'zh',
 ): {
-  hasPresetOverride: boolean;
   hasModelOverride: boolean;
   hasReasoningEffortOverride: boolean;
   isOverridden: boolean;
@@ -632,15 +630,11 @@ export function getNodeChannelOverride(
   const normalizedNodeEffort = typeof data.dshReasoningEffort === 'string'
     ? data.dshReasoningEffort.trim()
     : '';
-  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== defaultPreset);
   const hasModelOverride = Boolean(normalizedNodeModel && normalizedNodeModel !== normalizedDefaultModel);
   const hasReasoningEffortOverride = Boolean(
     normalizedNodeEffort && normalizedNodeEffort !== normalizedDefaultEffort,
   );
-  const isOverridden = hasPresetOverride || hasModelOverride || hasReasoningEffortOverride;
-  const presetLabel = hasPresetOverride && data.dshPreset
-    ? localizePresetLabel(data.dshPreset, undefined, locale)
-    : null;
+  const isOverridden = hasModelOverride || hasReasoningEffortOverride;
   const effortLabel = hasReasoningEffortOverride
     ? localizeReasoningEffortLabel(normalizedNodeEffort, undefined, locale)
     : null;
@@ -648,10 +642,9 @@ export function getNodeChannelOverride(
     ? shortModelDisplayName(normalizedNodeModel, locale)
     : null;
   const label = isOverridden
-    ? [presetLabel, modelLabel, effortLabel].filter(Boolean).join(' · ')
+    ? [modelLabel, effortLabel].filter(Boolean).join(' · ')
     : null;
   return {
-    hasPresetOverride,
     hasModelOverride,
     hasReasoningEffortOverride,
     isOverridden,

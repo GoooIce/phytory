@@ -116,7 +116,7 @@ test('F6 compact preview: stripMarkdown and CompactCitationResponse summarize Ma
   }
 });
 
-test('F4 retry strip: reopened failed draft card keeps model/effort/reset in retry strip and exposes a single unified mode selector', async () => {
+test('F4 retry strip: reopened failed draft card keeps model/effort/reset in retry strip without execution mode selector or legacy preset badge', async () => {
   const harness = await loadTsxHarness<{
     renderReopenedDraft: () => string;
   }>({
@@ -163,7 +163,6 @@ test('F4 retry strip: reopened failed draft card keeps model/effort/reset in ret
           switchingProject: init.switchingProject,
           nodes: init.nodes,
           edges: init.edges,
-          agentPreset: init.agentPreset,
           agentModel: init.agentModel,
           agentReasoningEffort: init.agentReasoningEffort,
         };
@@ -177,7 +176,6 @@ test('F4 retry strip: reopened failed draft card keeps model/effort/reset in ret
             presentation: false,
             switchingProject: false,
             locale: 'zh',
-            agentPreset: 'standard',
             agentModel: 'harness/agent',
             agentReasoningEffort: '',
             nodes: graph.nodes,
@@ -195,7 +193,6 @@ test('F4 retry strip: reopened failed draft card keeps model/effort/reset in ret
             switchingProject: false,
             nodes: useWorkbench.getState().nodes,
             edges: useWorkbench.getState().edges,
-            agentPreset: 'standard',
             agentModel: 'harness/agent',
             agentReasoningEffort: '',
           });
@@ -230,13 +227,12 @@ test('F4 retry strip: reopened failed draft card keeps model/effort/reset in ret
     assert.match(html, /恢复默认/);
     assert.doesNotMatch(
       html,
-      /data-draft-retry-preset-select/,
-      'DraftRetryChannelStrip must NOT render a duplicate mode <select> above the bottom mode selector',
+      /data-draft-retry-preset-select|data-domain-mode-trigger/,
+      'Reopened draft card must NOT render any execution mode selector (ADR-0037 / #274)',
     );
-    const modeTriggers = html.match(/data-domain-mode-trigger="draft"/g) ?? [];
-    assert.equal(modeTriggers.length, 1, 'Reopened draft card must expose exactly one unified mode selector in its bottom bar');
-    // Override badge in draft head must also omit internal provider:: prefix
-    assert.match(html, /data-node-override-badge=""[^>]*>PTC 模式 · deepseek-r1 · 高</);
+    // Override badge in draft head narrows to (model, reasoningEffort) and omits legacy preset & provider:: prefix
+    assert.match(html, /data-node-override-badge=""[^>]*>deepseek-r1 · 高</);
+    assert.doesNotMatch(html, /PTC 模式|执行模式/);
     assert.doesNotMatch(html, /data-node-override-badge=""[^>]*deepseek-account::/);
   } finally {
     await harness.dispose();

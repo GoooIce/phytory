@@ -623,12 +623,13 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.equal(helperDecisions.narrow624, true, '680px viewport with 56px sidebar (~624px) must collapse view helpers');
   assert.equal(helperDecisions.withHostDrift840, true, 'host drift notice widens threshold cleanly');
 
-  // Wide unbound toolbar renders view helpers inline and hides More trigger when no workspace tools/hidden items exist
+  // Wide unbound toolbar renders view helpers inline and keeps More trigger for relocated New triage item (ADR-0037 / #274)
   assert.match(wideUnboundHtml, /data-toolbar-overflow-collapsed="false"/);
   assert.match(wideUnboundHtml, /data-workbench-action="layout"/);
   assert.match(wideUnboundHtml, /data-canvas-lens-toggle=""/);
   assert.match(wideUnboundHtml, /data-highlight-lineage=""/);
-  assert.doesNotMatch(wideUnboundHtml, /data-toolbar-more-trigger=""/);
+  assert.doesNotMatch(wideUnboundHtml, /data-canvas-new-triage=""/);
+  assert.match(wideUnboundHtml, /data-toolbar-more-trigger=""/);
 
   // Narrow unbound toolbar folds view helpers out of inline row and surfaces More trigger even with 0 hidden items
   assert.match(narrowUnboundClosedHtml, /data-toolbar-overflow-collapsed="true"/);
@@ -679,9 +680,10 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.doesNotMatch(wideEnWithDriftHtml, /[\u4e00-\u9fff]/, 'en wide CanvasToolbar + host drift pill must contain zero CJK');
   assert.doesNotMatch(wideEnWithDriftHtml, /\stitle=/, 'CanvasToolbar must use unified data-tooltip with zero native title=');
 
-  assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-more-menu=""/);
+  assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-more-menu=""[\s\S]*?data-canvas-new-triage=""/);
   assert.match(narrowEnOpenAllToolsHtml, /Auto-layout/);
   assert.match(narrowEnOpenAllToolsHtml, /Lineage path/);
+  assert.match(narrowEnOpenAllToolsHtml, /New triage item/);
   assert.match(narrowEnOpenAllToolsHtml, /Retro proposal/);
   assert.match(narrowEnOpenAllToolsHtml, /Human wizard/);
   assert.match(narrowEnOpenAllToolsHtml, /Restore hidden \(1\)/);
@@ -699,11 +701,11 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.match(narrowEnClosedWithDriftHtml, /wb-toolbar-badge--dot wb-toolbar-badge--warn/);
   assert.match(narrowEnClosedWithDriftHtml, /data-canvas-quick-search-trigger=""/);
 
-  // Narrow @container wb-canvas-toolbar (max-width: 780px) shrinks mode, quick-tasks, and channel triggers cleanly
+  // Narrow @container wb-canvas-toolbar (max-width: 780px) shrinks channel trigger cleanly without retired .wb-dm-trigger
   const cq780Idx = css.indexOf('@container wb-canvas-toolbar (max-width: 780px)');
   assert.ok(cq780Idx >= 0, 'expected @container wb-canvas-toolbar (max-width: 780px) rule');
   const cq780Slice = css.slice(cq780Idx);
-  assert.match(cq780Slice, /\.wb-dm-trigger\s*\{[^}]*max-width:\s*116px;/);
+  assert.doesNotMatch(css, /\.wb-dm-trigger\b/);
   assert.match(cq780Slice, /\.wb-qt-trigger\s*\{[^}]*min-width:\s*0;/);
   assert.match(cq780Slice, /\.wb-channel-trigger\s*\{[^}]*max-width:\s*128px;/);
 });

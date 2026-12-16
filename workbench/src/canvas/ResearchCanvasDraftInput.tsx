@@ -45,9 +45,6 @@ import {
 } from '../lib/materials/reference-submission-gate.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
-import { useHostPresets } from '../lib/host-environment-port.ts';
-import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -104,12 +101,9 @@ export function ResearchCanvasDraftInput({
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
-  const domainExtensions = useDomainExtensions();
-  const presets = useHostPresets(locale);
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
@@ -154,7 +148,7 @@ export function ResearchCanvasDraftInput({
   const passModeState = draft ? resolveDraftPassModeState(draft, nodes) : null;
   const parentId = passModeState?.primaryParentId;
   const parent = passModeState?.primaryParent;
-  const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
+  const activePreset = DEFAULT_DSH_PRESET;
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
   const activeModelHealth = useSyncExternalStore(
     subscribeModelHealth,
@@ -221,7 +215,6 @@ export function ResearchCanvasDraftInput({
     workspaceId: skillWorkspaceId,
     sessionId: parentSessionId,
     activePreset,
-    domainExtensionsVersion: domainExtensions,
     getExtraMentionItems: getCanvasExtraMentions,
     buildWorkspaceMentions: buildCanvasWorkspaceMentions,
     onSelectMentionOption: handleSelectCanvasMention,
@@ -535,12 +528,6 @@ export function ResearchCanvasDraftInput({
     } finally {
       flight.current = false; setBusy(false);
     }
-  };
-
-  const handleSelectDraftPreset = (nextPresetId: string) => {
-    if (wireLocked) return;
-    const nextOverride = nextPresetId === agentPreset ? undefined : nextPresetId;
-    useWorkbench.getState().updateNodeData(nodeId, { dshPreset: nextOverride }, false);
   };
 
   const handlePinWorkspacePath = async (target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string }) => {
@@ -1025,17 +1012,6 @@ export function ResearchCanvasDraftInput({
       {(error || view?.error) ? <p role="alert" style={{ color: 'var(--color-status-danger)', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
-        <DomainModePresetSelector
-          scope="draft"
-          value={activePreset}
-          defaultPreset={agentPreset}
-          presets={presets}
-          locale={locale}
-          disabled={wireLocked}
-          compact
-          openUp
-          onSelect={handleSelectDraftPreset}
-        />
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"

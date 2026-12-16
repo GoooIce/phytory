@@ -13,12 +13,11 @@ import type { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { resolveExecutionChannelPickerView } from '../lib/canvas-node-actions.ts';
 import type { ContextSubmenuId, SubmenuPlacementSide } from '../lib/context-menu-layout.ts';
 import {
-  localizePresetLabel,
   localizeReasoningEffortLabel,
   reconcileReasoningEffort,
   resolveModelCatalogEntry,
 } from '../lib/execution-channel.ts';
-import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
+import type { HostModelCatalog } from '../lib/host-bridge.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import { Icon, type IconName } from './icons.tsx';
 
@@ -214,12 +213,9 @@ export function ContextMenuInlineTitlePanel({
 export interface ContextMenuChannelOverridePanelProps {
   locale: WorkbenchLocale;
   copy: ContextMenuCopy;
-  presets: readonly DshPresetOption[];
   catalog: HostModelCatalog;
-  presetDraft: string;
   modelDraft: string;
   effortDraft: string;
-  onPresetChange: (next: string) => void;
   onModelChange: (nextModel: string, nextEffort: string) => void;
   onEffortChange: (next: string) => void;
   onApply: () => void;
@@ -229,12 +225,9 @@ export interface ContextMenuChannelOverridePanelProps {
 export function ContextMenuChannelOverridePanel({
   locale,
   copy,
-  presets,
   catalog,
-  presetDraft,
   modelDraft,
   effortDraft,
-  onPresetChange,
   onModelChange,
   onEffortChange,
   onApply,
@@ -246,7 +239,6 @@ export function ContextMenuChannelOverridePanel({
     localizedEfforts,
     hostDefaultLabel,
   } = resolveExecutionChannelPickerView({
-    agentPreset: presetDraft,
     agentModel: modelDraft,
     agentReasoningEffort: effortDraft,
     catalog,
@@ -261,25 +253,6 @@ export function ContextMenuChannelOverridePanel({
     >
       <div className="wb-menu-override-title">{copy.overrideChannelTitle}</div>
       <div className="wb-menu-override-fields">
-        {presets.length >= 2 ? (
-          <label className="wb-menu-override-field">
-            <span>{copy.overrideMode}</span>
-            <select
-              aria-label={copy.overrideModeAria}
-              className="wb-menu-override-select"
-              data-node-override-preset-select=""
-              value={presetDraft}
-              onChange={(event) => onPresetChange(event.target.value)}
-            >
-              {presets.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
-              ))}
-              {!presets.some((item) => item.id === presetDraft) ? (
-                <option value={presetDraft}>{localizePresetLabel(presetDraft, undefined, locale)}</option>
-              ) : null}
-            </select>
-          </label>
-        ) : null}
         <label className="wb-menu-override-field">
           <span>{copy.overrideModel}</span>
           <select

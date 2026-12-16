@@ -39,7 +39,7 @@ import {
   type WorkbenchNode,
   type WorkbenchNodeData,
 } from './model.ts';
-import { DEFAULT_EXECUTION_BUDGET, type AgentRoleChoice } from './settings.ts';
+import { DEFAULT_EXECUTION_BUDGET } from './settings.ts';
 
 export {
   createWorkbenchStore,
@@ -425,10 +425,8 @@ export interface TestCanvasGraphSeed {
   nodes?: WorkbenchNode[];
   edges?: WorkbenchEdge[];
   phytoryWorkspaceId?: string | null;
-  agentPreset?: string;
   agentModel?: string;
   agentReasoningEffort?: string;
-  agentRole?: AgentRoleChoice | null;
   extraProjects?: Record<string, { name?: string; nodes: WorkbenchNode[]; edges: WorkbenchEdge[] }>;
 }
 
@@ -621,10 +619,8 @@ export function createTestCanvasTurnEnv(seed: {
     nodes: structuredClone(g.nodes ?? []),
     edges: structuredClone(g.edges ?? []),
     phytoryWorkspaceId: g.phytoryWorkspaceId ?? null,
-    agentPreset: g.agentPreset ?? 'standard',
     agentModel: g.agentModel ?? 'deepseek-reasoner',
     agentReasoningEffort: g.agentReasoningEffort ?? 'high',
-    agentRole: g.agentRole ?? null,
     revision: 0,
   });
 
