@@ -351,8 +351,8 @@ export function ReportFocusedView({
                 data-report-view-id={effectiveArtifactViewId}
               >
                 {isEn
-                  ? `v${effectiveArtifactRevision} · ${effectiveArtifactViewId}`
-                  : `修订 v${effectiveArtifactRevision} · ${effectiveArtifactViewId}`}
+                  ? `v${effectiveArtifactRevision}`
+                  : `修订 v${effectiveArtifactRevision}`}
               </span>
               {isArtifactSessionSandbox ? (
                 <span className="wb-gen-artifact-sandbox-pill">
@@ -382,7 +382,7 @@ export function ReportFocusedView({
                   : '1/1'
               }
             >
-              {`v${effectiveViewVersionMeta ? `${effectiveViewVersionMeta.versionNumber}/${effectiveViewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+              {`v${effectiveViewVersionMeta ? `${effectiveViewVersionMeta.versionNumber}/${effectiveViewVersionMeta.totalVersions}` : '1/1'}`}
             </span>
           ) : null}
           {effectiveExcludeMissing !== undefined && (card.subscribesTo || typeof card.excludeSemanticMissing === 'boolean') ? (
