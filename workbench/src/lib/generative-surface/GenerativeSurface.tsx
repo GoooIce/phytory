@@ -805,7 +805,7 @@ export function createExplorationCatalog<TContext = unknown>(
       render: ({ props }) => (
         <div className="wb-gen-kpi-strip" data-gen-block="KpiStrip">
           {props.subtitle ? <div className="wb-gen-subtitle">{props.subtitle}</div> : null}
-          <div className="wb-gen-kpi-items">
+          <div className="wb-gen-kpi-items" data-kpi-count={props.items.length}>
             {props.items.map((item, idx) => (
               <div
                 key={`${item.label}-${idx}`}

@@ -1050,7 +1050,7 @@ export function ReportStageCard({
                   : '1/1'
               }
             >
-              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'}`}
             </span>
           ) : null}
           {pinned ? (

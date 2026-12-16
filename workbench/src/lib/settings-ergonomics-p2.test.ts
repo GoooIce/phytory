@@ -663,3 +663,61 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   assert.equal(getCanvasCopy('zh').contextMenu.toastCopied, '已复制到剪贴板');
   assert.equal(getCanvasCopy('en').contextMenu.toastCopied, 'Copied to clipboard');
 });
+
+test('S2 (#272): Settings advanced <details> chevron rotates on [open] via direct > summary without leaking to nested closed disclosures', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runSettingsScenarios();
+
+  // Rendered Settings markup contains outer advanced details and nested endpoint disclosure, each with its own direct <summary> chevron
+  assert.match(
+    out.advancedHtml,
+    /<details[^>]*class="wb-card-view-advanced-details"[^>]*><summary class="wb-card-view-advanced-summary">[\s\S]*?wb-card-view-disclosure-chevron[\s\S]*?<\/summary>/,
+  );
+  assert.match(
+    out.advancedHtml,
+    /<details[^>]*class="wb-card-view-disclosure"[^>]*><summary class="wb-card-view-disclosure-summary">[\s\S]*?wb-card-view-disclosure-chevron[\s\S]*?<\/summary>/,
+  );
+
+  const rawCss = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
+
+  let rotatesAdvancedDirect = false;
+  let rotatesDisclosureDirect = false;
+  const leakyDescendantSelectors: string[] = [];
+
+  for (const match of css.matchAll(leafRuleRe)) {
+    const selectorGroup = match[1].trim();
+    const body = match[2];
+    if (!/transform\s*:\s*rotate\(\s*90deg\s*\)|rotate\s*:\s*90deg\b/i.test(body)) continue;
+
+    for (const rawSel of selectorGroup.split(',')) {
+      const sel = rawSel.trim().replace(/\s+/g, ' ');
+      if (/\.wb-card-view-advanced-details\[open\]\s*>\s*summary\b[\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
+        rotatesAdvancedDirect = true;
+      } else if (/\.wb-card-view-advanced-details\[open\][\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
+        leakyDescendantSelectors.push(sel);
+      }
+
+      if (/\.wb-card-view-disclosure\[open\]\s*>\s*summary\b[\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
+        rotatesDisclosureDirect = true;
+      }
+    }
+  }
+
+  assert.equal(
+    rotatesAdvancedDirect,
+    true,
+    'expected .wb-card-view-advanced-details[open] > summary .wb-card-view-disclosure-chevron to rotate 90deg',
+  );
+  assert.equal(
+    rotatesDisclosureDirect,
+    true,
+    'expected .wb-card-view-disclosure[open] > summary .wb-card-view-disclosure-chevron to rotate 90deg',
+  );
+  assert.deepEqual(
+    leakyDescendantSelectors,
+    [],
+    `outer .wb-card-view-advanced-details[open] must scope chevron rotation through direct "> summary" so nested closed disclosures are not rotated: ${leakyDescendantSelectors.join(', ')}`,
+  );
+});

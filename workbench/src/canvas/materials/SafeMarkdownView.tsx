@@ -593,7 +593,7 @@ function renderBlocks(
                   {blockStreaming
                     ? (en ? 'Generative Exploration · Streaming' : '生成式探索块 · 流式生成中')
                     : (en ? 'Generative Exploration' : '生成式探索块')}
-                  {fenceInfo.viewId ? ` · ${fenceInfo.title ? `${fenceInfo.title} (${fenceInfo.viewId})` : fenceInfo.viewId}` : ''}
+                  {fenceInfo.title ? ` · ${fenceInfo.title}` : ''}
                 </span>
                 {!blockStreaming && !binding.readOnly && (binding.onPinUiFence || binding.onSendUiFenceToCanvas) ? (
                   <div className="wb-gen-fence-actions nodrag nopan">

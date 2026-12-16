@@ -1312,22 +1312,24 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
   }
 });
 
-test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identifiers in <th scope="row"> and workbench.css scopes uppercase headers strictly to thead th', async () => {
+test('S1 (#272) & F7 (#253): scientific table column/row headers preserve exact casing (p值, pH, mRNA, kDa, qPCR, log2FC) with zero forced uppercase in workbench.css', async () => {
   const { readFileSync } = await import('node:fs');
   const { resolve } = await import('node:path');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
 
+  const scientificColumns = ['靶标符号', 'p值', 'pH', 'mRNA', 'kDa', 'qPCR', 'log2FC'] as const;
   const scientificIdentifiers = ['mRNA', 'pH', 'Co', 'CO', 'IC50', 'Ki', 'Channel-A1'] as const;
   const code = [
     'tbl = DataTable(',
-    '  ["靶标符号", "测定值", "单位"],',
+    `  ${JSON.stringify(scientificColumns)},`,
     '  [',
-    '    ["mRNA", 14.2, "TPM"],',
-    '    ["pH", 7.38, "—"],',
-    '    ["Co", 0.42, "µmol/L"],',
-    '    ["CO", 1.85, "ppm"],',
-    '    ["IC50", 12.6, "nM"],',
-    '    ["Ki", 3.4, "nM"],',
-    '    ["Channel-A1", 98.1, "%"]',
+    '    ["mRNA", 0.0021, 7.38, 14.2, 42.5, 21.3, 1.84],',
+    '    ["pH", 0.041, 7.40, 8.9, 18.0, 24.1, -0.62],',
+    '    ["Co", 0.12, 7.35, 3.1, 58.9, 28.4, 0.15],',
+    '    ["CO", 0.0004, 7.32, 19.8, 28.0, 19.6, 2.31],',
+    '    ["IC50", 0.008, 7.42, 11.4, 65.2, 22.0, -1.45],',
+    '    ["Ki", 0.019, 7.39, 9.7, 51.3, 23.5, -0.98],',
+    '    ["Channel-A1", 0.0001, 7.41, 25.6, 110.4, 18.2, 3.12]',
     '  ],',
     '  "大小写敏感科研符号核对表"',
     ')',
@@ -1349,7 +1351,11 @@ test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identi
   assert.ok(tbodyMatch, 'expected DataTable <tbody>');
 
   const colHeaders = [...theadMatch[1].matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
-  assert.deepEqual(colHeaders, ['靶标符号', '测定值', '单位']);
+  assert.deepEqual(
+    colHeaders,
+    [...scientificColumns],
+    'DataTable <th scope="col"> cells must preserve exact scientific column header casing',
+  );
 
   const rowHeaders = [...tbodyMatch[1].matchAll(/<th scope="row"(?:\s+class="[^"]*")?>([^<]+)<\/th>/g)].map(
     (m) => m[1],
@@ -1361,40 +1367,57 @@ test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identi
   );
   assert.doesNotMatch(tbodyMatch[1], />MRNA<|>PH<|>IC50\s*<\/td>|>CHANNEL-A1</);
 
-  // CSS contract: strip comments and verify uppercase table rules in workbench.css are scoped strictly to `thead th`
+  // Markdown table in SafeMarkdownView (used in Canvas Right Drawer) also preserves exact header casing
+  const mdTableHtml = renderToStaticMarkup(
+    React.createElement(SafeMarkdownView, {
+      text: [
+        '| 指标 | p值 | pH | mRNA | kDa | qPCR | log2FC |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+        '| 药物组 | 0.003 | 7.38 | 14.2 | 42.5 | 21.3 | 1.84 |',
+      ].join('\n'),
+    }),
+  );
+  const mdThead = mdTableHtml.match(/<thead>([\s\S]*?)<\/thead>/)?.[1] ?? '';
+  for (const header of ['p值', 'pH', 'mRNA', 'kDa', 'qPCR', 'log2FC']) {
+    assert.ok(mdThead.includes(`>${header}<`), `Markdown table header must preserve "${header}"`);
+  }
+
+  // CSS contract: strip comments and verify ZERO table header/cell rules in workbench.css force uppercase
   const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
 
   const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
-  const tableHeaderUppercaseSelectors: string[] = [];
+  const tableUppercaseViolations: string[] = [];
+  let theadRuleBody = '';
   for (const match of css.matchAll(leafRuleRe)) {
     const selectorGroup = match[1].trim();
     const body = match[2];
     const hasUppercase =
       /\buppercase\b/.test(body) || /text-transform\s*:\s*uppercase\b/i.test(body);
-    if (!hasUppercase) continue;
 
     for (const rawSel of selectorGroup.split(',')) {
       const sel = rawSel.trim().replace(/\s+/g, ' ');
-      if (!/(?:^|[\s>+~:(])(?:th|td)(?=$|[\s>+~:.#[:)])/.test(sel)) continue;
-      tableHeaderUppercaseSelectors.push(sel);
-      assert.match(
-        sel,
-        /\bthead\s+th\b/,
-        `Table cell uppercase styling in workbench.css must be scoped to "thead th", found: "${sel}"`,
-      );
-      assert.doesNotMatch(
-        sel,
-        /\btbody\b|scope\s*=\s*['"]?row['"]?/i,
-        `Table row headers (tbody th / scope="row") must never receive uppercase styling, found: "${sel}"`,
-      );
+      if (sel === '.wb-root thead th') {
+        theadRuleBody = body;
+      }
+      if (!hasUppercase) continue;
+      if (!/(?:^|[\s>+~:(])(?:thead|tbody|table|th|td)(?=$|[\s>+~:.#[:)])/.test(sel)) continue;
+      tableUppercaseViolations.push(sel);
     }
   }
 
-  assert.ok(
-    tableHeaderUppercaseSelectors.includes('.wb-root thead th'),
-    'expected .wb-root thead th to retain column-header uppercase micro-label styling',
+  assert.deepEqual(
+    tableUppercaseViolations,
+    [],
+    `No table header or cell rule in workbench.css may apply uppercase text-transform; found: ${tableUppercaseViolations.join(', ')}`,
   );
+  assert.ok(theadRuleBody, 'expected .wb-root thead th rule to exist in workbench.css');
+  assert.match(theadRuleBody, /\bfont-mono\b/);
+  assert.match(theadRuleBody, /(?:^|\s)text-\[11px\](?=\s|;|$)/);
+  assert.match(theadRuleBody, /\bfont-semibold\b/);
+  assert.match(theadRuleBody, /(?:^|\s)tracking-\[0\.04em\](?=\s|;|$)/);
+  assert.match(theadRuleBody, /\btext-ink-muted\b/);
+  assert.doesNotMatch(theadRuleBody, /\buppercase\b|text-transform\s*:\s*uppercase/i);
   assert.doesNotMatch(
     css,
     /(?:^|[},])\s*\.wb-root\s+th\s*\{/m,
@@ -2277,4 +2300,263 @@ test('Ticket #263: ReportStageBlocksSurface and ComposedSurface project structur
 
   resetWorkbenchStore();
   useSessionStageStore.getState().reset();
+});
+
+test('S3 (#272): user-facing generative exploration block header badges hide internal viewId slugs while preserving data-* DOM hooks', async () => {
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { ReportStageCard } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { normalizeReportStageCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+
+  const baseHost = {
+    kind: 'canvas-node' as const,
+    containerSurface: 'drawer' as const,
+    workspaceId: 'ws-s3',
+    nodeId: 'node-s3',
+    readOnly: false,
+  };
+
+  try {
+    useWorkbench.setState({ locale: 'zh' });
+
+    // 1. SafeMarkdownView with viewId + title shows readable title only (no parenthesized slug)
+    const withTitleHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui viewId=drug-cohort title="药物队列对比"',
+          'm = Metric("样本量", 128)',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    assert.match(withTitleHtml, /data-phytory-ui-view-id="drug-cohort"/);
+    const badgeWithTitle = withTitleHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeWithTitle, '生成式探索块 · 药物队列对比');
+    assert.doesNotMatch(badgeWithTitle, /drug-cohort/);
+
+    // 2. SafeMarkdownView with viewId only (no title) omits the slug rather than displaying raw viewId
+    useWorkbench.setState({ locale: 'en' });
+    const viewIdOnlyHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui viewId=drug-cohort',
+          'm = Metric("样本量", 128)',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    assert.match(viewIdOnlyHtml, /data-phytory-ui-view-id="drug-cohort"/);
+    const badgeViewIdOnly = viewIdOnlyHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeViewIdOnly, 'Generative Exploration');
+    assert.doesNotMatch(badgeViewIdOnly, /drug-cohort/);
+
+    // 3. SafeMarkdownView with title only (no viewId) still displays the readable title
+    useWorkbench.setState({ locale: 'zh' });
+    const titleOnlyHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui title="剂量反应曲线"',
+          'm = Metric("IC50", 12.6, "nM")',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    const badgeTitleOnly = titleOnlyHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeTitleOnly, '生成式探索块 · 剂量反应曲线');
+  } finally {
+    resetWorkbenchStore();
+  }
+
+  // 4. ReportStageCard & ReportFocusedView version pills retain data-report-view-id without leaking the slug in text
+  const stageCard = normalizeReportStageCard({
+    id: 'drug-cohort',
+    viewId: 'drug-cohort',
+    title: '药物队列对比',
+    kind: 'artifact',
+    source: 'session_artifact',
+    status: 'ready',
+    span: 'wide',
+    blocks: [
+      {
+        id: 'gen-s3',
+        kind: 'generative_layout',
+        title: '药物队列对比',
+        payload: { code: 'm = Metric("样本量", 128)\nroot = Stack([m])' },
+      },
+    ],
+  });
+  assert.ok(stageCard);
+
+  const versionMeta = {
+    viewId: 'drug-cohort',
+    versionNumber: 2,
+    totalVersions: 3,
+    canUndo: true,
+    canRedo: true,
+    isSaved: false,
+    hasSavedBefore: false,
+    saving: false,
+    saveError: null,
+  };
+
+  const stageCardHtml = await renderWithLiveStores(
+    React.createElement(ReportStageCard, {
+      card: stageCard,
+      pinned: false,
+      cited: false,
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      viewVersionMeta: versionMeta,
+      onFocus: () => {},
+      onCite: () => {},
+      onTogglePin: () => {},
+      onRefresh: () => {},
+      onSendToCanvas: () => {},
+    } as unknown as Parameters<typeof ReportStageCard>[0]),
+  );
+  assert.match(stageCardHtml, /data-report-view-id="drug-cohort"/);
+  const stageVersionPill = stageCardHtml.match(/<span[^>]*wb-report-view-version-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(stageVersionPill, 'v2/3');
+  assert.doesNotMatch(stageVersionPill, /drug-cohort/);
+
+  const focusedHtml = await renderWithLiveStores(
+    React.createElement(ReportFocusedView, {
+      card: stageCard,
+      pinned: false,
+      cited: false,
+      activeFilters: {},
+      updatedByAgent: false,
+      selectedRows: [],
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      viewVersionMeta: versionMeta,
+      onBack: () => {},
+      onTogglePin: () => {},
+      onCite: () => {},
+      onSendToCanvas: () => {},
+      onRefresh: () => {},
+      onApplyFilters: () => {},
+      onToggleRow: () => {},
+      onClearRows: () => {},
+    } as unknown as Parameters<typeof ReportFocusedView>[0]),
+  );
+  assert.match(focusedHtml, /data-report-view-id="drug-cohort"/);
+  const focusedVersionPill = focusedHtml.match(/<span[^>]*wb-report-view-version-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(focusedVersionPill, 'v2/3');
+  assert.doesNotMatch(focusedVersionPill, /drug-cohort/);
+
+  // 5. ReportFocusedView for a generative artifact card hides viewId slug in revision pill (matching GenerativeArtifactSurface)
+  const { buildReportStageCardFromArtifact } = await import('./generative-artifacts-client.ts');
+  const artifactCard = buildReportStageCardFromArtifact({
+    scopeId: 'ws-s3',
+    artifactId: 'art-drug-cohort',
+    viewId: 'drug-cohort-app',
+    title: '药物队列微应用',
+    entry: 'index.html',
+    revision: 2,
+    sessionId: 'sess-s3',
+  });
+  assert.ok(artifactCard);
+
+  const focusedArtifactHtml = await renderWithLiveStores(
+    React.createElement(ReportFocusedView, {
+      card: artifactCard,
+      pinned: false,
+      cited: false,
+      activeFilters: {},
+      updatedByAgent: false,
+      selectedRows: [],
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      onBack: () => {},
+      onTogglePin: () => {},
+      onCite: () => {},
+      onSendToCanvas: () => {},
+      onRefresh: () => {},
+      onApplyFilters: () => {},
+      onToggleRow: () => {},
+      onClearRows: () => {},
+    } as unknown as Parameters<typeof ReportFocusedView>[0]),
+  );
+  assert.match(focusedArtifactHtml, /data-report-view-id="drug-cohort-app"/);
+  const focusedArtifactPill = focusedArtifactHtml.match(/<span[^>]*wb-gen-artifact-rev-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(focusedArtifactPill, '修订 v2');
+  assert.doesNotMatch(focusedArtifactPill, /drug-cohort-app/);
+});
+
+test('S3 (#272): 3-item KpiStrip exposes data-kpi-count and uses container-aware 3-column / 2+1 full-span / 1-column CSS without row-2 orphan void', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+
+  const renderKpiCount = (count: number): string => {
+    const items = Array.from({ length: count }, (_, idx) => ({
+      label: `指标 ${idx + 1}`,
+      value: (idx + 1) * 12.5,
+      unit: '%',
+    }));
+    const code = `k = KpiStrip(${JSON.stringify(items)})\nroot = Stack([k])`;
+    return renderToStaticMarkup(
+      React.createElement(GenerativeSurface, {
+        source: { kind: 'phytory-ui', code, isStreaming: false },
+        locale: 'zh',
+        fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+      }),
+    );
+  };
+
+  const html3 = renderKpiCount(3);
+  assert.match(html3, /<div class="wb-gen-kpi-items" data-kpi-count="3">/);
+  assert.equal((html3.match(/class="wb-gen-metric-card /g) ?? []).length, 3);
+  assert.match(renderKpiCount(2), /<div class="wb-gen-kpi-items" data-kpi-count="2">/);
+  assert.match(renderKpiCount(4), /<div class="wb-gen-kpi-items" data-kpi-count="4">/);
+
+  const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  assert.match(
+    css,
+    /\.wb-gen-kpi-strip\s*\{[^}]*inline-size:\s*100%;[^}]*container-type:\s*inline-size;[^}]*container-name:\s*wb-gen-kpi;[^}]*\}/s,
+    '.wb-gen-kpi-strip must define an inline-size container with definite 100% inline-size',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    '3-item KpiStrip must default to 3 equal columns in standard/wide containers',
+  );
+
+  const cq359Idx = css.indexOf('@container wb-gen-kpi (max-width: 359px)');
+  const cq219Idx = css.indexOf('@container wb-gen-kpi (max-width: 219px)');
+  assert.ok(cq359Idx >= 0, 'expected @container wb-gen-kpi (max-width: 359px) narrow drawer rule');
+  assert.ok(cq219Idx > cq359Idx, 'expected @container wb-gen-kpi (max-width: 219px) to follow (max-width: 359px)');
+
+  const cq359Block = css.slice(cq359Idx, cq219Idx);
+  assert.match(
+    cq359Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    'narrow drawer/card 3-item KpiStrip must switch to 2 columns',
+  );
+  assert.match(
+    cq359Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*>\s*:last-child\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*\}/s,
+    'narrow drawer/card 3-item KpiStrip must span the 3rd card across both columns to eliminate row-2 orphan space',
+  );
+
+  const cq219Block = css.slice(cq219Idx, cq219Idx + 320);
+  assert.match(
+    cq219Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*\}/s,
+    'ultra-narrow 3-item KpiStrip must stack cleanly into 1 column',
+  );
+  assert.match(
+    cq219Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*>\s*:last-child\s*\{[^}]*grid-column:\s*auto;[^}]*\}/s,
+    'ultra-narrow 3-item KpiStrip must reset grid-column to auto',
+  );
 });
