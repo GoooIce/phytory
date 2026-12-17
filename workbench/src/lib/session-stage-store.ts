@@ -43,6 +43,10 @@ import {
 } from './workspace-reports-client.ts';
 import { defaultPresentationModeStore } from './presentation-mode-store.ts';
 import {
+  DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH,
+  normalizeGenerativeExplorationBadge,
+} from './session-stage/stage-badges.ts';
+import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_CITED_REPORTS,
   MAX_FALLBACK_NOTICES,
@@ -1087,7 +1091,7 @@ export function createSessionStageStore(
           kind: 'artifact',
           title: input.title.trim() || resolvedViewId,
           ...(input.subtitle ? { subtitle: input.subtitle } : {}),
-          badge: input.badge ?? '生成式探索块',
+          badge: normalizeGenerativeExplorationBadge(input.badge),
           source: 'session_artifact',
           status: 'ready',
           span: input.span ?? 'wide',
@@ -1115,6 +1119,7 @@ export function createSessionStageStore(
           const nextCard: ReportStageCard = {
             ...streamingCard,
             id: cardId,
+            badge: normalizeGenerativeExplorationBadge(input.badge, existingCard?.badge),
             ...(existingCard?.source === 'workspace_view' ? { source: 'workspace_view' } : {}),
             pinned,
           };
@@ -1144,13 +1149,16 @@ export function createSessionStageStore(
         };
       }
 
+      const existingSettledCard = trimmedViewId
+        ? slice.cards.find((c) => c.viewId === trimmedViewId || c.id === trimmedViewId)
+        : (input.id ? slice.cards.find((c) => c.id === input.id) : undefined);
       const card = buildComposedReportArtifactCard(
         {
           ...(trimmedViewId ? { id: trimmedViewId, viewId: trimmedViewId } : (input.id ? { id: input.id } : {})),
           title: input.title,
           ...(input.subtitle ? { subtitle: input.subtitle } : {}),
           ...(input.span ? { span: input.span } : {}),
-          ...(input.badge ? { badge: input.badge } : {}),
+          badge: normalizeGenerativeExplorationBadge(input.badge, existingSettledCard?.badge),
           blocks: [
             {
               id: 'gen-1',
@@ -1920,7 +1928,7 @@ export function createSessionStageStore(
             title: uiView.title,
             ...(uiView.span ? { span: uiView.span } : {}),
             code: uiView.code,
-            badge: '生成式探索块',
+            badge: DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH,
             sessionId: uiView.sessionId,
             turnIndex: uiView.turnIndex,
             uiBlockIndex: uiView.uiBlockIndex,

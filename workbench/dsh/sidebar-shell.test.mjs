@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.mjs'
 import {
   NARROW_DESKTOP_MAX_WIDTH,
+  PHYTORY_LOCALE_KEY,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
@@ -2042,4 +2043,64 @@ test('blank new session (route=session, sessionId=null) must not highlight stale
   s.setWorkbenchMode({ route: 'aux', sessionId: 'sess-new-1', settingsCategory: 'general', settingsSection: 'models' })
   await s.flush()
   assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+})
+
+test('host bridge locale sync switches outer sidebar chrome immediately between zh and en and preserves locale across reload (#285)', async t => {
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    includeSettingsSlot: true,
+    workspaces: [{ workspaceId: 'ws-1', title: '拟南芥实验室', path: '/tmp/ws-1', sessionIds: ['sess-1'] }],
+    projects: [{ id: 'proj-1', name: '信号通路', archived: false, workspaceId: 'ws-1' }],
+    sessions: {
+      ids: ['sess-1'],
+      byId: { 'sess-1': { id: 'sess-1', displayTitle: '文献检索', cwd: '/tmp/ws-1', updatedAt: Date.now() } },
+    },
+  })
+
+  const navZh = findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)
+  assert.equal(navZh?.props['aria-label'], '研究导航')
+  assert.match(textOf(s.tree()), /画布/)
+  assert.match(textOf(s.tree()), /会话/)
+  assert.match(textOf(s.tree()), /登录 \/ 接入模型/)
+
+  // Switch workbench -> host locale to en: outer sidebar chrome switches immediately without reload
+  assert.equal(s.hostApi.setLocale('en'), true)
+  await s.flush()
+  assert.equal(s.locale, 'en')
+  assert.equal(s.storage.get(PHYTORY_LOCALE_KEY), 'en')
+
+  const navEn = findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)
+  assert.equal(navEn?.props['aria-label'], 'Research navigation')
+  const enText = textOf(s.tree())
+  assert.match(enText, /All workspaces/)
+  assert.match(enText, /Canvases/)
+  assert.match(enText, /Sessions/)
+  assert.match(enText, /Sign in \/ Connect model/)
+  const newCanvasBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New canvas' || textOf(n).includes('New canvas')))
+  const newSessionBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New session' || textOf(n).includes('New session')))
+  assert.ok(newCanvasBtnEn, 'expected English New canvas control')
+  assert.ok(newSessionBtnEn, 'expected English New session control')
+
+  // Reloading with persisted storage restores English immediately even if host provisionally starts in zh
+  const reloaded = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    includeSettingsSlot: true,
+    initialStorage: { [PHYTORY_LOCALE_KEY]: s.storage.get(PHYTORY_LOCALE_KEY) },
+    workspaces: [{ workspaceId: 'ws-1', title: '拟南芥实验室', path: '/tmp/ws-1', sessionIds: ['sess-1'] }],
+  })
+  assert.equal(reloaded.locale, 'en')
+  assert.equal(findOne(reloaded.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)?.props['aria-label'], 'Research navigation')
+  assert.match(textOf(reloaded.tree()), /Sign in \/ Connect model/)
+
+  // Switching back to Chinese restores Chinese immediately
+  assert.equal(s.hostApi.setLocale('zh'), true)
+  await s.flush()
+  assert.equal(s.locale, 'zh')
+  assert.equal(s.storage.get(PHYTORY_LOCALE_KEY), 'zh')
+  assert.equal(findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)?.props['aria-label'], '研究导航')
+  assert.match(textOf(s.tree()), /登录 \/ 接入模型/)
 })

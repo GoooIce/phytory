@@ -40,6 +40,11 @@ import {
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
+import {
+  hasGenerativeLayoutBlock,
+  isDefaultGenerativeExplorationBadge,
+  resolveDefaultGenerativeExplorationBadge,
+} from '../lib/session-stage/stage-badges.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
@@ -862,7 +867,16 @@ export function resolveCardBlocks(
 
 export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale): string {
   const isEn = locale === 'en';
-  if (card.badge && card.badge.trim()) return card.badge.trim();
+  const trimmed = typeof card.badge === 'string' ? card.badge.trim() : '';
+  if (trimmed) {
+    if (isDefaultGenerativeExplorationBadge(trimmed)) {
+      return resolveDefaultGenerativeExplorationBadge(locale);
+    }
+    return trimmed;
+  }
+  if (hasGenerativeLayoutBlock(card)) {
+    return resolveDefaultGenerativeExplorationBadge(locale);
+  }
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
   if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';

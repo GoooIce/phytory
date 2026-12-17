@@ -27,6 +27,7 @@ import {
   extractGenerativeArtifactRefFromCard,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
+import { DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH } from './session-stage/stage-badges.ts';
 import {
   collectActiveStageViewsForTurn,
   resolveFastDecisionEngineConfig,
@@ -1340,7 +1341,7 @@ export function createSessionTurnRegistry(
               title: fence.title,
               ...(fence.span ? { span: fence.span } : {}),
               code: fence.code,
-              badge: '生成式探索块',
+              badge: DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH,
               sessionId: boundSessionId,
               isStreaming: true,
               streamTurnId: turnId,

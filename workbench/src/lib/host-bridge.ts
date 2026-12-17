@@ -28,6 +28,7 @@ import {
   type TurnUiRoutingDecision,
 } from './pre-turn-routing.ts';
 import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-execution-state.ts';
+import type { WorkbenchLocale } from './settings.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 import {
   basenameOfWorkspacePath,
@@ -322,6 +323,12 @@ export interface ThoughtDagHost {
   };
   openSession?: (sessionId: string) => boolean;
   currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
+  /** Read active host locale (`zh` / `en`) from dsh `LocaleRuntime`, if available. */
+  getLocale?: () => WorkbenchLocale | string | null;
+  /** Propagate workbench locale change (`zh` / `en`) to host dsh `LocaleRuntime`. */
+  setLocale?: (locale: WorkbenchLocale) => boolean | void;
+  /** Subscribe to host dsh `locale/change` transitions (`zh` / `en`). */
+  subscribeLocale?: (listener: (locale: WorkbenchLocale | string) => void) => () => void;
   /** Open the unified host Model Connection modal (ADR-0014). */
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   /** Read non-secret host Model Connection summary (ADR-0014). */
@@ -355,6 +362,52 @@ export function getHostModelConnectionSummary(): HostModelConnectionSummary | nu
   if (typeof window === 'undefined') return null;
   const read = window.__dshThoughtDagHost?.getModelConnectionSummary;
   return typeof read === 'function' ? read() : null;
+}
+
+export function normalizeHostLocale(value: unknown): WorkbenchLocale | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'en' || normalized.startsWith('en-') || normalized.startsWith('en_')) return 'en';
+  if (normalized === 'zh' || normalized.startsWith('zh-') || normalized.startsWith('zh_')) return 'zh';
+  return null;
+}
+
+export function getHostLocale(): WorkbenchLocale | null {
+  if (typeof window === 'undefined') return null;
+  const read = window.__dshThoughtDagHost?.getLocale;
+  if (typeof read !== 'function') return null;
+  try {
+    return normalizeHostLocale(read());
+  } catch {
+    return null;
+  }
+}
+
+export function setHostLocale(locale: WorkbenchLocale): boolean {
+  if (typeof window === 'undefined') return false;
+  const write = window.__dshThoughtDagHost?.setLocale;
+  if (typeof write !== 'function') return false;
+  try {
+    return write(locale) !== false;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeHostLocale(listener: (locale: WorkbenchLocale) => void): () => void {
+  if (typeof window === 'undefined' || typeof listener !== 'function') return () => {};
+  const subscribe = window.__dshThoughtDagHost?.subscribeLocale;
+  if (typeof subscribe !== 'function') return () => {};
+  try {
+    const off = subscribe((next) => {
+      const normalized = normalizeHostLocale(next);
+      if (normalized) listener(normalized);
+    });
+    return typeof off === 'function' ? off : () => {};
+  } catch {
+    return () => {};
+  }
 }
 
 declare global {

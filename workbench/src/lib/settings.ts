@@ -216,6 +216,12 @@ function write(key: string, value: string): void {
   try { window.localStorage.setItem(key, value); } catch { /* private mode */ }
 }
 
+export function readStoredLocale(): WorkbenchLocale | null {
+  const raw = read(LOCALE_KEY);
+  if (raw === 'en' || raw === 'zh') return raw;
+  return null;
+}
+
 export function loadSettings(): WorkbenchSettings {
   const rawAutoTitleEnabled = read(AUTO_TITLE_ENABLED_KEY);
   const autoTitleEnabled = rawAutoTitleEnabled === null
@@ -229,7 +235,7 @@ export function loadSettings(): WorkbenchSettings {
     presentation: recordPresentation,
     paper: read(PAPER_KEY) === 'grid' ? 'grid' : 'plain',
     theme: normalizeWorkbenchTheme(read(THEME_KEY)),
-    locale: read(LOCALE_KEY) === 'en' ? 'en' : 'zh',
+    locale: readStoredLocale() ?? 'zh',
     autoTitleEnabled,
     autoTitleModel: normalizeAutoTitleModel(read(AUTO_TITLE_MODEL_KEY) ?? DEFAULT_AUTO_TITLE_MODEL),
     cardViewDecisionStrategy: normalizeCardViewDecisionStrategy(read(CARD_VIEW_STRATEGY_KEY)),

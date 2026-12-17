@@ -1001,3 +1001,71 @@ test('entry.mjs mounts desktop menu controller persistently and wires openWorkbe
   for (const cleanup of cleanups.reverse()) cleanup?.()
   assert.equal(disposed, true)
 })
+
+test('createHostBridge locale synchronization: getLocale, setLocale, deduplicated subscribeLocale, and graceful no-op without LocaleRuntime (#285)', () => {
+  // 1. Without a host LocaleRuntime, all methods degrade cleanly without throwing
+  const bare = createHostBridge({})
+  assert.equal(bare.hostApi.getLocale(), null)
+  assert.equal(bare.hostApi.setLocale('en'), false)
+  const offBare = bare.hostApi.subscribeLocale(() => {
+    throw new Error('must not fire without locale runtime')
+  })
+  assert.equal(typeof offBare, 'function')
+  offBare()
+
+  // 2. With a real-shaped LocaleRuntime + ctx.on('locale/change'), setLocale propagates and notifications deduplicate
+  let active = 'zh'
+  const changeListeners = new Set()
+  const subscribeListeners = new Set()
+  const setCalls = []
+  const localeRuntime = {
+    getLocale: () => ({ active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 1 }),
+    getSnapshot: () => ({ active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 1 }),
+    setLocale: (id) => {
+      setCalls.push(id)
+      if (id !== active) {
+        active = id
+        const snap = { active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 2 }
+        for (const fn of changeListeners) fn(snap)
+        for (const fn of subscribeListeners) fn()
+      }
+    },
+    subscribe: (fn) => {
+      subscribeListeners.add(fn)
+      return () => subscribeListeners.delete(fn)
+    },
+  }
+  const bridge = createHostBridge({
+    locale: localeRuntime,
+    onLocaleChange: (fn) => {
+      changeListeners.add(fn)
+      return () => changeListeners.delete(fn)
+    },
+  })
+
+  const observed = []
+  const off = bridge.hostApi.subscribeLocale((next) => observed.push(next))
+  assert.equal(bridge.hostApi.getLocale(), 'zh')
+
+  // Dictionary registration bumps subscribeListeners without changing active locale -> ignored
+  for (const fn of subscribeListeners) fn()
+  assert.deepEqual(observed, [])
+
+  // Switching to en fires exactly once even though both locale/change and locale.subscribe fire
+  assert.equal(bridge.hostApi.setLocale('en'), true)
+  assert.deepEqual(setCalls, ['en'])
+  assert.equal(bridge.hostApi.getLocale(), 'en')
+  assert.deepEqual(observed, ['en'])
+
+  // Switching back to zh via host event updates subscriber once
+  localeRuntime.setLocale('zh')
+  assert.deepEqual(observed, ['en', 'zh'])
+
+  // Invalid locale values are rejected cleanly
+  assert.equal(bridge.hostApi.setLocale('fr'), false)
+  assert.equal(bridge.hostApi.setLocale(''), false)
+
+  off()
+  localeRuntime.setLocale('en')
+  assert.deepEqual(observed, ['en', 'zh'], 'unsubscribed listener must not receive further updates')
+})

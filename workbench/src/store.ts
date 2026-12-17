@@ -102,6 +102,7 @@ import {
   normalizeCardViewDecisionStrategy,
   normalizeCardViewFallbackModel,
   normalizeWorkbenchTheme,
+  readStoredLocale,
   saveAgentModel,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
@@ -142,7 +143,13 @@ import {
 import { listCanvasExecutions, stopCanvasTurnForDeletion } from './lib/canvas-turn/index.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
-import { defaultMaterialsHost, hasMaterialsHostBridge } from './lib/host-bridge.ts';
+import {
+  defaultMaterialsHost,
+  getHostLocale,
+  hasMaterialsHostBridge,
+  setHostLocale,
+  subscribeHostLocale,
+} from './lib/host-bridge.ts';
 import {
   getDefaultWorkspaceId,
   hydrateCanvasWorkspaceBindingsFromHost,
@@ -2224,8 +2231,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     set({ sidebarCollapsed: next });
   },
   setLocale: (locale) => {
-    saveLocale(locale);
-    set({ locale });
+    const normalized: WorkbenchLocale = locale === 'en' ? 'en' : 'zh';
+    saveLocale(normalized);
+    set({ locale: normalized });
+    setHostLocale(normalized);
   },
   setAutoTitleEnabled: (autoTitleEnabled) => {
     saveAutoTitleEnabled(autoTitleEnabled);
@@ -3546,6 +3555,25 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       }
     });
     persistenceDisposers.push(unsubStore);
+    const storedLocale = readStoredLocale();
+    const hostLocale = getHostLocale();
+    if (storedLocale !== null) {
+      if (store.getState().locale !== storedLocale) {
+        store.setState({ locale: storedLocale });
+      }
+      if (hostLocale !== null && hostLocale !== storedLocale) {
+        setHostLocale(storedLocale);
+      }
+    } else if (hostLocale !== null && store.getState().locale !== hostLocale) {
+      store.setState({ locale: hostLocale });
+    }
+    const unsubHostLocale = subscribeHostLocale((nextLocale) => {
+      if (store.getState().locale !== nextLocale) {
+        saveLocale(nextLocale);
+        store.setState({ locale: nextLocale });
+      }
+    });
+    persistenceDisposers.push(unsubHostLocale);
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const onPopstate = (event: PopStateEvent) => {
         const current = store.getState();

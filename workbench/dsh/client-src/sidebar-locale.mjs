@@ -8,6 +8,7 @@
 
 export const WB_NS = 'dsh-thoughtdag-workbench'
 export const PHYTORY_THEME_KEY = 'thoughtdag.workbench.theme'
+export const PHYTORY_LOCALE_KEY = 'thoughtdag.workbench.locale'
 export const SIDEBAR_SECTIONS_KEY = 'thoughtdag.sidebar.sections.v1'
 export const CANVAS_FOLD_LIMIT = 6
 export const SESSION_PAGE_SIZE = 40
@@ -605,6 +606,15 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     mcDsSignOutConfirmCta: 'Sign out',
   }),
 })
+
+export function normalizeHostWorkbenchLocale(value) {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (!normalized) return null
+  if (normalized === 'en' || normalized.startsWith('en-') || normalized.startsWith('en_')) return 'en'
+  if (normalized === 'zh' || normalized.startsWith('zh-') || normalized.startsWith('zh_')) return 'zh'
+  return null
+}
 
 export function formatWorkbenchText(translate, key, params = {}) {
   let text = String((typeof translate === 'function' ? translate(key) : tWorkbench(key)) ?? '')

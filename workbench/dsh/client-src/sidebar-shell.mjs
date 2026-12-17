@@ -17,6 +17,7 @@ import { describeError } from './model-connection.mjs'
 import {
   BRAND_DOC_TITLE,
   CANVAS_FOLD_LIMIT,
+  PHYTORY_LOCALE_KEY,
   PHYTORY_THEME_KEY,
   SESSION_PAGE_SIZE,
   SIDEBAR_NOTE_DISMISS_MS,
@@ -32,6 +33,7 @@ import {
   isSidebarSystemPath,
   isTemporaryDirectoryPath,
   normalizeFsPath,
+  normalizeHostWorkbenchLocale,
   rebrandUpstreamLocaleDicts,
   tWorkbench as defaultTWorkbench,
 } from './sidebar-locale.mjs'
@@ -61,6 +63,7 @@ export {
   CANVAS_FOLD_LIMIT,
   NARROW_DESKTOP_MAX_WIDTH,
   NARROW_DESKTOP_MEDIA_QUERY,
+  PHYTORY_LOCALE_KEY,
   PHYTORY_THEME_KEY,
   SESSION_PAGE_SIZE,
   SIDEBAR_NOTE_DISMISS_MS,
@@ -85,6 +88,7 @@ export {
   isSidebarSystemPath,
   isTemporaryDirectoryPath,
   normalizeFsPath,
+  normalizeHostWorkbenchLocale,
   normalizePhytoryTheme,
   readSidebarSectionsState,
   rebrandUpstreamLocaleDicts,

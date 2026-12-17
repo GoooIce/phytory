@@ -33,6 +33,7 @@ import {
   type GraphWriteLockState,
 } from './canvas-graph-transaction.ts';
 import { emitGenerativeArtifactToStage } from './generative-artifacts-client.ts';
+import { resolveDefaultGenerativeExplorationBadge } from './session-stage/stage-badges.ts';
 import type {
   GenerativeContainerSurface,
   SurfaceIntent,
@@ -609,7 +610,7 @@ function buildExplorationCardFromSessionFence(
         ...(cleanViewId ? { viewId: cleanViewId } : {}),
         title: titleSeed,
         ...(payload.span ? { span: payload.span } : {}),
-        badge: isEn ? 'Generative Exploration' : '生成式探索块',
+        badge: resolveDefaultGenerativeExplorationBadge(locale),
         blocks: [
           {
             id: 'gen-1',
@@ -639,7 +640,7 @@ function upsertOrEmitStageView(params: {
   fallbackEmitError: string;
 }): { applied: true; reportId: string; usedViewId: boolean } | { applied: false; error: string } {
   const { stageStore, workspaceId, sessionId, built, code, isEn, fallbackEmitError } = params;
-  const badge = isEn ? 'Generative Exploration' : '生成式探索块';
+  const badge = resolveDefaultGenerativeExplorationBadge(isEn ? 'en' : 'zh');
 
   if (built.viewId) {
     const upserted = stageStore.getState().upsertGenerativeStageView(workspaceId, {
@@ -901,7 +902,7 @@ function buildExplorationCardFromCanvasFence(
         ...(cleanViewId ? { viewId: cleanViewId } : {}),
         title: titleSeed,
         ...(payload.span ? { span: payload.span } : {}),
-        badge: isEn ? 'Generative Exploration' : '生成式探索块',
+        badge: resolveDefaultGenerativeExplorationBadge(locale),
         blocks: [
           {
             id: 'gen-1',

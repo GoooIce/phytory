@@ -329,6 +329,12 @@ export async function mountSidebarDirect(t, options = {}) {
   const slotListeners = new Map()
   const localeDicts = new Map()
   const localeListeners = new Set()
+  const localeChangeListeners = new Set()
+  const emitLocaleChange = (nextLocale) => {
+    const snap = { active: nextLocale }
+    for (const fn of [...localeChangeListeners]) fn(snap)
+    for (const fn of [...localeListeners]) fn()
+  }
   const windowListeners = new Map()
   const documentListeners = new Map()
   const styles = new Map()
@@ -563,9 +569,28 @@ export async function mountSidebarDirect(t, options = {}) {
         mounted?.rerender()
       },
     },
+    on(event, fn) {
+      if (event === 'locale/change' && typeof fn === 'function') {
+        localeChangeListeners.add(fn)
+        return () => localeChangeListeners.delete(fn)
+      }
+      return () => {}
+    },
     locale: {
       dicts: upstreamDicts,
-      snapshot: { active: currentLocale },
+      get snapshot() { return { active: currentLocale } },
+      getLocale() { return { active: currentLocale } },
+      getSnapshot() { return { active: currentLocale } },
+      setLocale(next) {
+        if (options.disableHostSetLocale) return
+        const prev = currentLocale
+        currentLocale = next
+        calls.push({ kind: 'setLocale', locale: next })
+        if (prev !== next) {
+          emitLocaleChange(next)
+          mounted?.rerender()
+        }
+      },
       publish() { publishCount += 1 },
       register(ns, dicts) {
         localeDicts.set(ns, dicts)
@@ -801,6 +826,8 @@ export async function mountSidebarDirect(t, options = {}) {
     documentListeners,
     get activePanel() { return activePanel },
     get collapsed() { return collapsed },
+    get locale() { return currentLocale },
+    get hostApi() { return win.__dshThoughtDagHost },
     get bridgedSidebarCollapsed() { return sidebarCollapsedState },
     get desktopMenuAdapter() { return desktopMenuAdapter },
     triggerSidebarSearchFocus() {
@@ -809,7 +836,7 @@ export async function mountSidebarDirect(t, options = {}) {
     },
     setActivePanel(panelId) { activePanel = panelId; return mounted.rerender() },
     setCollapsed(next) { collapsed = next; return mounted.rerender() },
-    setLocale(next) { currentLocale = next; for (const fn of localeListeners) fn(); return mounted.rerender() },
+    setLocale(next) { currentLocale = next; emitLocaleChange(next); return mounted.rerender() },
     setWorkspaces(next) { workspaceItems = next; return mounted.rerender() },
     setWorkbenchMode(patch) {
       Object.assign(workbenchMode, patch)

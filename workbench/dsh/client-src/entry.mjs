@@ -19,9 +19,11 @@ import {
 } from './model-connection.mjs'
 import {
   BRAND_DOC_TITLE,
+  PHYTORY_LOCALE_KEY,
   WB_NS,
   WORKBENCH_LOCALE_DICTS,
   createSidebarShellComponents,
+  normalizeHostWorkbenchLocale,
   rebrandUpstreamLocaleDicts,
 } from './sidebar-shell.mjs'
 
@@ -201,6 +203,10 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       uiWorkspace: ctx.uiWorkspace,
       workspaces: ctx.workspaces,
       layout: ctx.layout,
+      locale: ctx.locale,
+      onLocaleChange: typeof ctx.on === 'function'
+        ? (listener) => ctx.on('locale/change', listener)
+        : null,
       getRemoteSession: () => remoteSessionSvc,
       getRemotePresets: () => remotePresetsSvc,
       getRemoteSkills: () => remoteSkillsSvc,
@@ -209,6 +215,21 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,
     })
+
+    ctx.effect(() => {
+      let storedLocale = null
+      try {
+        storedLocale = normalizeHostWorkbenchLocale(storage?.getItem?.(PHYTORY_LOCALE_KEY))
+      } catch {
+        storedLocale = null
+      }
+      if (storedLocale && hostBridge.getLocale() !== storedLocale) {
+        hostBridge.setLocale(storedLocale)
+      }
+      return hostBridge.subscribeLocale((nextLocale) => {
+        try { storage?.setItem?.(PHYTORY_LOCALE_KEY, nextLocale) } catch { /* ignore */ }
+      })
+    }, 'dsh-thoughtdag: locale synchronization')
 
     const getColorScheme = () => {
       try {

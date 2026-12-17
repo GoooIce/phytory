@@ -11,6 +11,7 @@ import {
   UPSTREAM_GENERIC_PRESET_NAME,
   WORKBENCH_LOCALE_DICTS,
   formatWorkbenchText,
+  normalizeHostWorkbenchLocale,
 } from './sidebar-locale.mjs'
 
 export { BUILTIN_PRESET_ZH }
@@ -327,6 +328,8 @@ export function createHostBridge(adapter = {}) {
     uiWorkspace = null,
     workspaces = null,
     layout = null,
+    locale = null,
+    onLocaleChange = null,
     getRemoteSession = () => null,
     getRemotePresets = () => null,
     getRemoteSkills = () => null,
@@ -909,12 +912,70 @@ export function createHostBridge(adapter = {}) {
     }
   }
 
+  const getLocale = () => {
+    try {
+      const snapshot = typeof locale?.getLocale === 'function'
+        ? locale.getLocale()
+        : (typeof locale?.getSnapshot === 'function' ? locale.getSnapshot() : locale?.snapshot)
+      return normalizeHostWorkbenchLocale(snapshot?.active ?? snapshot)
+    } catch {
+      return null
+    }
+  }
+
+  const setLocale = (nextLocale) => {
+    const normalized = normalizeHostWorkbenchLocale(nextLocale)
+    if (!normalized || typeof locale?.setLocale !== 'function') return false
+    try {
+      locale.setLocale(normalized)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const subscribeLocale = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    let active = true
+    let lastLocale = getLocale()
+    const notify = (candidate) => {
+      if (!active) return
+      const next = normalizeHostWorkbenchLocale(candidate) ?? getLocale()
+      if (!next || next === lastLocale) return
+      lastLocale = next
+      listener(next)
+    }
+    const disposers = []
+    if (typeof onLocaleChange === 'function') {
+      try {
+        const off = onLocaleChange((snapshot) => notify(snapshot?.active ?? snapshot))
+        if (typeof off === 'function') disposers.push(off)
+      } catch { /* ignore */ }
+    }
+    if (typeof locale?.subscribe === 'function') {
+      try {
+        const off = locale.subscribe(() => notify(null))
+        if (typeof off === 'function') disposers.push(off)
+      } catch { /* ignore */ }
+    }
+    return () => {
+      if (!active) return
+      active = false
+      for (const off of disposers) {
+        try { off() } catch { /* ignore */ }
+      }
+    }
+  }
+
   const hostApi = {
     openSession,
     currentSession,
     renameSession,
     canvasExecution,
     researchMaterials,
+    getLocale,
+    setLocale,
+    subscribeLocale,
     openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
     openModelConnection: (options) => openModelConnectionImpl(options),
     getModelConnectionSummary: () => readModelConnectionSummaryImpl(),
@@ -924,6 +985,9 @@ export function createHostBridge(adapter = {}) {
     currentSession,
     openSession,
     renameSession,
+    getLocale,
+    setLocale,
+    subscribeLocale,
     isWorkbenchPanelActive,
     openWorkspacePreservingPanel,
     resolveWorkspaceSessionId,
