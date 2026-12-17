@@ -3,6 +3,11 @@
  * and pure state-transition evaluation for read-only Stage Actions (ADR-0016).
  */
 import {
+  PHYTORY_ARTIFACT_FENCE_LANG,
+  parsePhytoryArtifactDescriptor,
+  type GenerativeArtifactMetadata,
+} from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
   evaluatePhytoryUiProgram,
   parsePhytoryUi,
   parsePhytoryUiFenceInfo,
@@ -16,6 +21,7 @@ import {
   normalizeChartToComposedReportAction,
   unwrapStageActionEnvelope,
   validateStageAction,
+  validateViewSlug,
   type FocusedEntityRef,
   type ReportCardSpan,
   type ReportFilterValue,
@@ -44,6 +50,134 @@ import {
 
 export { normalizeChartToComposedReportAction, unwrapStageActionEnvelope };
 
+export interface StreamingPhytoryUiFenceProjection {
+  uiBlockIndex: number;
+  viewId: string;
+  explicitViewId: string | null;
+  title: string;
+  span?: ReportCardSpan;
+  code: string;
+  closed: boolean;
+}
+
+export interface StreamingPhytoryArtifactFenceProjection {
+  artifactBlockIndex: number;
+  code: string;
+  closed: boolean;
+  descriptor: GenerativeArtifactMetadata | null;
+}
+
+export interface ExtractedStreamingGenerativeFences {
+  uiFences: StreamingPhytoryUiFenceProjection[];
+  artifactFences: StreamingPhytoryArtifactFenceProjection[];
+}
+
+export function deterministicSessionUiViewId(turnIndex: number, uiBlockIndex: number): string {
+  const safeTurn = Number.isInteger(turnIndex) && turnIndex >= 0 ? turnIndex : 0;
+  const safeBlock = Number.isInteger(uiBlockIndex) && uiBlockIndex >= 0 ? uiBlockIndex : 0;
+  return `session-ui-t${safeTurn}-b${safeBlock}`;
+}
+
+/**
+ * Pure line-by-line streaming scanner for open/closed `phytory-ui` and `phytory-artifact` fences.
+ * Waits until a fence's opening line has a trailing newline before parsing `viewId`/`title` so
+ * partial slugs like `viewId=co` never mint duplicate cards mid-header.
+ */
+export function extractStreamingGenerativeFences(
+  streamText: string,
+  options?: {
+    turnIndex?: number;
+    turnUiEditViewId?: string | null;
+    fallbackTitle?: string | null;
+  },
+): ExtractedStreamingGenerativeFences {
+  const uiFences: StreamingPhytoryUiFenceProjection[] = [];
+  const artifactFences: StreamingPhytoryArtifactFenceProjection[] = [];
+  if (typeof streamText !== 'string' || !streamText.includes('```') && !streamText.includes('~~~')) {
+    return { uiFences, artifactFences };
+  }
+
+  const lines = streamText.split(/\r?\n/);
+  const turnIndex = options?.turnIndex ?? 0;
+  const editViewIdCheck = options?.turnUiEditViewId
+    ? validateViewSlug(options.turnUiEditViewId)
+    : null;
+  const editViewId = editViewIdCheck?.ok ? editViewIdCheck.slug : null;
+  const fallbackTitle = options?.fallbackTitle?.trim().split('\n')[0]?.slice(0, 48) || null;
+
+  let i = 0;
+  let uiBlockIndex = 0;
+  let artifactBlockIndex = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fenceMatch) {
+      i += 1;
+      continue;
+    }
+    // Wait until the opening fence line has terminated with a newline before parsing info tokens.
+    if (i === lines.length - 1) {
+      break;
+    }
+    const fence = fenceMatch[1]!;
+    const fenceChar = fence[0]!;
+    const lang = (fenceMatch[2] ?? '').trim();
+    const codeLines: string[] = [];
+    let closed = false;
+    i += 1;
+    while (i < lines.length) {
+      const candidate = lines[i]!;
+      const trimmed = candidate.trim();
+      if (
+        trimmed.startsWith(fenceChar.repeat(fence.length))
+        && trimmed.replace(new RegExp(`^${fenceChar}+`), '').trim() === ''
+      ) {
+        closed = true;
+        i += 1;
+        break;
+      }
+      codeLines.push(candidate);
+      i += 1;
+    }
+
+    const code = codeLines.join('\n');
+    const cleanLang = lang.toLowerCase();
+    if (cleanLang === PHYTORY_ARTIFACT_FENCE_LANG) {
+      const parsed = closed ? parsePhytoryArtifactDescriptor(code) : null;
+      artifactFences.push({
+        artifactBlockIndex,
+        code,
+        closed,
+        descriptor: parsed && parsed.ok ? parsed.descriptor : null,
+      });
+      artifactBlockIndex += 1;
+      continue;
+    }
+
+    const fenceInfo = parsePhytoryUiFenceInfo(lang);
+    if (fenceInfo.isPhytoryUi) {
+      const explicitSlug = fenceInfo.viewId && validateViewSlug(fenceInfo.viewId).ok
+        ? fenceInfo.viewId
+        : null;
+      const viewId = explicitSlug
+        ?? (uiBlockIndex === 0 && editViewId ? editViewId : deterministicSessionUiViewId(turnIndex, uiBlockIndex));
+      const title = fenceInfo.title?.trim() || fallbackTitle || viewId;
+      uiFences.push({
+        uiBlockIndex,
+        viewId,
+        explicitViewId: explicitSlug,
+        title,
+        ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
+        code,
+        closed,
+      });
+      uiBlockIndex += 1;
+    }
+  }
+
+  return { uiFences, artifactFences };
+}
+
 export interface TurnEndGenerativeUiViewProjection {
   viewId: string;
   title: string;
@@ -60,9 +194,21 @@ export interface TurnEndArtifactTouchGroup {
   eventIdPrefix: string;
 }
 
+export interface TurnEndArtifactDescriptorProjection {
+  artifactId: string;
+  viewId?: string;
+  title?: string;
+  subtitle?: string;
+  description?: string;
+  entry?: string;
+  sessionId: string | null;
+  eventId: string;
+}
+
 export interface ExtractedTurnEndGenerativeProjections {
   uiViews: TurnEndGenerativeUiViewProjection[];
   artifactTouchGroups: TurnEndArtifactTouchGroup[];
+  artifactDescriptors: TurnEndArtifactDescriptorProjection[];
 }
 
 /**
@@ -141,11 +287,14 @@ function normalizeSessionRawEvents(
  */
 export function extractTurnEndGenerativeProjections(
   eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
-  options?: { sessionId?: string | null },
+  options?: {
+    sessionId?: string | null;
+    turnUiEditViewId?: { turnIndex: number; viewId: string } | null;
+  },
 ): ExtractedTurnEndGenerativeProjections {
   const rawEvents = normalizeSessionRawEvents(eventsOrLogText);
   if (rawEvents.length === 0) {
-    return { uiViews: [], artifactTouchGroups: [] };
+    return { uiViews: [], artifactTouchGroups: [], artifactDescriptors: [] };
   }
 
   const decoder = createSessionLogDecoder();
@@ -159,13 +308,51 @@ export function extractTurnEndGenerativeProjections(
   const eventScopeId = effectiveSessionId ?? 'local';
 
   const uiViews: TurnEndGenerativeUiViewProjection[] = [];
+  const artifactDescriptors: TurnEndArtifactDescriptorProjection[] = [];
   for (const turn of parsed.turns) {
-    if (!turn.response || !turn.response.toLowerCase().includes('phytory-ui')) continue;
+    if (!turn.response) continue;
+    const lowerResp = turn.response.toLowerCase();
+    const hasUi = lowerResp.includes('phytory-ui');
+    const hasArt = lowerResp.includes(PHYTORY_ARTIFACT_FENCE_LANG);
+    if (!hasUi && !hasArt) continue;
     const blocks = parseSafeMarkdown(turn.response);
+    let uiBlockIndex = 0;
     blocks.forEach((block, blockIndex) => {
       if (block.type !== 'code') return;
+      const cleanLang = block.lang.trim().toLowerCase();
+      if (cleanLang === PHYTORY_ARTIFACT_FENCE_LANG) {
+        const parsedArtifact = parsePhytoryArtifactDescriptor(block.code);
+        if (parsedArtifact.ok) {
+          const desc = parsedArtifact.descriptor;
+          artifactDescriptors.push({
+            artifactId: desc.artifactId,
+            ...(desc.viewId ? { viewId: desc.viewId } : {}),
+            ...(desc.title ? { title: desc.title } : {}),
+            ...(desc.subtitle ? { subtitle: desc.subtitle } : {}),
+            ...(desc.description ? { description: desc.description } : {}),
+            ...(desc.entry ? { entry: desc.entry } : {}),
+            sessionId: effectiveSessionId,
+            eventId: `fence-artifact:${eventScopeId}:t${turn.index}:b${blockIndex}`,
+          });
+        }
+        return;
+      }
       const fenceInfo = parsePhytoryUiFenceInfo(block.lang);
-      if (!fenceInfo.isPhytoryUi || !fenceInfo.viewId) return;
+      if (!fenceInfo.isPhytoryUi) return;
+      const currentUiIndex = uiBlockIndex;
+      uiBlockIndex += 1;
+      const explicitSlug = fenceInfo.viewId && validateViewSlug(fenceInfo.viewId).ok
+        ? fenceInfo.viewId
+        : null;
+      const editFallback = options?.turnUiEditViewId
+        && options.turnUiEditViewId.turnIndex === turn.index
+        && currentUiIndex === 0
+        && validateViewSlug(options.turnUiEditViewId.viewId).ok
+        ? options.turnUiEditViewId.viewId.trim()
+        : null;
+      const resolvedViewId = explicitSlug
+        ?? editFallback
+        ?? deterministicSessionUiViewId(turn.index, currentUiIndex);
       const payloadCheck = validateGenerativeLayoutPayload({ code: block.code });
       if (!payloadCheck.ok) return;
       const parsedUi = parsePhytoryUi(block.code, { isStreaming: false });
@@ -174,9 +361,9 @@ export function extractTurnEndGenerativeProjections(
       if (!evaluatedUi.ok) return;
       const titleSeed = fenceInfo.title?.trim()
         || turn.question?.trim().split('\n')[0]?.slice(0, 48)
-        || fenceInfo.viewId;
+        || resolvedViewId;
       uiViews.push({
-        viewId: fenceInfo.viewId,
+        viewId: resolvedViewId,
         title: titleSeed,
         ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
         code: block.code,
@@ -230,7 +417,7 @@ export function extractTurnEndGenerativeProjections(
     });
   }
 
-  return { uiViews, artifactTouchGroups };
+  return { uiViews, artifactTouchGroups, artifactDescriptors };
 }
 
 export function summarizeStageAction(

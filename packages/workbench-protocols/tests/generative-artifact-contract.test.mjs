@@ -245,6 +245,12 @@ test('inspectArtifactHtmlHygiene flags duplicate outer host chrome actions and e
   const codes = dirtyCheck.warnings.map((w) => w.code);
   assert.ok(codes.includes('external_network_url'), `Expected external_network_url warning, got ${codes.join(',')}`);
   assert.ok(codes.includes('duplicate_host_chrome'), `Expected duplicate_host_chrome warning, got ${codes.join(',')}`);
+
+  const explorationStageDuplicateCheck = inspectArtifactHtmlHygiene(
+    '<!doctype html><html><body><header><button>固定到探索舞台</button></header></body></html>',
+  );
+  assert.equal(explorationStageDuplicateCheck.clean, false);
+  assert.ok(explorationStageDuplicateCheck.warnings.some((w) => w.code === 'duplicate_host_chrome'));
 });
 
 test('3-theme token maps and phytory-artifact-bridge.js synchronize CSS variables in-place and expose read-only bridge methods', async () => {

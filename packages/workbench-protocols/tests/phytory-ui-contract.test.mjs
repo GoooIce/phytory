@@ -403,6 +403,8 @@ test('compilePhytoryUiPromptSlice documents dual-track Route B phytory-artifact 
   assert.match(prompt, /override/i);
   assert.doesNotMatch(prompt, /\{\{[^}]+\}\}/);
   assert.doesNotMatch(prompt, /CopilotKit|OpenUI|A2UI/i);
+  assert.match(prompt, /Exploration Stage/);
+  assert.doesNotMatch(prompt, /Workspace Report Stage/);
 });
 
 test('validateWorkspaceDataBinding enforces recordsKey positive, malformed, and file-vs-analysis_index .d.mts parity (#246 review fix)', () => {

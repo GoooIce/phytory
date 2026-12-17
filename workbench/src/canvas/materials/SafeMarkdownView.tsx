@@ -43,6 +43,34 @@ export interface MarkdownCitationContext extends InlineCitationContext {
 
 export type { PhytoryUiFenceActionPayload };
 
+export interface StageAnchorTargetInfo {
+  readonly reportId: string;
+  readonly viewId?: string | null;
+  readonly artifactId?: string | null;
+  readonly title: string;
+  readonly status: 'streaming' | 'ready';
+  readonly focused?: boolean;
+  readonly pendingProjection?: boolean;
+}
+
+export interface MarkdownStageAnchorPolicy {
+  resolveUiFence?: (info: {
+    viewId?: string;
+    title?: string;
+    blockIndex: number;
+    uiBlockIndex: number;
+    isStreaming: boolean;
+  }) => StageAnchorTargetInfo | null;
+  resolveArtifactFence?: (info: {
+    artifactId?: string;
+    viewId?: string;
+    title?: string;
+    blockIndex: number;
+    isStreaming: boolean;
+  }) => StageAnchorTargetInfo | null;
+  onFocusStageTarget: (target: StageAnchorTargetInfo, fallbackEmit?: () => void) => void;
+}
+
 export type MarkdownGenerativeUiOptions =
   | {
       mode: 'compact-chip';
@@ -52,6 +80,7 @@ export type MarkdownGenerativeUiOptions =
       mode: 'interactive';
       host: GenerativeSurfaceHostTarget;
       isStreaming?: boolean;
+      stageAnchor?: MarkdownStageAnchorPolicy;
     };
 
 type ResolvedMarkdownGenerativeUi =
@@ -63,6 +92,7 @@ type ResolvedMarkdownGenerativeUi =
       mode: 'interactive';
       isStreaming: boolean;
       binding: ResolvedGenerativeSurfaceHostBinding;
+      stageAnchor?: MarkdownStageAnchorPolicy;
     };
 
 export function hasPhytoryUiFence(text: string): boolean {
@@ -382,6 +412,75 @@ export function hasMarkdownAnchorMatch(text: string, anchor: SourceExcerptAnchor
   return walk(blocks);
 }
 
+function StageAnchorCardView({
+  kind,
+  target,
+  locale,
+  cardAnchorId,
+  cardAnchorHighlighted,
+  onFocus,
+}: {
+  kind: 'phytory-ui' | 'phytory-artifact';
+  target: StageAnchorTargetInfo;
+  locale: WorkbenchLocale;
+  cardAnchorId?: string;
+  cardAnchorHighlighted?: boolean;
+  onFocus: () => void;
+}) {
+  const en = locale === 'en';
+  const kindLabel = kind === 'phytory-artifact'
+    ? (en ? 'Micro-App' : '生成式微应用')
+    : (en ? 'Exploration View' : '生成式探索块');
+  const statusLabel = target.status === 'streaming'
+    ? (en ? 'Streaming…' : '生成中…')
+    : target.focused
+      ? (en ? 'Focused on Stage' : '已在探索舞台聚焦')
+      : (en ? 'Ready on Stage' : '已在探索舞台就绪');
+  const actionLabel = target.focused
+    ? (en ? 'Focused' : '已聚焦')
+    : (en ? 'Focus on Stage' : '聚焦探索舞台');
+  const focusDisabled = target.status === 'streaming' && target.pendingProjection === true;
+
+  return (
+    <div
+      className={[
+        'wb-stage-anchor-card',
+        target.status === 'streaming' ? 'is-streaming' : 'is-ready',
+        target.focused ? 'is-focused' : '',
+        cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+      ].filter(Boolean).join(' ')}
+      data-stage-anchor-card={target.reportId}
+      data-stage-anchor-kind={kind}
+      data-stage-anchor-status={target.status}
+      data-stage-anchor-focused={target.focused ? 'true' : undefined}
+      data-card-anchor={cardAnchorId}
+      role={target.status === 'streaming' ? 'status' : undefined}
+    >
+      <div className="wb-stage-anchor-card-main">
+        <div className="wb-stage-anchor-card-meta">
+          <span className="wb-stage-anchor-kind">{kindLabel}</span>
+          <span className={`wb-stage-anchor-status${target.status === 'streaming' ? ' is-streaming' : ''}`}>
+            {statusLabel}
+          </span>
+        </div>
+        <div className="wb-stage-anchor-card-title">{target.title}</div>
+      </div>
+      <button
+        type="button"
+        className={`wb-stage-anchor-focus-btn${target.focused ? ' is-active' : ''}`}
+        data-stage-anchor-focus={target.reportId}
+        disabled={focusDisabled}
+        onClick={(event) => {
+          event.stopPropagation();
+          onFocus();
+        }}
+      >
+        {actionLabel}
+      </button>
+    </div>
+  );
+}
+
 function renderBlocks(
   blocks: MarkdownBlock[],
   keyPrefix: string,
@@ -394,6 +493,7 @@ function renderBlocks(
   generativeUi?: ResolvedMarkdownGenerativeUi,
   lastFenceUnclosed = false,
 ): ReactNode[] {
+  let uiBlockOrdinal = 0;
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
     const cardAnchorId = cardAnchors?.get(index);
@@ -463,6 +563,24 @@ function renderBlocks(
             generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
           );
           if (artifactStreaming) {
+            const streamingAnchor = generativeUi.stageAnchor?.resolveArtifactFence?.({
+              blockIndex: index,
+              isStreaming: true,
+            });
+            if (streamingAnchor && generativeUi.stageAnchor) {
+              const policy = generativeUi.stageAnchor;
+              return (
+                <StageAnchorCardView
+                  key={key}
+                  kind="phytory-artifact"
+                  target={streamingAnchor}
+                  locale={locale}
+                  cardAnchorId={cardAnchorId}
+                  cardAnchorHighlighted={cardAnchorHighlighted}
+                  onFocus={() => policy.onFocusStageTarget(streamingAnchor)}
+                />
+              );
+            }
             return (
               <div
                 key={key}
@@ -500,6 +618,34 @@ function renderBlocks(
           }
           const desc = parsedArtifact.descriptor;
           const { binding } = generativeUi;
+          const settledArtifactAnchor = generativeUi.stageAnchor?.resolveArtifactFence?.({
+            artifactId: desc.artifactId,
+            viewId: desc.viewId,
+            title: desc.title,
+            blockIndex: index,
+            isStreaming: false,
+          });
+          if (settledArtifactAnchor && generativeUi.stageAnchor) {
+            const policy = generativeUi.stageAnchor;
+            return (
+              <StageAnchorCardView
+                key={key}
+                kind="phytory-artifact"
+                target={settledArtifactAnchor}
+                locale={locale}
+                cardAnchorId={cardAnchorId}
+                cardAnchorHighlighted={cardAnchorHighlighted}
+                onFocus={() =>
+                  policy.onFocusStageTarget(
+                    settledArtifactAnchor,
+                    !binding.readOnly && binding.onPinArtifactFence
+                      ? () => binding.onPinArtifactFence?.({ descriptor: desc, blockIndex: index })
+                      : undefined,
+                  )
+                }
+              />
+            );
+          }
           return (
             <div
               key={key}
@@ -563,6 +709,8 @@ function renderBlocks(
             );
           }
           const { binding } = generativeUi;
+          const currentUiBlockIndex = uiBlockOrdinal;
+          uiBlockOrdinal += 1;
           const blockStreaming = Boolean(
             generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
           );
@@ -573,6 +721,34 @@ function renderBlocks(
             ...(fenceInfo.title ? { title: fenceInfo.title } : {}),
             ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
           };
+          const uiAnchor = generativeUi.stageAnchor?.resolveUiFence?.({
+            viewId: fenceInfo.viewId ?? undefined,
+            title: fenceInfo.title ?? undefined,
+            blockIndex: index,
+            uiBlockIndex: currentUiBlockIndex,
+            isStreaming: blockStreaming,
+          });
+          if (uiAnchor && generativeUi.stageAnchor) {
+            const policy = generativeUi.stageAnchor;
+            return (
+              <StageAnchorCardView
+                key={key}
+                kind="phytory-ui"
+                target={uiAnchor}
+                locale={locale}
+                cardAnchorId={cardAnchorId}
+                cardAnchorHighlighted={cardAnchorHighlighted}
+                onFocus={() =>
+                  policy.onFocusStageTarget(
+                    uiAnchor,
+                    !blockStreaming && !binding.readOnly && binding.onPinUiFence
+                      ? () => binding.onPinUiFence?.(actionPayload)
+                      : undefined,
+                  )
+                }
+              />
+            );
+          }
           return (
             <div
               key={key}
@@ -607,8 +783,8 @@ function renderBlocks(
                         }}
                       >
                         {fenceInfo.viewId
-                          ? (en ? 'Focus on Stage' : '在报表台查看')
-                          : (en ? 'Pin to Stage' : '固定到报表台')}
+                          ? (en ? 'Focus on Stage' : '在探索舞台查看')
+                          : (en ? 'Pin to Stage' : '固定到探索舞台')}
                       </button>
                     ) : null}
                     {!binding.readOnly && binding.onSendUiFenceToCanvas ? (
@@ -836,6 +1012,7 @@ export function SafeMarkdownView({
               ? { ...generativeUi.host, readOnly: true }
               : generativeUi.host,
           ),
+          ...(generativeUi.stageAnchor ? { stageAnchor: generativeUi.stageAnchor } : {}),
         };
   const blocks = parseSafeMarkdown(text);
   const lastFenceUnclosed = Boolean(

@@ -54,6 +54,7 @@ interface StageSurfaceRenderContext {
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
+  isStreaming?: boolean;
   workspaceId: string | null;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
@@ -610,7 +611,7 @@ function StageBlockSurfaceSlot({
           : '生成式探索块未通过视图校验，已安全回退。');
       body = (
         <GenerativeSurface
-          source={{ kind: 'phytory-ui', code, isStreaming: false }}
+          source={{ kind: 'phytory-ui', code, isStreaming: ctx.isStreaming === true }}
           locale={ctx.locale}
           readOnly={ctx.readOnly}
           workspaceId={ctx.workspaceId}
@@ -683,6 +684,7 @@ export function ReportStageBlocksSurface({
   focused = false,
   locale = 'zh',
   readOnly = false,
+  isStreaming = false,
   workspaceId = null,
   selectedRows = [],
   onToggleRow,
@@ -703,6 +705,7 @@ export function ReportStageBlocksSurface({
   focused?: boolean;
   locale?: WorkbenchLocale;
   readOnly?: boolean;
+  isStreaming?: boolean;
   workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
@@ -762,6 +765,7 @@ export function ReportStageBlocksSurface({
     focused,
     locale,
     readOnly: stageHostBinding.readOnly,
+    isStreaming,
     workspaceId: stageHostBinding.workspaceId,
     canDispatchIntent: stageHostBinding.canDispatchIntent,
     selectedRows,
@@ -851,6 +855,7 @@ export interface ReportStageCardProps {
   canSendToCanvas?: boolean;
   sentCanvasNodeId?: string | null;
   loading?: boolean;
+  isStreaming?: boolean;
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   sharedFilters?: Record<string, ReportFilterValue>;
@@ -901,6 +906,7 @@ export function ReportStageCard({
   canSendToCanvas = true,
   sentCanvasNodeId = null,
   loading = false,
+  isStreaming = false,
   error = null,
   activeFilters,
   sharedFilters,
@@ -1027,7 +1033,7 @@ export function ReportStageCard({
 
   return (
     <article
-      className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
+      className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}${isStreaming ? ' is-streaming' : ''}`}
       data-report-stage-card={card.id}
       data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
@@ -1035,11 +1041,17 @@ export function ReportStageCard({
       data-report-card-pinned={pinned ? 'true' : 'false'}
       data-report-card-stale={card.stale ? 'true' : 'false'}
       data-report-card-status={card.status}
+      data-report-card-streaming={isStreaming ? 'true' : undefined}
     >
       {/* Band 1: single-line nowrap badge + subtle pin indicator + optional non-blocking stale pill */}
       <div className="wb-report-stage-card-head">
         <div className="wb-report-stage-card-badges">
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {isStreaming ? (
+            <span className="wb-report-streaming-pill" data-report-streaming-pill="">
+              {isEn ? 'Streaming…' : '流式生成中…'}
+            </span>
+          ) : null}
           {card.viewId ? (
             <span
               className="wb-report-stage-chip wb-report-view-version-pill"
@@ -1158,7 +1170,8 @@ export function ReportStageCard({
             blocks={blocks}
             focused={false}
             locale={locale}
-            readOnly={presentationMode}
+            readOnly={presentationMode || isStreaming}
+            isStreaming={isStreaming}
             workspaceId={workspaceId}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}
