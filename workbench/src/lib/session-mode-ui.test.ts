@@ -2693,3 +2693,140 @@ test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId d
     useWorkbench.setState(prevWb);
   }
 });
+
+test('Issue #280 regression: Session Mode secondary composer row shrinks and truncates long ExecutionChannelPicker labels without clipping Send/Stop button', async () => {
+  const { readFileSync } = await import('node:fs');
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { ExecutionChannelPicker } = await import('../canvas/ExecutionChannelPicker.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { recordModelOutcome, clearModelHealthForTests } = await import('./dsh-model-health.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const longModelName = 'Qwen3.8 Flash Next · Dual Spark · DevNAS';
+  const longModelId = `devnas::${longModelName}`;
+
+  // 1. Rendered SessionChatPane secondary row preserves full DOM label inside truncatable trigger + non-shrinking Send button
+  const prevWb = useWorkbench.getState();
+  const wsId = 'ws-narrow-composer-280';
+  const sessId = 'sess-narrow-composer-280';
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      locale: 'zh',
+      agentModel: longModelId,
+      agentReasoningEffort: '',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessId,
+    });
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      const paneHtml = renderToStaticMarkup(
+        React.createElement(SessionChatPane, {
+          workspaceId: wsId,
+          sessionId: sessId,
+          locale: 'zh',
+          onSelectSession: () => {},
+          onSendTurnToCanvas: () => {},
+        }),
+      );
+      const secondaryMatch = paneHtml.match(
+        /<div class="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/,
+      );
+      assert.ok(secondaryMatch, 'SessionChatPane must render .wb-session-composer-row--secondary');
+      const secondaryHtml = secondaryMatch[1];
+      assert.match(secondaryHtml, /class="wb-channel-picker\b/);
+      assert.match(secondaryHtml, /class="wb-channel-trigger"/);
+      assert.match(secondaryHtml, /class="wb-channel-trigger-label"[^>]*>[^<]*Qwen3\.8 Flash Next · Dual Spark · DevNAS/);
+      assert.match(secondaryHtml, /class="[^"]*\bwb-channel-trigger-chevron\b/);
+      assert.match(secondaryHtml, /class="wb-session-send-btn wb-session-send-btn--end"[^>]*data-session-chat-send=""/);
+
+      // ExecutionChannelPicker with health dot + long catalog model name preserves dot, full label text, tooltip, and chevron
+      recordModelOutcome(longModelId, { status: 'rate_limited', reason: '429' });
+      const pickerWithHealthHtml = renderToStaticMarkup(
+        React.createElement(ExecutionChannelPicker, {
+          catalog: {
+            models: [
+              { id: longModelId, name: longModelName, provider: 'devnas', providerName: 'DevNAS' },
+            ],
+            defaultSelection: null,
+          },
+          modelId: longModelId,
+          reasoningEffort: '',
+          locale: 'zh',
+          onSelectModel: () => {},
+          onSelectReasoningEffort: () => {},
+        }),
+      );
+      assert.match(pickerWithHealthHtml, /wb-channel-health-dot is-rate-limited/);
+      assert.match(pickerWithHealthHtml, /class="wb-channel-trigger-label">Qwen3\.8 Flash Next · Dual Spark<\/span>/);
+      assert.match(pickerWithHealthHtml, /data-tooltip="Qwen3\.8 Flash Next · Dual Spark · DevNAS · 429"/);
+      assert.match(pickerWithHealthHtml, /wb-channel-trigger-chevron/);
+    } finally {
+      clearModelHealthForTests();
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+
+  // 2. CSS flex containment & truncation guardrails (Session Mode narrow widths <= 340px down to 280px min pane)
+  const cssText = readFileSync(new URL('../styles/workbench.css', import.meta.url), 'utf8');
+
+  const footRule = cssText.match(/\.wb-session-chat-foot\s*\{([^}]*)\}/)?.[1] ?? '';
+  const boxRule = cssText.match(/\.wb-session-composer-box\s*\{([^}]*)\}/)?.[1] ?? '';
+  const toolbarRule = cssText.match(/\.wb-session-composer-toolbar\s*\{([^}]*)\}/)?.[1] ?? '';
+  const rowRule = cssText.match(/\.wb-session-composer-row\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(footRule, /\bmin-w-0\b/, '.wb-session-chat-foot must allow shrinking with min-w-0');
+  assert.match(boxRule, /\bmin-w-0\b/, '.wb-session-composer-box must allow shrinking with min-w-0');
+  assert.match(toolbarRule, /\bmin-w-0\b/, '.wb-session-composer-toolbar must allow shrinking with min-w-0');
+  assert.match(rowRule, /\bmin-w-0\b/, '.wb-session-composer-row must allow shrinking with min-w-0');
+  assert.match(rowRule, /\bflex-nowrap\b/, '.wb-session-composer-row must stay single-row flex-nowrap');
+
+  const secondaryPickerRule = cssText.match(
+    /\.wb-session-composer-row--secondary\s+\.wb-channel-picker\s*\{([^}]*)\}/,
+  )?.[1] ?? '';
+  assert.match(secondaryPickerRule, /flex:\s*0\s+1\s+auto;/, 'Session composer channel picker must yield space via flex: 0 1 auto');
+  assert.match(secondaryPickerRule, /min-width:\s*0;/, 'Session composer channel picker must set min-width: 0');
+  assert.match(secondaryPickerRule, /max-width:\s*290px;/, 'Session composer channel picker must preserve 290px upper cap');
+
+  const secondaryTriggerRule = cssText.match(
+    /\.wb-session-composer-row--secondary\s+\.wb-channel-trigger\s*\{([^}]*)\}/,
+  )?.[1] ?? '';
+  assert.match(secondaryTriggerRule, /flex:\s*0\s+1\s+auto;/, 'Session composer channel trigger must yield space via flex: 0 1 auto');
+  assert.match(secondaryTriggerRule, /min-width:\s*0;/, 'Session composer channel trigger must set min-width: 0');
+  assert.match(secondaryTriggerRule, /max-width:\s*100%;/, 'Session composer channel trigger must cap to 100% of its shrunk picker wrapper');
+
+  const labelRule = cssText.match(/\.wb-channel-trigger-label\s*\{([^}]*)\}/)?.[1] ?? '';
+  const chevronRule = cssText.match(/\.wb-channel-trigger-chevron\s*\{([^}]*)\}/)?.[1] ?? '';
+  const healthDotRule = cssText.match(/\.wb-channel-health-dot\s*\{([^}]*)\}/)?.[1] ?? '';
+  const sendBtnRule = cssText.match(/\.wb-session-send-btn\s*\{([^}]*)\}/)?.[1] ?? '';
+  const sendBtnEndRule = cssText.match(/\.wb-session-send-btn--end\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(labelRule, /\bmin-w-0\b/, '.wb-channel-trigger-label must keep min-w-0');
+  assert.match(labelRule, /\btruncate\b/, '.wb-channel-trigger-label must keep single-line ellipsis truncation');
+  assert.match(chevronRule, /\bshrink-0\b/, '.wb-channel-trigger-chevron must never shrink');
+  assert.match(healthDotRule, /\bshrink-0\b/, '.wb-channel-health-dot must never shrink');
+  assert.match(sendBtnRule, /\bshrink-0\b/, '.wb-session-send-btn must never shrink');
+  assert.match(sendBtnRule, /\bwhitespace-nowrap\b/, '.wb-session-send-btn must stay single-line');
+  assert.match(sendBtnEndRule, /margin-left:\s*auto;/, '.wb-session-send-btn--end must remain right-aligned');
+
+  // 3. Base Canvas toolbar picker defaults remain intact
+  const basePickerRule = cssText.match(/(?:^|\n)\s*\.wb-channel-picker\s*\{([^}]*)\}/)?.[1] ?? '';
+  const baseTriggerRule = cssText.match(/(?:^|\n)\s*\.wb-channel-trigger\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(basePickerRule, /\bshrink-0\b/, 'base .wb-channel-picker must preserve shrink-0 for Canvas toolbar');
+  assert.match(baseTriggerRule, /max-w-\[290px\]/, 'base .wb-channel-trigger must preserve max-w-[290px] for Canvas toolbar');
+});
