@@ -854,6 +854,12 @@ test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/mode
   assert.equal(capturedCalls[0]?.decisionModel, 'router-v2');
   assert.deepEqual(capturedCalls[0]?.fallbackModelOverride, { provider: 'openai', model: 'gpt-4o-mini' });
   assert.equal(explicitOutcome.resolved.decisionDurationMs, 28);
+  assert.deepEqual(explicitOutcome.resolved.turnUiHint, {
+    modality: 'phytory_ui',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cited-boxplot' },
+    reasonCode: 'ok',
+  });
 
   // 4. Explicit methodology /grill-me makes ZERO host calls
   const methodologyOutcome = await runDynamicSkillMountForTurn({

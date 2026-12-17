@@ -9279,4 +9279,81 @@
   .wb-gen-artifact-compact-actions {
     @apply flex flex-wrap items-center gap-1.5 pt-1;
   }
+
+  /* ── ADR-0037 T1 (#276): Exploration Stage Routing Banner, Streaming Pill & Chat Stage Anchor Cards ── */
+  .wb-stage-routing-banner {
+    @apply flex items-center gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-3 py-1.5 text-[12px] font-medium text-botanical;
+  }
+
+  .wb-stage-routing-dot {
+    @apply h-2 w-2 shrink-0 rounded-full bg-botanical;
+    animation: wb-stage-pulse 1.4s ease-in-out infinite;
+  }
+
+  .wb-stage-routing-label {
+    @apply min-w-0 truncate;
+  }
+
+  .wb-report-streaming-pill {
+    @apply inline-flex items-center whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical;
+  }
+
+  .wb-stage-artifact-skeleton {
+    @apply border-dashed border-botanical-line/70;
+  }
+
+  .wb-stage-anchor-card {
+    @apply my-2 flex items-center justify-between gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3 py-2 text-ink transition-colors duration-150;
+  }
+
+  .wb-stage-anchor-card.is-streaming {
+    @apply border-botanical-line/80 bg-botanical-tint/40;
+  }
+
+  .wb-stage-anchor-card.is-focused {
+    @apply border-botanical-line bg-botanical-tint/60;
+  }
+
+  .wb-stage-anchor-card-main {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-stage-anchor-card-meta {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-stage-anchor-kind {
+    @apply inline-flex items-center rounded-full border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-stage-anchor-status {
+    @apply text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-stage-anchor-status.is-streaming {
+    @apply text-botanical;
+  }
+
+  .wb-stage-anchor-card-title {
+    @apply truncate text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-stage-anchor-focus-btn {
+    @apply inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[11.5px] font-medium text-ink transition-colors duration-150 hover:border-botanical-line hover:bg-botanical-tint hover:text-botanical focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-default disabled:opacity-55;
+  }
+
+  .wb-stage-anchor-focus-btn.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
+  }
+
+  @keyframes wb-stage-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wb-stage-routing-dot {
+      animation: none;
+    }
+  }
 }

@@ -147,7 +147,7 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             title={isEn ? 'Workspace scope' : '工作区视角'}
             description={isEn
               ? 'Determines which saved views, local datasets, and session working directory are active in Session Mode; does not alter individual canvas bindings.'
-              : '决定会话模式报表台加载的已保存视图、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
+              : '决定会话模式探索舞台加载的已保存视图、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
             listAriaLabel={isEn ? 'Workspace scope options' : '工作区视角列表'}
             emptyOptionLabel={isEn ? 'All workspaces' : '全部工作区'}
             activeValue={activeWorkspaceId}

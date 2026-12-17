@@ -86,6 +86,7 @@ export interface DomainModeTurnMountState {
   expandedSkillId: string | null;
   decisionDurationMs: number | null;
   reasonCode: string | null;
+  turnUiHint?: TurnUiRoutingDecision | null;
 }
 
 /** Persisted / node-local record stored on a Canvas Thought Node (never includes user prompt). */
@@ -316,6 +317,7 @@ export function turnMountStateFromResult(result: DynamicSkillMountResult): Domai
     expandedSkillId: null,
     decisionDurationMs: result.decisionDurationMs,
     reasonCode: result.reasonCode,
+    ...(result.turnUiHint ? { turnUiHint: result.turnUiHint } : {}),
   };
 }
 
@@ -868,6 +870,7 @@ function toTurnMountStateFromRecord(
     expandedSkillId: 'expandedSkillId' in value ? value.expandedSkillId : null,
     decisionDurationMs: value.decisionDurationMs,
     reasonCode: value.reasonCode,
+    ...('turnUiHint' in value && value.turnUiHint ? { turnUiHint: value.turnUiHint } : {}),
   };
 }
 

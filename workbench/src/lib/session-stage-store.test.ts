@@ -1413,3 +1413,98 @@ test('Ticket #257: saving a micro-app artifact view routes through session-stage
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test('ADR-0037 T1 (#276): Route A streaming upsert projects unclosed phytory-ui in-place with stable viewId, clean v1/1 settle, and cancel rollback', () => {
+  const store = createSessionStageStore();
+  const wsId = 'ws-stream-a';
+
+  // 1. Streaming partial phytory-ui with unresolved child and trailing half-written line
+  const partial1 = [
+    'm1 = Metric("样本量", 128, "例")',
+    'root = Stack([m1, pendingNote])',
+    'pendingNote = Callout("tip", "分层',
+  ].join('\n');
+  const s1 = store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-stream',
+    title: '流式队列对比',
+    code: partial1,
+    badge: '生成式探索块',
+    sessionId: 'sess-s1',
+    isStreaming: true,
+    streamTurnId: 'turn-1',
+  });
+  assert.equal(s1.applied, true);
+  assert.equal(s1.viewId, 'cohort-stream');
+  let slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.cards.length, 1);
+  assert.equal(slice.cards[0]?.id, 'cohort-stream');
+  assert.equal(slice.streamingCardsById['cohort-stream']?.turnId, 'turn-1');
+  assert.equal(slice.viewHistoryByViewId['cohort-stream'], undefined, 'streaming updates must not pollute settled revision history');
+
+  // 2. Second streaming update updates same card in-place (still 1 card, still 0 settled snapshots)
+  const partial2 = [
+    'm1 = Metric("样本量", 128, "例")',
+    'pendingNote = Callout("tip", "分层一致", "主效应稳健")',
+    'root = Stack([m1, pendingNote])',
+  ].join('\n');
+  const s2 = store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-stream',
+    title: '流式队列对比',
+    code: partial2,
+    badge: '生成式探索块',
+    sessionId: 'sess-s1',
+    isStreaming: true,
+    streamTurnId: 'turn-1',
+  });
+  assert.equal(s2.applied, true);
+  slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.cards.length, 1);
+
+  // 3. Settled projection replaces in-place: 1 card, streaming flag cleared, exactly v1/1
+  const settled = store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-stream',
+    title: '流式队列对比',
+    code: partial2,
+    badge: '生成式探索块',
+    sessionId: 'sess-s1',
+    eventId: 'fence-view:sess-s1:t0:b0',
+  });
+  assert.equal(settled.applied, true);
+  slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.cards.length, 1);
+  assert.equal(slice.streamingCardsById['cohort-stream'], undefined);
+  const meta1 = store.getState().getStageViewVersionMeta(wsId, 'cohort-stream');
+  assert.equal(meta1?.versionNumber, 1);
+  assert.equal(meta1?.totalVersions, 1);
+
+  // 4. Streaming Turn 2 edit, then cancelling mid-stream restores settled v1 cleanly
+  const abortedEdit = store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-stream',
+    title: '流式队列对比 v2-draft',
+    code: 'm1 = Metric("样本量", 999)\nroot = Stack([m1, broken',
+    badge: '生成式探索块',
+    sessionId: 'sess-s1',
+    isStreaming: true,
+    streamTurnId: 'turn-2',
+  });
+  assert.equal(abortedEdit.applied, true);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).cards[0]?.title, '流式队列对比 v2-draft');
+
+  store.getState().clearActiveTurnStreaming(wsId, 'turn-2');
+  slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.cards.length, 1);
+  assert.equal(slice.cards[0]?.title, '流式队列对比');
+  assert.equal(slice.streamingCardsById['cohort-stream'], undefined);
+
+  // 5. Cancelling a brand-new never-settled streaming card removes it cleanly
+  store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'aborted-new',
+    title: '未完成新卡',
+    code: 'm1 = Metric("N", 1)\nroot = Stack([m1])',
+    isStreaming: true,
+    streamTurnId: 'turn-3',
+  });
+  assert.equal(store.getState().getWorkspaceSlice(wsId).cards.length, 2);
+  store.getState().clearActiveTurnStreaming(wsId, 'turn-3');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).cards.length, 1);
+});

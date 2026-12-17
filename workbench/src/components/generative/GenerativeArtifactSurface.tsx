@@ -718,12 +718,12 @@ export function GenerativeArtifactSurface({
           'success',
           isEn
             ? `Saved view to ${relPath}`
-            : `已保存为工作区预设视图（${relPath}）`,
+            : `已保存为工作区视图（${relPath}）`,
         );
       } else {
         useWorkbench.getState().notify(
           'error',
-          res.error || (isEn ? 'Could not save artifact view.' : '无法保存工作区预设视图。'),
+          res.error || (isEn ? 'Could not save artifact view.' : '无法保存工作区视图。'),
         );
       }
     } finally {
@@ -919,7 +919,7 @@ export function GenerativeArtifactSurface({
                   onPinToStage();
                 }}
               >
-                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin to Stage' : '固定到报表台')}
+                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin to Stage' : '固定到探索舞台')}
               </button>
             ) : null}
 
@@ -930,8 +930,8 @@ export function GenerativeArtifactSurface({
               disabled={!canSaveToWorkspaceViews}
               title={
                 isSessionSandbox
-                  ? (isEn ? 'Bind a workspace to persist preset views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
-                  : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区预设视图（.phytory/views/）')
+                  ? (isEn ? 'Bind a workspace to persist views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                  : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区视图（.phytory/views/）')
               }
               onClick={(event) => {
                 event.stopPropagation();

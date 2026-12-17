@@ -594,7 +594,7 @@ export function pinGenerativeUiFenceToStage(
       stageStore.getState().focusReport(workspaceId, built.viewId);
       wb.notify(
         'success',
-        isEn ? 'Focused exploration view on Report Stage.' : '已在工作区报表台聚焦该探索视图。',
+        isEn ? 'Focused exploration view on Exploration Stage.' : '已在探索舞台聚焦该探索视图。',
       );
       return { applied: true, reportId: built.viewId };
     }
@@ -622,7 +622,7 @@ export function pinGenerativeUiFenceToStage(
     stageStore.getState().focusReport(workspaceId, res.reportId);
     wb.notify(
       'success',
-      isEn ? 'Pinned exploration block to Report Stage.' : '已将生成式探索块固定到工作区报表台。',
+      isEn ? 'Pinned exploration block to Exploration Stage.' : '已将生成式探索块固定到探索舞台。',
     );
     return { applied: true, reportId: res.reportId };
   }
@@ -692,7 +692,7 @@ export function pinGenerativeArtifactFenceToStage(
     stageStore.getState().focusReport(workspaceId, res.reportId);
     wb.notify(
       'success',
-      isEn ? 'Pinned micro-app artifact to Report Stage.' : '已将生成式微应用固定到工作区报表台。',
+      isEn ? 'Pinned micro-app artifact to Exploration Stage.' : '已将生成式微应用固定到探索舞台。',
     );
     return { applied: true, reportId: res.reportId };
   }

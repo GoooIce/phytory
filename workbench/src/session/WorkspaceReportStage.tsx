@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { resolveTablistArrowTarget } from '../lib/a11y.ts';
+import {
+  extractGenerativeArtifactRefFromCard,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type {
   FocusedEntityRef,
   ReportFilterDef,
@@ -435,6 +438,17 @@ export function WorkspaceReportStage({
     () => resolveVisibleStageCards(effectiveSlice, allCards),
     [effectiveSlice, allCards],
   );
+  const visibleArtifactSkeletons = useMemo(() => {
+    if (slice.streamingArtifactSkeletons.length === 0) return [];
+    const visibleArtifactIds = new Set(
+      visibleCards
+        .map((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    return slice.streamingArtifactSkeletons.filter(
+      (skel) => !skel.artifactId || !visibleArtifactIds.has(skel.artifactId),
+    );
+  }, [slice.streamingArtifactSkeletons, visibleCards]);
   const hasPresentableContent = visibleCards.length > 0;
 
   const effectiveSharedFilterDefs = useMemo(
@@ -620,7 +634,7 @@ export function WorkspaceReportStage({
 
   const presentationTitle = focusedCard?.title
     ?? activeStageView?.title
-    ?? (isEn ? 'Workspace Report Stage' : '工作区报表台');
+    ?? (isEn ? 'Exploration Stage' : '探索舞台');
 
   return (
     <section
@@ -629,7 +643,7 @@ export function WorkspaceReportStage({
       data-report-stage-mode={focusedCard ? 'focused' : 'grid'}
       data-report-stage-view={slice.activeStageViewId ?? slice.category}
       data-stage-presentation={presentationMode ? 'on' : 'off'}
-      aria-label={isEn ? 'Workspace Report Stage' : '工作区报表台'}
+      aria-label={isEn ? 'Exploration Stage' : '探索舞台'}
     >
       {/* Compact Presentation Mode Top Strip (ADR-0022; sibling slot preserves ReportFocusedView / iframe mount) */}
       {presentationMode ? (
@@ -661,7 +675,7 @@ export function WorkspaceReportStage({
         <div
           className="wb-report-stage-tabs"
           role="tablist"
-          aria-label={isEn ? 'Report stage views and categories' : '报表台视角与分类'}
+          aria-label={isEn ? 'Exploration stage views and categories' : '探索舞台视角与分类'}
           onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
             const orderedTabs: Array<
               | { kind: 'view'; id: string }
@@ -699,7 +713,7 @@ export function WorkspaceReportStage({
           }}
         >
           <span className="wb-report-stage-kicker">
-            {isEn ? 'Workspace Report Stage' : '工作区报表台'}
+            {isEn ? 'Exploration Stage' : '探索舞台'}
           </span>
 
           {stageViews.map((view) => {
@@ -791,8 +805,8 @@ export function WorkspaceReportStage({
             type="button"
             className="wb-toolbar-icon-btn"
             data-report-stage-refresh=""
-            aria-label={isEn ? 'Refresh report stage' : '刷新工作区报表台'}
-            title={isEn ? 'Refresh report stage' : '刷新工作区报表台'}
+            aria-label={isEn ? 'Refresh exploration stage' : '刷新探索舞台'}
+            title={isEn ? 'Refresh exploration stage' : '刷新探索舞台'}
             disabled={slice.loading}
             onClick={() => { void loadWorkspaceStage(workspaceId, { forceRefresh: true }); }}
           >
@@ -825,6 +839,29 @@ export function WorkspaceReportStage({
           </button>
         </div>
       </div>
+
+      {/* On-demand pre-turn UI routing status strip (ADR-0037: visible only on view/micro-app/edit hits, silent on prose) */}
+      {slice.activeRouting ? (
+        <div
+          className="wb-stage-routing-banner"
+          role="status"
+          aria-live="polite"
+          data-stage-routing-indicator={slice.activeRouting.modality}
+          data-stage-routing-mode={slice.activeRouting.targetMode}
+          data-stage-routing-target={slice.activeRouting.targetViewId ?? undefined}
+        >
+          <span className="wb-stage-routing-dot" aria-hidden="true" />
+          <span className="wb-stage-routing-label">
+            {slice.activeRouting.targetMode === 'edit'
+              ? (isEn
+                  ? `Updating: ${slice.activeRouting.targetTitle || slice.activeRouting.targetViewId || 'Exploration view'}`
+                  : `正在更新：${slice.activeRouting.targetTitle || slice.activeRouting.targetViewId || '探索视图'}`)
+              : slice.activeRouting.modality === 'artifact'
+                ? (isEn ? 'Generating micro-app…' : '正在生成微应用…')
+                : (isEn ? 'Generating exploration view…' : '正在生成探索视图…')}
+          </span>
+        </div>
+      ) : null}
 
       {/* Compact Shared Stage Filter & Active Entity Bar */}
       {showSharedBar ? (
@@ -993,8 +1030,8 @@ export function WorkspaceReportStage({
         if (banner.missingReportId) {
           degradedItems.push(
             isEn
-              ? `Preset card "${banner.missingReportId}" is no longer present; showing overview.`
-              : `原预设卡片「${banner.missingReportId}」已不存在，已保持当前视角总览`,
+              ? `View "${banner.missingReportId}" is no longer present; showing overview.`
+              : `原视图「${banner.missingReportId}」已不存在，已保持当前视角总览`,
           );
         }
         if (banner.droppedSharedFilterKeys.length > 0) {
@@ -1248,6 +1285,7 @@ export function WorkspaceReportStage({
             card={focusedCard}
             pinned={focusedCard.pinned}
             cited={citedIdSet.has(focusedCard.id)}
+            isStreaming={Boolean(slice.streamingCardsById[focusedCard.id])}
             canSendToCanvas={canSendToCanvas}
             sentCanvasNodeId={focusedSentNodeId}
             activeFilters={focusedFilters}
@@ -1288,6 +1326,40 @@ export function WorkspaceReportStage({
           data-report-stage-grid=""
           data-stage-grid-columns="12"
         >
+          {visibleArtifactSkeletons.map((skel) => (
+            <article
+              key={skel.id}
+              className="wb-report-stage-card wb-report-span-wide wb-stage-artifact-skeleton"
+              data-stage-artifact-skeleton={skel.artifactId ?? skel.id}
+              data-stage-artifact-skeleton-mode={skel.mode}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="wb-report-stage-card-head">
+                <div className="wb-report-stage-card-badges">
+                  <span className="wb-report-stage-chip">
+                    {isEn ? 'Generative Micro-App' : '生成式微应用'}
+                  </span>
+                  <span className="wb-report-streaming-pill" data-report-streaming-pill="">
+                    {skel.mode === 'edit'
+                      ? (isEn ? 'Updating…' : '正在更新…')
+                      : (isEn ? 'Authoring…' : '正在构建…')}
+                  </span>
+                </div>
+              </div>
+              <div className="wb-report-stage-card-title-row">
+                <h2 className="wb-report-stage-card-title">{skel.title}</h2>
+              </div>
+              <div className="wb-report-stage-card-body">
+                <div className="wb-report-loading-well">
+                  <div className="wb-report-linear-bar" aria-hidden="true" />
+                  <div className="wb-report-skeleton-line" />
+                  <div className="wb-report-skeleton-line is-short" />
+                </div>
+              </div>
+            </article>
+          ))}
+
           {visibleCards.map((card) => {
             const cardFilters = card.activeFilters;
             const sentNodeId = findExistingReportHandoffNode(canvasNodes, card, {
@@ -1305,6 +1377,7 @@ export function WorkspaceReportStage({
                 card={card}
                 pinned={card.pinned}
                 cited={citedIdSet.has(card.id)}
+                isStreaming={Boolean(slice.streamingCardsById[card.id])}
                 canSendToCanvas={canSendToCanvas}
                 sentCanvasNodeId={sentNodeId}
                 activeFilters={cardFilters}
@@ -1338,13 +1411,13 @@ export function WorkspaceReportStage({
             );
           })}
 
-          {visibleCards.length === 0 ? (
+          {visibleCards.length === 0 && visibleArtifactSkeletons.length === 0 ? (
             <article className="wb-report-stage-card wb-report-span-full wb-report-stage-card--empty" data-report-stage-placeholder="">
               <div className="wb-report-stage-card-head">
                 <span className="wb-report-stage-chip">
                   {workspaceId
-                    ? (isEn ? 'Workspace Stage Ready' : '工作区报表台就绪')
-                    : (isEn ? 'MIT Base Stage' : '通用底座视图')}
+                    ? (isEn ? 'Exploration Stage Ready' : '探索舞台就绪')
+                    : (isEn ? 'Exploration Stage' : '探索舞台')}
                 </span>
               </div>
               <h2 className="wb-report-stage-card-title">
