@@ -1789,6 +1789,10 @@
     @apply truncate;
   }
 
+  .wb-session-cited-chip-id {
+    @apply shrink-0 rounded bg-botanical/10 px-1 py-0 font-mono text-[10px] text-botanical;
+  }
+
   .wb-session-cited-chip-remove {
     @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] text-botanical hover:bg-botanical/15;
   }
@@ -8227,6 +8231,109 @@
     background: var(--wb-wash);
   }
 
+  .wb-gen-table thead th:has(> .wb-gen-sort-btn) {
+    padding: 0;
+  }
+
+  .wb-gen-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .wb-gen-sort-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-block-size: 28px;
+    padding: 6px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+
+  .wb-gen-sort-btn:hover {
+    background: var(--wb-surface);
+  }
+
+  .wb-gen-sort-btn:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: -2px;
+  }
+
+  .wb-gen-sort-icon {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    color: var(--wb-ink-faint);
+    flex: none;
+  }
+
+  .wb-gen-sort-icon::after {
+    content: '↕';
+  }
+
+  .wb-gen-table thead th[aria-sort='ascending'] .wb-gen-sort-icon {
+    color: var(--wb-accent);
+  }
+
+  .wb-gen-table thead th[aria-sort='ascending'] .wb-gen-sort-icon::after {
+    content: '↑';
+  }
+
+  .wb-gen-table thead th[aria-sort='descending'] .wb-gen-sort-icon {
+    color: var(--wb-accent);
+  }
+
+  .wb-gen-table thead th[aria-sort='descending'] .wb-gen-sort-icon::after {
+    content: '↓';
+  }
+
+  .wb-gen-table tbody tr.wb-gen-row-citable {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .wb-gen-table tbody tr.wb-gen-row-citable:hover,
+  .wb-gen-table tbody tr.wb-gen-row-citable:hover th {
+    background: var(--wb-accent-tint);
+  }
+
+  .wb-gen-row-cite-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--wb-accent-line);
+    text-underline-offset: 2px;
+  }
+
+  .wb-gen-row-cite-btn:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
   .wb-gen-table tbody th {
     position: sticky;
     inset-inline-start: 0;
@@ -8310,6 +8417,172 @@
     background: var(--wb-card);
     color: var(--wb-ink);
     font-size: 12px;
+  }
+
+  .wb-gen-slider-control {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    min-inline-size: min(100%, 200px);
+  }
+
+  .wb-gen-slider-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .wb-gen-slider-value {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--wb-accent);
+  }
+
+  .wb-gen-slider-input {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--wb-accent);
+    cursor: pointer;
+  }
+
+  .wb-gen-slider-input:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  .wb-gen-slider-bounds {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    color: var(--wb-ink-faint);
+  }
+
+  .wb-gen-search-control {
+    align-items: center;
+  }
+
+  .wb-gen-search-field {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 160px;
+    max-inline-size: 280px;
+  }
+
+  .wb-gen-search-input {
+    width: 100%;
+    min-block-size: 28px;
+    padding: 3px 26px 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--wb-line-strong);
+    background: var(--wb-card);
+    color: var(--wb-ink);
+    font-size: 12px;
+  }
+
+  .wb-gen-search-input:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 1px;
+  }
+
+  .wb-gen-search-clear {
+    position: absolute;
+    inset-inline-end: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--wb-ink-muted);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  .wb-gen-search-clear:hover {
+    background: var(--wb-wash);
+  }
+
+  .wb-gen-switch-control {
+    align-items: stretch;
+  }
+
+  .wb-gen-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    cursor: pointer;
+  }
+
+  .wb-gen-switch-text {
+    display: grid;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .wb-gen-switch-label {
+    color: var(--wb-ink);
+  }
+
+  .wb-gen-switch-desc {
+    font-size: 11px;
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-switch-input {
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid var(--wb-line-strong);
+    background: var(--wb-wash);
+    accent-color: var(--wb-accent);
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .wb-gen-switch-input::after {
+    content: '';
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-start: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: var(--wb-card);
+    border: 1px solid var(--wb-line-strong);
+    transform: translateX(0);
+    transition: transform 140ms ease, border-color 140ms ease;
+  }
+
+  .wb-gen-switch-input:checked {
+    background: var(--wb-accent);
+    border-color: var(--wb-accent);
+  }
+
+  .wb-gen-switch-input:checked::after {
+    border-color: var(--wb-accent);
+    transform: translateX(14px);
+  }
+
+  .wb-gen-switch-input:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 2px;
   }
 
   .wb-gen-toggle-pills,

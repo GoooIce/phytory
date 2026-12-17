@@ -1783,3 +1783,212 @@ test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, R
     useWorkbench.setState(prevWb);
   }
 });
+
+test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across stage surfaces and structured target viewId chip above composer without mutating textarea', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { ReportStageCard } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { GenerativeArtifactSurface } = await import('../components/generative/GenerativeArtifactSurface.tsx');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { buildReportCitationChip, useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { resetSessionComposerDrafts } = await import('./session-draft-store.ts');
+  const { useWorkbench } = await import('../store.ts');
+  const { normalizeReportStageCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+
+  const wsId = 'ws-277-ui';
+  const sessionId = 'sess-277-ui';
+  const prevWb = useWorkbench.getState();
+
+  const renderLive = (el: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(el);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    resetSessionComposerDrafts();
+    useWorkbench.setState({
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessionId,
+      readOnly: false,
+      switchingProject: false,
+      projectRecovery: null,
+    });
+
+    const cardWide = normalizeReportStageCard({
+      id: 'cohort-277',
+      viewId: 'cohort-277',
+      title: '队列亚组分析',
+      kind: 'artifact',
+      source: 'session_artifact',
+      status: 'ready',
+      span: 'wide',
+      blocks: [
+        {
+          id: 'gen-277',
+          kind: 'generative_layout',
+          title: '队列亚组分析',
+          payload: { code: 'm = Metric("样本", 96)\nroot = Stack([m])' },
+        },
+      ],
+    });
+    assert.ok(cardWide);
+    const cardCompact = { ...cardWide, span: 'compact' as const };
+
+    // 1. ReportStageCard (wide + compact, zh + en) unifies button copy to "引用到对话" / "Cite in chat"
+    const stageWideZh = renderLive(
+      React.createElement(ReportStageCard, {
+        card: cardWide,
+        pinned: false,
+        cited: false,
+        workspaceId: wsId,
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      } as any),
+    );
+    const stageCompactZh = renderLive(
+      React.createElement(ReportStageCard, {
+        card: cardCompact,
+        pinned: false,
+        cited: false,
+        workspaceId: wsId,
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      } as any),
+    );
+    const stageCompactEn = renderLive(
+      React.createElement(ReportStageCard, {
+        card: cardCompact,
+        pinned: false,
+        cited: false,
+        workspaceId: wsId,
+        locale: 'en',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      } as any),
+    );
+    assert.match(stageWideZh, /data-report-card-cite="cohort-277"[^>]*>引用到对话<\/button>/);
+    assert.match(stageCompactZh, /data-report-card-cite="cohort-277"[^>]*>引用到对话<\/button>/);
+    assert.match(stageCompactEn, /data-report-card-cite="cohort-277"[^>]*>Cite in chat<\/button>/);
+    assert.doesNotMatch(stageWideZh, /引用到右侧|微调此视图/);
+
+    // 2. ReportFocusedView unifies button copy to "引用到对话" / "Cite in chat"
+    const focusedZh = renderLive(
+      React.createElement(ReportFocusedView, {
+        card: cardWide,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        updatedByAgent: false,
+        selectedRows: [],
+        workspaceId: wsId,
+        locale: 'zh',
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onApplyFilters: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      } as any),
+    );
+    const focusedRowsZh = renderLive(
+      React.createElement(ReportFocusedView, {
+        card: cardWide,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        updatedByAgent: false,
+        selectedRows: [0, 1],
+        workspaceId: wsId,
+        locale: 'zh',
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onApplyFilters: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      } as any),
+    );
+    assert.match(focusedZh, /data-report-focused-cite=""[^>]*>引用到对话<\/button>/);
+    assert.match(focusedRowsZh, /data-report-focused-cite=""[^>]*>引用到对话（含 2 行）<\/button>/);
+    assert.doesNotMatch(focusedZh, /引用到右侧追问|微调此视图/);
+
+    // 3. GenerativeArtifactSurface unifies English + Chinese copy to "Cite in chat" / "引用到对话"
+    const artifactEn = renderLive(
+      React.createElement(GenerativeArtifactSurface, {
+        artifactId: 'flow-277',
+        workspaceId: wsId,
+        viewId: 'view-flow-277',
+        title: 'Flow Explorer',
+        entry: 'index.html',
+        locale: 'en',
+        onCiteInChat: () => {},
+      }),
+    );
+    const artifactZh = renderLive(
+      React.createElement(GenerativeArtifactSurface, {
+        artifactId: 'flow-277',
+        workspaceId: wsId,
+        viewId: 'view-flow-277',
+        title: '流场探索器',
+        entry: 'index.html',
+        locale: 'zh',
+        onCiteInChat: () => {},
+      }),
+    );
+    assert.match(artifactEn, /data-artifact-cite-chat="flow-277"[^>]*>Cite in chat<\/button>/);
+    assert.match(artifactZh, /data-artifact-cite-chat="flow-277"[^>]*>引用到对话<\/button>/);
+    assert.doesNotMatch(artifactZh, /微调此视图/);
+
+    // 4. SessionChatPane renders removable structured target viewId chip without polluting composer textarea
+    useSessionStageStore.getState().citeReport(wsId, buildReportCitationChip(cardWide));
+    const chatHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(chatHtml, /data-cited-report-chip="cohort-277"/);
+    assert.match(chatHtml, /data-cited-view-id="cohort-277"/);
+    assert.match(chatHtml, /data-cited-surface="phytory_ui"/);
+    assert.match(chatHtml, /已引用视图：队列亚组分析/);
+    assert.match(chatHtml, /data-remove-cited-report="cohort-277"/);
+    assert.match(chatHtml, /<textarea[^>]*><\/textarea>/, 'citing a stage view must NEVER inject text into the composer textarea');
+  } finally {
+    resetSessionComposerDrafts();
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});

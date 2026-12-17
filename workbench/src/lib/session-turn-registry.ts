@@ -130,6 +130,7 @@ export interface SendSessionTurnInput {
   workspaceSignals?: readonly string[];
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
@@ -1246,6 +1247,7 @@ export function createSessionTurnRegistry(
           extraViews: input.activeStageViews,
           responseMarkdowns: priorTurns.slice().reverse().map((turn) => turn?.response),
           focusedStageViewId: input.focusedStageViewId,
+          citedStageViewId: input.citedStageViewId,
         });
 
         const syncTurnUiRoutingToStage = (state: DomainModeTurnMountState) => {

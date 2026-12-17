@@ -156,6 +156,8 @@ export {
   extractGenerativeViewsFromMarkdown,
   hasActiveStageContextMetadata,
   parseStageContextBlock,
+  resolveFocusedStageViewId,
+  resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,
   summarizeActiveStageViewsForRouting,
 } from './session-stage/stage-context.ts';

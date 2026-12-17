@@ -1,6 +1,7 @@
 /**
  * Bounded Stage Context chip/prompt synthesis and report citation formatting for Session Mode.
  */
+import { extractGenerativeArtifactRefFromCard } from '../generative-artifacts-client.ts';
 import {
   extractGenerativeViewsFromMarkdown,
   summarizeActiveStageViewsForRouting,
@@ -65,7 +66,7 @@ const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\
 export function buildCitedReportsContextPrefix(
   citedReports: readonly Pick<
     CitedReportChip,
-    'reportId' | 'title' | 'filterSummary' | 'selectedRowSummary' | 'snapshotSummary'
+    'reportId' | 'viewId' | 'surface' | 'title' | 'filterSummary' | 'selectedRowSummary' | 'snapshotSummary'
   >[],
 ): string {
   if (!Array.isArray(citedReports) || citedReports.length === 0) return '';
@@ -75,7 +76,15 @@ export function buildCitedReportsContextPrefix(
     const cleanTitle = chip.title.replace(/\s+/g, ' ').trim();
     const cleanId = chip.reportId.trim();
     if (!cleanId) continue;
-    lines.push(`- 报表「${cleanTitle || cleanId}」（ID: ${cleanId}）`);
+    const cleanViewId = typeof chip.viewId === 'string' ? chip.viewId.trim() : '';
+    const idParts = [`ID: ${cleanId}`];
+    if (cleanViewId) {
+      idParts.push(`viewId: ${cleanViewId}`);
+    }
+    if (chip.surface === 'phytory_ui' || chip.surface === 'artifact') {
+      idParts.push(`surface: ${chip.surface}`);
+    }
+    lines.push(`- 报表「${cleanTitle || cleanId}」（${idParts.join(', ')}）`);
     if (chip.filterSummary?.trim()) {
       lines.push(`  - 当前筛选：${chip.filterSummary.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
     }
@@ -155,14 +164,86 @@ export function buildReportCitationChip(
     snapshotSummary = `共 ${card.table.totalRows} 行 · 字段：${card.table.columns.slice(0, 6).join(', ')}`;
   }
 
+  const artifactRef = extractGenerativeArtifactRefFromCard(card);
+  const hasGenerativeLayout = Array.isArray(card.blocks)
+    && card.blocks.some((b) => b.kind === 'generative_layout');
+  const surface: 'phytory_ui' | 'artifact' | undefined = artifactRef
+    ? 'artifact'
+    : hasGenerativeLayout
+      ? 'phytory_ui'
+      : undefined;
+  const rawViewId = card.viewId || artifactRef?.viewId || card.id;
+  const cleanViewId = typeof rawViewId === 'string' && rawViewId.trim() ? rawViewId.trim() : undefined;
+
   return {
     reportId: card.id,
+    ...(cleanViewId ? { viewId: cleanViewId } : {}),
+    ...(surface ? { surface } : {}),
     title: card.title,
     badge: card.badge,
     ...(filterSummary ? { filterSummary } : {}),
     ...(selectedRowSummary ? { selectedRowSummary } : {}),
     ...(snapshotSummary ? { snapshotSummary } : {}),
   };
+}
+
+function resolveGenerativeCardViewId(card: ReportStageCard): string | null {
+  const artifactRef = extractGenerativeArtifactRefFromCard(card);
+  if (artifactRef) {
+    const id = card.viewId || artifactRef.viewId || card.id;
+    return typeof id === 'string' && id.trim() ? id.trim() : null;
+  }
+  const hasGenerativeLayout = Array.isArray(card.blocks)
+    && card.blocks.some((b) => b.kind === 'generative_layout');
+  if (hasGenerativeLayout) {
+    const id = card.viewId || card.id;
+    return typeof id === 'string' && id.trim() ? id.trim() : null;
+  }
+  return null;
+}
+
+/**
+ * Resolve the highest-priority cited Exploration Stage target `viewId` from attached chips.
+ * Walks from newest to oldest so trailing `@CiteEntity` chips (which omit `viewId`) do not
+ * clobber an attached target-view chip.
+ */
+export function resolvePrimaryCitedStageViewId(
+  slice: Pick<WorkspaceStageSlice, 'cards' | 'citedReports'> | null | undefined,
+): string | null {
+  if (!slice || !Array.isArray(slice.citedReports) || slice.citedReports.length === 0) return null;
+  const cards = Array.isArray(slice.cards) ? slice.cards : [];
+  for (let idx = slice.citedReports.length - 1; idx >= 0; idx -= 1) {
+    const chip = slice.citedReports[idx];
+    if (!chip) continue;
+    const explicitViewId = typeof chip.viewId === 'string' ? chip.viewId.trim() : '';
+    if (explicitViewId) return explicitViewId;
+    const chipReportId = typeof chip.reportId === 'string' ? chip.reportId.trim() : '';
+    if (!chipReportId) continue;
+    for (const card of cards) {
+      const cardViewId = resolveGenerativeCardViewId(card);
+      if (!cardViewId) continue;
+      if (chipReportId === card.id || chipReportId === card.viewId || chipReportId === cardViewId) {
+        return cardViewId;
+      }
+    }
+  }
+  return null;
+}
+
+/** Resolve the currently focused Exploration Stage generative `viewId`, if any. */
+export function resolveFocusedStageViewId(
+  slice: Pick<WorkspaceStageSlice, 'cards' | 'focusedReportId'> | null | undefined,
+): string | null {
+  const focusedId = typeof slice?.focusedReportId === 'string' ? slice.focusedReportId.trim() : '';
+  if (!focusedId || !slice || !Array.isArray(slice.cards)) return null;
+  for (const card of slice.cards) {
+    const cardViewId = resolveGenerativeCardViewId(card);
+    if (!cardViewId) continue;
+    if (focusedId === card.id || focusedId === card.viewId || focusedId === cardViewId) {
+      return cardViewId;
+    }
+  }
+  return null;
 }
 
 function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' = 'zh'): string {

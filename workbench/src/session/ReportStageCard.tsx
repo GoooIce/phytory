@@ -895,7 +895,7 @@ export interface ReportStageCardProps {
  * - Band 1: single-line nowrap metadata badge + subtle pin indicator + optional warm-parchment stale pill
  * - Band 2: full-width untruncated title on its own line
  * - Band 3: controlled `<CopilotSurface>` blocks / Flint chart / tabular table / read-only `IsolatedDomainPanel`
- * - Band 4: quiet footer action bar (`聚焦展开`, `引用到右侧`, `置顶`, `发送到画布`, `在画布查看`)
+ * - Band 4: quiet footer action bar (`聚焦展开`, `引用到对话`, `置顶`, `发送到画布`, `在画布查看`)
  */
 const EMPTY_STAGE_FILTER_MAP: Record<string, unknown> = Object.freeze({});
 
@@ -1215,9 +1215,7 @@ export function ReportStageCard({
         >
           {cited
             ? (isEn ? 'Cited' : '已引用')
-            : isCompactSpan
-              ? (isEn ? 'Cite' : '引用')
-              : (isEn ? 'Cite in chat' : '引用到右侧')}
+            : (isEn ? 'Cite in chat' : '引用到对话')}
         </button>
         {isCompactSpan ? (
           <details className="wb-report-card-overflow" data-report-card-more={card.id}>

@@ -38,6 +38,8 @@ import {
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
   deterministicSessionUiViewId,
+  resolveFocusedStageViewId,
+  resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,
   stageWorkspaceKey,
   useSessionStageStore,
@@ -715,11 +717,15 @@ export function SessionChatPane({
     displayPrompt,
     outgoingPrompt,
     cwd,
+    focusedStageViewId,
+    citedStageViewId,
     restoreDraftOnError,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
     cwd: string | null;
+    focusedStageViewId?: string | null;
+    citedStageViewId?: string | null;
     restoreDraftOnError: string;
   }) => {
     const sendScope = { workspaceId, sessionId };
@@ -735,6 +741,8 @@ export function SessionChatPane({
       model: agentModel,
       reasoningEffort: agentReasoningEffort,
       cwd,
+      focusedStageViewId,
+      citedStageViewId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
       restoreDraftOnError,
@@ -782,11 +790,15 @@ export function SessionChatPane({
       slice,
     });
     const cwd = composer.resolveWorkspaceCwd(workspaceId);
+    const citedStageViewId = resolvePrimaryCitedStageViewId(slice);
+    const focusedStageViewId = resolveFocusedStageViewId(slice);
 
     await dispatchSessionTurn({
       displayPrompt: trimmed,
       outgoingPrompt,
       cwd,
+      focusedStageViewId,
+      citedStageViewId,
       restoreDraftOnError: trimmed,
     });
   };
@@ -1424,30 +1436,46 @@ export function SessionChatPane({
           </div>
         ) : null}
 
-        {/* Removable cited report chips */}
+        {/* Removable cited view / report chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">
-            {slice.citedReports.map((chip) => (
-              <span
-                key={chip.reportId}
-                className="wb-session-cited-chip"
-                data-cited-report-chip={chip.reportId}
-              >
-                <span className="wb-session-cited-chip-label">
-                  {isEn ? `Cited report: ${chip.title}` : `已引用报表：${chip.title}`}
-                  {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
-                </span>
-                <button
-                  type="button"
-                  className="wb-session-cited-chip-remove"
-                  data-remove-cited-report={chip.reportId}
-                  aria-label={isEn ? `Remove citation ${chip.title}` : `移除引用报表 ${chip.title}`}
-                  onClick={() => removeCitedReport(workspaceId, chip.reportId)}
+            {slice.citedReports.map((chip) => {
+              const hasTargetView = Boolean(chip.viewId);
+              return (
+                <span
+                  key={chip.reportId}
+                  className="wb-session-cited-chip"
+                  data-cited-report-chip={chip.reportId}
+                  data-cited-view-id={chip.viewId ?? undefined}
+                  data-cited-surface={chip.surface ?? undefined}
                 >
-                  ×
-                </button>
-              </span>
-            ))}
+                  <span className="wb-session-cited-chip-label">
+                    {hasTargetView
+                      ? (isEn ? `Cited view: ${chip.title}` : `已引用视图：${chip.title}`)
+                      : (isEn ? `Cited report: ${chip.title}` : `已引用报表：${chip.title}`)}
+                    {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
+                  </span>
+                  {chip.viewId ? (
+                    <code className="wb-session-cited-chip-id" data-cited-view-id-badge="">
+                      {chip.viewId}
+                    </code>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="wb-session-cited-chip-remove"
+                    data-remove-cited-report={chip.reportId}
+                    aria-label={
+                      hasTargetView
+                        ? (isEn ? `Remove cited view ${chip.title}` : `移除引用视图 ${chip.title}`)
+                        : (isEn ? `Remove citation ${chip.title}` : `移除引用报表 ${chip.title}`)
+                    }
+                    onClick={() => removeCitedReport(workspaceId, chip.reportId)}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : null}
 

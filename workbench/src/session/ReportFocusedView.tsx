@@ -321,10 +321,10 @@ export function ReportFocusedView({
   const badgeLabel = badgeTextForCard(card, locale);
   const provenanceLabel = formatProvenanceText(card, locale);
   const citeLabel = selectedRows.length > 0
-    ? (isEn ? `Cite in chat (${selectedRows.length} rows)` : `引用到右侧追问（含 ${selectedRows.length} 行）`)
+    ? (isEn ? `Cite in chat (${selectedRows.length} rows)` : `引用到对话（含 ${selectedRows.length} 行）`)
     : cited
-      ? (isEn ? 'Cited in chat' : '已引用到右侧')
-      : (isEn ? 'Cite in chat' : '引用到右侧追问');
+      ? (isEn ? 'Cited in chat' : '已引用到对话')
+      : (isEn ? 'Cite in chat' : '引用到对话');
 
   return (
     <section

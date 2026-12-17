@@ -903,7 +903,7 @@ export function GenerativeArtifactSurface({
                   onCiteInChat();
                 }}
               >
-                {citedInChat ? (isEn ? 'Cited' : '已引用') : (isEn ? 'Cite' : '引用到对话')}
+                {citedInChat ? (isEn ? 'Cited' : '已引用') : (isEn ? 'Cite in chat' : '引用到对话')}
               </button>
             ) : null}
 

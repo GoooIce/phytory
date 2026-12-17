@@ -2560,3 +2560,157 @@ test('S3 (#272): 3-item KpiStrip exposes data-kpi-count and uses container-aware
     'ultra-narrow 3-item KpiStrip must reset grid-column to auto',
   );
 });
+
+test('ADR-0037 T2 (#277): Route A DataTable (stable sort, search/range filter, row-click cite), Slider, SearchInput, Switch, and RankedList search render accessibly and fail closed on invalid args', async () => {
+  const {
+    clampSliderValue,
+    nextDataTableSortState,
+    transformDataTableRows,
+  } = await import('./generative-surface/index.ts');
+
+  const code = [
+    '$minAuc = 0.70',
+    '$query = "TP"',
+    '$onlyCore = true',
+    'slider = Slider("AUC 下限", $minAuc, 0, 1, 0.05, "AUC")',
+    'search = SearchInput("检索标志物", $query, "按基因名筛选…")',
+    'sw = Switch("仅看核心基因", $onlyCore, "只保留多队列一致验证标志物")',
+    'tbl = DataTable(["基因", "AUC", "队列"], [',
+    '  { "基因": "TP63", "AUC": 0.72, "队列": "core" },',
+    '  { "基因": "TP53", "AUC": 0.94, "队列": "core" },',
+    '  { "基因": "TP73", "AUC": 0.61, "队列": "core" },',
+    '  { "基因": "BRCA1", "AUC": 0.91, "队列": "core" },',
+    '  { "基因": "TP53BP1", "AUC": 0.88, "队列": "ext" }',
+    '], "差异标志物", $onlyCore ? "core" : "all", "队列", { sortable: ["基因", "AUC"], defaultSort: { column: "AUC", direction: "desc" }, searchQuery: $query, minColumn: "AUC", minValue: $minAuc, entityKey: "gene", entityValueColumn: "基因" })',
+    'ranked = RankedList([',
+    '  { id: "r1", label: "TP53", score: 0.94, subtitle: "抑癌核心", tag: "core", entityKey: "gene", entityValue: "TP53" },',
+    '  { id: "r2", label: "BRCA1", score: 0.91, subtitle: "DNA 修复", tag: "core", entityKey: "gene", entityValue: "BRCA1" }',
+    '], 10, null, $query)',
+    'root = Stack([slider, search, sw, tbl, ranked])',
+  ].join('\n');
+
+  // 1. Interactive (non-readOnly) render: accessible controls, sortable <th> button + aria-sort, filtered rows sorted desc, citable rows
+  const html = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      readOnly: false,
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(html, /data-generative-surface="ready"/);
+  assert.match(html, /data-gen-block="Slider"/);
+  assert.match(html, /type="range"[^>]*min="0"[^>]*max="1"[^>]*step="0\.05"[^>]*value="0\.7"/);
+  assert.match(html, /data-gen-slider-value="\$minAuc"[^>]*>0\.7 AUC<\/output>/);
+  assert.match(html, /data-gen-block="SearchInput"/);
+  assert.match(html, /type="search"[^>]*value="TP"/);
+  assert.match(html, /data-gen-search-clear="\$query"/);
+  assert.match(html, /data-gen-block="Switch"/);
+  assert.match(html, /type="checkbox"[^>]*role="switch"[^>]*checked=""/);
+  assert.match(html, /只保留多队列一致验证标志物/);
+
+  // DataTable sortable markup (modern-web-guidance: aria-sort ONLY on sorted <th>, button inside <th>, non-sortable column plain <th>, role="status" sr-only region)
+  assert.match(html, /<th scope="col" aria-sort="descending" data-gen-sortable-col="AUC"><button type="button" class="wb-gen-sort-btn" aria-description="可点击排序" data-gen-sort-col="AUC">/);
+  assert.match(html, /<th scope="col" data-gen-sortable-col="基因"><button type="button"/);
+  assert.match(html, /<th scope="col">队列<\/th>/, 'non-sortable column must stay plain <th> without button');
+  assert.doesNotMatch(html, /aria-sort="none"/, 'never emit aria-sort="none" on unsorted headers');
+  assert.match(html, /role="status" data-gen-table-sort-status=""/);
+  assert.doesNotMatch(html, /<table[^>]*aria-live=/, 'never put aria-live on <table>');
+
+  // Filtering composition: TP73 (0.61 < 0.70), BRCA1 (query "TP"), TP53BP1 (queue "ext") all filtered out; TP53 (0.94) sorts before TP63 (0.72)
+  assert.ok(html.includes('TP53'));
+  assert.ok(html.includes('TP63'));
+  assert.doesNotMatch(html, /TP73|BRCA1|TP53BP1/);
+  assert.ok(html.indexOf('TP53') < html.indexOf('TP63'), 'defaultSort desc must place TP53 (0.94) before TP63 (0.72)');
+
+  // Row-click entity citation active when !readOnly
+  assert.match(html, /data-gen-cite-row="gene:TP53"/);
+  assert.match(html, /data-gen-cite-entity="gene:TP53"/);
+
+  // Read-only mode suppresses row-click citation affordances while keeping table readable
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      readOnly: true,
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+  assert.doesNotMatch(readOnlyHtml, /data-gen-cite-row=/);
+  assert.doesNotMatch(readOnlyHtml, /data-gen-cite-entity=/);
+
+  // 2. Pure sort/filter/entity-extraction seam: stable numeric & string sort, tie preservation, missing values last, toggle cycle
+  const s1 = nextDataTableSortState(null, 'score');
+  assert.deepEqual(s1, { column: 'score', direction: 'asc' });
+  const s2 = nextDataTableSortState(s1, 'score');
+  assert.deepEqual(s2, { column: 'score', direction: 'desc' });
+  const s3 = nextDataTableSortState(s2, 'score');
+  assert.deepEqual(s3, { column: 'score', direction: 'asc' });
+  const sSwitch = nextDataTableSortState(s2, 'name');
+  assert.deepEqual(sSwitch, { column: 'name', direction: 'asc' });
+
+  const tieRows = [
+    { id: 'A-10', score: 0.5, tag: 'first-tie' },
+    { id: 'A-2', score: null, tag: 'missing' },
+    { id: 'A-1', score: 0.5, tag: 'second-tie' },
+    { id: 'A-3', score: 0.9, tag: 'top' },
+  ];
+  const ascNum = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'score', direction: 'asc' },
+    options: { entityKey: 'sample', entityValueColumn: 'id', entityLabelColumn: 'tag' },
+    locale: 'en',
+  });
+  assert.deepEqual(ascNum.map((r) => r.cells[2]), ['first-tie', 'second-tie', 'top', 'missing']);
+  assert.deepEqual(ascNum[0]?.entity, { key: 'sample', value: 'A-10', label: 'first-tie' });
+
+  const descNum = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'score', direction: 'desc' },
+    locale: 'en',
+  });
+  assert.deepEqual(descNum.map((r) => r.cells[2]), ['top', 'first-tie', 'second-tie', 'missing']);
+
+  const ascStr = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'id', direction: 'asc' },
+    locale: 'en',
+  });
+  assert.deepEqual(ascStr.map((r) => r.cells[0]), ['A-1', 'A-2', 'A-3', 'A-10']);
+
+  // 3. Slider clamping + fail-closed invalid bounds degradation
+  assert.equal(clampSliderValue(-5, 0, 100), 0);
+  assert.equal(clampSliderValue(250, 0, 100), 100);
+  assert.equal(clampSliderValue(Number.NaN, 10, 20), 10);
+
+  const clampedHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'phytory-ui',
+        code: '$v = 999\ns = Slider("上限", $v, 0, 100, 10)\nroot = Stack([s])',
+        isStreaming: false,
+      },
+      locale: 'zh',
+      fallback: () => React.createElement('div', { 'data-fallback': '' }, 'fail'),
+    }),
+  );
+  assert.match(clampedHtml, /data-generative-surface="ready"/);
+  assert.match(clampedHtml, /value="100"/);
+
+  const badRangeHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'phytory-ui',
+        code: '$v = 5\ns = Slider("非法范围", $v, 10, 5, 1)\nroot = Stack([s])',
+        isStreaming: false,
+      },
+      locale: 'zh',
+      fallback: (errs) => React.createElement('div', { 'data-bad-slider-fallback': '' }, errs.join(';')),
+    }),
+  );
+  assert.match(badRangeHtml, /data-bad-slider-fallback=""/);
+});

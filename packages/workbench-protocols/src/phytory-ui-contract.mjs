@@ -628,13 +628,14 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
   }),
   Object.freeze({
     name: 'DataTable',
-    positionalArgs: Object.freeze(['columns', 'rows', 'caption', 'filterValue', 'filterColumn']),
+    positionalArgs: Object.freeze(['columns', 'rows', 'caption', 'filterValue', 'filterColumn', 'options']),
     minArgs: 2,
-    maxArgs: 5,
+    maxArgs: 6,
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string, filterValue?: any, filterColumn?: string)',
+    promptDescription:
+      'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string|null, filterValue?: any, filterColumn?: string|null, options?: { sortable?: boolean|string[], defaultSort?: { column, direction?: "asc"|"desc" }, searchQuery?: string, searchColumns?: string[], minColumn?: string, minValue?: number, maxColumn?: string, maxValue?: number, entityKey?: string, entityValueColumn?: string, entityLabelColumn?: string })',
   }),
   Object.freeze({
     name: 'SimpleChart',
@@ -678,13 +679,13 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
   }),
   Object.freeze({
     name: 'RankedList',
-    positionalArgs: Object.freeze(['items', 'maxItems', 'filterTag']),
+    positionalArgs: Object.freeze(['items', 'maxItems', 'filterTag', 'searchQuery']),
     minArgs: 1,
-    maxArgs: 3,
+    maxArgs: 4,
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number, filterTag?: string)',
+    promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number|null, filterTag?: string|null, searchQuery?: string|null)',
   }),
   Object.freeze({
     name: 'Callout',
@@ -735,6 +736,36 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
     stateVarArgIndices: Object.freeze([1]),
     actionArgIndices: Object.freeze([]),
     promptDescription: 'ToggleGroup(label: string, $stateVar, options: (string|{ value, label })[])',
+  }),
+  Object.freeze({
+    name: 'Slider',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'min', 'max', 'step', 'unit']),
+    minArgs: 4,
+    maxArgs: 6,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'Slider(label: string, $stateVar, min: number, max: number, step?: number, unit?: string)',
+  }),
+  Object.freeze({
+    name: 'SearchInput',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'placeholder']),
+    minArgs: 2,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'SearchInput(label: string, $stateVar, placeholder?: string)',
+  }),
+  Object.freeze({
+    name: 'Switch',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'description']),
+    minArgs: 2,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'Switch(label: string, $stateVar, description?: string)',
   }),
   Object.freeze({
     name: 'ActionButton',
@@ -2117,6 +2148,174 @@ function resolveActionIntent(act, state, evalContext = undefined) {
   }
 }
 
+const DATA_TABLE_OPTION_KEYS = new Set([
+  'sortable',
+  'defaultSort',
+  'searchQuery',
+  'searchColumns',
+  'minColumn',
+  'minValue',
+  'maxColumn',
+  'maxValue',
+  'entityKey',
+  'entityValueColumn',
+  'entityLabelColumn',
+]);
+
+function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
+  if (blockName === 'Slider') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+      return;
+    }
+    const min = props.min;
+    const max = props.max;
+    if (typeof min !== 'number' || !Number.isFinite(min) || typeof max !== 'number' || !Number.isFinite(max) || min >= max) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) requires finite numeric bounds with min < max`);
+      return;
+    }
+    if (props.step !== undefined && props.step !== null) {
+      if (typeof props.step !== 'number' || !Number.isFinite(props.step) || props.step <= 0 || props.step > (max - min)) {
+        evalErrors.push(`Block "Slider" (#${nodeId}) requires positive finite step <= (max - min)`);
+        return;
+      }
+    }
+    if (props.unit !== undefined && props.unit !== null) {
+      if (typeof props.unit !== 'string' || props.unit.length > 32) {
+        evalErrors.push(`Block "Slider" (#${nodeId}) unit must be a string (<= 32 chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'number' || !Number.isFinite(binding.value)) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) $stateVar must hold a finite numeric value`);
+      return;
+    }
+    props.stateVar = {
+      stateKey: binding.stateKey,
+      value: Math.min(max, Math.max(min, binding.value)),
+    };
+    return;
+  }
+
+  if (blockName === 'SearchInput') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+      return;
+    }
+    if (props.placeholder !== undefined && props.placeholder !== null) {
+      if (typeof props.placeholder !== 'string' || props.placeholder.length > 160) {
+        evalErrors.push(`Block "SearchInput" (#${nodeId}) placeholder must be a string (<= 160 chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'string' || binding.value.length > 200) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) $stateVar must hold a string (<= 200 chars)`);
+    }
+    return;
+  }
+
+  if (blockName === 'Switch') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
+      evalErrors.push(`Block "Switch" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+      return;
+    }
+    if (props.description !== undefined && props.description !== null) {
+      if (typeof props.description !== 'string' || props.description.length > 240) {
+        evalErrors.push(`Block "Switch" (#${nodeId}) description must be a string (<= 240 chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'boolean') {
+      evalErrors.push(`Block "Switch" (#${nodeId}) $stateVar must hold a boolean value`);
+    }
+    return;
+  }
+
+  if (blockName === 'DataTable' && props.options !== undefined && props.options !== null) {
+    const opts = props.options;
+    if (!isPlainObject(opts) || hasUnsafeTree(opts, { forbidDynamicKeys: true })) {
+      evalErrors.push(`Block "DataTable" (#${nodeId}) options must be a safe plain object`);
+      return;
+    }
+    for (const key of Object.keys(opts)) {
+      if (!DATA_TABLE_OPTION_KEYS.has(key)) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) contains unsupported option "${key}"`);
+        return;
+      }
+    }
+    if (opts.sortable !== undefined && opts.sortable !== null) {
+      const validBool = typeof opts.sortable === 'boolean';
+      const validColList = Array.isArray(opts.sortable)
+        && opts.sortable.length <= 32
+        && opts.sortable.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= 128);
+      if (!validBool && !validColList) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.sortable must be boolean or string[]`);
+        return;
+      }
+    }
+    if (opts.defaultSort !== undefined && opts.defaultSort !== null) {
+      if (!isPlainObject(opts.defaultSort)) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort must be an object`);
+        return;
+      }
+      for (const k of Object.keys(opts.defaultSort)) {
+        if (k !== 'column' && k !== 'direction') {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort contains unsupported key "${k}"`);
+          return;
+        }
+      }
+      if (typeof opts.defaultSort.column !== 'string' || !opts.defaultSort.column.trim() || opts.defaultSort.column.length > 128) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort.column must be a non-empty string`);
+        return;
+      }
+      if (opts.defaultSort.direction !== undefined && opts.defaultSort.direction !== 'asc' && opts.defaultSort.direction !== 'desc') {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort.direction must be "asc" or "desc"`);
+        return;
+      }
+    }
+    if (opts.searchQuery !== undefined && opts.searchQuery !== null) {
+      if (typeof opts.searchQuery !== 'string' || opts.searchQuery.length > 200) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchQuery must be a string (<= 200 chars)`);
+        return;
+      }
+    }
+    if (opts.searchColumns !== undefined && opts.searchColumns !== null) {
+      const valid = Array.isArray(opts.searchColumns)
+        && opts.searchColumns.length <= 32
+        && opts.searchColumns.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= 128);
+      if (!valid) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchColumns must be string[]`);
+        return;
+      }
+    }
+    for (const colKey of ['minColumn', 'maxColumn', 'entityValueColumn', 'entityLabelColumn']) {
+      if (opts[colKey] !== undefined && opts[colKey] !== null) {
+        if (typeof opts[colKey] !== 'string' || !opts[colKey].trim() || opts[colKey].length > 128) {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.${colKey} must be a non-empty string`);
+          return;
+        }
+      }
+    }
+    for (const numKey of ['minValue', 'maxValue']) {
+      if (opts[numKey] !== undefined && opts[numKey] !== null) {
+        if (typeof opts[numKey] !== 'number' || !Number.isFinite(opts[numKey])) {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.${numKey} must be a finite number`);
+          return;
+        }
+      }
+    }
+    if (opts.entityKey !== undefined && opts.entityKey !== null) {
+      if (typeof opts.entityKey !== 'string' || !FILTER_KEY_RE.test(opts.entityKey.trim())) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.entityKey must be a valid identifier`);
+        return;
+      }
+    }
+  }
+}
+
 /**
  * Evaluates a parsed `phytory-ui` program into resolved node props against current local state.
  */
@@ -2216,6 +2415,7 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
         props[propName] = evaluatePhytoryUiExpr(argExpr, state, evalContext);
       }
     }
+    validateEvaluatedPrimitiveProps(node.blockName, id, props, evalErrors);
     evaluatedNodes.set(id, {
       id,
       blockName: node.blockName,
@@ -2278,6 +2478,13 @@ export function validateGenerativeLayoutPayload(rawPayload, blockId = 'generativ
       error: `generative_layout block "${blockId}" failed phytory-ui validation: ${parsed.errors[0] ?? 'invalid syntax'}`,
     };
   }
+  const evaluated = evaluatePhytoryUiProgram(parsed, {}, { blockSpecs: options?.blockSpecs });
+  if (!evaluated.ok) {
+    return {
+      ok: false,
+      error: `generative_layout block "${blockId}" failed phytory-ui evaluation: ${evaluated.errors[0] ?? 'invalid arguments'}`,
+    };
+  }
   let fallbackMarkdown;
   if (rawPayload.fallbackMarkdown !== undefined) {
     if (
@@ -2315,7 +2522,7 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     'Treat both scientific research inquiries and software engineering tasks with unified project rigor across Session Mode and Canvas Mode.',
     `When a user's idea is still half-formed, involves route trade-offs or scope boundaries, prepares a next-step assignment, or benefits from interactive multi-metric comparisons, local filterable tables, or exploratory KPI summaries, adaptively emit a compact fenced \`\`\`${PHYTORY_UI_FENCE_LANG} block instead of a wall of prose.`,
     'Project visualization alignment & assignment guidance:',
-    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), scope & exclusion comparison tables (`DataTable`), local ephemeral toggles (`@Set($var, val)` with `ToggleGroup` or `FilterSelect`), and verification checklists (`KeyValueList` or `RankedList`).',
+    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), sortable/filterable comparison tables with optional row-click entity citation (`DataTable` with `options: { sortable, searchQuery, minColumn/minValue, maxColumn/maxValue, entityKey }`), local ephemeral controls (`ToggleGroup`, `FilterSelect`, `Slider`, `SearchInput`, `Switch` bound to `$state`), and filterable verification checklists (`KeyValueList` or `RankedList`).',
     '- Pair aligned options with `ActionButton(label, @PrefillFollowup(prompt, label?))` so the user can assign a clear, concrete next-step prompt in one click — use direct task instructions when scope is clear, or prefill `/grill-me ...` (converge ambiguous decisions), `/wayfinder ...` (map multi-route explorations), or `/to-spec ...` (freeze an agreed specification) according to scope and ambiguity.',
     '- Push Right / human sign-off safety: `@PrefillFollowup` buttons ONLY prefill an editable draft (Session composer or Canvas Thought Node draft) for human review — they never auto-send turns, never silently mutate `.phytory/work/` truth files, and never replace explicit human approval.',
     'Rules:',
