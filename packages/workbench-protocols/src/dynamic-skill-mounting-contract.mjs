@@ -14,7 +14,6 @@ import {
   extractChoice,
   extractProbability,
   isPlainObject,
-  sanitizeDecisionReasonCode,
   sanitizeDecisionText,
 } from './decision-codec.mjs';
 
@@ -52,8 +51,14 @@ export const DYNAMIC_SKILL_BUILTIN_PRESETS = Object.freeze([
   'cordis',
 ]);
 
+export const FAST_DECISION_STRATEGIES = Object.freeze([
+  'auto',
+  'magpie_only',
+  'custom_systemone',
+]);
+
 export const DYNAMIC_SKILL_MOUNT_PATH = '/api/domain-skills/mount';
-export const DYNAMIC_SKILL_AUDIT_PATH = '/api/domain-skills/audit';
+export const DYNAMIC_SKILL_MODELS_PATH = '/api/domain-skills/models';
 
 export const DYNAMIC_SKILL_MAX_MOUNTED = 3;
 export const DYNAMIC_SKILL_STAGE1_BATCH_SIZE = 120;
@@ -69,6 +74,7 @@ const PHASE_SET = new Set(DYNAMIC_SKILL_MOUNT_PHASES);
 const ROUTE_KIND_SET = new Set(DYNAMIC_SKILL_ROUTE_KINDS);
 const DRIVER_SET = new Set(DYNAMIC_SKILL_DRIVERS);
 const BUILTIN_PRESET_SET = new Set(DYNAMIC_SKILL_BUILTIN_PRESETS);
+const FAST_DECISION_STRATEGY_SET = new Set(FAST_DECISION_STRATEGIES);
 
 const SKILL_GESTURE_RE = /(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g;
 const EDGE_PUNCTUATION_RE = /^[\s。，！？!?,.;:：、~～…·'"“”‘’()（）[\]【】\-_=+]+|[\s。，！？!?,.;:：、~～…·'"“”‘’()（）[\]【】\-_=+]+$/g;
@@ -100,12 +106,6 @@ const SHORT_ACK_PHRASES = new Set([
   'ok continue', 'ok go ahead', 'thanks a lot', 'thank you very much',
 ]);
 
-function toNonNegativeInt(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Math.floor(parsed);
-}
-
 function buildBoundedJsonString(builder, maxBytes) {
   return buildBoundedDecisionJson(builder, maxBytes, {
     defaultMaxBytes: DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
@@ -123,6 +123,10 @@ export function isValidDynamicSkillRouteKind(value) {
 
 export function isValidDynamicSkillDriver(value) {
   return typeof value === 'string' && DRIVER_SET.has(value);
+}
+
+export function isValidFastDecisionStrategy(value) {
+  return typeof value === 'string' && FAST_DECISION_STRATEGY_SET.has(value);
 }
 
 export function isBuiltinGeneralPreset(presetId) {
@@ -694,60 +698,4 @@ export function renderDynamicSkillContent(skill) {
     '</skill_instructions>',
     '</skill_content>',
   ].join('\n');
-}
-
-// --- Strict Redacted Audit Entry Sanitizer ---
-
-function sanitizeAuditPresetId(raw) {
-  if (typeof raw !== 'string') return 'standard';
-  const trimmed = raw.trim().toLowerCase();
-  if (BUILTIN_PRESET_SET.has(trimmed)) return trimmed;
-  if (trimmed.length <= 64 && DYNAMIC_SKILL_PRESET_ID_RE.test(trimmed)) return trimmed;
-  return 'unknown';
-}
-
-function sanitizeAuditReasonCode(raw) {
-  return sanitizeDecisionReasonCode(raw, { fallback: 'unknown', coerce: false });
-}
-
-/**
- * Strictly project an audit event onto the allowlisted redacted schema:
- * ONLY `{ timestamp, agentPreset, routeKind, driver, durationMs, mountedSkillIds, phase, reasonCode }`.
- * Structurally incapable of persisting prompt text, assistant text, or credentials.
- */
-export function sanitizeDynamicSkillAuditEntry(raw = {}) {
-  const timestamp = typeof raw.timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(raw.timestamp)
-    ? raw.timestamp.slice(0, 40)
-    : new Date().toISOString();
-  const agentPreset = sanitizeAuditPresetId(raw.agentPreset);
-  const routeKind = isValidDynamicSkillRouteKind(raw.routeKind) ? raw.routeKind : 'none';
-  const driver = isValidDynamicSkillDriver(raw.driver) ? raw.driver : 'fallback';
-  const durationMs = toNonNegativeInt(raw.durationMs);
-  const phase = isValidDynamicSkillMountPhase(raw.phase) ? raw.phase : 'fail_open';
-  const reasonCode = sanitizeAuditReasonCode(raw.reasonCode);
-
-  const mountedSkillIds = [];
-  const seen = new Set();
-  if (Array.isArray(raw.mountedSkillIds)) {
-    for (const id of raw.mountedSkillIds) {
-      if (typeof id !== 'string') continue;
-      const trimmed = id.trim();
-      if (trimmed.length <= 64 && DYNAMIC_SKILL_NAME_RE.test(trimmed) && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        mountedSkillIds.push(trimmed);
-        if (mountedSkillIds.length >= DYNAMIC_SKILL_MAX_MOUNTED) break;
-      }
-    }
-  }
-
-  return {
-    timestamp,
-    agentPreset,
-    routeKind,
-    driver,
-    durationMs,
-    mountedSkillIds,
-    phase,
-    reasonCode,
-  };
 }

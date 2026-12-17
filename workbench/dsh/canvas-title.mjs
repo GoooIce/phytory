@@ -1,11 +1,10 @@
 /**
  * Host lightweight background semantic naming service & HTTP routes (ADR-0013, Ticket #128).
  *
- * Mounts four authenticated / origin-fenced endpoints backed by `dsh` native `ctx.llm`:
+ * Mounts three authenticated / origin-fenced endpoints backed by `dsh` native `ctx.llm`:
  *   - POST /api/workbench/titles/node
  *   - POST /api/workbench/titles/canvas
  *   - POST /api/workbench/titles/frame
- *   - GET  /api/workbench/titles/audit
  *
  * Strict invariants:
  *   - Zero tools, lowest supported `reasoningEffort` (`model.reasoning.efforts[0].id`),
@@ -13,7 +12,6 @@
  *   - Strictly decoupled from `ctx.sessionTitle` (`session/title`): never reads or writes it,
  *     and never creates or mutates any `dsh` session.
  *   - Anti-injection JSON-framed prompts + programmatic validation via `canvas-title-contract.mjs`.
- *   - Redacted local audit/usage ledger: never persists raw questions, answers, or titles.
  */
 import {
   BANNED_NODE_PREFIXES_EN,
@@ -25,7 +23,6 @@ import {
   NODE_TITLE_LIMITS,
   buildFallbackCanvasTitle,
   buildFallbackNodeTitle,
-  codePointLength,
   detectTitleLanguage,
   formatReplayTitle,
   isConfirmationOnlyTurn,
@@ -36,8 +33,6 @@ import {
 import {
   createLightweightLlmRunner,
   parseModelOverride,
-  sanitizeModelId,
-  sanitizeReasonCode,
   truncateUtf8,
   tryParseJsonObjectFromOutput,
 } from './dual-driver-decision.mjs'
@@ -47,25 +42,18 @@ import {
   isPlainObject,
   mountDualTransportRoutes,
 } from './host-utils.mjs'
-import {
-  createRedactedJsonLedgerStore,
-  resolveDefaultAuditFilePath,
-} from './redacted-audit-store.mjs'
 
 export const CANVAS_TITLE_BASE_PATH = '/api/workbench/titles'
 export const CANVAS_TITLE_NODE_PATH = '/api/workbench/titles/node'
 export const CANVAS_TITLE_CANVAS_PATH = '/api/workbench/titles/canvas'
 export const CANVAS_TITLE_FRAME_PATH = '/api/workbench/titles/frame'
-export const CANVAS_TITLE_AUDIT_PATH = '/api/workbench/titles/audit'
 
 export const DEFAULT_MAX_INPUT_BYTES = 12 * 1024
 export const DEFAULT_MAX_OUTPUT_TOKENS = 256
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const DEFAULT_MAX_CONCURRENT = 2
-export const DEFAULT_MAX_AUDIT_EVENTS = 200
 
 const MAX_REQUEST_BODY_BYTES = 256 * 1024
-const AUDIT_SCHEMA_VERSION = 1
 const REPLAY_COPY_SUFFIX_RE = /(?:\s*[（(]\s*\d+\s*[)）]|\s+copy(?:\s+\d+)?|\s*副本(?:\s*\d+)?)+$/i
 const FABRICATED_NUMERIC_SUFFIX_RE = /[\s·\-_]*(?:(?:#|[Vv]|第)\s*\d+|[(（[]\s*\d+\s*[)）\]]|\d+)[期版号]?$/
 // eslint-disable-next-line no-control-regex
@@ -150,95 +138,6 @@ function isFabricatedNumericVariant(retryTitle, collidedTitle) {
     }
   }
   return false
-}
-
-function createEmptyAuditLedger() {
-  return {
-    schemaVersion: AUDIT_SCHEMA_VERSION,
-    totals: {
-      totalCalls: 0,
-      renamedCount: 0,
-      keptCount: 0,
-      lockedCount: 0,
-      fallbackCount: 0,
-      errorCount: 0,
-      totalInputTokens: 0,
-      totalOutputTokens: 0,
-    },
-    recentEvents: [],
-  }
-}
-
-function sanitizeAuditEvent(raw) {
-  const targetKind = raw.targetKind === 'canvas' || raw.targetKind === 'frame' ? raw.targetKind : 'node'
-  const validStatuses = new Set(['renamed', 'kept', 'locked', 'fallback', 'error'])
-  const status = validStatuses.has(raw.status) ? raw.status : 'error'
-  return {
-    timestamp: typeof raw.timestamp === 'string' && raw.timestamp ? raw.timestamp : new Date().toISOString(),
-    targetKind,
-    status,
-    model: sanitizeModelId(raw.model),
-    durationMs: toNonNegativeInt(raw.durationMs),
-    inputTokens: toNonNegativeInt(raw.inputTokens),
-    outputTokens: toNonNegativeInt(raw.outputTokens),
-    reason: sanitizeReasonCode(raw.reason, 'unknown'),
-    candidateLength: toNonNegativeInt(raw.candidateLength),
-    ...(raw.retriedConflict === true ? { retriedConflict: true } : {}),
-  }
-}
-
-function normalizeAuditLedger(raw, maxEvents) {
-  const base = createEmptyAuditLedger()
-  if (!isPlainObject(raw)) return base
-  const totals = isPlainObject(raw.totals) ? raw.totals : {}
-  base.totals = {
-    totalCalls: toNonNegativeInt(totals.totalCalls),
-    renamedCount: toNonNegativeInt(totals.renamedCount),
-    keptCount: toNonNegativeInt(totals.keptCount),
-    lockedCount: toNonNegativeInt(totals.lockedCount),
-    fallbackCount: toNonNegativeInt(totals.fallbackCount),
-    errorCount: toNonNegativeInt(totals.errorCount),
-    totalInputTokens: toNonNegativeInt(totals.totalInputTokens),
-    totalOutputTokens: toNonNegativeInt(totals.totalOutputTokens),
-  }
-  const events = Array.isArray(raw.recentEvents) ? raw.recentEvents : []
-  base.recentEvents = events
-    .filter(isPlainObject)
-    .map(sanitizeAuditEvent)
-    .slice(-maxEvents)
-  return base
-}
-
-function createAuditLedgerStore({ filePath, maxEvents = DEFAULT_MAX_AUDIT_EVENTS }) {
-  return createRedactedJsonLedgerStore({
-    filePath,
-    maxEvents,
-    createEmpty: createEmptyAuditLedger,
-    normalize: normalizeAuditLedger,
-    sanitizeEvent: sanitizeAuditEvent,
-    applyEvent(ledger, event) {
-      ledger.totals.totalCalls += 1
-      if (event.status === 'renamed') ledger.totals.renamedCount += 1
-      else if (event.status === 'kept') ledger.totals.keptCount += 1
-      else if (event.status === 'locked') ledger.totals.lockedCount += 1
-      else if (event.status === 'fallback') ledger.totals.fallbackCount += 1
-      else if (event.status === 'error') ledger.totals.errorCount += 1
-      ledger.totals.totalInputTokens += event.inputTokens
-      ledger.totals.totalOutputTokens += event.outputTokens
-      ledger.recentEvents.push(event)
-    },
-    buildSummary(ledger, boundedLimit) {
-      return {
-        ok: true,
-        ...ledger.totals,
-        recentEvents: ledger.recentEvents.slice(-boundedLimit).map(ev => ({ ...ev })),
-      }
-    },
-  })
-}
-
-function defaultAuditFilePath(config = {}) {
-  return resolveDefaultAuditFilePath(config, 'titles', 'audit.json')
 }
 
 function buildSecurityPreamble() {
@@ -476,11 +375,6 @@ export function createCanvasTitleService(ctx, config = {}) {
   const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 2048)
   const timeoutMs = toPositiveInt(config.timeoutMs, DEFAULT_TIMEOUT_MS, 120_000)
   const maxConcurrent = toPositiveInt(config.maxConcurrent, DEFAULT_MAX_CONCURRENT, 16)
-  const maxAuditEvents = toPositiveInt(config.maxAuditEvents, DEFAULT_MAX_AUDIT_EVENTS, 2000)
-  const ledger = createAuditLedgerStore({
-    filePath: defaultAuditFilePath(config),
-    maxEvents: maxAuditEvents,
-  })
   const llmRunner = createLightweightLlmRunner(ctx, {
     maxInputBytes,
     maxOutputTokens,
@@ -497,7 +391,6 @@ export function createCanvasTitleService(ctx, config = {}) {
   }
 
   async function recordOutcome({
-    targetKind,
     status,
     title,
     source,
@@ -508,22 +401,10 @@ export function createCanvasTitleService(ctx, config = {}) {
     usage = undefined,
     action = undefined,
     retriedConflict = undefined,
-    auditCandidateLength = undefined,
   }) {
     const durationMs = Date.now() - startedAt
     const inputTokens = usage ? toNonNegativeInt(usage.inputTokens) : 0
     const outputTokens = usage ? toNonNegativeInt(usage.outputTokens) : 0
-    await ledger.record({
-      targetKind,
-      status,
-      model: model ?? null,
-      durationMs,
-      inputTokens,
-      outputTokens,
-      reason,
-      candidateLength: auditCandidateLength ?? codePointLength(title),
-      ...(retriedConflict === true ? { retriedConflict: true } : {}),
-    })
     return {
       ok: true,
       status,
@@ -616,7 +497,6 @@ export function createCanvasTitleService(ctx, config = {}) {
             reason: validation.reason,
             model: response.modelId,
             usage: response.usage,
-            auditCandidateLength: codePointLength(extracted.title ?? ''),
           }
         }
         return {
@@ -896,7 +776,6 @@ export function createCanvasTitleService(ctx, config = {}) {
             reason: validation1.reason,
             model: getModelId(),
             usage: getUsage(),
-            auditCandidateLength: codePointLength(parsed1.title),
           }
         }
 
@@ -1067,23 +946,16 @@ export function createCanvasTitleService(ctx, config = {}) {
     })
   }
 
-  async function getAudit(limit) {
-    return ledger.summary(limit)
-  }
-
   return {
     titleNode,
     titleCanvas,
     titleFrame,
-    getAudit,
     getActiveCallCount: () => llmRunner.getActiveCallCount(),
-    auditFilePath: ledger.filePath,
     limits: Object.freeze({
       maxInputBytes,
       maxOutputTokens,
       timeoutMs,
       maxConcurrent,
-      maxAuditEvents,
     }),
   }
 }
@@ -1122,17 +994,6 @@ function buildCanvasTitleTransportOptions(service, config = {}) {
         async handle({ readBody, signal }) {
           const body = await readBody()
           return service.titleFrame(body, signal)
-        },
-      },
-      {
-        path: CANVAS_TITLE_AUDIT_PATH,
-        methods: ['GET'],
-        requestBody: 'buffered',
-        label: 'canvas titles: redacted audit summary',
-        handle({ searchParams }) {
-          const rawLimit = searchParams.get('limit')
-          const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 50
-          return service.getAudit(limit)
         },
       },
     ],
@@ -1175,7 +1036,7 @@ export function createCanvasTitleFetchHandler(ctx, config = {}, existingService 
 /**
  * Register lightweight semantic titling routes on the `dsh` host:
  * - Authenticated exact Fetch routes on `ctx.connection.fetch`:
- *   `POST /api/workbench/titles/{node,canvas,frame}` and `GET /api/workbench/titles/audit`
+ *   `POST /api/workbench/titles/{node,canvas,frame}`
  * - Origin-fenced prefix route on `ctx.webServer`:
  *   `<mountPrefix>/api/workbench/titles/*` (default `/thoughtdag/api/workbench/titles/*`)
  *

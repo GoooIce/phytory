@@ -1,14 +1,12 @@
 /**
  * Headless Canvas Node Actions module (ADR-0030, ADR-0033, Ticket #268 / Spec #261).
  *
- * Consolidates the 5 duplicated UI action families across Canvas cards, right drawer,
+ * Consolidates the duplicated UI action families across Canvas cards, right drawer,
  * and node context menu behind one headless, port-injectable interface:
  *   1. Turn error / cancel / running recovery (`ThoughtNodeCard` & `CanvasRightDrawer`)
- *   2. Card Interactive View 5-step validation, mode toggle, local-state persistence,
- *      and manual re-evaluation (`ThoughtNodeCard` & `NodeContextMenu`)
- *   3. Rejected Exploration toggle-with-undo & reason autosave session (`NodeContextMenu` & `CanvasRightDrawer`)
- *   4. Execution Channel override resolution & diffing (`CanvasDraftNodeCard` & `NodeContextMenu` / `NodeContextMenuPanels`)
- *   5. Answer citation context assembly & 1800ms clipboard copy timer, IME-safe inline rename
+ *   2. Rejected Exploration toggle-with-undo & reason autosave session (`NodeContextMenu` & `CanvasRightDrawer`)
+ *   3. Execution Channel override resolution & diffing (`CanvasDraftNodeCard` & `NodeContextMenu` / `NodeContextMenuPanels`)
+ *   4. Answer citation context assembly & 1800ms clipboard copy timer, IME-safe inline rename
  *      state machine, and async host-backed triage->diagnostic + domain-doc proposal conflict
  *      apply/authorize/undo/dismiss workflows.
  */
@@ -21,14 +19,6 @@ import {
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-  sliceMarkdownForCardView,
-  validateCardViewDecision,
-  type CardInteractiveViewLocalState,
-  type CardViewMode,
-} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import type {
   DomainDocProposal,
   DomainDocReceipt,
@@ -50,7 +40,6 @@ import {
   syncDshTurnFromSession,
   type ResearchQuestionAnswer,
 } from './canvas-turn/index.ts';
-import { regenerateNodeCardInteractiveView } from './card-interactive-view-orchestrator.ts';
 import {
   collectAdoptedDomainProposals,
   markDomainReceiptUndone,
@@ -260,167 +249,7 @@ export async function retryStructuredThoughtNodeRequest(
   }
 }
 
-// ── 2. Card Interactive View Validation, Toggling & Manual Regeneration ──────
-
-export type SlicedCardMarkdown = ReturnType<typeof sliceMarkdownForCardView>;
-export type ValidatedCardInteractiveViewRecord = NonNullable<
-  ReturnType<typeof normalizeCardInteractiveViewRecord>
->;
-
-export interface ValidatedCardInteractiveViewResult {
-  readonly allowed: boolean;
-  readonly canManage: boolean;
-  readonly sliced: SlicedCardMarkdown | null;
-  readonly activeView: ValidatedCardInteractiveViewRecord | null;
-}
-
-/**
- * Single 5-step Card Interactive View validator shared by `ThoughtNodeCard` and `NodeContextMenu`:
- *   1. `isCardInteractiveViewAllowedForNode(data)`
- *   2. Non-streaming & non-empty response (`running` / `waiting` gating)
- *   3. Deterministic `sliceMarkdownForCardView(data.response)`
- *   4. `normalizeCardInteractiveViewRecord(data.cardInteractiveView)`
- *   5. Fingerprint match + `validateCardViewDecision` (`blocks.length > 0`)
- */
-export function resolveValidatedCardInteractiveView(
-  data: WorkbenchNodeData,
-  options?: {
-    canMutateNode?: boolean;
-    allowWhileWaiting?: boolean;
-  },
-): ValidatedCardInteractiveViewResult {
-  const allowed = isCardInteractiveViewAllowedForNode(data);
-  const turnState = data.dshTurnState;
-  const isRunningOrWaiting = turnState === 'running'
-    || (!options?.allowWhileWaiting && turnState === 'waiting');
-  const hasResponse = data.response.trim() !== '';
-  const canManage = Boolean((options?.canMutateNode ?? true) && allowed && hasResponse && turnState !== 'running' && turnState !== 'waiting');
-
-  if (!allowed || data.response === '' || turnState === 'running' || (options?.allowWhileWaiting === false && turnState === 'waiting')) {
-    return {
-      allowed,
-      canManage,
-      sliced: null,
-      activeView: null,
-    };
-  }
-
-  const sliced = sliceMarkdownForCardView(data.response);
-  if (isRunningOrWaiting && options?.allowWhileWaiting !== true) {
-    return {
-      allowed,
-      canManage,
-      sliced,
-      activeView: null,
-    };
-  }
-
-  if (!data.cardInteractiveView) {
-    return {
-      allowed,
-      canManage,
-      sliced,
-      activeView: null,
-    };
-  }
-
-  const normalized = normalizeCardInteractiveViewRecord(data.cardInteractiveView);
-  if (!normalized || normalized.selectedBlocks.length === 0) {
-    return {
-      allowed,
-      canManage,
-      sliced,
-      activeView: null,
-    };
-  }
-  if (normalized.responseFingerprint !== sliced.responseFingerprint) {
-    return {
-      allowed,
-      canManage,
-      sliced,
-      activeView: null,
-    };
-  }
-  const validated = validateCardViewDecision(
-    { shouldUpgrade: true, blocks: normalized.selectedBlocks },
-    sliced,
-  );
-  if (!validated || !validated.shouldUpgrade || validated.blocks.length === 0) {
-    return {
-      allowed,
-      canManage,
-      sliced,
-      activeView: null,
-    };
-  }
-  return {
-    allowed,
-    canManage,
-    sliced,
-    activeView: normalized,
-  };
-}
-
-export interface CardInteractiveViewMutationPort {
-  updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
-}
-
-export function setNodeCardInteractiveViewMode(
-  nodeId: string,
-  activeView: ValidatedCardInteractiveViewRecord | null | undefined,
-  nextMode: CardViewMode,
-  port: CardInteractiveViewMutationPort = useWorkbench.getState(),
-): boolean {
-  if (!activeView || activeView.mode === nextMode) return false;
-  port.updateNodeData(
-    nodeId,
-    {
-      cardInteractiveView: {
-        ...activeView,
-        mode: nextMode,
-      },
-    },
-    false,
-  );
-  return true;
-}
-
-export function toggleNodeCardInteractiveViewMode(
-  nodeId: string,
-  activeView: ValidatedCardInteractiveViewRecord | null | undefined,
-  port: CardInteractiveViewMutationPort = useWorkbench.getState(),
-): CardViewMode | null {
-  if (!activeView) return null;
-  const nextMode: CardViewMode = activeView.mode === 'interactive' ? 'compact_text' : 'interactive';
-  setNodeCardInteractiveViewMode(nodeId, activeView, nextMode, port);
-  return nextMode;
-}
-
-export function updateNodeCardInteractiveViewLocalState(
-  nodeId: string,
-  activeView: ValidatedCardInteractiveViewRecord | null | undefined,
-  nextLocalState: CardInteractiveViewLocalState | undefined,
-  port: CardInteractiveViewMutationPort = useWorkbench.getState(),
-): boolean {
-  if (!activeView) return false;
-  const nextRecord: ValidatedCardInteractiveViewRecord = { ...activeView };
-  if (nextLocalState) {
-    nextRecord.localState = nextLocalState;
-  } else {
-    delete nextRecord.localState;
-  }
-  port.updateNodeData(nodeId, { cardInteractiveView: nextRecord }, false);
-  return true;
-}
-
-export function triggerCardInteractiveViewRegeneration(
-  nodeId: string,
-  regenerateFn: (id: string) => Promise<boolean> = regenerateNodeCardInteractiveView,
-): Promise<boolean> {
-  return regenerateFn(nodeId);
-}
-
-// ── 3. Rejected Exploration Toggle-with-Undo & Reason Autosave Session ───────
+// ── 2. Rejected Exploration Toggle-with-Undo & Reason Autosave Session ───────
 
 export interface RejectedExplorationStoreSlice {
   readonly nodes: readonly WorkbenchNode[];

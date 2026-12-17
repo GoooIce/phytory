@@ -12,7 +12,6 @@ import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
 import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts';
-import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-view-orchestrator.ts';
 import {
   formatUnifiedActivityPillLabel,
   navigateToUnifiedActivity,
@@ -198,7 +197,6 @@ export function WorkbenchApp() {
   useEffect(() => {
     startWorkbenchPersistence();
     startCanvasTitleOrchestrator();
-    startCardInteractiveViewOrchestrator();
     void hydrateWorkbench();
   }, []);
 

@@ -662,13 +662,17 @@ test('F3 NodeContextMenu groups Thought, File, Note, Composed View, and Frame me
       '重命名标题',
       '重新生成标题',
       '解锁自动命名',
-      '重新决策卡面视图',
       '覆盖本节点执行通道…',
       '居中聚焦',
       '查看原始会话',
     ]) {
       assert.ok(moreSubmenu.includes(expected), `更多 submenu must preserve "${expected}"`);
     }
+    assert.equal(
+      moreSubmenu.includes('重新决策卡面视图'),
+      false,
+      'ADR-0037 T2 (#275): retired "重新决策卡面视图" action must be absent from 更多 submenu',
+    );
 
     // 2. All other node kinds stay <= 10 top-level items with zero dropped capabilities
     for (const [kind, html] of Object.entries(out)) {

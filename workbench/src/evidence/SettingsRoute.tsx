@@ -21,16 +21,16 @@ import { useModelChannelSettings } from '../lib/settings-slices/model-channel-sl
 import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui-slice.ts';
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
-import { CardInteractiveViewSettingsCard } from './settings/CardInteractiveViewSection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
+import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
 
 export {
   AutoTitlingSettingsCard,
-  CardInteractiveViewSettingsCard,
   DesktopReleaseSection,
+  FastDecisionEngineSettingsCard,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -177,21 +177,21 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           resolvedHostDefault={modelViewModel.resolvedHostDefault}
           modelsLoading={modelSnapshot.loading}
           locale={locale}
-          env={activeEnv}
         />
       ),
     });
   }
-  if (showSection('card-interactive-view')) {
+  if (showSection('fast-decision-engine')) {
     visibleCards.push({
-      id: 'card-interactive-view',
+      id: 'fast-decision-engine',
       node: (
-        <CardInteractiveViewSettingsCard
-          key="card-interactive-view"
+        <FastDecisionEngineSettingsCard
+          key="fast-decision-engine"
           modelCatalog={modelViewModel.modelCatalog}
           resolvedHostDefault={modelViewModel.resolvedHostDefault}
           modelsLoading={modelSnapshot.loading}
           locale={locale}
+          focused={focusedSection === 'fast-decision-engine'}
           env={activeEnv}
         />
       ),

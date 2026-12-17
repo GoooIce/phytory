@@ -15,7 +15,12 @@ import {
   type PhytoryUiFenceActionPayload,
   type ResolvedGenerativeSurfaceHostBinding,
 } from '../../lib/generative-surface-host.ts';
-import { GenerativeSurface } from '../../lib/generative-surface/index.ts';
+import {
+  GenerativeSurface,
+  extractPhytoryArtifactPreviewSummary,
+  extractPhytoryUiPreviewSummary,
+} from '../../lib/generative-surface/index.ts';
+import { ThoughtGenerativePreviewCard } from './ThoughtGenerativePreviewCard.tsx';
 import type { InlineCitationContext, ResolvedInlineCitation } from '../../lib/inline-citations.ts';
 import { slugifyHeadingText } from '../../lib/materials/plugins/markdown.ts';
 import {
@@ -445,23 +450,13 @@ function renderBlocks(
           const en = locale === 'en';
           if (generativeUi.mode === 'compact-chip') {
             return (
-              <button
+              <ThoughtGenerativePreviewCard
                 key={key}
-                type="button"
-                className="wb-gen-thought-chip nodrag nopan"
-                data-gen-artifact-thought-chip=""
-                data-card-anchor={cardAnchorId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  generativeUi.onOpenDetail?.();
-                }}
-              >
-                <span>
-                  {en
-                    ? 'Generative Micro-App · Open details to interact'
-                    : '生成式微应用 · 在详情中交互查看'}
-                </span>
-              </button>
+                summary={extractPhytoryArtifactPreviewSummary(block.code, index, locale)}
+                locale={locale}
+                cardAnchorId={cardAnchorId}
+                onOpenDetail={generativeUi.onOpenDetail}
+              />
             );
           }
           const artifactStreaming = Boolean(
@@ -527,13 +522,25 @@ function renderBlocks(
                 onPrefillFollowup={binding.onArtifactPrefillFollowup}
                 onCite={binding.onArtifactCite}
                 onPinToStage={
-                  !binding.readOnly && binding.onPinArtifactFence
-                    ? () => binding.onPinArtifactFence?.({ descriptor: desc, blockIndex: index })
+                  !binding.readOnly && (binding.onPinArtifactFence || binding.onSendArtifactFenceToExplorationStage)
+                    ? () => {
+                        if (binding.onPinArtifactFence) {
+                          binding.onPinArtifactFence({ descriptor: desc, blockIndex: index });
+                        } else {
+                          binding.onSendArtifactFenceToExplorationStage?.({ descriptor: desc, blockIndex: index });
+                        }
+                      }
                     : undefined
                 }
                 onSendToCanvas={
-                  !binding.readOnly && binding.onSendArtifactFenceToCanvas
-                    ? () => binding.onSendArtifactFenceToCanvas?.({ descriptor: desc, blockIndex: index })
+                  !binding.readOnly && (binding.onSendArtifactFenceToCanvas || binding.onDetachArtifactFenceToComposedNode)
+                    ? () => {
+                        if (binding.onSendArtifactFenceToCanvas) {
+                          binding.onSendArtifactFenceToCanvas({ descriptor: desc, blockIndex: index });
+                        } else {
+                          binding.onDetachArtifactFenceToComposedNode?.({ descriptor: desc, blockIndex: index });
+                        }
+                      }
                     : undefined
                 }
               />
@@ -546,24 +553,13 @@ function renderBlocks(
           const en = locale === 'en';
           if (generativeUi.mode === 'compact-chip') {
             return (
-              <button
+              <ThoughtGenerativePreviewCard
                 key={key}
-                type="button"
-                className="wb-gen-thought-chip nodrag nopan"
-                data-gen-thought-chip=""
-                data-phytory-ui-view-id={fenceInfo.viewId}
-                data-card-anchor={cardAnchorId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  generativeUi.onOpenDetail?.();
-                }}
-              >
-                <span>
-                  {en
-                    ? 'Generative Exploration Block · Open details to interact'
-                    : '生成式探索块 · 在详情中交互查看'}
-                </span>
-              </button>
+                summary={extractPhytoryUiPreviewSummary(block.code, fenceInfo, index, locale)}
+                locale={locale}
+                cardAnchorId={cardAnchorId}
+                onOpenDetail={generativeUi.onOpenDetail}
+              />
             );
           }
           const { binding } = generativeUi;
@@ -595,9 +591,12 @@ function renderBlocks(
                     : (en ? 'Generative Exploration' : '生成式探索块')}
                   {fenceInfo.title ? ` · ${fenceInfo.title}` : ''}
                 </span>
-                {!blockStreaming && !binding.readOnly && (binding.onPinUiFence || binding.onSendUiFenceToCanvas) ? (
+                {!blockStreaming && (
+                  (!binding.readOnly && (binding.onPinUiFence || binding.onSendUiFenceToCanvas || binding.onSendUiFenceToExplorationStage || binding.onDetachUiFenceToComposedNode))
+                  || Boolean(binding.onOpenFullscreenFence)
+                ) ? (
                   <div className="wb-gen-fence-actions nodrag nopan">
-                    {binding.onPinUiFence ? (
+                    {!binding.readOnly && binding.onPinUiFence ? (
                       <button
                         type="button"
                         className="wb-gen-mini-btn"
@@ -612,7 +611,7 @@ function renderBlocks(
                           : (en ? 'Pin to Stage' : '固定到报表台')}
                       </button>
                     ) : null}
-                    {binding.onSendUiFenceToCanvas ? (
+                    {!binding.readOnly && binding.onSendUiFenceToCanvas ? (
                       <button
                         type="button"
                         className="wb-gen-mini-btn"
@@ -623,6 +622,45 @@ function renderBlocks(
                         }}
                       >
                         {en ? 'Send to Canvas' : '发送到当前画布'}
+                      </button>
+                    ) : null}
+                    {binding.onOpenFullscreenFence ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-gen-drawer-fullscreen={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          binding.onOpenFullscreenFence?.(event.currentTarget);
+                        }}
+                      >
+                        {en ? 'Fullscreen' : '全屏'}
+                      </button>
+                    ) : null}
+                    {!binding.readOnly && binding.onSendUiFenceToExplorationStage ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-gen-send-exploration-stage={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          binding.onSendUiFenceToExplorationStage?.(actionPayload);
+                        }}
+                      >
+                        {en ? 'Send to Exploration Stage' : '发送到探索舞台'}
+                      </button>
+                    ) : null}
+                    {!binding.readOnly && binding.onDetachUiFenceToComposedNode ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-gen-detach-composed={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          binding.onDetachUiFenceToComposedNode?.(actionPayload);
+                        }}
+                      >
+                        {en ? 'Detach to Composed View' : '拆为组合视图'}
                       </button>
                     ) : null}
                   </div>

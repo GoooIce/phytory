@@ -27,7 +27,7 @@ export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<Settings
   notifications: 'appearance',
   data: 'appearance',
   brand: 'appearance',
-  'card-interactive-view': 'advanced',
+  'fast-decision-engine': 'advanced',
   diagnostics: 'advanced',
   'desktop-release': 'advanced',
 });

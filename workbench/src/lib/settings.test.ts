@@ -7,7 +7,6 @@ import {
   AUTO_TITLE_MODEL_KEY,
   CARD_VIEW_CUSTOM_ENDPOINT_KEY,
   CARD_VIEW_DECISION_MODEL_KEY,
-  CARD_VIEW_ENABLED_KEY,
   CARD_VIEW_FALLBACK_MODEL_KEY,
   CARD_VIEW_STRATEGY_KEY,
   LOCALE_KEY,
@@ -22,7 +21,6 @@ import {
   DEFAULT_AUTO_TITLE_MODEL,
   DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT,
   DEFAULT_CARD_VIEW_DECISION_MODEL,
-  DEFAULT_CARD_VIEW_ENABLED,
   DEFAULT_CARD_VIEW_FALLBACK_MODEL,
   DEFAULT_CARD_VIEW_STRATEGY,
   DEFAULT_EXECUTION_BUDGET,
@@ -39,7 +37,6 @@ import {
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
-  saveCardInteractiveViewEnabled,
   saveCardViewCustomEndpoint,
   saveCardViewDecisionModel,
   saveCardViewDecisionStrategy,
@@ -50,6 +47,7 @@ import {
   savePresentation,
   saveRecordPresentation,
 } from './settings.ts';
+import * as settingsModule from './settings.ts';
 
 const values = new Map<string, string>();
 (globalThis as unknown as {
@@ -66,8 +64,10 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the narrowed (model, reasoningEffort) channel, plain paper, auto-titling, and card interactive view defaults', () => {
+test('settings default to the narrowed (model, reasoningEffort) channel, plain paper, auto-titling, and fast decision engine defaults', () => {
   reset();
+  assert.equal('CARD_VIEW_ENABLED_KEY' in settingsModule, false);
+  assert.equal('saveCardInteractiveViewEnabled' in settingsModule, false);
   assert.equal(DEFAULT_AGENT_PRESET, 'standard');
   assert.deepEqual(DEFAULT_EXECUTION_BUDGET, { maxCalls: 8, deadlineMs: 120_000 });
   assert.deepEqual(loadSettings(), {
@@ -80,7 +80,6 @@ test('settings default to the narrowed (model, reasoningEffort) channel, plain p
     locale: 'zh',
     autoTitleEnabled: DEFAULT_AUTO_TITLE_ENABLED,
     autoTitleModel: DEFAULT_AUTO_TITLE_MODEL,
-    cardInteractiveViewEnabled: DEFAULT_CARD_VIEW_ENABLED,
     cardViewDecisionStrategy: DEFAULT_CARD_VIEW_STRATEGY,
     cardViewDecisionModel: DEFAULT_CARD_VIEW_DECISION_MODEL,
     cardViewFallbackModel: DEFAULT_CARD_VIEW_FALLBACK_MODEL,
@@ -88,7 +87,7 @@ test('settings default to the narrowed (model, reasoningEffort) channel, plain p
   });
 });
 
-test('model, reasoning effort, paper, presentation, auto-titling, and card view settings round-trip', () => {
+test('model, reasoning effort, paper, presentation, auto-titling, and fast decision engine settings round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentReasoningEffort('high');
@@ -98,7 +97,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and card view 
   saveLocale('en');
   saveAutoTitleEnabled(false);
   saveAutoTitleModel('deepseek-account::deepseek-chat');
-  saveCardInteractiveViewEnabled(false);
   saveCardViewDecisionStrategy('custom_systemone');
   saveCardViewDecisionModel('clef-flash');
   saveCardViewFallbackModel('magpie::auto/fast');
@@ -113,7 +111,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and card view 
     locale: 'en',
     autoTitleEnabled: false,
     autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
-    cardInteractiveViewEnabled: false,
     cardViewDecisionStrategy: 'custom_systemone',
     cardViewDecisionModel: 'clef-flash',
     cardViewFallbackModel: 'harness/agent/magpie/auto/fast',
@@ -127,7 +124,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and card view 
   saveRecordPresentation(false);
   saveAutoTitleEnabled(true);
   saveAutoTitleModel('');
-  saveCardInteractiveViewEnabled(true);
   saveCardViewDecisionStrategy('auto');
   saveCardViewDecisionModel('');
   saveCardViewFallbackModel('');
@@ -139,7 +135,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and card view 
   assert.equal(loadSettings().autoTitleEnabled, true);
   assert.equal(loadSettings().autoTitleModel, '');
   assert.equal(values.has(AUTO_TITLE_MODEL_KEY), false);
-  assert.equal(loadSettings().cardInteractiveViewEnabled, true);
   assert.equal(loadSettings().cardViewDecisionStrategy, 'auto');
   assert.equal(loadSettings().cardViewDecisionModel, '');
   assert.equal(values.has(CARD_VIEW_DECISION_MODEL_KEY), false);
@@ -276,7 +271,6 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     LOCALE_KEY,
     AUTO_TITLE_ENABLED_KEY,
     AUTO_TITLE_MODEL_KEY,
-    CARD_VIEW_ENABLED_KEY,
     CARD_VIEW_STRATEGY_KEY,
     CARD_VIEW_DECISION_MODEL_KEY,
     CARD_VIEW_FALLBACK_MODEL_KEY,
