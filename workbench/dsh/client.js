@@ -3797,6 +3797,16 @@
     }
     return fallback;
   }
+  function resolveActiveSessionModeId({
+    isWorkbenchActive = false,
+    route = null,
+    workbenchSessionId = null
+  } = {}) {
+    if (!isWorkbenchActive || route !== "session") return null;
+    if (typeof workbenchSessionId !== "string") return null;
+    const trimmed = workbenchSessionId.trim();
+    return trimmed === "" ? null : trimmed;
+  }
   function sessionRowActive({
     isWorkbenchActive = false,
     route = null,
@@ -5228,7 +5238,11 @@
       } catch {
         currentId = null;
       }
-      const activeSessionModeId = isWorkbenchActive && workbenchMode.route === "session" ? workbenchMode.sessionId ?? currentId : null;
+      const activeSessionModeId = resolveActiveSessionModeId({
+        isWorkbenchActive,
+        route: workbenchMode.route,
+        workbenchSessionId: workbenchMode.sessionId
+      });
       const filtered = filterSidebarProjectsAndSessions({
         projects: projectState.projects ?? [],
         sessions: sessionState,

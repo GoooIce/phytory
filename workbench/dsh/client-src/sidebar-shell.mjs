@@ -49,6 +49,7 @@ import {
   isSessionContentSearchDisabledError,
   normalizePhytoryTheme,
   readSidebarSectionsState,
+  resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
   shouldAutoCollapseForPresentation,
@@ -87,6 +88,7 @@ export {
   normalizePhytoryTheme,
   readSidebarSectionsState,
   rebrandUpstreamLocaleDicts,
+  resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
   shouldAutoCollapseForPresentation,
@@ -1194,9 +1196,11 @@ export function createSidebarShellComponents({
     const sessionLabel = (session) => bridgeApi?.sessionLabel?.(session) ?? (session.title || session.id)
     let currentId = null
     try { currentId = readCurrentSession?.()?.id ?? null } catch { currentId = null }
-    const activeSessionModeId = isWorkbenchActive && workbenchMode.route === 'session'
-      ? (workbenchMode.sessionId ?? currentId)
-      : null
+    const activeSessionModeId = resolveActiveSessionModeId({
+      isWorkbenchActive,
+      route: workbenchMode.route,
+      workbenchSessionId: workbenchMode.sessionId,
+    })
 
     const filtered = filterSidebarProjectsAndSessions({
       projects: projectState.projects ?? [],

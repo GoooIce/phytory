@@ -21,6 +21,7 @@ import {
   isSidebarSystemPath,
   normalizePhytoryTheme,
   rebrandUpstreamLocaleDicts,
+  resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
   shouldAutoCollapseForPresentation,
@@ -1459,8 +1460,16 @@ test('i18n parity: WORKBENCH_LOCALE_DICTS zh/en share identical key sets, non-em
   assert.equal(isSidebarSystemPath('/private/tmp/scratch'), true)
   assert.equal(isSidebarSystemPath('/Users/researcher/project-a'), false)
   assert.equal(resolveSessionTimeBucket(Date.now() - 1000, Date.now(), { t: (k) => WORKBENCH_LOCALE_DICTS.en[k] }), 'Today')
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: 's1' }), 's1')
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: null }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: '   ' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'canvas', workbenchSessionId: 's1' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'aux', workbenchSessionId: 's1' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: false, route: 'session', workbenchSessionId: 's1' }), null)
   assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'session', activeSessionModeId: 's1', sessionId: 's1' }), true)
+  assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'session', activeSessionModeId: null, sessionId: 's1' }), false)
   assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'canvas', activeSessionModeId: 's1', sessionId: 's1' }), false)
+  assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'aux', activeSessionModeId: 's1', sessionId: 's1' }), false)
 })
 
 test('i18n guardrail: workbench/dsh/client-src/*.mjs contains zero hardcoded CJK string literals outside sidebar-locale.mjs', async () => {
@@ -1941,4 +1950,96 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
   narrow.setViewport({ width: 1440, height: 900 })
   await narrow.flush()
   assert.equal(narrow.collapsed, false, 'returning to >1200px after narrow presentation exit must restore originally expanded sidebar')
+})
+
+test('blank new session (route=session, sessionId=null) must not highlight stale host currentSessionId in outer sidebar (#283)', async (t) => {
+  const now = Date.now()
+  const sessions = {
+    ids: ['sess-stale', 'sess-other'],
+    byId: {
+      'sess-stale': {
+        id: 'sess-stale',
+        title: '未命名会话2026-12-02',
+        updatedAt: now - 2000,
+        cwd: '/tmp/ws-1',
+        retainedBy: { mainView: 1 },
+      },
+      'sess-other': {
+        id: 'sess-other',
+        title: '实验分析会话',
+        updatedAt: now - 1000,
+        cwd: '/tmp/ws-1',
+      },
+    },
+  }
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: '实验工作区', path: '/tmp/ws-1', sessionIds: ['sess-stale', 'sess-other'] }],
+    defaultWorkspaceId: 'ws-1',
+    projects: [{ id: 'cv-1', name: '主线画布', archived: false, workspaceId: 'ws-1' }],
+    activeProjectId: 'cv-1',
+    sessions,
+    initialMode: { route: 'session', sessionId: null, workspaceId: 'ws-1', workspaceFilter: 'ws-1' },
+  })
+
+  const getActiveSessionRows = () => findAll(
+    s.tree(),
+    (n) => 'data-td-session' in (n.props ?? {}) && (hasClass(n, 'is-active') || n.props['aria-current'] !== undefined),
+  )
+
+  // 1. Blank new session: host currentSessionId points to sess-stale, yet zero session rows may be active
+  assert.ok(findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-stale'), 'stale historical session row renders')
+  assert.ok(findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other'), 'other historical session row renders')
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    [],
+    'zero historical session rows may be highlighted or carry aria-current when workbenchMode.sessionId is null',
+  )
+
+  // 2. Clicking an existing historical session sets workbenchMode.sessionId and highlights only that row
+  findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other').props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    ['sess-other'],
+  )
+  const otherRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other')
+  const staleRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-stale')
+  assert.equal(hasClass(otherRow, 'is-active'), true)
+  assert.equal(otherRow.props['aria-current'], 'true')
+  assert.equal(hasClass(staleRow, 'is-active'), false)
+  assert.equal(staleRow.props['aria-current'], undefined)
+
+  // 3. Returning to a blank new session clears highlights again; binding a persisted session after first message highlights only the new row
+  s.setWorkbenchMode({ route: 'session', sessionId: null })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+
+  sessions.ids.unshift('sess-new-1')
+  sessions.byId['sess-new-1'] = {
+    id: 'sess-new-1',
+    title: '首条消息新会话',
+    updatedAt: now,
+    cwd: '/tmp/ws-1',
+  }
+  s.setWorkbenchMode({ route: 'session', sessionId: 'sess-new-1' })
+  await s.flush()
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    ['sess-new-1'],
+  )
+  const newRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-new-1')
+  assert.equal(hasClass(newRow, 'is-active'), true)
+  assert.equal(newRow.props['aria-current'], 'true')
+
+  // 4. Switching to Canvas Mode or Settings Mode keeps all sidebar session rows unhighlighted
+  s.setWorkbenchMode({ route: 'canvas', sessionId: 'sess-new-1' })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+
+  s.setWorkbenchMode({ route: 'aux', sessionId: 'sess-new-1', settingsCategory: 'general', settingsSection: 'models' })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
 })

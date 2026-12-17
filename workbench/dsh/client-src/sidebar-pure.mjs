@@ -263,6 +263,17 @@ export function formatActivityLabel(entry, { fallback = WORKBENCH_LOCALE_DICTS.z
   return fallback
 }
 
+export function resolveActiveSessionModeId({
+  isWorkbenchActive = false,
+  route = null,
+  workbenchSessionId = null,
+} = {}) {
+  if (!isWorkbenchActive || route !== 'session') return null
+  if (typeof workbenchSessionId !== 'string') return null
+  const trimmed = workbenchSessionId.trim()
+  return trimmed === '' ? null : trimmed
+}
+
 export function sessionRowActive({
   isWorkbenchActive = false,
   route = null,
