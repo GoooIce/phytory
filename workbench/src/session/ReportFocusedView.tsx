@@ -6,6 +6,11 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import {
+  StageActionOverflowMenu,
+  getStageActionLabels,
+  getStageOverflowItemRole,
+} from '../components/StageActionOverflowMenu.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import {
   extractGenerativeArtifactRefFromCard,
@@ -320,11 +325,12 @@ export function ReportFocusedView({
 
   const badgeLabel = badgeTextForCard(card, locale);
   const provenanceLabel = formatProvenanceText(card, locale);
-  const citeLabel = selectedRows.length > 0
-    ? (isEn ? `Cite in chat (${selectedRows.length} rows)` : `引用到右侧追问（含 ${selectedRows.length} 行）`)
-    : cited
-      ? (isEn ? 'Cited in chat' : '已引用到右侧')
-      : (isEn ? 'Cite in chat' : '引用到右侧追问');
+  const actionLabels = getStageActionLabels(locale);
+  const overflowItemRole = getStageOverflowItemRole();
+  const citeLabel = actionLabels.cite({
+    cited,
+    selectedRowsCount: selectedRows.length,
+  });
 
   return (
     <section
@@ -423,115 +429,12 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
-            {generativeArtifactRef ? (
-              <>
-                {!presentationMode ? (
-                  <>
-                    <button
-                      type="button"
-                      className={`wb-toolbar-btn${effectiveViewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
-                      data-report-save-view={effectiveArtifactViewId}
-                      data-artifact-save-view={generativeArtifactRef.artifactId}
-                      disabled={!canSaveArtifactView}
-                      title={
-                        isArtifactSessionSandbox
-                          ? (isEn ? 'Bind a workspace to persist saved views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
-                          : (isEn ? 'Save to workspace views (.phytory/views/)' : '保存为工作区视图（.phytory/views/）')
-                      }
-                      onClick={() => { void handleArtifactSaveView(); }}
-                    >
-                      {isSavingArtifactView
-                        ? (isEn ? 'Saving…' : '保存中…')
-                        : effectiveViewVersionMeta?.isSaved
-                          ? (isEn ? 'Saved View' : '已保存视图')
-                          : effectiveViewVersionMeta?.hasSavedBefore
-                            ? (isEn ? 'Update Workspace View' : '更新工作区视图')
-                            : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
-                    </button>
-                    <button
-                      type="button"
-                      className="wb-toolbar-btn"
-                      data-artifact-rollback={generativeArtifactRef.artifactId}
-                      disabled={!canRollbackArtifact}
-                      onClick={() => { void handleArtifactRollback(); }}
-                    >
-                      {artifactBusyAction === 'rollback'
-                        ? (isEn ? 'Rolling back…' : '回退中…')
-                        : (isEn ? 'Rollback' : '版本回退')}
-                    </button>
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  className={`wb-toolbar-btn${showArtifactSource ? ' is-pressed' : ''}`}
-                  data-artifact-view-source={generativeArtifactRef.artifactId}
-                  aria-pressed={showArtifactSource}
-                  onClick={() => setShowArtifactSource((prev) => !prev)}
-                >
-                  {showArtifactSource
-                    ? (isEn ? 'Hide Source' : '收起源码')
-                    : (isEn ? 'View Source' : '查看源码')}
-                </button>
-              </>
-            ) : (
-              <>
-                {!presentationMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
-                  <>
-                    <button
-                      type="button"
-                      className="wb-toolbar-btn"
-                      data-report-view-undo={card.viewId}
-                      disabled={!effectiveViewVersionMeta.canUndo || !onUndoViewRevision}
-                      onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
-                    >
-                      {isEn ? 'Undo' : '回退上一版'}
-                    </button>
-                    {effectiveViewVersionMeta.canRedo && onRedoViewRevision ? (
-                      <button
-                        type="button"
-                        className="wb-toolbar-btn"
-                        data-report-view-redo={card.viewId}
-                        onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
-                      >
-                        {isEn ? 'Redo' : '下一版'}
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-                {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-                  <button
-                    type="button"
-                    className={`wb-toolbar-btn${effectiveViewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
-                    data-report-save-view={card.viewId ?? card.id}
-                    disabled={!workspaceId || effectiveViewVersionMeta?.saving === true}
-                    onClick={() => onSaveToWorkspaceViews(card)}
-                  >
-                    {effectiveViewVersionMeta?.saving
-                      ? (isEn ? 'Saving…' : '保存中…')
-                      : effectiveViewVersionMeta?.isSaved
-                        ? (isEn ? 'Saved View' : '已保存视图')
-                        : effectiveViewVersionMeta?.hasSavedBefore
-                          ? (isEn ? 'Update Workspace View' : '更新工作区视图')
-                          : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
-                  </button>
-                ) : null}
-              </>
-            )}
-            <button
-              type="button"
-              className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
-              data-report-focused-pin=""
-              aria-pressed={pinned}
-              onClick={onTogglePin}
-            >
-              {pinned
-                ? (isEn ? 'Unpin' : '取消置顶')
-                : (isEn ? 'Pin to compare' : '置顶对比')}
-            </button>
             <button
               type="button"
               className={`wb-toolbar-btn wb-toolbar-btn--accent${cited ? ' is-pressed' : ''}`}
+              data-stage-primary-action="cite"
               data-report-focused-cite=""
+              aria-pressed={cited}
               onClick={onCite}
             >
               {citeLabel}
@@ -539,29 +442,147 @@ export function ReportFocusedView({
             <button
               type="button"
               className="wb-toolbar-btn"
-              data-report-focused-audience-export=""
-              onClick={() => onOpenAudienceExport?.()}
+              data-stage-primary-action="overview"
+              data-report-focused-overview=""
+              onClick={onBack}
             >
-              <span>{isEn ? 'Export Brief' : '导出受众摘要'}</span>
+              {actionLabels.overview}
             </button>
-            <button
-              type="button"
-              className={`wb-toolbar-btn${sentCanvasNodeId ? ' is-pressed' : ''}`}
-              data-report-focused-send-canvas=""
-              data-report-focused-sent-node={sentCanvasNodeId ?? undefined}
-              disabled={!canSendToCanvas}
-              onClick={() => {
-                if (sentCanvasNodeId && onOpenCanvasNode) {
-                  onOpenCanvasNode(sentCanvasNodeId);
-                  return;
-                }
-                onSendToCanvas();
-              }}
+            <StageActionOverflowMenu
+              menuKey={`focused:${card.id}`}
+              locale={locale}
+              triggerClassName="wb-toolbar-btn wb-report-foot-more"
+              triggerDataProps={{ 'data-report-focused-more': card.id }}
             >
-              {sentCanvasNodeId
-                ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
-                : (isEn ? 'Send to Canvas' : '发送到画布')}
-            </button>
+              <button
+                type="button"
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${pinned ? ' is-active' : ''}`}
+                data-report-focused-pin=""
+                aria-pressed={pinned}
+                onClick={onTogglePin}
+              >
+                {actionLabels.pin(pinned)}
+              </button>
+              {generativeArtifactRef ? (
+                <>
+                  {!presentationMode ? (
+                    <>
+                      <button
+                        type="button"
+                        role={overflowItemRole}
+                        className={`wb-stage-overflow-item${effectiveViewVersionMeta?.isSaved ? ' is-active' : ''}`}
+                        data-report-save-view={effectiveArtifactViewId}
+                        data-artifact-save-view={generativeArtifactRef.artifactId}
+                        disabled={!canSaveArtifactView}
+                        title={
+                          isArtifactSessionSandbox
+                            ? (isEn ? 'Bind a workspace to persist saved views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                            : (isEn ? 'Save to workspace views (.phytory/views/)' : '保存为工作区视图（.phytory/views/）')
+                        }
+                        onClick={() => { void handleArtifactSaveView(); }}
+                      >
+                        {actionLabels.saveView({
+                          saving: isSavingArtifactView,
+                          isSaved: effectiveViewVersionMeta?.isSaved === true,
+                          hasSavedBefore: effectiveViewVersionMeta?.hasSavedBefore === true,
+                        })}
+                      </button>
+                      <button
+                        type="button"
+                        role={overflowItemRole}
+                        className="wb-stage-overflow-item"
+                        data-artifact-rollback={generativeArtifactRef.artifactId}
+                        disabled={!canRollbackArtifact}
+                        onClick={() => { void handleArtifactRollback(); }}
+                      >
+                        {actionLabels.rollback(artifactBusyAction === 'rollback')}
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    role={overflowItemRole}
+                    className={`wb-stage-overflow-item${showArtifactSource ? ' is-active' : ''}`}
+                    data-artifact-view-source={generativeArtifactRef.artifactId}
+                    aria-pressed={showArtifactSource}
+                    onClick={() => setShowArtifactSource((prev) => !prev)}
+                  >
+                    {actionLabels.viewSource(showArtifactSource)}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+                    <button
+                      type="button"
+                      role={overflowItemRole}
+                      className={`wb-stage-overflow-item${effectiveViewVersionMeta?.isSaved ? ' is-active' : ''}`}
+                      data-report-save-view={card.viewId ?? card.id}
+                      disabled={!workspaceId || effectiveViewVersionMeta?.saving === true}
+                      onClick={() => onSaveToWorkspaceViews(card)}
+                    >
+                      {actionLabels.saveView({
+                        saving: effectiveViewVersionMeta?.saving === true,
+                        isSaved: effectiveViewVersionMeta?.isSaved === true,
+                        hasSavedBefore: effectiveViewVersionMeta?.hasSavedBefore === true,
+                      })}
+                    </button>
+                  ) : null}
+                  {!presentationMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
+                    <>
+                      <button
+                        type="button"
+                        role={overflowItemRole}
+                        className="wb-stage-overflow-item"
+                        data-report-view-undo={card.viewId}
+                        disabled={!effectiveViewVersionMeta.canUndo || !onUndoViewRevision}
+                        onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                      >
+                        {actionLabels.rollback(false)}
+                      </button>
+                      {effectiveViewVersionMeta.canRedo && onRedoViewRevision ? (
+                        <button
+                          type="button"
+                          role={overflowItemRole}
+                          className="wb-stage-overflow-item"
+                          data-report-view-redo={card.viewId}
+                          onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                        >
+                          {actionLabels.redo}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </>
+              )}
+              <button
+                type="button"
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${sentCanvasNodeId ? ' is-active' : ''}`}
+                data-report-focused-send-canvas=""
+                data-report-focused-sent-node={sentCanvasNodeId ?? undefined}
+                disabled={!canSendToCanvas}
+                onClick={() => {
+                  if (sentCanvasNodeId && onOpenCanvasNode) {
+                    onOpenCanvasNode(sentCanvasNodeId);
+                    return;
+                  }
+                  onSendToCanvas();
+                }}
+              >
+                {actionLabels.sendToCanvas(Boolean(sentCanvasNodeId))}
+              </button>
+              <button
+                type="button"
+                role={overflowItemRole}
+                className="wb-stage-overflow-item"
+                data-report-focused-audience-export=""
+                onClick={() => onOpenAudienceExport?.()}
+              >
+                {actionLabels.exportBrief}
+              </button>
+            </StageActionOverflowMenu>
           </div>
         </div>
       </header>

@@ -21,6 +21,7 @@ import {
   type IsolatedPanelReturnRejectedInfo,
 } from '../lib/isolated-panel-coordinator.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildReportCitationChip,
@@ -62,8 +63,70 @@ export interface WorkspaceReportStageProps {
   onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
+  /** Whether the Session right chat pane is collapsed in normal mode (independent of presentationMode). */
+  chatCollapsed?: boolean;
+  /** Normal-mode handler to expand the collapsed chat pane from the Exploration Stage top bar. */
+  onExpandChat?: () => void;
+  /** Ensures chat pane is visible when citing a card or applying an exploration starter prompt. */
+  onEnsureChatExpanded?: () => void;
+  /** Optional hook called when the user clicks an Exploration Stage empty-state starter chip. */
+  onSelectStarterPrompt?: (prompt: string) => void;
   /** Optional initial open state for the single AudienceExportDialog (SSR/UI testing). */
   initialAudienceExportOpen?: boolean;
+}
+
+export interface StageExplorationStarter {
+  readonly id: string;
+  readonly label: { readonly zh: string; readonly en: string };
+  readonly prompt: { readonly zh: string; readonly en: string };
+}
+
+export const STAGE_EXPLORATION_STARTERS: readonly StageExplorationStarter[] = Object.freeze([
+  {
+    id: 'kpi-overview',
+    label: { zh: '指标总览与数据表', en: 'KPI Overview & Table' },
+    prompt: {
+      zh: '扫描当前工作区数据并生成一个包含核心指标卡与可排序明细表的交互探索视图。',
+      en: 'Scan the current workspace data and generate an interactive exploration view with KPI cards and a sortable table.',
+    },
+  },
+  {
+    id: 'group-compare',
+    label: { zh: '分组对比与阈值筛选', en: 'Group Compare & Filters' },
+    prompt: {
+      zh: '对比关键实验组差异，并提供交互滑块与检索框让我实时筛选异常样本。',
+      en: 'Compare key experimental groups and provide interactive sliders and search filters to inspect outliers.',
+    },
+  },
+  {
+    id: 'micro-app-sim',
+    label: { zh: '参数敏感性微应用', en: 'Sensitivity Micro-App' },
+    prompt: {
+      zh: '创建一个离线交互式微应用，用可调参数实时演示指标趋势与边界灵敏度变化。',
+      en: 'Build an offline interactive micro-app with adjustable parameters to explore trend and sensitivity boundaries.',
+    },
+  },
+  {
+    id: 'workspace-brief',
+    label: { zh: '研究进度与下一步', en: 'Progress & Next Steps' },
+    prompt: {
+      zh: '梳理当前工作区的研究进度、待决问题与风险清单，并用结构化看板展示。',
+      en: 'Summarize current workspace research progress, open questions, and risks in a structured overview board.',
+    },
+  },
+]);
+
+export function triggerStageStarterPrompt(options: {
+  workspaceId: string | null;
+  prompt: string;
+  writeBlocked: boolean;
+  onApplied?: (prompt: string) => void;
+}): boolean {
+  const clean = options.prompt.trim();
+  if (options.writeBlocked || !clean) return false;
+  useSessionStageStore.getState().setComposerPrefillDraft(options.workspaceId, { text: clean });
+  options.onApplied?.(clean);
+  return true;
 }
 
 const INLINE_SHARED_FILTER_LIMIT = 3;
@@ -353,6 +416,10 @@ export function WorkspaceReportStage({
   onDismissHandoffBanner,
   onEnterCanvasMode,
   onBindWorkspace,
+  chatCollapsed = false,
+  onExpandChat,
+  onEnsureChatExpanded,
+  onSelectStarterPrompt,
   initialAudienceExportOpen = false,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
@@ -360,6 +427,7 @@ export function WorkspaceReportStage({
   const canvasNodes = useWorkbench((state) => state.nodes);
   const workbenchRoute = useWorkbench((state) => state.route);
   const activeSessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
   const flushPendingRefresh = useSessionStageStore((state) => state.flushPendingRefresh);
@@ -386,6 +454,7 @@ export function WorkspaceReportStage({
 
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
   const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
+  const [audienceExportCardId, setAudienceExportCardId] = useState<string | null>(null);
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
   const presentExitBtnRef = useRef<HTMLButtonElement>(null);
   const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
@@ -460,6 +529,7 @@ export function WorkspaceReportStage({
     () => (slice.focusedReportId ? allCards.find((card) => card.id === slice.focusedReportId) ?? null : null),
     [allCards, slice.focusedReportId],
   );
+  const isStageEmpty = !focusedCard && visibleCards.length === 0 && visibleArtifactSkeletons.length === 0;
 
   const staleCards = useMemo(() => allCards.filter((card) => card.stale), [allCards]);
   const citedIdSet = useMemo(
@@ -543,6 +613,7 @@ export function WorkspaceReportStage({
         ...(hasSemanticMissingControl ? { excludeSemanticMissing: slice.excludeSemanticMissing } : {}),
       }),
     );
+    onEnsureChatExpanded?.();
   };
 
   const handleCiteEntity = (chip: StageEntityCitePayload) => {
@@ -837,6 +908,19 @@ export function WorkspaceReportStage({
             <Icon name="fit" size={13} />
             <span>{isEn ? 'Presentation Mode' : '演示态'}</span>
           </button>
+          {chatCollapsed && !presentationMode && onExpandChat ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--accent wb-stage-expand-chat-btn"
+              data-session-chat-expand=""
+              aria-label={isEn ? 'Expand chat pane' : '展开对话栏'}
+              title={isEn ? 'Expand chat pane' : '展开对话栏'}
+              onClick={onExpandChat}
+            >
+              <Icon name="chevron-left" size={13} />
+              <span>{isEn ? 'Chat' : '展开对话'}</span>
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -1207,8 +1291,8 @@ export function WorkspaceReportStage({
         );
       })() : null}
 
-      {/* All-workspaces scope guidance banner (ADR-0025 / ADR-0029) */}
-      {!workspaceId ? (
+      {/* All-workspaces scope guidance banner when stage already displays cards (when empty, folded inline into the unified empty card) */}
+      {!workspaceId && !isStageEmpty ? (
         <div
           className="wb-report-stage-unbound is-all-scope"
           role="status"
@@ -1396,6 +1480,14 @@ export function WorkspaceReportStage({
                 onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
                 onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
                 onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
+                onEnterPresentation={(target) => {
+                  pendingPresentationFocusRef.current = 'exit';
+                  handleEnterPresentation(target.id);
+                }}
+                onOpenAudienceExport={(target) => {
+                  setAudienceExportCardId(target.id);
+                  setAudienceExportOpen(true);
+                }}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
                 onTogglePin={(target) => togglePinReport(workspaceId, target.id)}
@@ -1414,22 +1506,78 @@ export function WorkspaceReportStage({
           {visibleCards.length === 0 && visibleArtifactSkeletons.length === 0 ? (
             <article className="wb-report-stage-card wb-report-span-full wb-report-stage-card--empty" data-report-stage-placeholder="">
               <div className="wb-report-stage-card-head">
-                <span className="wb-report-stage-chip">
-                  {workspaceId
-                    ? (isEn ? 'Exploration Stage Ready' : '探索舞台就绪')
-                    : (isEn ? 'Exploration Stage' : '探索舞台')}
-                </span>
+                <div className="wb-report-stage-card-badges">
+                  <span className="wb-report-stage-chip">
+                    {isEn ? 'Exploration Stage' : '探索舞台'}
+                  </span>
+                  {workspaceId ? (
+                    <span className="wb-report-pin-pill">{workspaceId}</span>
+                  ) : null}
+                </div>
               </div>
               <h2 className="wb-report-stage-card-title">
-                {workspaceId
-                  ? (isEn ? `Workspace: ${workspaceId}` : `当前工作区：${workspaceId}`)
-                  : (isEn ? 'Generative views & session artifacts' : '生成式探索视图与会话产物舞台')}
+                {isEn ? 'Start an interactive exploration' : '从这里开始生成式交互探索'}
               </h2>
               <p className="wb-report-stage-card-desc">
                 {isEn
-                  ? 'Live generative exploration blocks, offline micro-apps, session charts, and saved .phytory/views/*.json workspace views appear here without modifying canvas layout.'
-                  : '此处将统一汇聚当前会话产出的生成式探索块、生成式微应用与受控图表，以及持久化在 .phytory/views/ 下的已保存视图。可在右侧直接提问生成并按需保存。'}
+                  ? 'Ask in the chat pane or click a starter below to generate live exploration blocks, charts, and offline micro-apps directly on this stage.'
+                  : '在右侧直接提问，或点选下方示例起手式，实时在此生成可交互的探索视图、图表与离线微应用。'}
               </p>
+              <div
+                className="wb-stage-starter-grid"
+                data-stage-starter-prompts=""
+                role="group"
+                aria-label={isEn ? 'Exploration starter prompts' : '生成式探索示例'}
+              >
+                {STAGE_EXPLORATION_STARTERS.map((starter) => {
+                  const label = isEn ? starter.label.en : starter.label.zh;
+                  const promptText = isEn ? starter.prompt.en : starter.prompt.zh;
+                  return (
+                    <button
+                      key={starter.id}
+                      type="button"
+                      className="wb-stage-starter-chip"
+                      data-stage-starter-prompt={starter.id}
+                      disabled={writeBlocked}
+                      onClick={() => {
+                        triggerStageStarterPrompt({
+                          workspaceId,
+                          prompt: promptText,
+                          writeBlocked,
+                          onApplied: onSelectStarterPrompt,
+                        });
+                      }}
+                    >
+                      <span className="wb-stage-starter-chip-title">{label}</span>
+                      <span className="wb-stage-starter-chip-prompt">{promptText}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {!workspaceId ? (
+                <div
+                  className="wb-stage-empty-scope-row"
+                  role="status"
+                  data-session-unbound-banner=""
+                  data-session-scope-banner="all"
+                >
+                  <span className="wb-stage-empty-scope-copy">
+                    <strong>{isEn ? 'Viewing all workspaces' : '当前为全部工作区视角'}</strong>
+                    {' · '}
+                    {isEn
+                      ? 'Select a local workspace to load saved views and local datasets.'
+                      : '选择具体本地工作区可加载本地数据与已保存视图。'}
+                  </span>
+                  <button
+                    type="button"
+                    className="wb-report-foot-btn wb-report-foot-btn--accent"
+                    data-session-bind-workspace=""
+                    onClick={onBindWorkspace}
+                  >
+                    {isEn ? 'Create or select workspace' : '选择或新建工作区'}
+                  </button>
+                </div>
+              ) : null}
             </article>
           ) : null}
         </div>
@@ -1437,12 +1585,20 @@ export function WorkspaceReportStage({
 
       <AudienceExportDialog
         open={audienceExportOpen}
-        card={focusedCard ?? visibleCards[0] ?? null}
+        card={
+          (audienceExportCardId ? allCards.find((c) => c.id === audienceExportCardId) : null)
+          ?? focusedCard
+          ?? visibleCards[0]
+          ?? null
+        }
         locale={locale}
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
         activeFilters={focusedCard ? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined) : slice.sharedFilters}
-        onClose={() => setAudienceExportOpen(false)}
+        onClose={() => {
+          setAudienceExportOpen(false);
+          setAudienceExportCardId(null);
+        }}
       />
     </section>
   );

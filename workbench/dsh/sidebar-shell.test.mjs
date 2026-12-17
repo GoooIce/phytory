@@ -6,15 +6,18 @@ import { fileURLToPath } from 'node:url'
 
 import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.mjs'
 import {
+  NARROW_DESKTOP_MAX_WIDTH,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
+  computeResponsiveSidebarTransition,
   cwdMatchesWorkspace,
   extractArchiveActivity,
   filterSidebarProjectsAndSessions,
   formatActivityLabel,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
+  isNarrowDesktopViewport,
   isSidebarSystemPath,
   normalizePhytoryTheme,
   rebrandUpstreamLocaleDicts,
@@ -1832,4 +1835,110 @@ test('ADR-0031 T2: desktop menu toggleSidebar flips collapsed state end-to-end a
     s.focusLog.some((el) => el.props?.id === 'td-sidebar-search'),
     'expanding sidebar via quick-search must focus #td-sidebar-search',
   )
+})
+
+test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, respects manual user override, and coordinates cleanly with Presentation Mode', async t => {
+  assert.equal(NARROW_DESKTOP_MAX_WIDTH, 1200)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1024 }), true)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1200 }), true)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1201 }), false)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1440, matchMedia: () => ({ matches: true }) }), true)
+
+  // Pure responsive transition matrix
+  const enterNarrow = computeResponsiveSidebarTransition({
+    wasNarrow: false,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: false,
+    stagePresenting: false,
+  })
+  assert.deepEqual(enterNarrow, {
+    isNarrow: true,
+    autoCollapsedByNarrow: true,
+    userOverrodeNarrow: false,
+    action: 'collapse',
+    suppressFocus: true,
+  })
+
+  const stayNarrowOverridden = computeResponsiveSidebarTransition({
+    wasNarrow: true,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: true,
+    stagePresenting: false,
+  })
+  assert.equal(stayNarrowOverridden.action, 'none')
+  assert.equal(stayNarrowOverridden.userOverrodeNarrow, true)
+
+  const leaveNarrowAuto = computeResponsiveSidebarTransition({
+    wasNarrow: true,
+    nextNarrow: false,
+    currentCollapsed: true,
+    autoCollapsedByNarrow: true,
+    userOverrodeNarrow: false,
+    stagePresenting: false,
+  })
+  assert.equal(leaveNarrowAuto.action, 'restore')
+  assert.equal(leaveNarrowAuto.autoCollapsedByNarrow, false)
+
+  // 1. Initial mount at 1024x768 auto-collapses expanded sidebar without stealing focus
+  const narrow = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    viewport: { width: 1024, height: 768 },
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  assert.equal(narrow.collapsed, true, 'sidebar must auto-collapse on initial mount at <=1200px')
+  assert.equal(narrow.bridgedSidebarCollapsed, true)
+  assert.equal(narrow.focusLog.length, 0, 'narrow auto-collapse must not steal focus onto toggle button')
+
+  // 2. Manual user expand at 1024px overrides auto-collapse and survives further narrow resizes
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.setViewport({ width: 980, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'narrow resize must not fight manual user expand override')
+
+  // 3. Expanding to wide (1440px) resets override; returning to narrow (1180px) auto-collapses again; returning to 1440px restores expanded
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.focusLog.length = 0
+  narrow.setViewport({ width: 1180, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'crossing back into <=1200px must auto-collapse again')
+  assert.equal(narrow.focusLog.length, 0, 'crossing into <=1200px must suppress toggle focus')
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'leaving <=1200px after auto-collapse must restore expanded sidebar')
+
+  // 4. User manually collapsed at 1440px -> enters 1024px -> leaves to 1440px stays collapsed
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1024, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'leaving <=1200px must NOT auto-expand when user had manually collapsed at wide width')
+
+  // 5. Presentation Mode coordination: enter presentation at 1440 (expanded) -> resize to 1024 -> exit presentation stays collapsed -> resize to 1440 restores expanded
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.setWorkbenchMode({ stagePresentation: true })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1024, height: 768 })
+  await narrow.flush()
+  narrow.setWorkbenchMode({ stagePresentation: false })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'exiting presentation mode while viewport is <=1200px must keep sidebar collapsed')
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'returning to >1200px after narrow presentation exit must restore originally expanded sidebar')
 })

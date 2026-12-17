@@ -37,11 +37,15 @@ import {
 } from './sidebar-locale.mjs'
 import { createSidebarPrimitives } from './sidebar-primitives.mjs'
 import {
+  NARROW_DESKTOP_MAX_WIDTH,
+  NARROW_DESKTOP_MEDIA_QUERY,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
+  computeResponsiveSidebarTransition,
   extractArchiveActivity,
   filterSidebarProjectsAndSessions,
   formatActivityLabel,
+  isNarrowDesktopViewport,
   isSessionContentSearchDisabledError,
   normalizePhytoryTheme,
   readSidebarSectionsState,
@@ -54,6 +58,8 @@ import {
 export {
   BRAND_DOC_TITLE,
   CANVAS_FOLD_LIMIT,
+  NARROW_DESKTOP_MAX_WIDTH,
+  NARROW_DESKTOP_MEDIA_QUERY,
   PHYTORY_THEME_KEY,
   SESSION_PAGE_SIZE,
   SIDEBAR_NOTE_DISMISS_MS,
@@ -65,6 +71,7 @@ export {
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
+  computeResponsiveSidebarTransition,
   createSidebarPrimitives,
   cwdMatchesWorkspace,
   extractArchiveActivity,
@@ -72,6 +79,7 @@ export {
   formatActivityLabel,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
+  isNarrowDesktopViewport,
   isSessionContentSearchDisabledError,
   isSidebarSystemPath,
   isTemporaryDirectoryPath,
@@ -329,6 +337,9 @@ export function createSidebarShellComponents({
     const sidebarBridgeRef = React.useRef(null)
     const stagePresentingRef = React.useRef(false)
     const collapsedBeforePresentationRef = React.useRef(null)
+    const narrowViewportRef = React.useRef(null)
+    const autoCollapsedByNarrowRef = React.useRef(false)
+    const userOverrodeNarrowRef = React.useRef(false)
     const suppressCollapsedFocusRef = React.useRef(false)
     const pendingSearchFocusRef = React.useRef(false)
     const quickNewBusyRef = React.useRef(false)
@@ -363,6 +374,10 @@ export function createSidebarShellComponents({
 
     const focusSidebarSearchInput = React.useCallback(() => {
       if (collapsedRef.current) {
+        if (narrowViewportRef.current === true) {
+          userOverrodeNarrowRef.current = true
+          autoCollapsedByNarrowRef.current = false
+        }
         pendingSearchFocusRef.current = true
         suppressCollapsedFocusRef.current = false
         ctx.layout.toggleSidebar()
@@ -451,12 +466,20 @@ export function createSidebarShellComponents({
               })
             }
             const nextPresenting = shouldAutoCollapseForPresentation(mode)
+            const prevBeforePresentation = collapsedBeforePresentationRef.current
+            const keepCollapsedForNarrow = Boolean(
+              narrowViewportRef.current === true && !userOverrodeNarrowRef.current,
+            )
             const transition = computePresentationCollapseTransition({
               wasPresenting: stagePresentingRef.current,
               nextPresenting,
               currentCollapsed: collapsedRef.current,
-              collapsedBeforePresentation: collapsedBeforePresentationRef.current,
+              collapsedBeforePresentation: prevBeforePresentation,
+              keepCollapsedForNarrow,
             })
+            if (stagePresentingRef.current && !nextPresenting && keepCollapsedForNarrow && prevBeforePresentation === false && collapsedRef.current === true) {
+              autoCollapsedByNarrowRef.current = true
+            }
             stagePresentingRef.current = transition.stagePresenting
             collapsedBeforePresentationRef.current = transition.collapsedBeforePresentation
             if (transition.action === 'collapse') {
@@ -475,6 +498,65 @@ export function createSidebarShellComponents({
       return () => {
         alive = false
         offMode()
+      }
+    }, [])
+
+    React.useEffect(() => {
+      if (!win) return undefined
+      const syncNarrowViewport = (explicitMatches) => {
+        const nextNarrow = typeof explicitMatches === 'boolean'
+          ? explicitMatches
+          : isNarrowDesktopViewport(win)
+        const transition = computeResponsiveSidebarTransition({
+          wasNarrow: narrowViewportRef.current,
+          nextNarrow,
+          currentCollapsed: collapsedRef.current,
+          autoCollapsedByNarrow: autoCollapsedByNarrowRef.current,
+          userOverrodeNarrow: userOverrodeNarrowRef.current,
+          stagePresenting: stagePresentingRef.current,
+        })
+        narrowViewportRef.current = transition.isNarrow
+        autoCollapsedByNarrowRef.current = transition.autoCollapsedByNarrow
+        userOverrodeNarrowRef.current = transition.userOverrodeNarrow
+        if (transition.action === 'collapse') {
+          suppressCollapsedFocusRef.current = transition.suppressFocus
+          ctx.layout.toggleSidebar()
+        } else if (transition.action === 'restore') {
+          ctx.layout.toggleSidebar()
+        }
+      }
+
+      let mql = null
+      const onMediaChange = (event) => syncNarrowViewport(typeof event?.matches === 'boolean' ? event.matches : undefined)
+      const onResize = () => syncNarrowViewport()
+
+      try {
+        if (typeof win.matchMedia === 'function') {
+          mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY)
+          if (typeof mql?.addEventListener === 'function') {
+            mql.addEventListener('change', onMediaChange)
+          } else if (typeof mql?.addListener === 'function') {
+            mql.addListener(onMediaChange)
+          }
+        }
+      } catch { /* ignore */ }
+      if (typeof win.addEventListener === 'function') {
+        win.addEventListener('resize', onResize)
+      }
+
+      syncNarrowViewport(typeof mql?.matches === 'boolean' ? mql.matches : undefined)
+
+      return () => {
+        try {
+          if (typeof mql?.removeEventListener === 'function') {
+            mql.removeEventListener('change', onMediaChange)
+          } else if (typeof mql?.removeListener === 'function') {
+            mql.removeListener(onMediaChange)
+          }
+        } catch { /* ignore */ }
+        if (typeof win.removeEventListener === 'function') {
+          win.removeEventListener('resize', onResize)
+        }
       }
     }, [])
 
@@ -521,6 +603,10 @@ export function createSidebarShellComponents({
     }, [])
 
     const toggle = () => {
+      if (narrowViewportRef.current === true) {
+        userOverrodeNarrowRef.current = true
+        autoCollapsedByNarrowRef.current = false
+      }
       suppressCollapsedFocusRef.current = false
       toggleRef.current?.focus()
       ctx.layout.toggleSidebar()
