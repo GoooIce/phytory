@@ -1825,3 +1825,90 @@ test('ADR-0037 T1 (#276): Route B renders lightweight skeleton on artifact hint/
   assert.equal(artifactCards[0]?.title, '二维涡旋流场');
   assert.equal(artifactCards[0]?.viewId, 'view-vortex-sim');
 });
+
+test('ADR-0037 T2 (#277): sendTurn forwards explicit citedStageViewId to Fast Decision Engine and stops sending it after chip removal', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-cite-forward-277';
+  stageStore.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'view-alpha',
+    title: 'Alpha 队列',
+    code: 'm = Metric("N", 40)\nroot = Stack([m])',
+    badge: '生成式探索块',
+    sessionId: 'sess-cite-277',
+  });
+  stageStore.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'view-beta',
+    title: 'Beta 队列',
+    code: 'm = Metric("N", 60)\nroot = Stack([m])',
+    badge: '生成式探索块',
+    sessionId: 'sess-cite-277',
+  });
+  stageStore.getState().focusReport(wsId, 'view-beta');
+
+  let turnCounter = 0;
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-cite-277': makeHostMeta('sess-cite-277', '引用转发会话', '/ws-cite-277') },
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      turnCounter += 1;
+      const t = turnCounter;
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: t * 10 + 1, data: { turn: t } },
+          { type: 'user/message', seq: t * 10 + 2, data: { id: `u-${t}`, content: prompt } },
+          {
+            type: 'assistant/message',
+            seq: t * 10 + 3,
+            data: { message: { id: `a-${t}`, content: [{ type: 'text', text: `完成第 ${t} 轮。` }] } },
+          },
+          { type: 'turn/end', seq: t * 10 + 4, data: { turn: t, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws-cite-277', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      }, 4);
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+
+  // Turn 1: explicit citedStageViewId ranks view-alpha above focused view-beta
+  const r1 = await registry.sendTurn({
+    sessionId: 'sess-cite-277',
+    workspaceId: wsId,
+    displayPrompt: '请按效应量降序排列',
+    outgoingPrompt: '请按效应量降序排列',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-cite-277',
+    citedStageViewId: 'view-alpha',
+    focusedStageViewId: 'view-beta',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(host.mountSkillCalls.length, 1);
+  assert.equal(host.mountSkillCalls[0]?.citedStageViewId, 'view-alpha');
+  assert.equal(host.mountSkillCalls[0]?.activeStageViews?.[0]?.viewId, 'view-alpha');
+  assert.equal(host.mountSkillCalls[0]?.activeStageViews?.[0]?.cited, true);
+
+  // Turn 2: without citedStageViewId (after chip removed), mount call omits citedStageViewId
+  const r2 = await registry.sendTurn({
+    sessionId: 'sess-cite-277',
+    workspaceId: wsId,
+    displayPrompt: '总结今天的主要发现',
+    outgoingPrompt: '总结今天的主要发现',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-cite-277',
+    citedStageViewId: null,
+    focusedStageViewId: 'view-beta',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(host.mountSkillCalls.length, 2);
+  assert.equal(host.mountSkillCalls[1]?.citedStageViewId, undefined);
+  assert.equal(host.mountSkillCalls[1]?.activeStageViews?.some((v) => v.cited === true), false);
+});

@@ -415,11 +415,41 @@ export function collectActiveStageViewsForTurn(
     ];
     const focusedReportId = asTrimmedText(slice.focusedReportId);
     const citedRefs = Array.isArray(slice.citedReports) ? slice.citedReports : [];
-    const primaryCitedRef = citedRefs.length > 0 ? citedRefs[citedRefs.length - 1] : null;
-    const primaryCitedReportId = asTrimmedText(primaryCitedRef?.reportId);
-    const primaryCitedExplicitViewId = asTrimmedText(
-      (primaryCitedRef as { viewId?: unknown } | null)?.viewId,
-    );
+    if (!resolvedCitedViewId && citedRefs.length > 0) {
+      let fallbackExplicitViewId: string | null = null;
+      for (let idx = citedRefs.length - 1; idx >= 0; idx -= 1) {
+        const ref = citedRefs[idx];
+        if (!ref) continue;
+        const explicitViewId = asTrimmedText((ref as { viewId?: unknown }).viewId);
+        const refReportId = asTrimmedText(ref.reportId);
+        if (explicitViewId && !fallbackExplicitViewId) {
+          fallbackExplicitViewId = explicitViewId;
+        }
+        const matchedCard = orderedCards.find((card) => {
+          const artifactRef = extractGenerativeArtifactRefFromCard(card);
+          const hasGenerativeLayout = Array.isArray(card.blocks)
+            && card.blocks.some((b) => b.kind === 'generative_layout');
+          if (!artifactRef && !hasGenerativeLayout) return false;
+          const cardViewId = artifactRef
+            ? (card.viewId || artifactRef.viewId || card.id)
+            : (card.viewId || card.id);
+          return Boolean(
+            (explicitViewId && explicitViewId === cardViewId)
+            || (refReportId && (refReportId === card.id || refReportId === card.viewId || refReportId === cardViewId)),
+          );
+        });
+        if (matchedCard) {
+          const artifactRef = extractGenerativeArtifactRefFromCard(matchedCard);
+          resolvedCitedViewId = artifactRef
+            ? (matchedCard.viewId || artifactRef.viewId || matchedCard.id)
+            : (matchedCard.viewId || matchedCard.id);
+          break;
+        }
+      }
+      if (!resolvedCitedViewId && fallbackExplicitViewId) {
+        resolvedCitedViewId = fallbackExplicitViewId;
+      }
+    }
 
     for (const card of orderedCards) {
       const artifactRef = extractGenerativeArtifactRefFromCard(card);
@@ -429,19 +459,9 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
-        const isCited = Boolean(
-          (resolvedCitedViewId && resolvedCitedViewId === viewId)
-          || (!resolvedCitedViewId
-            && (
-              (primaryCitedExplicitViewId && primaryCitedExplicitViewId === viewId)
-              || (primaryCitedReportId && (primaryCitedReportId === card.id || primaryCitedReportId === card.viewId || primaryCitedReportId === viewId))
-            )),
-        );
+        const isCited = Boolean(resolvedCitedViewId && resolvedCitedViewId === viewId);
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
-        }
-        if (isCited && !resolvedCitedViewId) {
-          resolvedCitedViewId = viewId;
         }
         candidates.push({
           viewId,
@@ -462,19 +482,9 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
-        const isCited = Boolean(
-          (resolvedCitedViewId && resolvedCitedViewId === viewId)
-          || (!resolvedCitedViewId
-            && (
-              (primaryCitedExplicitViewId && primaryCitedExplicitViewId === viewId)
-              || (primaryCitedReportId && (primaryCitedReportId === card.id || primaryCitedReportId === card.viewId || primaryCitedReportId === viewId))
-            )),
-        );
+        const isCited = Boolean(resolvedCitedViewId && resolvedCitedViewId === viewId);
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
-        }
-        if (isCited && !resolvedCitedViewId) {
-          resolvedCitedViewId = viewId;
         }
         candidates.push({
           viewId,

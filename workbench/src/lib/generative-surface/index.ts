@@ -48,8 +48,14 @@ export {
 export {
   DEFAULT_EXPLORATION_CATALOG,
   GenerativeSurface,
+  clampSliderValue,
   createExplorationCatalog,
+  nextDataTableSortState,
+  transformDataTableRows,
+  type DataTableOptions,
+  type DataTableSortState,
   type GenerativeSurfaceProps,
+  type TransformedDataTableRow,
 } from './GenerativeSurface.tsx';
 
 export {

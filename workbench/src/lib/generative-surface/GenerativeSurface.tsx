@@ -272,27 +272,285 @@ function GenTabsWidget({
   );
 }
 
+const FILTER_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const NUMERIC_CELL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+const dataTableOptionsSchema = z
+  .object({
+    sortable: z.union([z.boolean(), z.array(z.string().min(1).max(128)).max(32)]).optional(),
+    defaultSort: z
+      .object({
+        column: z.string().min(1).max(128),
+        direction: z.enum(['asc', 'desc']).optional(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    searchQuery: z.string().max(200).nullable().optional(),
+    searchColumns: z.array(z.string().min(1).max(128)).max(32).nullable().optional(),
+    minColumn: z.string().min(1).max(128).nullable().optional(),
+    minValue: z.number().finite().nullable().optional(),
+    maxColumn: z.string().min(1).max(128).nullable().optional(),
+    maxValue: z.number().finite().nullable().optional(),
+    entityKey: z.string().regex(FILTER_KEY_RE).nullable().optional(),
+    entityValueColumn: z.string().min(1).max(128).nullable().optional(),
+    entityLabelColumn: z.string().min(1).max(128).nullable().optional(),
+  })
+  .strict();
+
+export interface DataTableSortState {
+  column: string;
+  direction: 'asc' | 'desc';
+}
+
+export type DataTableOptions = z.infer<typeof dataTableOptionsSchema>;
+
+export interface TransformedDataTableRow {
+  readonly origIdx: number;
+  readonly cells: readonly unknown[];
+  readonly entity: { key: string; value: string; label?: string } | null;
+}
+
+export function clampSliderValue(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function nextDataTableSortState(
+  current: DataTableSortState | null,
+  column: string,
+): DataTableSortState {
+  if (current && current.column === column) {
+    return {
+      column,
+      direction: current.direction === 'asc' ? 'desc' : 'asc',
+    };
+  }
+  return { column, direction: 'asc' };
+}
+
+function toSortableNumber(cell: unknown): number | null {
+  if (typeof cell === 'number') return Number.isFinite(cell) ? cell : null;
+  if (typeof cell === 'string') {
+    const trimmed = cell.trim();
+    if (!trimmed || !NUMERIC_CELL_RE.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function isCellEmpty(cell: unknown): boolean {
+  if (cell === null || cell === undefined) return true;
+  if (typeof cell === 'string' && cell.trim() === '') return true;
+  return false;
+}
+
+export function transformDataTableRows(params: {
+  columns: readonly string[];
+  rows: ReadonlyArray<Record<string, unknown> | readonly unknown[]>;
+  filterValue?: unknown;
+  filterColumn?: string | null;
+  options?: DataTableOptions | null;
+  sortState?: DataTableSortState | null;
+  locale?: WorkbenchLocale;
+}): TransformedDataTableRow[] {
+  const {
+    columns,
+    rows,
+    filterValue,
+    filterColumn,
+    options,
+    sortState,
+    locale = 'zh',
+  } = params;
+
+  const activeFilter = filterValue !== undefined
+    && filterValue !== null
+    && String(filterValue) !== ''
+    && String(filterValue).toLowerCase() !== 'all'
+    ? String(filterValue)
+    : null;
+  const filterColIndex = filterColumn ? columns.indexOf(filterColumn) : -1;
+
+  const trimmedQuery = typeof options?.searchQuery === 'string'
+    ? options.searchQuery.trim().toLowerCase()
+    : '';
+  const searchColIndices = (() => {
+    if (!trimmedQuery) return null;
+    if (Array.isArray(options?.searchColumns) && options.searchColumns.length > 0) {
+      const indices = options.searchColumns
+        .map((c) => columns.indexOf(c))
+        .filter((idx) => idx >= 0);
+      return indices.length > 0 ? indices : null;
+    }
+    return null;
+  })();
+
+  const minColIndex = options?.minColumn && typeof options?.minValue === 'number' && Number.isFinite(options.minValue)
+    ? columns.indexOf(options.minColumn)
+    : -1;
+  const maxColIndex = options?.maxColumn && typeof options?.maxValue === 'number' && Number.isFinite(options.maxValue)
+    ? columns.indexOf(options.maxColumn)
+    : -1;
+
+  const entityKey = typeof options?.entityKey === 'string' && FILTER_KEY_RE.test(options.entityKey.trim())
+    ? options.entityKey.trim()
+    : null;
+  const entityValueColIdx = entityKey
+    ? (() => {
+        if (options?.entityValueColumn) {
+          const idx = columns.indexOf(options.entityValueColumn);
+          if (idx >= 0) return idx;
+        }
+        const byKey = columns.indexOf(entityKey);
+        return byKey >= 0 ? byKey : 0;
+      })()
+    : -1;
+  const entityLabelColIdx = entityKey
+    ? (() => {
+        if (options?.entityLabelColumn) {
+          const idx = columns.indexOf(options.entityLabelColumn);
+          if (idx >= 0) return idx;
+        }
+        return 0;
+      })()
+    : -1;
+
+  const entries: TransformedDataTableRow[] = [];
+
+  for (let origIdx = 0; origIdx < rows.length; origIdx += 1) {
+    const rawRow = rows[origIdx];
+    const cells = Array.isArray(rawRow)
+      ? columns.map((_, idx) => rawRow[idx])
+      : columns.map((col) => (rawRow as Record<string, unknown>)[col]);
+
+    if (activeFilter !== null) {
+      let matched = false;
+      if (Array.isArray(rawRow)) {
+        matched = filterColIndex >= 0
+          ? String(rawRow[filterColIndex] ?? '') === activeFilter
+          : rawRow.some((cell) => String(cell ?? '') === activeFilter);
+      } else {
+        const rec = rawRow as Record<string, unknown>;
+        matched = filterColumn && Object.prototype.hasOwnProperty.call(rec, filterColumn)
+          ? String(rec[filterColumn] ?? '') === activeFilter
+          : Object.values(rec).some((cell) => String(cell ?? '') === activeFilter);
+      }
+      if (!matched) continue;
+    }
+
+    if (trimmedQuery) {
+      const colsToCheck = searchColIndices ?? cells.map((_, i) => i);
+      const matched = colsToCheck.some((idx) => {
+        const cell = cells[idx];
+        if (isCellEmpty(cell)) return false;
+        return formatScalar(cell).toLowerCase().includes(trimmedQuery);
+      });
+      if (!matched) continue;
+    }
+
+    if (minColIndex >= 0 && typeof options?.minValue === 'number') {
+      const num = toSortableNumber(cells[minColIndex]);
+      if (num === null || num < options.minValue) continue;
+    }
+
+    if (maxColIndex >= 0 && typeof options?.maxValue === 'number') {
+      const num = toSortableNumber(cells[maxColIndex]);
+      if (num === null || num > options.maxValue) continue;
+    }
+
+    let entity: { key: string; value: string; label?: string } | null = null;
+    if (entityKey && entityValueColIdx >= 0) {
+      const rawVal = cells[entityValueColIdx];
+      if (!isCellEmpty(rawVal)) {
+        const cleanVal = formatScalar(rawVal).trim().slice(0, 128);
+        if (cleanVal && cleanVal !== '—') {
+          const rawLabel = entityLabelColIdx >= 0 ? cells[entityLabelColIdx] : undefined;
+          const cleanLabel = !isCellEmpty(rawLabel) ? formatScalar(rawLabel).trim().slice(0, 160) : undefined;
+          entity = {
+            key: entityKey,
+            value: cleanVal,
+            ...(cleanLabel ? { label: cleanLabel } : {}),
+          };
+        }
+      }
+    }
+
+    entries.push({ origIdx, cells, entity });
+  }
+
+  const sortColIndex = sortState?.column ? columns.indexOf(sortState.column) : -1;
+  if (sortState && sortColIndex >= 0 && entries.length > 1) {
+    let hasNonEmpty = false;
+    let allNumeric = true;
+    for (const entry of entries) {
+      const cell = entry.cells[sortColIndex];
+      if (isCellEmpty(cell)) continue;
+      hasNonEmpty = true;
+      if (toSortableNumber(cell) === null) {
+        allNumeric = false;
+        break;
+      }
+    }
+    const useNumeric = hasNonEmpty && allNumeric;
+    const factor = sortState.direction === 'asc' ? 1 : -1;
+    const collator = useNumeric
+      ? null
+      : new Intl.Collator(locale === 'en' ? 'en' : 'zh-CN', { numeric: true, sensitivity: 'base' });
+
+    entries.sort((a, b) => {
+      const cellA = a.cells[sortColIndex];
+      const cellB = b.cells[sortColIndex];
+      const emptyA = isCellEmpty(cellA);
+      const emptyB = isCellEmpty(cellB);
+      if (emptyA && emptyB) return a.origIdx - b.origIdx;
+      if (emptyA) return 1;
+      if (emptyB) return -1;
+
+      let cmp = 0;
+      if (useNumeric) {
+        const numA = toSortableNumber(cellA)!;
+        const numB = toSortableNumber(cellB)!;
+        cmp = numA - numB;
+      } else {
+        cmp = collator!.compare(formatScalar(cellA), formatScalar(cellB));
+      }
+      if (cmp !== 0) return factor * cmp;
+      return a.origIdx - b.origIdx;
+    });
+  }
+
+  return entries.slice(0, 200);
+}
+
 function GenDataTableWidget<TContext = unknown>({
   columns,
   rowsOrBinding,
   caption,
   filterValue,
   filterColumn,
+  options,
   env,
+  dispatch,
 }: {
   columns: readonly string[];
   rowsOrBinding:
     | ReadonlyArray<Record<string, unknown> | readonly unknown[]>
     | PhytoryUiWorkspaceDataBinding;
-  caption?: string;
+  caption?: string | null;
   filterValue?: unknown;
-  filterColumn?: string;
+  filterColumn?: string | null;
+  options?: DataTableOptions | null;
   env: SurfaceEnv<TContext>;
+  dispatch: (intent: SurfaceIntent) => void;
 }) {
   const locale = env.locale;
   const captionId = useId();
   const binding = isWorkspaceDataBinding(rowsOrBinding) ? rowsOrBinding : null;
   const dataState = useWorkspaceDataBinding(binding, env);
+  const [userSort, setUserSort] = useState<DataTableSortState | null>(null);
+  const [sortAnnouncement, setSortAnnouncement] = useState('');
 
   const effectiveColumns = useMemo<readonly string[]>(() => {
     if (columns.length > 0) return columns;
@@ -306,35 +564,73 @@ function GenDataTableWidget<TContext = unknown>({
     return [];
   }, [dataState, rowsOrBinding]);
 
-  const normalizedRows = useMemo(() => {
-    const activeFilter = filterValue !== undefined && filterValue !== null && String(filterValue) !== '' && String(filterValue).toLowerCase() !== 'all'
-      ? String(filterValue)
-      : null;
-    const filterColIndex = filterColumn ? effectiveColumns.indexOf(filterColumn) : -1;
+  const defaultSortState = useMemo<DataTableSortState | null>(() => {
+    const col = options?.defaultSort?.column;
+    if (!col || !effectiveColumns.includes(col)) return null;
+    return {
+      column: col,
+      direction: options?.defaultSort?.direction === 'desc' ? 'desc' : 'asc',
+    };
+  }, [effectiveColumns, options?.defaultSort?.column, options?.defaultSort?.direction]);
 
-    const filtered = rows.filter((row) => {
-      if (!activeFilter) return true;
-      if (Array.isArray(row)) {
-        if (filterColIndex >= 0) {
-          return String(row[filterColIndex] ?? '') === activeFilter;
-        }
-        return row.some((cell) => String(cell ?? '') === activeFilter);
-      }
-      const rec = row as Record<string, unknown>;
-      if (filterColumn && Object.prototype.hasOwnProperty.call(rec, filterColumn)) {
-        return String(rec[filterColumn] ?? '') === activeFilter;
-      }
-      return Object.values(rec).some((cell) => String(cell ?? '') === activeFilter);
-    });
+  const effectiveSort = useMemo<DataTableSortState | null>(() => {
+    if (userSort && effectiveColumns.includes(userSort.column)) return userSort;
+    return defaultSortState;
+  }, [defaultSortState, effectiveColumns, userSort]);
 
-    return filtered.slice(0, 200).map((row) => {
-      if (Array.isArray(row)) {
-        return effectiveColumns.map((_, idx) => row[idx]);
+  const sortableColSet = useMemo(() => {
+    const set = new Set<string>();
+    if (options?.sortable === true) {
+      for (const col of effectiveColumns) set.add(col);
+    } else if (Array.isArray(options?.sortable)) {
+      for (const col of options.sortable) {
+        if (effectiveColumns.includes(col)) set.add(col);
       }
-      const rec = row as Record<string, unknown>;
-      return effectiveColumns.map((col) => rec[col]);
-    });
-  }, [effectiveColumns, filterColumn, filterValue, rows]);
+    }
+    return set;
+  }, [effectiveColumns, options?.sortable]);
+
+  const normalizedRows = useMemo(
+    () =>
+      transformDataTableRows({
+        columns: effectiveColumns,
+        rows,
+        filterValue,
+        filterColumn,
+        options,
+        sortState: effectiveSort,
+        locale,
+      }),
+    [effectiveColumns, effectiveSort, filterColumn, filterValue, locale, options, rows],
+  );
+
+  const canCiteRows = useMemo(() => {
+    const key = options?.entityKey?.trim();
+    if (!key || env.readOnly) return false;
+    if (env.canDispatchIntent) {
+      return env.canDispatchIntent({
+        type: 'cite_entity',
+        entity: { key, value: 'probe' },
+      });
+    }
+    return true;
+  }, [env, options?.entityKey]);
+
+  const handleToggleSort = useCallback(
+    (col: string) => {
+      const next = nextDataTableSortState(effectiveSort, col);
+      setUserSort(next);
+      const dirText = locale === 'en'
+        ? (next.direction === 'asc' ? 'ascending' : 'descending')
+        : (next.direction === 'asc' ? '升序' : '降序');
+      setSortAnnouncement(
+        locale === 'en'
+          ? `Sorted by ${col}, ${dirText}, ${normalizedRows.length} rows`
+          : `已按「${col}」${dirText}排列，共 ${normalizedRows.length} 行`,
+      );
+    },
+    [effectiveSort, locale, normalizedRows.length],
+  );
 
   const tableCssVars = useMemo(() => {
     const vars: Record<string, string> = {};
@@ -365,6 +661,11 @@ function GenDataTableWidget<TContext = unknown>({
       className="wb-gen-table-wrap nodrag nopan nowheel"
       data-gen-block="DataTable"
     >
+      {sortableColSet.size > 0 ? (
+        <div className="wb-gen-sr-only" role="status" data-gen-table-sort-status="">
+          {sortAnnouncement}
+        </div>
+      ) : null}
       <table className="wb-gen-table" style={tableCssVars}>
         <caption id={captionId} className="wb-gen-table-caption">
           {effectiveCaption}
@@ -378,11 +679,39 @@ function GenDataTableWidget<TContext = unknown>({
         </caption>
         <thead>
           <tr>
-            {effectiveColumns.map((col, idx) => (
-              <th key={`${col}-${idx}`} scope="col">
-                {col}
-              </th>
-            ))}
+            {effectiveColumns.map((col, idx) => {
+              const isSortable = sortableColSet.has(col);
+              const isSorted = effectiveSort?.column === col;
+              if (!isSortable) {
+                return (
+                  <th key={`${col}-${idx}`} scope="col">
+                    {col}
+                  </th>
+                );
+              }
+              return (
+                <th
+                  key={`${col}-${idx}`}
+                  scope="col"
+                  aria-sort={isSorted ? (effectiveSort.direction === 'asc' ? 'ascending' : 'descending') : undefined}
+                  data-gen-sortable-col={col}
+                >
+                  <button
+                    type="button"
+                    className="wb-gen-sort-btn"
+                    aria-description={locale === 'en' ? 'Sortable' : '可点击排序'}
+                    data-gen-sort-col={col}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleToggleSort(col);
+                    }}
+                  >
+                    <span>{col}</span>
+                    <span className="wb-gen-sort-icon" aria-hidden="true" />
+                  </button>
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>
@@ -393,29 +722,64 @@ function GenDataTableWidget<TContext = unknown>({
               </td>
             </tr>
           ) : (
-            normalizedRows.map((cells, rIdx) => (
-              <tr key={rIdx}>
-                {cells.map((cell, cIdx) => {
-                  const isNumeric = typeof cell === 'number';
-                  if (cIdx === 0) {
-                    return (
-                      <th key={cIdx} scope="row" className={isNumeric ? 'is-num' : undefined}>
-                        {formatScalar(cell)}
-                      </th>
-                    );
+            normalizedRows.map((row) => {
+              const rowEntity = canCiteRows ? row.entity : null;
+              const rowCiteAttr = rowEntity ? `${rowEntity.key}:${rowEntity.value}` : undefined;
+              return (
+                <tr
+                  key={row.origIdx}
+                  className={rowEntity ? 'wb-gen-row-citable' : undefined}
+                  data-gen-cite-row={rowCiteAttr}
+                  onClick={
+                    rowEntity
+                      ? (event) => {
+                          event.stopPropagation();
+                          dispatch({ type: 'cite_entity', entity: rowEntity });
+                        }
+                      : undefined
                   }
-                  return (
-                    <td
-                      key={cIdx}
-                      data-col-label={effectiveColumns[cIdx]}
-                      className={isNumeric ? 'is-num' : undefined}
-                    >
-                      {formatScalar(cell)}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))
+                >
+                  {row.cells.map((cell, cIdx) => {
+                    const isNumeric = typeof cell === 'number';
+                    if (cIdx === 0) {
+                      return (
+                        <th key={cIdx} scope="row" className={isNumeric ? 'is-num' : undefined}>
+                          {rowEntity ? (
+                            <button
+                              type="button"
+                              className="wb-gen-row-cite-btn"
+                              data-gen-cite-entity={rowCiteAttr}
+                              aria-label={
+                                locale === 'en'
+                                  ? `Cite ${rowEntity.label || rowEntity.value}`
+                                  : `引用 ${rowEntity.label || rowEntity.value}`
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                dispatch({ type: 'cite_entity', entity: rowEntity });
+                              }}
+                            >
+                              {formatScalar(cell)}
+                            </button>
+                          ) : (
+                            formatScalar(cell)
+                          )}
+                        </th>
+                      );
+                    }
+                    return (
+                      <td
+                        key={cIdx}
+                        data-col-label={effectiveColumns[cIdx]}
+                        className={isNumeric ? 'is-num' : undefined}
+                      >
+                        {formatScalar(cell)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })
           )}
         </tbody>
       </table>
@@ -513,6 +877,189 @@ function GenToggleGroupWidget({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function GenSliderWidget({
+  label,
+  binding,
+  min,
+  max,
+  step,
+  unit,
+  dispatch,
+}: {
+  label: string;
+  binding: PhytoryUiStateBinding<number>;
+  min: number;
+  max: number;
+  step?: number | null;
+  unit?: string | null;
+  dispatch: (intent: SurfaceIntent) => void;
+}) {
+  const inputId = useId();
+  const rawVal = typeof binding.value === 'number' ? binding.value : min;
+  const clampedValue = clampSliderValue(rawVal, min, max);
+  const effectiveStep = typeof step === 'number' && Number.isFinite(step) && step > 0
+    ? step
+    : (Number.isInteger(min) && Number.isInteger(max) && max - min >= 2
+        ? 1
+        : Number(((max - min) / 100).toPrecision(4)));
+  const formattedVal = formatScalar(clampedValue);
+  const valueText = unit ? `${formattedVal} ${unit}` : formattedVal;
+
+  return (
+    <div className="wb-gen-control wb-gen-slider-control nodrag nopan" data-gen-block="Slider">
+      <div className="wb-gen-slider-head">
+        <label htmlFor={inputId} className="wb-gen-control-label">
+          {label}
+        </label>
+        <output htmlFor={inputId} className="wb-gen-slider-value" data-gen-slider-value={binding.stateKey}>
+          {valueText}
+        </output>
+      </div>
+      <input
+        id={inputId}
+        type="range"
+        className="wb-gen-slider-input"
+        min={min}
+        max={max}
+        step={effectiveStep}
+        value={clampedValue}
+        aria-valuetext={valueText}
+        data-gen-slider={binding.stateKey}
+        onChange={(event) => {
+          event.stopPropagation();
+          const parsed = Number(event.target.value);
+          if (!Number.isFinite(parsed)) return;
+          dispatch({
+            type: 'local_state',
+            op: 'set',
+            key: binding.stateKey,
+            value: clampSliderValue(parsed, min, max),
+          });
+        }}
+      />
+      <div className="wb-gen-slider-bounds" aria-hidden="true">
+        <span>{unit ? `${formatScalar(min)} ${unit}` : formatScalar(min)}</span>
+        <span>{unit ? `${formatScalar(max)} ${unit}` : formatScalar(max)}</span>
+      </div>
+    </div>
+  );
+}
+
+function GenSearchInputWidget({
+  label,
+  binding,
+  placeholder,
+  locale,
+  dispatch,
+}: {
+  label: string;
+  binding: PhytoryUiStateBinding<string>;
+  placeholder?: string | null;
+  locale: WorkbenchLocale;
+  dispatch: (intent: SurfaceIntent) => void;
+}) {
+  const inputId = useId();
+  const current = typeof binding.value === 'string' ? binding.value : '';
+
+  return (
+    <div className="wb-gen-control wb-gen-search-control nodrag nopan" data-gen-block="SearchInput">
+      <label htmlFor={inputId} className="wb-gen-control-label">
+        {label}
+      </label>
+      <div className="wb-gen-search-field">
+        <input
+          id={inputId}
+          type="search"
+          className="wb-gen-search-input"
+          value={current}
+          maxLength={200}
+          placeholder={placeholder || (locale === 'en' ? 'Filter keywords…' : '输入关键词过滤…')}
+          data-gen-search-input={binding.stateKey}
+          onChange={(event) => {
+            event.stopPropagation();
+            dispatch({
+              type: 'local_state',
+              op: 'set',
+              key: binding.stateKey,
+              value: event.target.value.slice(0, 200),
+            });
+          }}
+        />
+        {current.length > 0 ? (
+          <button
+            type="button"
+            className="wb-gen-search-clear"
+            data-gen-search-clear={binding.stateKey}
+            aria-label={locale === 'en' ? `Clear ${label}` : `清空${label}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              dispatch({
+                type: 'local_state',
+                op: 'set',
+                key: binding.stateKey,
+                value: '',
+              });
+            }}
+          >
+            ×
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function GenSwitchWidget({
+  label,
+  binding,
+  description,
+  dispatch,
+}: {
+  label: string;
+  binding: PhytoryUiStateBinding<boolean>;
+  description?: string | null;
+  dispatch: (intent: SurfaceIntent) => void;
+}) {
+  const inputId = useId();
+  const descId = useId();
+  const checked = Boolean(binding.value);
+
+  return (
+    <div className="wb-gen-control wb-gen-switch-control nodrag nopan" data-gen-block="Switch">
+      <label htmlFor={inputId} className="wb-gen-switch-row">
+        <span className="wb-gen-switch-text">
+          <span className="wb-gen-control-label wb-gen-switch-label">{label}</span>
+          {description ? (
+            <span id={descId} className="wb-gen-switch-desc">
+              {description}
+            </span>
+          ) : null}
+        </span>
+        <input
+          id={inputId}
+          type="checkbox"
+          role="switch"
+          {...({ switch: '' } as Record<string, unknown>)}
+          className="wb-gen-switch-input"
+          checked={checked}
+          aria-checked={checked}
+          aria-describedby={description ? descId : undefined}
+          data-gen-switch={binding.stateKey}
+          onChange={(event) => {
+            event.stopPropagation();
+            dispatch({
+              type: 'local_state',
+              op: 'set',
+              key: binding.stateKey,
+              value: event.target.checked,
+            });
+          }}
+        />
+      </label>
     </div>
   );
 }
@@ -858,10 +1405,11 @@ export function createExplorationCatalog<TContext = unknown>(
 
     defineBlockSpec({
       name: 'DataTable',
-      positionalArgs: ['columns', 'rows', 'caption', 'filterValue', 'filterColumn'],
+      positionalArgs: ['columns', 'rows', 'caption', 'filterValue', 'filterColumn', 'options'],
       minArgs: 2,
-      maxArgs: 5,
-      promptDescription: 'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string, filterValue?: any, filterColumn?: string)',
+      maxArgs: 6,
+      promptDescription:
+        'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string|null, filterValue?: any, filterColumn?: string|null, options?: { sortable?: boolean|string[], defaultSort?: { column, direction?: "asc"|"desc" }, searchQuery?: string, searchColumns?: string[], minColumn?: string, minValue?: number, maxColumn?: string, maxValue?: number, entityKey?: string, entityValueColumn?: string, entityLabelColumn?: string })',
       schema: z
         .object({
           columns: z.array(z.string().min(1).max(128)).max(32),
@@ -869,9 +1417,10 @@ export function createExplorationCatalog<TContext = unknown>(
             z.array(z.union([z.record(z.unknown()), z.array(z.unknown())])).max(500),
             workspaceDataBindingSchema,
           ]),
-          caption: z.string().max(160).optional(),
+          caption: z.string().max(160).nullable().optional(),
           filterValue: z.unknown().optional(),
-          filterColumn: z.string().max(128).optional(),
+          filterColumn: z.string().max(128).nullable().optional(),
+          options: dataTableOptionsSchema.nullable().optional(),
         })
         .superRefine((val, ctx) => {
           if (!isWorkspaceDataBinding(val.rows) && val.columns.length === 0) {
@@ -882,14 +1431,16 @@ export function createExplorationCatalog<TContext = unknown>(
             });
           }
         }),
-      render: ({ props, env }) => (
+      render: ({ props, env, dispatch }) => (
         <GenDataTableWidget
           columns={props.columns}
           rowsOrBinding={props.rows}
           caption={props.caption}
           filterValue={props.filterValue}
           filterColumn={props.filterColumn}
+          options={props.options}
           env={env}
+          dispatch={dispatch}
         />
       ),
     }),
@@ -931,10 +1482,10 @@ export function createExplorationCatalog<TContext = unknown>(
 
     defineBlockSpec({
       name: 'RankedList',
-      positionalArgs: ['items', 'maxItems', 'filterTag'],
+      positionalArgs: ['items', 'maxItems', 'filterTag', 'searchQuery'],
       minArgs: 1,
-      maxArgs: 3,
-      promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number, filterTag?: string)',
+      maxArgs: 4,
+      promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number|null, filterTag?: string|null, searchQuery?: string|null)',
       schema: z.object({
         items: z
           .array(
@@ -950,15 +1501,31 @@ export function createExplorationCatalog<TContext = unknown>(
             }),
           )
           .max(200),
-        maxItems: z.number().int().min(1).max(100).optional(),
+        maxItems: z.number().int().min(1).max(100).nullable().optional(),
         filterTag: z.string().max(64).nullable().optional(),
+        searchQuery: z.string().max(200).nullable().optional(),
       }),
       render: ({ props, env, dispatch }) => {
         const tagFilter = props.filterTag && props.filterTag.toLowerCase() !== 'all'
           ? props.filterTag
           : null;
+        const queryFilter = typeof props.searchQuery === 'string'
+          ? props.searchQuery.trim().toLowerCase()
+          : '';
         const visible = props.items
-          .filter((item) => !tagFilter || item.tag === tagFilter)
+          .filter((item) => {
+            if (tagFilter && item.tag !== tagFilter) return false;
+            if (!queryFilter) return true;
+            const haystacks = [
+              item.label,
+              item.subtitle,
+              item.badge,
+              item.tag,
+              item.id !== undefined ? String(item.id) : undefined,
+              item.entityValue !== undefined ? String(item.entityValue) : undefined,
+            ];
+            return haystacks.some((part) => typeof part === 'string' && part.toLowerCase().includes(queryFilter));
+          })
           .slice(0, props.maxItems ?? 20);
 
         return (
@@ -1132,6 +1699,105 @@ export function createExplorationCatalog<TContext = unknown>(
           label={props.label}
           binding={props.stateVar}
           options={props.options}
+          dispatch={dispatch}
+        />
+      ),
+    }),
+
+    defineBlockSpec({
+      name: 'Slider',
+      positionalArgs: ['label', 'stateVar', 'min', 'max', 'step', 'unit'],
+      minArgs: 4,
+      maxArgs: 6,
+      stateVarArgIndices: [1],
+      promptDescription: 'Slider(label: string, $stateVar, min: number, max: number, step?: number, unit?: string)',
+      schema: z
+        .object({
+          label: z.string().min(1).max(120),
+          stateVar: z.object({
+            stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+            value: z.number().finite(),
+          }),
+          min: z.number().finite(),
+          max: z.number().finite(),
+          step: z.number().finite().positive().nullable().optional(),
+          unit: z.string().max(32).nullable().optional(),
+        })
+        .superRefine((val, ctx) => {
+          if (val.min >= val.max) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['max'],
+              message: 'Slider requires finite bounds with min < max',
+            });
+          }
+          if (val.step !== undefined && val.step !== null && val.step > (val.max - val.min)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['step'],
+              message: 'Slider step must be <= (max - min)',
+            });
+          }
+        }),
+      render: ({ props, dispatch }) => (
+        <GenSliderWidget
+          label={props.label}
+          binding={props.stateVar}
+          min={props.min}
+          max={props.max}
+          step={props.step}
+          unit={props.unit}
+          dispatch={dispatch}
+        />
+      ),
+    }),
+
+    defineBlockSpec({
+      name: 'SearchInput',
+      positionalArgs: ['label', 'stateVar', 'placeholder'],
+      minArgs: 2,
+      maxArgs: 3,
+      stateVarArgIndices: [1],
+      promptDescription: 'SearchInput(label: string, $stateVar, placeholder?: string)',
+      schema: z.object({
+        label: z.string().min(1).max(120),
+        stateVar: z.object({
+          stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+          value: z.string().max(200),
+        }),
+        placeholder: z.string().max(160).nullable().optional(),
+      }),
+      render: ({ props, env, dispatch }) => (
+        <GenSearchInputWidget
+          label={props.label}
+          binding={props.stateVar}
+          placeholder={props.placeholder}
+          locale={env.locale}
+          dispatch={dispatch}
+        />
+      ),
+    }),
+
+    defineBlockSpec({
+      name: 'Switch',
+      positionalArgs: ['label', 'stateVar', 'description'],
+      minArgs: 2,
+      maxArgs: 3,
+      stateVarArgIndices: [1],
+      promptDescription: 'Switch(label: string, $stateVar, description?: string)',
+      schema: z.object({
+        label: z.string().min(1).max(120),
+        stateVar: z.object({
+          stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+          value: z.boolean(),
+        }),
+        description: z.string().max(240).nullable().optional(),
+      }),
+      render: ({ props, dispatch }) => (
+        <GenSwitchWidget
+          label={props.label}
+          binding={props.stateVar}
+          description={props.description}
           dispatch={dispatch}
         />
       ),

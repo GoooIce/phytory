@@ -1508,3 +1508,66 @@ test('ADR-0037 T1 (#276): Route A streaming upsert projects unclosed phytory-ui 
   store.getState().clearActiveTurnStreaming(wsId, 'turn-3');
   assert.equal(store.getState().getWorkspaceSlice(wsId).cards.length, 1);
 });
+
+test('ADR-0037 T2 (#277): buildReportCitationChip populates structured viewId/surface, formats viewId in prefix, and resolves primary cited target view without composer prefill', async () => {
+  const { buildReportStageCardFromArtifact } = await import('./generative-artifacts-client.ts');
+  const { resolvePrimaryCitedStageViewId } = await import('./session-stage/stage-context.ts');
+
+  const store = createSessionStageStore();
+  const wsId = 'ws-cite-277';
+  store.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-volcano',
+    title: '火山图差异表达',
+    code: 'm = Metric("显著基因", 42)\nroot = Stack([m])',
+    badge: '生成式探索块',
+    sessionId: 'sess-277',
+  });
+
+  const uiCard = store.getState().getWorkspaceSlice(wsId).cards.find((c) => c.viewId === 'cohort-volcano');
+  assert.ok(uiCard);
+
+  const uiChip = buildReportCitationChip(uiCard);
+  assert.equal(uiChip.reportId, uiCard.id);
+  assert.equal(uiChip.viewId, 'cohort-volcano');
+  assert.equal(uiChip.surface, 'phytory_ui');
+
+  const artifactCard = buildReportStageCardFromArtifact({
+    scopeId: wsId,
+    artifactId: 'flow-field-sim',
+    viewId: 'view-flow-field',
+    title: '流场微应用',
+    entry: 'index.html',
+    revision: 1,
+    sessionId: 'sess-277',
+  });
+  assert.ok(artifactCard);
+  const artifactChip = buildReportCitationChip(artifactCard);
+  assert.equal(artifactChip.viewId, 'view-flow-field');
+  assert.equal(artifactChip.surface, 'artifact');
+
+  // Citing structured view chip populates stage context without setting composerPrefillDraft
+  store.getState().citeReport(wsId, uiChip);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).composerPrefillDraft, null);
+  assert.equal(resolvePrimaryCitedStageViewId(store.getState().getWorkspaceSlice(wsId)), 'cohort-volcano');
+
+  // Trailing @CiteEntity chip without viewId must not clobber cited target viewId
+  store.getState().citeReport(wsId, {
+    reportId: 'cohort-volcano:entity:gene:TP53',
+    title: 'TP53',
+    snapshotSummary: 'gene: TP53',
+  });
+  assert.equal(resolvePrimaryCitedStageViewId(store.getState().getWorkspaceSlice(wsId)), 'cohort-volcano');
+
+  // Serialized cited prefix includes structured viewId and round-trips through splitUserCitedPrefix
+  const prefix = buildCitedReportsContextPrefix([uiChip, artifactChip]);
+  assert.match(prefix, /viewId: cohort-volcano/);
+  assert.match(prefix, /viewId: view-flow-field/);
+  const parsed = splitUserCitedPrefix(`${prefix}\n\n请帮我把火山图阈值改成 0.01`);
+  assert.equal(parsed.citedCount, 2);
+  assert.deepEqual(parsed.citedTitles, ['火山图差异表达', '流场微应用']);
+  assert.equal(parsed.body, '请帮我把火山图阈值改成 0.01');
+
+  // Removing cited view chip clears primary cited viewId
+  store.getState().removeCitedReport(wsId, uiCard.id);
+  assert.equal(resolvePrimaryCitedStageViewId(store.getState().getWorkspaceSlice(wsId)), null);
+});

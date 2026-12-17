@@ -50,6 +50,10 @@ export type StageRefreshChange =
 
 export interface CitedReportChip {
   reportId: string;
+  /** Structured Exploration Stage generative view identifier (`viewId`) for pre-turn routing. */
+  viewId?: string;
+  /** Generative surface kind (`phytory_ui` or `artifact`) when citing an Exploration Stage view. */
+  surface?: 'phytory_ui' | 'artifact';
   title: string;
   badge?: string;
   filterSummary?: string;

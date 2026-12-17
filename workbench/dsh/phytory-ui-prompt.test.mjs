@@ -49,6 +49,10 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
   assert.equal(recorded[0].order, PHYTORY_UI_PROMPT_ORDER);
   assert.equal(recorded[0].interpolate, false);
   assert.match(recorded[0].text, /```phytory-ui/);
+  assert.match(recorded[0].text, /Slider\(/);
+  assert.match(recorded[0].text, /SearchInput\(/);
+  assert.match(recorded[0].text, /Switch\(/);
+  assert.match(recorded[0].text, /sortable/);
   assert.match(recorded[0].text, /@PrefillFollowup/);
   assert.match(recorded[0].text, /PhytoryArtifactBridge\.readWorkspaceAsset/);
   assert.match(recorded[0].text, /\/workspace-assets\/__runtime__\/phytory-offline-viz\.js/);

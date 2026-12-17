@@ -874,3 +874,62 @@ test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/mode
   assert.equal(methodologyOutcome.didCallHost, false);
   assert.equal(capturedCalls.length, 1);
 });
+
+test('ADR-0037 T2 (#277): collectActiveStageViewsForTurn preserves cited target viewId across trailing entity chips and drops it once removed', () => {
+  const slice = createEmptyWorkspaceStageSlice();
+  slice.focusedReportId = 'card-focused';
+  slice.cards = [
+    {
+      id: 'card-focused',
+      viewId: 'focused-overview',
+      kind: 'artifact',
+      title: '总览视图',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'generative_layout', payload: { code: 'm = Metric("N", 1)\nroot = Stack([m])' } }],
+      updatedAt: 2,
+    } as any,
+    {
+      id: 'card-cited-2',
+      viewId: 'subgroup-table',
+      kind: 'artifact',
+      title: '亚组明细表',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b2', kind: 'generative_layout', payload: { code: 'm = Metric("N", 2)\nroot = Stack([m])' } }],
+      updatedAt: 1,
+    } as any,
+  ];
+  slice.citedReports = [
+    {
+      reportId: 'card-cited-2',
+      viewId: 'subgroup-table',
+      surface: 'phytory_ui',
+      title: '亚组明细表',
+      citedAt: 10,
+    },
+    {
+      reportId: 'card-cited-2:entity:patient:P-09',
+      title: 'P-09',
+      snapshotSummary: 'patient: P-09',
+      citedAt: 11,
+    },
+  ];
+
+  const withEntityAfter = collectActiveStageViewsForTurn({ stageSlice: slice });
+  assert.equal(withEntityAfter.citedStageViewId, 'subgroup-table');
+  assert.equal(withEntityAfter.activeStageViews[0]?.viewId, 'subgroup-table');
+  assert.equal(withEntityAfter.activeStageViews[0]?.cited, true);
+
+  // Removing the view chip stops marking subgroup-table as cited
+  slice.citedReports = [slice.citedReports[1]!];
+  const afterRemove = collectActiveStageViewsForTurn({ stageSlice: slice });
+  assert.equal(afterRemove.citedStageViewId, null);
+  assert.equal(afterRemove.activeStageViews.some((v) => v.cited === true), false);
+});

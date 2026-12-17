@@ -463,3 +463,99 @@ test('validateWorkspaceDataBinding enforces recordsKey positive, malformed, and 
   });
   assert.equal(indexWithRecordsKey.ok, false);
 });
+
+test('ADR-0037 T2 (#277): Slider, SearchInput, Switch, DataTable options, and RankedList searchQuery parse/evaluate reactively and fail closed on invalid ranges or unsafe args', () => {
+  const program = [
+    '$minScore = 0.75',
+    '$query = "TP"',
+    '$onlyValidated = true',
+    'slider = Slider("最低效应量", $minScore, 0, 1, 0.05, "AUC")',
+    'search = SearchInput("检索基因", $query, "输入基因名或通路...")',
+    'sw = Switch("仅看验证队列", $onlyValidated, "排除未通过独立验证的标志物")',
+    'tbl = DataTable(["基因", "AUC", "已验证"], [',
+    '  { "基因": "TP53", "AUC": 0.92, "已验证": true },',
+    '  { "基因": "TP63", "AUC": 0.68, "已验证": false }',
+    '], "候选标志物", $onlyValidated ? true : "all", "已验证", { sortable: true, defaultSort: { column: "AUC", direction: "desc" }, searchQuery: $query, minColumn: "AUC", minValue: $minScore, entityKey: "gene", entityValueColumn: "基因" })',
+    'rank = RankedList([{ id: "g1", label: "TP53", score: 0.92, tag: "core", entityKey: "gene", entityValue: "TP53" }], 10, null, $query)',
+    'root = Stack([slider, search, sw, tbl, rank])',
+  ].join('\n');
+
+  const parsed = parsePhytoryUi(program, { isStreaming: false });
+  assert.equal(parsed.ok, true, parsed.errors.join('; '));
+  assert.equal(parsed.phase, 'ready');
+
+  const eval1 = evaluatePhytoryUiProgram(parsed);
+  assert.equal(eval1.ok, true, eval1.errors.join('; '));
+  assert.deepEqual(eval1.evaluatedNodes.get('slider').props.stateVar, { stateKey: '$minScore', value: 0.75 });
+  assert.equal(eval1.evaluatedNodes.get('slider').props.unit, 'AUC');
+  assert.deepEqual(eval1.evaluatedNodes.get('search').props.stateVar, { stateKey: '$query', value: 'TP' });
+  assert.deepEqual(eval1.evaluatedNodes.get('sw').props.stateVar, { stateKey: '$onlyValidated', value: true });
+  assert.equal(eval1.evaluatedNodes.get('tbl').props.options.sortable, true);
+  assert.equal(eval1.evaluatedNodes.get('tbl').props.options.searchQuery, 'TP');
+  assert.equal(eval1.evaluatedNodes.get('tbl').props.options.minValue, 0.75);
+  assert.equal(eval1.evaluatedNodes.get('tbl').props.options.entityKey, 'gene');
+  assert.equal(eval1.evaluatedNodes.get('rank').props.searchQuery, 'TP');
+
+  // Reactive state overrides update bound primitives + table/list options cleanly
+  const eval2 = evaluatePhytoryUiProgram(parsed, { $minScore: 0.5, $query: 'BRCA', $onlyValidated: false });
+  assert.equal(eval2.ok, true);
+  assert.equal(eval2.evaluatedNodes.get('slider').props.stateVar.value, 0.5);
+  assert.equal(eval2.evaluatedNodes.get('tbl').props.filterValue, 'all');
+  assert.equal(eval2.evaluatedNodes.get('tbl').props.options.searchQuery, 'BRCA');
+  assert.equal(eval2.evaluatedNodes.get('tbl').props.options.minValue, 0.5);
+  assert.equal(eval2.evaluatedNodes.get('rank').props.searchQuery, 'BRCA');
+
+  // Out-of-range Slider numeric $stateVar is clamped cleanly to [min, max]
+  const clampedProgram = [
+    '$val = 150',
+    's = Slider("阈值", $val, 0, 100, 5)',
+    'root = Stack([s])',
+  ].join('\n');
+  const clampedEval = evaluatePhytoryUiProgram(parsePhytoryUi(clampedProgram, { isStreaming: false }));
+  assert.equal(clampedEval.ok, true);
+  assert.equal(clampedEval.evaluatedNodes.get('s').props.stateVar.value, 100);
+
+  // Fail-closed: invalid Slider ranges/steps, wrong $stateVar types, non-$var slots, invalid DataTable options, and XSS
+  const invalidPrograms = [
+    '$x = 5\ns = Slider("bad range", $x, 10, 10)\nroot = Stack([s])', // min == max
+    '$x = 5\ns = Slider("reversed", $x, 20, 10)\nroot = Stack([s])', // min > max
+    '$x = 5\ns = Slider("zero step", $x, 0, 10, 0)\nroot = Stack([s])', // step <= 0
+    '$x = 5\ns = Slider("neg step", $x, 0, 10, -1)\nroot = Stack([s])', // negative step
+    '$x = 5\ns = Slider("huge step", $x, 0, 10, 25)\nroot = Stack([s])', // step > max - min
+    '$x = "abc"\ns = Slider("bad state", $x, 0, 10, 1)\nroot = Stack([s])', // non-numeric state
+    's = Slider("literal slot", 5, 0, 10)\nroot = Stack([s])', // non-$var slot
+    'q = SearchInput("literal slot", "abc")\nroot = Stack([q])', // non-$var slot
+    '$q = 42\nq = SearchInput("bad state", $q)\nroot = Stack([q])', // non-string state
+    'sw = Switch("literal slot", true)\nroot = Stack([sw])', // non-$var slot
+    '$f = "yes"\nsw = Switch("bad state", $f)\nroot = Stack([sw])', // non-boolean state
+    't = DataTable(["A"], [["1"]], null, null, null, { unknownOpt: true })\nroot = Stack([t])', // unknown option key
+    't = DataTable(["A"], [["1"]], null, null, null, { entityKey: "../evil" })\nroot = Stack([t])', // bad entityKey
+    't = DataTable(["A"], [["1"]], null, null, null, { defaultSort: { column: "A", direction: "sideways" } })\nroot = Stack([t])',
+  ];
+  for (const badCode of invalidPrograms) {
+    const p = parsePhytoryUi(badCode, { isStreaming: false });
+    const ok = p.ok ? evaluatePhytoryUiProgram(p).ok : false;
+    assert.equal(ok, false, `Expected fail-closed rejection for: ${badCode}`);
+  }
+
+  // Security rejection on XSS inside SearchInput placeholder / Switch description
+  for (const xssCode of [
+    '$q = ""\ns = SearchInput("搜", $q, "<script>alert(1)</script>")\nroot = Stack([s])',
+    '$f = false\nsw = Switch("开", $f, "javascript:alert(1)")\nroot = Stack([sw])',
+  ]) {
+    const res = parsePhytoryUi(xssCode, { isStreaming: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.securityRejected, true);
+  }
+
+  assert.equal(validateGenerativeLayoutPayload({ code: program }).ok, true);
+
+  // Prompt slice includes all 4 upgraded/new primitives
+  const prompt = compilePhytoryUiPromptSlice();
+  assert.match(prompt, /Slider\(/);
+  assert.match(prompt, /SearchInput\(/);
+  assert.match(prompt, /Switch\(/);
+  assert.match(prompt, /sortable/);
+  assert.match(prompt, /entityKey/);
+  assert.match(prompt, /searchQuery/);
+});
