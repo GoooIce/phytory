@@ -1460,7 +1460,6 @@ test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine se
     stageStore.getState().citeReport('ws-fast-dec', {
       reportId: card.id,
       title: card.title,
-      citedAt: Date.now(),
     });
 
     const host = createInMemoryHostTurnPort({
