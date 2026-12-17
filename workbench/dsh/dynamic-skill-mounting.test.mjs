@@ -179,7 +179,7 @@ async function createSyntheticSkillCatalog(root, {
   return { skillsRoot, dynamicSkills }
 }
 
-test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthrough, and empty skill pool skip decision engine in 0ms across built-in presets', async (t) => {
+test('Priorities 1/2/3: greetings/acks and methodology /skill skip all decision calls in 0ms; explicit research-action /<name> skips skill recall & runs Turn UI routing fail-open; zero-driver empty pool skips in 0ms', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-p123-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
@@ -187,7 +187,7 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
 
   const mock = await startMockDecisionServer(t, (_req, res) => {
     res.writeHead(500, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ error: 'should not be called' }))
+    res.end(JSON.stringify({ error: 'simulated gateway error' }))
   })
 
   const { dynamicSkills } = await createSyntheticSkillCatalog(root, {
@@ -226,19 +226,38 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
     }
   }
 
-  // Priority 2: explicit /<name> mounts ready skill directly in 0ms under standard preset
+  // Priority 2a: base methodology slash workflow (/triage) passes through in 0ms with ZERO external HTTP calls
+  const methodologySlash = await service.mountForTurn({
+    agentPreset: 'standard',
+    prompt: '/triage inspect incoming issue',
+  })
+  assert.equal(methodologySlash.phase, 'skipped')
+  assert.equal(methodologySlash.routeKind, 'explicit_slash')
+  assert.equal(methodologySlash.driver, 'local')
+  assert.equal(methodologySlash.decisionDurationMs, 0)
+  assert.equal(methodologySlash.reasonCode, 'explicit_slash_passthrough')
+  assert.deepEqual(methodologySlash.mountedSkills, [])
+
+  // Greetings/acks and methodology passthrough must make ZERO external HTTP calls
+  assert.equal(mock.requests.length, 0, 'Greetings and methodology /skill must make ZERO external HTTP calls')
+
+  // Priority 2b: explicit research-action /<name> mounts directly (skipping skill recall) and runs Turn UI routing fail-open
   const slashRes = await service.mountForTurn({
     agentPreset: 'standard',
     prompt: '/neutral-skill-001 please inspect this table',
   })
   assert.equal(slashRes.phase, 'mounted')
   assert.equal(slashRes.routeKind, 'explicit_slash')
-  assert.equal(slashRes.driver, 'local')
-  assert.equal(slashRes.decisionDurationMs, 0)
+  assert.equal(slashRes.driver, 'fallback')
   assert.deepEqual(slashRes.mountedSkills.map((s) => s.id), ['neutral-skill-001'])
   assert.equal(slashRes.reasonCode, 'explicit_slash')
+  assert.equal(
+    mock.requests.some((r) => r.rawBody.includes('phytory_dynamic_skill_stage')),
+    false,
+    'Explicit research-action /<name> must NEVER invoke Stage-1/Stage-2 skill selection',
+  )
 
-  // Priority 2: explicit /user-only-gate IS allowed when explicitly invoked by user
+  // Priority 2c: explicit /user-only-gate IS allowed when explicitly invoked by user
   const userOnlySlash = await service.mountForTurn({
     agentPreset: 'standard',
     prompt: 'Run /user-only-gate now',
@@ -247,22 +266,8 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
   assert.equal(userOnlySlash.routeKind, 'explicit_slash')
   assert.deepEqual(userOnlySlash.mountedSkills.map((s) => s.id), ['user-only-gate'])
 
-  // Priority 2: base methodology slash workflow (/triage) passes through in 0ms without mounting noise
-  const methodologySlash = await service.mountForTurn({
-    agentPreset: 'standard',
-    prompt: '/triage inspect incoming issue',
-  })
-  assert.equal(methodologySlash.phase, 'skipped')
-  assert.equal(methodologySlash.routeKind, 'explicit_slash')
-  assert.equal(methodologySlash.reasonCode, 'explicit_slash_passthrough')
-  assert.deepEqual(methodologySlash.mountedSkills, [])
-
-  // Priorities 1 & 2 (greetings/acks, explicit /<name>, methodology passthrough) must make ZERO external HTTP calls
-  assert.equal(mock.requests.length, 0, 'Priorities 1/2 must make ZERO external HTTP calls')
-
-  // Priority 3: service with zero routable dynamic skills returns phase: 'none' & 0ms skill decisionDurationMs
-  // (making zero skill-recall calls while failing open cleanly if Turn UI Routing is attempted against an erroring gateway,
-  // and making ZERO HTTP calls when no decision driver is configured)
+  // Priority 3: zero-driver empty pool skips in 0ms with ZERO external HTTP calls
+  const callsBeforeNoDriver = mock.requests.length
   const emptyNoDriverService = createDynamicSkillMountingService(
     createMockCtx({}),
     {
@@ -285,8 +290,9 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
   assert.equal(emptyNoDriverRes.phase, 'none')
   assert.equal(emptyNoDriverRes.driver, 'local')
   assert.equal(emptyNoDriverRes.decisionDurationMs, 0)
-  assert.equal(mock.requests.length, 0, 'Zero-driver empty pool must make ZERO external HTTP calls')
+  assert.equal(mock.requests.length, callsBeforeNoDriver, 'Zero-driver empty pool must make ZERO external HTTP calls')
 
+  // Empty skill pool WITH configured gateway still attempts Turn UI routing fail-open (preserving real driver instead of hardcoding local)
   const emptyPoolService = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin, apiKey: 'sk-secret' }),
     {
@@ -308,9 +314,8 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
   })
   assert.equal(emptyRes.phase, 'none')
   assert.equal(emptyRes.routeKind, 'two_stage')
-  assert.equal(emptyRes.driver, 'local')
+  assert.equal(emptyRes.driver, 'fallback')
   assert.equal(emptyRes.reasonCode, 'no_ready_dynamic_skills')
-  assert.equal(emptyRes.decisionDurationMs, 0)
   assert.deepEqual(emptyRes.mountedSkills, [])
 })
 
@@ -1127,7 +1132,8 @@ test(
     assert.ok(skillInvocations[0].content[0].text.includes(join(realWsDir, '.dsh', 'skills', 'cohort-variance-check')))
     assert.ok(skillInvocations[1].content[0].text.includes('# plugin-matrix-audit'))
 
-    // 2. Explicit `/cohort-variance-check` alongside real dsh-tool-skill -> ZERO duplicate <skill_content>, ZERO extra decision HTTP calls
+    // 2. Explicit research-action `/cohort-variance-check` alongside real dsh-tool-skill ->
+    //    ZERO duplicate <skill_content>, ZERO Stage-1/Stage-2 skill selection calls, and runs Turn UI routing only
     const requestsBeforeSlash = mock.requests.length
     const slashPrompt = '/cohort-variance-check inspect input columns'
     await service.mountForTurn({
@@ -1154,7 +1160,9 @@ test(
     const slashInjections = step2Decision.messages.filter((m) => m.source?.kind === 'skill-invocation')
     assert.equal(slashInjections.length, 1, 'explicit /name must NOT duplicate <skill_content> when dsh-tool-skill is mounted')
     assert.equal(slashInjections[0].source.name, 'cohort-variance-check')
-    assert.equal(mock.requests.length, requestsBeforeSlash)
+    const requestsDuringSlash = mock.requests.slice(requestsBeforeSlash)
+    assert.equal(requestsDuringSlash.length, 1, 'Explicit research-action /skill runs Turn UI routing only (zero skill recall calls)')
+    assert.equal(JSON.parse(requestsDuringSlash[0].jsonBody.input).task, 'phytory_turn_ui_routing')
     assert.equal(invalidateCount, 0, 'ctx.skills.invalidate() must NEVER be called across multi-turn dynamic mounting')
 
     // 3. Native MCP tools/pre-execute guard integration on the same host ctx

@@ -516,8 +516,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   async function prepareTurnUiContext(request = {}, sessionId = null) {
     const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
       focusedStageViewId: request.focusedStageViewId,
+      citedStageViewId: request.citedStageViewId,
     })
     const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId ?? null
+    const citedStageViewId = normalizedStageViews.find((v) => v.cited)?.viewId ?? null
     const boundWorkspaceId = resolveBoundWorkspaceId(ctx, {
       workspaceId: request.workspaceId ?? null,
       sessionId,
@@ -529,6 +531,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return {
       normalizedStageViews,
       focusedStageViewId,
+      citedStageViewId,
       boundWorkspaceId,
       sessionSandboxRoot,
     }
@@ -548,6 +551,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     if (effectiveBudgetMs <= 0) return null
     const normalizedStageViews = turnUiContext?.normalizedStageViews ?? []
     const focusedStageViewId = turnUiContext?.focusedStageViewId ?? null
+    const citedStageViewId = turnUiContext?.citedStageViewId ?? null
 
     return {
       strategy,
@@ -564,6 +568,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           prompt,
           activeStageViews: normalizedStageViews,
           focusedStageViewId,
+          citedStageViewId,
           maxInputBytes,
         }),
         validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
@@ -574,6 +579,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           prompt,
           activeStageViews: normalizedStageViews,
           focusedStageViewId,
+          citedStageViewId,
           maxInputBytes,
         }),
         validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
@@ -583,6 +589,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           prompt,
           activeStageViews: normalizedStageViews,
           focusedStageViewId,
+          citedStageViewId,
           maxInputBytes,
         }),
         validate: (parsedObj) => parseTurnUiLlmResponse(parsedObj, normalizedStageViews),
@@ -686,6 +693,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
 
     const slashEligibleMap = new Map()
+    const discoveredRoleByName = new Map()
     const routableSkills = []
     const seen = new Set()
 
@@ -716,6 +724,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       const role = typeof raw.role === 'string' && raw.role.trim()
         ? raw.role.trim()
         : (baseMeta?.role ?? 'research-action')
+      discoveredRoleByName.set(name, role)
       const isUserOnly = baseMeta?.invocationPolicy === 'user-only'
         || raw.invocationPolicy === 'user-only'
         || raw.disableModelInvocation === true
@@ -780,7 +789,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       }
     }
 
-    return { registry, slashEligibleMap, routableSkills }
+    return { registry, slashEligibleMap, routableSkills, discoveredRoleByName }
   }
 
   async function loadSingleSkillPayload(indexed, { registry, cwd, signal }) {
@@ -987,7 +996,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     const decisionDurationMs = (
       forceZeroDuration
       || routeKind === 'none'
-      || routeKind === 'explicit_slash'
       || routeKind === 'local_skip'
     )
       ? 0
@@ -1071,7 +1079,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
     const cwd = resolveEffectiveCwd(request)
     const workspaceSignals = resolveEffectiveSignals(request, cwd)
-    const { registry, slashEligibleMap, routableSkills } = await discoverCandidateSkills({
+    const { registry, slashEligibleMap, routableSkills, discoveredRoleByName } = await discoverCandidateSkills({
       presetId: rawPreset,
       sessionId,
       cwd,
@@ -1079,40 +1087,146 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       signal: parentSignal,
     })
 
-    // Priority 2: Explicit `/<kebab-name>` -> 0ms skip decision engine
+    // Priority 2: Explicit `/<kebab-name>` -> always 0ms skip skill selection & load directly;
+    // split Turn UI routing by role (ADR-0037):
+    //   - All explicit skills have `methodology` role -> skip Turn UI routing in 0ms
+    //   - Any explicit skill is `research-action` or external/custom -> run Turn UI routing normally
     if (slashNames.length > 0) {
       const matchedSlashNames = slashNames
         .filter((name) => slashEligibleMap.has(name))
         .slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
+      let renderedSkills = []
+      let mountedSummaries = []
+      let skillPhase = 'skipped'
+      let skillReasonCode = 'explicit_slash_passthrough'
       if (matchedSlashNames.length > 0) {
-        const { renderedSkills, mountedSummaries } = await loadRenderedSkills(
+        const loaded = await loadRenderedSkills(
           matchedSlashNames,
           slashEligibleMap,
           { registry, cwd, signal: parentSignal },
         )
+        renderedSkills = loaded.renderedSkills
+        mountedSummaries = loaded.mountedSummaries
+        skillPhase = mountedSummaries.length > 0 ? 'mounted' : 'skipped'
+        skillReasonCode = mountedSummaries.length > 0 ? 'explicit_slash' : 'explicit_slash_unreadable'
+      }
+
+      const resolveExplicitSkillRole = (name) => (
+        discoveredRoleByName.get(name)
+        ?? getPhytorySkillMetadata(name)?.role
+        ?? 'research-action'
+      )
+      const allExplicitAreMethodology = slashNames.every(
+        (name) => resolveExplicitSkillRole(name) === 'methodology',
+      )
+
+      if (allExplicitAreMethodology) {
         return {
           skillDecision: {
             routeKind: 'explicit_slash',
-            phase: mountedSummaries.length > 0 ? 'mounted' : 'skipped',
+            phase: skillPhase,
             driver: 'local',
-            reasonCode: mountedSummaries.length > 0 ? 'explicit_slash' : 'explicit_slash_unreadable',
+            reasonCode: skillReasonCode,
             mountedSkills: mountedSummaries,
             renderedSkills,
+            forceZeroDuration: true,
           },
           turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
         }
       }
 
-      return {
-        skillDecision: {
-          routeKind: 'explicit_slash',
-          phase: 'skipped',
-          driver: 'local',
-          reasonCode: 'explicit_slash_passthrough',
-          mountedSkills: [],
-          renderedSkills: [],
-        },
-        turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
+      const turnUiContext = await prepareTurnUiContext(request, sessionId)
+      const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
+      if (!driverAvailable) {
+        return {
+          skillDecision: {
+            routeKind: 'explicit_slash',
+            phase: skillPhase,
+            driver: 'local',
+            reasonCode: skillReasonCode,
+            mountedSkills: mountedSummaries,
+            renderedSkills,
+            forceZeroDuration: true,
+          },
+          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
+        }
+      }
+
+      const turnUiBudget = createDecisionBudget(
+        Math.min(turnUiTimeoutMs, totalTimeoutMs, TURN_UI_ROUTING_TIMEOUT_MS),
+        parentSignal,
+      )
+      try {
+        const budgetMs = turnUiBudget.remainingMs()
+        const turnUiReq = !turnUiBudget.signal.aborted && budgetMs > 0
+          ? buildTurnUiDecisionRequest({
+              prompt,
+              turnUiContext,
+              strategy,
+              decisionModel,
+              customEndpoint,
+              fallbackModelOverride,
+              budgetMs,
+            })
+          : null
+        if (!turnUiReq) {
+          return {
+            skillDecision: {
+              routeKind: 'explicit_slash',
+              phase: skillPhase,
+              driver: 'local',
+              reasonCode: skillReasonCode,
+              mountedSkills: mountedSummaries,
+              renderedSkills,
+              forceZeroDuration: true,
+            },
+            turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
+          }
+        }
+
+        const namedBatch = await executeNamedDecisionBatch(
+          decisionClient,
+          [{ key: TURN_UI_BATCH_KEY, request: turnUiReq }],
+          {
+            totalTimeoutMs: budgetMs,
+            callTimeoutMs: budgetMs,
+            maxConcurrent: 1,
+            signal: turnUiBudget.signal,
+            warmDiscovery: true,
+          },
+        )
+        const turnUiRes = namedBatch.responsesByKey.get(TURN_UI_BATCH_KEY)
+        const turnUiOutcome = resolveTurnUiOutcome(turnUiRes, turnUiContext)
+        const resolvedDriver = turnUiRes?.ok && turnUiRes.driver
+          ? turnUiRes.driver
+          : (turnUiRes?.driver ?? 'fallback')
+        return {
+          skillDecision: {
+            routeKind: 'explicit_slash',
+            phase: skillPhase,
+            driver: resolvedDriver,
+            reasonCode: skillReasonCode,
+            mountedSkills: mountedSummaries,
+            renderedSkills,
+            forceZeroDuration: false,
+          },
+          turnUiOutcome,
+        }
+      } catch {
+        return {
+          skillDecision: {
+            routeKind: 'explicit_slash',
+            phase: skillPhase,
+            driver: 'fallback',
+            reasonCode: skillReasonCode,
+            mountedSkills: mountedSummaries,
+            renderedSkills,
+            forceZeroDuration: false,
+          },
+          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
+        }
+      } finally {
+        turnUiBudget.dispose()
       }
     }
 
@@ -1221,21 +1335,26 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         warmDiscovery: true,
       })
 
+      const turnUiRes = namedBatch.responsesByKey.get(TURN_UI_BATCH_KEY)
       turnUiOutcome = resolveTurnUiOutcome(
-        namedBatch.responsesByKey.get(TURN_UI_BATCH_KEY),
+        turnUiRes,
         turnUiContext,
       )
 
       if (routableSkills.length === 0) {
+        const turnUiRan = Boolean(turnUiReq)
+        const resolvedDriver = turnUiRan
+          ? (turnUiRes?.ok && turnUiRes.driver ? turnUiRes.driver : (turnUiRes?.driver ?? 'fallback'))
+          : 'local'
         return {
           skillDecision: {
             routeKind: 'two_stage',
             phase: 'none',
-            driver: 'local',
+            driver: resolvedDriver,
             reasonCode: 'no_ready_dynamic_skills',
             mountedSkills: [],
             renderedSkills: [],
-            forceZeroDuration: true,
+            forceZeroDuration: !turnUiRan,
           },
           turnUiOutcome,
         }
@@ -1636,6 +1755,9 @@ function validateMountPayload(body) {
   if (body.focusedStageViewId !== undefined && body.focusedStageViewId !== null && typeof body.focusedStageViewId !== 'string') {
     fail(400, 'focusedStageViewId must be a string')
   }
+  if (body.citedStageViewId !== undefined && body.citedStageViewId !== null && typeof body.citedStageViewId !== 'string') {
+    fail(400, 'citedStageViewId must be a string')
+  }
   return {
     agentPreset: typeof body.agentPreset === 'string' && body.agentPreset.trim() ? body.agentPreset.trim() : 'standard',
     prompt: typeof body.prompt === 'string' ? body.prompt : '',
@@ -1646,6 +1768,9 @@ function validateMountPayload(body) {
     ...(Array.isArray(body.activeStageViews) ? { activeStageViews: body.activeStageViews } : {}),
     ...(typeof body.focusedStageViewId === 'string' && body.focusedStageViewId.trim()
       ? { focusedStageViewId: body.focusedStageViewId.trim() }
+      : {}),
+    ...(typeof body.citedStageViewId === 'string' && body.citedStageViewId.trim()
+      ? { citedStageViewId: body.citedStageViewId.trim() }
       : {}),
     ...(typeof body.strategy === 'string' ? { strategy: body.strategy } : {}),
     ...(typeof body.decisionModel === 'string' ? { decisionModel: body.decisionModel } : {}),

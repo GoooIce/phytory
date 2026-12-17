@@ -9,6 +9,7 @@ export interface ActiveStageViewInput {
   readonly title: string;
   readonly surface: TurnUiSurface;
   readonly focused?: boolean;
+  readonly cited?: boolean;
 }
 
 export interface ActiveStageViewSummary {
@@ -17,6 +18,7 @@ export interface ActiveStageViewSummary {
   readonly title: string;
   readonly surface: TurnUiSurface;
   readonly focused: boolean;
+  readonly cited?: boolean;
 }
 
 export type TurnUiTarget =
@@ -43,10 +45,15 @@ export declare const TURN_UI_MAX_TITLE_CHARS: 120;
 export declare function isValidTurnUiModality(value: unknown): value is TurnUiModality;
 export declare function isValidTurnUiPlacement(value: unknown): value is TurnUiPlacement;
 export declare function isValidTurnUiSurface(value: unknown): value is TurnUiSurface;
+export declare function deriveTurnUiPlacement(modality: TurnUiModality): TurnUiPlacement;
 
 export declare function normalizeActiveStageViews(
   rawViews: unknown,
-  options?: { focusedStageViewId?: string | null },
+  options?: {
+    focusedStageViewId?: string | null;
+    citedStageViewId?: string | null;
+    preferredTargetViewId?: string | null;
+  },
 ): ActiveStageViewSummary[];
 
 export declare function normalizeTurnUiRoutingDecision(
@@ -59,6 +66,7 @@ export declare function buildTurnUiDecisionsRequest(params: {
   prompt: string;
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
   maxInputBytes?: number;
 }): Record<string, unknown>;
 
@@ -67,6 +75,7 @@ export declare function buildTurnUiSystemOneRequest(params: {
   prompt: string;
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
   maxInputBytes?: number;
 }): Record<string, unknown>;
 
@@ -74,6 +83,7 @@ export declare function buildTurnUiLlmPrompt(params: {
   prompt: string;
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
   maxInputBytes?: number;
 }): { system: string; userPrompt: string };
 

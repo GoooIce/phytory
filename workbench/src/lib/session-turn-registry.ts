@@ -25,6 +25,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import {
   collectActiveStageViewsForTurn,
+  resolveFastDecisionEngineConfig,
   type DomainModeTurnMountState,
 } from './pre-turn-routing.ts';
 import {
@@ -1236,6 +1237,7 @@ export function createSessionTurnRegistry(
         });
 
         const runMountForSession = async (targetSid: string | null) => {
+          const fastDecisionConfig = resolveFastDecisionEngineConfig(useWorkbench.getState());
           const outcome = await runDynamicSkillMountForTurn({
             agentPreset: input.agentPreset,
             displayPrompt: input.displayPrompt,
@@ -1245,6 +1247,8 @@ export function createSessionTurnRegistry(
             workspaceSignals: input.workspaceSignals,
             activeStageViews: stageRoutingSummary.activeStageViews,
             focusedStageViewId: stageRoutingSummary.focusedStageViewId,
+            citedStageViewId: stageRoutingSummary.citedStageViewId,
+            ...fastDecisionConfig,
             knownSkills: input.knownSkills,
             signal: abortController.signal,
             host,

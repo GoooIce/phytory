@@ -274,3 +274,65 @@ test('mountDynamicDomainSkills forwards activeStageViews & focusedStageViewId an
   assert.equal(parsed.turns[0]?.question.includes('<turn_ui_hint'), false);
   assert.equal(parsed.turns[0]?.response.includes('<turn_ui_hint'), false);
 });
+
+test('mountDynamicDomainSkills forwards fast decision engine config and citedStageViewId in POST body (ADR-0037 T1 #273)', async () => {
+  const captured: { body: Record<string, unknown> | null } = { body: null };
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    captured.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: 'standard',
+      mountedSkills: [],
+      decisionDurationMs: 24,
+      reasonCode: 'no_ready_dynamic_skills',
+      driver: 'systemone',
+      turnUiHint: {
+        modality: 'phytory_ui',
+        target: { mode: 'edit', viewId: 'cohort-overview' },
+        reasonCode: 'ok',
+      },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const res = await mountDynamicDomainSkills(
+    {
+      agentPreset: 'standard',
+      prompt: '把引用的视图切换为对数纵轴',
+      activeStageViews: [
+        { viewId: 'artifact-flow-sim', artifactId: 'flow-sim', title: '二维流场', surface: 'artifact', focused: true },
+        { viewId: 'cohort-overview', title: '队列总览', surface: 'phytory_ui' },
+      ],
+      focusedStageViewId: 'artifact-flow-sim',
+      citedStageViewId: 'cohort-overview',
+      strategy: 'custom_systemone',
+      decisionModel: 'clef-lan-v2',
+      customEndpoint: 'http://192.168.1.50:8090',
+      fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat' },
+    },
+    { fetchImpl },
+  );
+
+  assert.ok(captured.body);
+  assert.equal(captured.body.strategy, 'custom_systemone');
+  assert.equal(captured.body.decisionModel, 'clef-lan-v2');
+  assert.equal(captured.body.customEndpoint, 'http://192.168.1.50:8090');
+  assert.deepEqual(captured.body.fallbackModelOverride, { provider: 'deepseek', model: 'deepseek-chat' });
+  assert.equal(captured.body.citedStageViewId, 'cohort-overview');
+  assert.equal(captured.body.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal((captured.body.activeStageViews as Array<{ viewId: string; cited?: boolean }>)[0]?.viewId, 'cohort-overview');
+  assert.equal((captured.body.activeStageViews as Array<{ viewId: string; cited?: boolean }>)[0]?.cited, true);
+
+  assert.equal(res.driver, 'systemone');
+  assert.equal(res.decisionDurationMs, 24);
+  assert.deepEqual(res.turnUiHint, {
+    modality: 'phytory_ui',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cohort-overview' },
+    reasonCode: 'ok',
+  });
+});
