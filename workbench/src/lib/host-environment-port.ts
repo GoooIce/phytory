@@ -1651,23 +1651,3 @@ export function useHostModelCatalog(
 
   return snapshot;
 }
-
-export function useHostPresets(
-  locale: WorkbenchLocale,
-  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
-  options: { enabled?: boolean } = {},
-): readonly DshPresetOption[] {
-  const enabled = options.enabled !== false;
-  const presets = useSyncExternalStore(
-    env.catalog.subscribePresets,
-    () => env.catalog.getPresetsSnapshot(locale),
-    () => env.catalog.getPresetsSnapshot(locale),
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void env.catalog.ensurePresetsLoaded(locale);
-  }, [env, locale, enabled]);
-
-  return presets;
-}

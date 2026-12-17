@@ -10,10 +10,9 @@ import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
-import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
-import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
+import { useHostModelCatalog } from '../lib/host-environment-port.ts';
 import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
@@ -25,7 +24,6 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { hostRejected } from '../lib/host-bridge.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
@@ -46,7 +44,7 @@ import {
   useSessionTurnSnapshot,
 } from '../lib/session-turn-registry.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
-import type { WorkbenchLocale } from '../lib/settings.ts';
+import { DEFAULT_AGENT_PRESET, type WorkbenchLocale } from '../lib/settings.ts';
 import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
@@ -344,16 +342,13 @@ export function SessionChatPane({
   const setStageContextEnabled = useSessionStageStore((state) => state.setStageContextEnabled);
   const consumeComposerPrefillDraft = useSessionStageStore((state) => state.consumeComposerPrefillDraft);
 
-  const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
-  const setAgentPreset = useWorkbench((state) => state.setAgentPreset);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
-  const domainExtensions = useDomainExtensions();
 
   // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
   const turnSnap = useSessionTurnSnapshot(sessionId);
@@ -388,7 +383,6 @@ export function SessionChatPane({
   );
 
   // Execution channel state synced with cached host catalog
-  const presets = useHostPresets(locale);
   const catalog = useHostModelCatalog().catalog;
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -405,12 +399,6 @@ export function SessionChatPane({
   const extractedStageEvents = sessionData.stageEvents;
   const visibleSendError = localValidationError ?? sendError;
 
-  // Follow dsh-agent-preset-registry semantics: lock preset after the first turn to protect KV Cache.
-  const isPresetLocked = Boolean(sessionId && parsedSession.turns.length > 0);
-  const effectiveAgentPreset = isPresetLocked && parsedSession.agentPreset
-    ? parsedSession.agentPreset
-    : agentPreset;
-
   const composer = useDualModeComposer({
     draftText: draft,
     onDraftTextChange: updateDraft,
@@ -418,8 +406,7 @@ export function SessionChatPane({
     locked: writeBlocked,
     workspaceId,
     sessionId,
-    activePreset: effectiveAgentPreset,
-    domainExtensionsVersion: domainExtensions,
+    activePreset: DEFAULT_AGENT_PRESET,
     focusPreventScroll: false,
     locale,
   });
@@ -589,11 +576,6 @@ export function SessionChatPane({
     void executeResetNewSession();
   };
 
-  const handleSelectSessionPreset = (nextPresetId: string) => {
-    if (writeBlocked || isPresetLocked) return;
-    setAgentPreset(nextPresetId);
-  };
-
   const handleForkSession = async () => {
     if (!sessionId || sending) return;
     try {
@@ -645,7 +627,7 @@ export function SessionChatPane({
       workspaceId,
       displayPrompt,
       outgoingPrompt,
-      agentPreset: effectiveAgentPreset,
+      agentPreset: DEFAULT_AGENT_PRESET,
       model: agentModel,
       reasoningEffort: agentReasoningEffort,
       cwd,
@@ -1462,19 +1444,6 @@ export function SessionChatPane({
               >
                 @
               </button>
-
-              <DomainModePresetSelector
-                scope="session"
-                value={effectiveAgentPreset}
-                presets={presets}
-                locale={locale}
-                disabled={writeBlocked}
-                locked={isPresetLocked}
-                compact
-                openUp
-                onSelect={handleSelectSessionPreset}
-                onStartNewSession={handleNewSession}
-              />
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">

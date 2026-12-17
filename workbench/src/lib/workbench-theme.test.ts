@@ -475,8 +475,9 @@ test('Phytory-wide 3-theme persistence, sidebarBridge sync, isolated panel theme
   assert.equal(result.popoverLogic.keyEscape, 'close-focus-trigger');
   assert.equal(result.popoverLogic.keyTab, 'close-tab-out');
 
-  // Settings 3-card picker stays intact
-  assert.match(result.ssr.settingsHtml, /data-theme-select=""/);
+  // Settings 3-card picker stays intact without duplicate <select> dropdown (ADR-0037 / #274)
+  assert.doesNotMatch(result.ssr.settingsHtml, /data-theme-select=/);
+  assert.match(result.ssr.settingsHtml, /data-settings-theme-grid=""/);
   assert.match(result.ssr.settingsHtml, /data-settings-theme-option="precision-dark"[^>]*aria-pressed="true"/);
   assert.doesNotMatch(result.ssr.settingsHtml, /浅色主题固定|dark mode 不在本 goal 范围/);
 

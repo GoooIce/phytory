@@ -27,7 +27,6 @@ import type { WorkbenchEdge, WorkbenchNode } from '../model.ts';
 import type { DeliveryResult } from '../request-handoff.ts';
 import type { ParsedSession, SessionTurn } from '../session-turns.ts';
 import type { SessionQaRound } from '../session-qa-rounds.ts';
-import type { AgentRoleChoice } from '../settings.ts';
 import type { DispatchableTurnStrategy, TurnProvenanceSnapshot } from '../turn-provenance.ts';
 
 export type {
@@ -108,10 +107,8 @@ export interface TurnGraphContextSnapshot extends Omit<GraphWriteLockState, 'pre
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   phytoryWorkspaceId: string | null;
-  agentPreset: string;
   agentModel: string;
   agentReasoningEffort: string;
-  agentRole: AgentRoleChoice | null;
 }
 
 /**

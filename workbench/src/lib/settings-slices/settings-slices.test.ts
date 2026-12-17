@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import {
-  WORKBENCH_STATE_PATHS,
-  WORKBENCH_STATE_SCHEMA_VERSION,
-} from '../../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 import { SettingsRoute } from '../../evidence/SettingsRoute.tsx';
 import { resetWorkbenchStore, useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
@@ -41,7 +37,6 @@ import {
   deriveModelChannelViewModel,
   formatSettingsModelOptionLabel,
 } from './model-channel-slice.ts';
-import { createRoleLibraryController } from './role-library-slice.ts';
 import { createWorkspaceConventionsController } from './workspace-conventions-slice.ts';
 
 // ── 1. Desktop Release Metadata Slice ────────────────────────────────────────
@@ -232,73 +227,7 @@ test('WorkspaceConventionsController loads bound workspace convention, persists 
   });
 });
 
-// ── 4. Role Library Dual-Persistence Slice ───────────────────────────────────
-
-test('RoleLibraryController merges host + local custom/hidden roles, backfills host when local has extras, and persists mutations', async () => {
-  const putPayloads: unknown[] = [];
-  let hostRoleLib = {
-    custom: [{ id: 'host-pi', name: 'Host PI', prompt: 'From host' }],
-    hidden: ['skeptic'],
-  };
-
-  const env = createInMemoryHostEnvironmentPort({
-    storage: {
-      'phytory.roleLib': JSON.stringify({
-        custom: [
-          { id: 'host-pi', name: 'Stale Local PI', prompt: 'Should lose to host' },
-          { id: 'local-only', name: 'Local Biostat', prompt: 'Check power' },
-        ],
-        hidden: ['editor'],
-      }),
-    },
-    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method ?? 'GET').toUpperCase();
-      assert.equal(url, WORKBENCH_STATE_PATHS.roleLibrary);
-      if (method === 'GET') {
-        return Response.json(hostRoleLib);
-      }
-      if (method === 'PUT') {
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        putPayloads.push(body);
-        hostRoleLib = { custom: body.custom, hidden: body.hidden };
-        return Response.json({ ok: true });
-      }
-      return new Response('not found', { status: 404 });
-    }) as typeof fetch,
-  });
-
-  const controller = createRoleLibraryController(env);
-  const merged = await controller.hydrateFromHost();
-
-  // Host wins on duplicate ID, local-only appended, hidden unioned
-  assert.deepEqual(merged.custom.map((r) => `${r.id}:${r.name}`), [
-    'host-pi:Host PI',
-    'local-only:Local Biostat',
-  ]);
-  assert.deepEqual([...merged.hidden].sort(), ['editor', 'skeptic']);
-  // Host backfill PUT issued with schemaVersion
-  assert.equal(putPayloads.length, 1);
-  assert.equal((putPayloads[0] as { schemaVersion?: number }).schemaVersion, WORKBENCH_STATE_SCHEMA_VERSION);
-
-  // Validation rejects empty draft
-  const invalid = controller.addCustomRole({ id: '', name: 'X', prompt: 'Y' });
-  assert.equal(invalid.ok, false);
-
-  // Add custom role persists to both localStorage and host PUT
-  const added = controller.addCustomRole({ id: 'reviewer-2', name: 'Reviewer 2', prompt: 'Be strict' });
-  assert.equal(added.ok, true);
-  assert.equal(added.role?.id, 'reviewer-2');
-  assert.equal(putPayloads.length, 2);
-  assert.match(env.storageMap.get('phytory.roleLib') ?? '', /reviewer-2/);
-
-  // Toggle builtin & delete custom report whether active agent role should clear
-  assert.equal(controller.toggleBuiltin('critic', false, 'critic').clearActiveRole, true);
-  assert.equal(controller.deleteCustom('reviewer-2', 'reviewer-2').clearActiveRole, true);
-  assert.equal(controller.getSnapshot().roleLib.custom.some((r) => r.id === 'reviewer-2'), false);
-});
-
-// ── 5. Auto-Titling, Card View & Host Diagnostics Slice ──────────────────────
+// ── 4. Auto-Titling, Card View & Host Diagnostics Slice ──────────────────────
 
 test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titling audit, and card-view routing without test-only props', async () => {
   const env = createInMemoryHostEnvironmentPort({
@@ -817,7 +746,9 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     assert.match(html, /http:\/\/127\.0\.0\.1:3425（1 个模型）/);
     assert.match(html, /已登录 · researcher@example\.org/);
     assert.match(html, /Demo Lab Workspace/);
-    assert.match(html, /统计复核员（自定义）/);
+    assert.doesNotMatch(html, /data-settings-section="roles"/);
+    assert.doesNotMatch(html, /data-settings-section="tutorial"/);
+    assert.doesNotMatch(html, /data-settings-section="execution-budget"/);
     assert.match(html, /data-auto-title-stat="calls"[^>]*>[\s\S]*9/);
     assert.match(html, /原生决策已激活/);
     assert.doesNotMatch(html, /data-settings-section="desktop-domain-packs"/);

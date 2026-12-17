@@ -233,10 +233,6 @@ const RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
 
 interface DomainModeUiHarness {
   renderUiScenarios: () => Promise<{
-    toolbarPopoverHtml: string;
-    draftOverridePopoverHtml: string;
-    sessionBlankHtml: string;
-    sessionLockedHtml: string;
     stripIdleHtml: string;
     stripSkippedHtml: string;
     stripDecidingHtml: string;
@@ -263,15 +259,12 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { ReactFlowProvider } from '@xyflow/react';
-    import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
     import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
     import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
-    import { clearDomainExtensions } from './domain-extensions.ts';
     import {
       createInMemoryHostEnvironmentPort,
-      getFallbackDshPresets,
       withHostEnvironmentPortAsync,
     } from './host-environment-port.ts';
     import {
@@ -349,7 +342,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         locale: 'zh',
         projectId: 'proj-domain-ui',
         projectName: '动态技能挂载测试',
-        agentPreset: 'standard',
         agentModel: 'harness/agent',
         agentReasoningEffort: '',
         nodes: [],
@@ -373,58 +365,8 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
 
     export async function renderUiScenarios() {
       return withSsrEnv(async () => {
-        clearDomainExtensions();
         resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
-
-        const presets = getFallbackDshPresets('zh');
-
-        const toolbarPopoverHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'toolbar',
-            value: 'standard',
-            presets,
-            locale: 'zh',
-            defaultOpen: true,
-            onSelect: () => {},
-          }),
-        );
-
-        const draftOverridePopoverHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'draft',
-            value: 'ptc',
-            defaultPreset: 'standard',
-            presets,
-            locale: 'zh',
-            compact: true,
-            defaultOpen: true,
-            onSelect: () => {},
-          }),
-        );
-
-        const sessionBlankHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'session',
-            value: 'standard',
-            presets,
-            locale: 'zh',
-            locked: false,
-            onSelect: () => {},
-          }),
-        );
-
-        const sessionLockedHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'session',
-            value: 'ptc',
-            presets,
-            locale: 'zh',
-            locked: true,
-            onSelect: () => {},
-            onStartNewSession: () => {},
-          }),
-        );
 
         const stripIdleHtml = renderToStaticMarkup(
           React.createElement(DynamicSkillMountStrip, {
@@ -633,9 +575,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
                   reasonCode: null,
                 },
               });
-              const sessionHtml = withWorkbenchPatch({
-                agentPreset: 'standard',
-              }, () => renderToStaticMarkup(
+              const sessionHtml = withWorkbenchPatch({}, () => renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-neutral',
                   sessionId: null,
@@ -653,16 +593,11 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           },
         );
 
-        clearDomainExtensions();
         resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
         resetWorkbenchStore();
 
         return {
-          toolbarPopoverHtml,
-          draftOverridePopoverHtml,
-          sessionBlankHtml,
-          sessionLockedHtml,
           stripIdleHtml,
           stripSkippedHtml,
           stripDecidingHtml,
@@ -682,32 +617,21 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
   return loaded.exports;
 });
 
-test('UI SSR verifies clean 4-preset selector, three-state 408px skill strip, slash disabled state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
+test('UI SSR verifies retired preset selector absence, three-state 408px skill strip, slash disabled state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
   const harness = await uiHarnessPromise;
   const htmls = await harness.renderUiScenarios();
 
-  // 1. Clean built-in 4-preset popover with zero custom Domain Pack Mode group
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-group="builtin"/);
-  assert.match(htmls.toolbarPopoverHtml, /内置执行模式/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="standard"/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="ptc"/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="minimal"/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="cordis"/);
-  assert.doesNotMatch(htmls.toolbarPopoverHtml, /data-domain-mode-group="domain"/);
-  assert.doesNotMatch(htmls.toolbarPopoverHtml, /已安装领域包模式/);
-
-  // 2. Canvas per-card draft override vs Session blank/locked states
-  assert.match(htmls.draftOverridePopoverHtml, /data-draft-preset-override-tag=""/);
-  assert.match(htmls.draftOverridePopoverHtml, /单卡/);
-  assert.match(htmls.draftOverridePopoverHtml, /data-draft-preset-reset=""/);
-  assert.match(htmls.draftOverridePopoverHtml, /恢复跟随画布默认（标准模式）/);
-
-  assert.match(htmls.sessionBlankHtml, /data-session-preset-locked="false"/);
-  assert.doesNotMatch(htmls.sessionBlankHtml, /data-session-new-to-switch-mode/);
-  assert.match(htmls.sessionLockedHtml, /data-session-preset-locked="true"/);
-  assert.match(htmls.sessionLockedHtml, /已锁定/);
-  assert.match(htmls.sessionLockedHtml, /data-session-new-to-switch-mode=""/);
-  assert.match(htmls.sessionLockedHtml, /新建会话切换模式/);
+  // 1. ADR-0037 / #274: Execution mode selector & first-turn lock bar removed from canvas draft and session composer
+  for (const [label, html] of [
+    ['canvas-draft', htmls.canvasDraftUnreadySlashHtml],
+    ['session-composer', htmls.sessionUnreadySlashHtml],
+  ] as const) {
+    assert.doesNotMatch(
+      html,
+      /data-domain-mode-trigger|data-draft-preset-override-tag|data-session-preset-locked|data-session-new-to-switch-mode|内置执行模式|PTC 模式|极简模式|创造模式/,
+      `${label} must not render retired execution mode selector or lock bar`,
+    );
+  }
 
   // 3. Three-state lab-restraint DynamicSkillMountStrip (idle, skipped, deciding, mounted 3×40+ char pills, explicit slash, collapsed none/fail_open)
   assert.equal(htmls.stripIdleHtml, '');
@@ -813,14 +737,6 @@ test('Slice 3 regression: production host streamTurnFallback forwards agentPrese
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'ptc');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
 });
-
-test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not inherit .wb-portal-popover gap-2.5', () => {
-  const css = readFileSync(resolve(RESOLVE_DIR, '../styles/workbench.css'), 'utf8');
-  const dmPopoverMatch = /\.wb-dm-popover\s*\{([^}]*)\}/.exec(css);
-  assert.ok(dmPopoverMatch, 'expected .wb-dm-popover rule in workbench.css');
-  assert.match(dmPopoverMatch[1], /\bgap-0\b|gap\s*:\s*0\b/, '.wb-dm-popover must explicitly set gap-0 / gap: 0');
-});
-
 test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/model/endpoint/fallback override, collectActiveStageViewsForTurn ranks cited view first, and runDynamicSkillMountForTurn forwards stage views + config on explicit research-action /skill while skipping methodology /skill', async () => {
   // 1. resolveFastDecisionEngineConfig
   assert.deepEqual(

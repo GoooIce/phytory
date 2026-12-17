@@ -29,7 +29,6 @@ import {
   GenerativeSurface,
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
-import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
   isIsolatedPanelCard,
   type SelectedVariableRef,
@@ -504,30 +503,7 @@ function StageExtensionBlockRenderer({
   block: ReportStageBlock;
   locale: WorkbenchLocale;
 }) {
-  const registeredBlocks = useDomainComposedViewBlocks();
   const extType = block.extensionType ?? '';
-  const descriptor = registeredBlocks.find((item) => item.extensionType === extType);
-
-  if (descriptor) {
-    const Renderer = descriptor.component;
-    return (
-      <div
-        className="wb-report-extension-block"
-        data-report-extension-type={extType}
-      >
-        <Renderer
-          id={block.id}
-          kind={block.kind}
-          title={block.title}
-          markdown={block.markdown}
-          source={block.source}
-          payload={block.payload}
-          readOnly
-        />
-      </div>
-    );
-  }
-
   const fallbackMarkdown = block.markdown
     || (locale === 'en'
       ? `Extension block "${extType || 'unknown'}" is not registered; safely rendered as text summary.`
@@ -1074,7 +1050,7 @@ export function ReportStageCard({
                   : '1/1'
               }
             >
-              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'}`}
             </span>
           ) : null}
           {pinned ? (

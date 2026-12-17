@@ -984,10 +984,11 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
         const fanInId = openFanInDraft(['p-normal', 'p-other'], { initialGoal: '综合对比两分支' });
         const fanInDraftHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: fanInId }));
 
-        // 4. Incompatible preset while in session-carry -> explicit blocked banner
-        const mismatchId = openBranchDraft('p-normal', { initialGoal: '切换不兼容模式测试' });
-        useWorkbench.getState().updateNodeData(mismatchId, { dshPreset: 'science-review' }, false);
+        // 4. Legacy non-standard parent session while draft defaults to standard -> explicit blocked banner
+        const mismatchId = openBranchDraft('p-normal', { initialGoal: '历史不兼容父会话测试' });
+        useWorkbench.getState().updateNodeData('p-normal', { dshPreset: 'science-review' }, false);
         const blockedPresetHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: mismatchId }));
+        useWorkbench.getState().updateNodeData('p-normal', { dshPreset: 'standard' }, false);
 
         // 5. Smart Zone >= 150k parent in session-carry -> non-blocking advisory, Send stays enabled
         const overDraftId = openBranchDraft('p-over', { initialGoal: '继续长会话提问' });

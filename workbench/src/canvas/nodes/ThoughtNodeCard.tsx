@@ -38,8 +38,6 @@ import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
 import { ResearchCanvasQuestions } from '../ResearchCanvasQuestions.tsx';
 import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx';
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
-import { getDomainCanvasExamples, useDomainExtensions } from '../../lib/domain-extensions.ts';
-import { ResearchCanvasExamplePanel } from '../ResearchCanvasExamplePanel.tsx';
 import { ResearchAnswerExcerpt } from '../ResearchAnswerExcerpt.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../ResearchSubmissionSnapshot.tsx';
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
@@ -114,7 +112,6 @@ export function ThoughtNodeCard({
   selected,
   initialFullscreenRoot = null,
 }: WorkbenchCardProps & { initialFullscreenRoot?: ShadowRoot | Document | null }) {
-  useDomainExtensions();
   const tier = useZoomTier();
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
@@ -208,12 +205,10 @@ export function ThoughtNodeCard({
 
   const finding = nodeFinding(data);
   const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
-  const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
     data,
-    agentPreset,
     agentModel,
     agentReasoningEffort,
     locale,
@@ -1178,10 +1173,6 @@ export function ThoughtNodeCard({
                   }}
                 />
               ) : null}
-              {expanded && example ? (() => {
-                const signalPanel = getDomainCanvasExamples().find((entry) => entry.id === example.id)?.signalPanel?.(example.step) ?? null;
-                return signalPanel ? <ResearchCanvasExamplePanel nodeId={id} panel={signalPanel} /> : null;
-              })() : null}
               {expanded ? <ResearchCanvasSourceReturns nodeId={id} /> : null}
               {expanded && data.record ? <ResearchFigureExcerpt sourceNodeId={id} readOnly={!canMutate} /> : null}
               {expanded ? <ResearchSubmissionSnapshotView value={submissionSnapshot} /> : null}
