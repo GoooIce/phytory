@@ -13,15 +13,86 @@
  * Every other `mcp__*` invocation fails closed to Runtime Host Approval (`kind: 'ask'`)
  * while preserving downstream `kind: 'deny'` verdicts.
  */
+import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import {
+  HardenedLocalFsError,
+  assertNoSymlinkFileTarget,
+  atomicWriteFile,
+  createSerialPathLock,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import { isPlainObject, safeService } from './host-utils.mjs'
-import { appendBoundedRedactedJsonAuditEntry } from './redacted-audit-store.mjs'
 
 export const MCP_PUBLIC_TOOL_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/
 export const MCP_PROVENANCE_TAG = 'native-mcp'
 
 const DEFAULT_AUDIT_MAX_ENTRIES = 500
 const evaluatedPreExecuteCalls = new WeakSet()
+const mcpAuditPathLock = createSerialPathLock({ normalizeAsPath: true })
+
+function toPositiveAuditMaxEntries(value, fallback = DEFAULT_AUDIT_MAX_ENTRIES, max = 10_000) {
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed <= 0) return fallback
+  return Math.min(parsed, max)
+}
+
+function mapAuditFsError(error) {
+  if (error instanceof HardenedLocalFsError) {
+    if (error.reason === 'symlink_parent' || error.reason === 'unsafe_parent') {
+      return new Error('unsafe audit directory')
+    }
+    return new Error('unsafe audit file')
+  }
+  return error
+}
+
+async function appendBoundedRedactedJsonAuditEntry({
+  filePath,
+  entry,
+  maxEntries = DEFAULT_AUDIT_MAX_ENTRIES,
+  schemaVersion = 1,
+  sanitizeEntry = null,
+} = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim() || !isPlainObject(entry)) {
+    return null
+  }
+  const cleanPath = resolve(filePath.trim())
+  const boundedMax = toPositiveAuditMaxEntries(maxEntries, DEFAULT_AUDIT_MAX_ENTRIES, 10_000)
+  const redacted = typeof sanitizeEntry === 'function' ? sanitizeEntry(entry) : { ...entry }
+
+  await mcpAuditPathLock.withLock(cleanPath, async () => {
+    try {
+      await assertNoSymlinkFileTarget(cleanPath)
+    } catch (error) {
+      throw mapAuditFsError(error)
+    }
+    let entries = []
+    try {
+      const raw = await readFile(cleanPath, 'utf8')
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed?.entries)) entries = parsed.entries
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        entries = []
+      }
+    }
+    entries.push(redacted)
+    if (entries.length > boundedMax) {
+      entries = entries.slice(-boundedMax)
+    }
+    try {
+      await atomicWriteFile({
+        filePath: cleanPath,
+        content: `${JSON.stringify({ schemaVersion, entries }, null, 2)}\n`,
+        mode: 0o600,
+        dirMode: 0o700,
+      })
+    } catch (error) {
+      throw mapAuditFsError(error)
+    }
+  })
+  return redacted
+}
 
 export function formatMcpPublicToolName(serverName, rawToolName) {
   return `mcp__${serverName}__${rawToolName}`

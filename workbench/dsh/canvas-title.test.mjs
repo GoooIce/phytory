@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFile, stat } from 'node:fs/promises'
+import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
-  CANVAS_TITLE_AUDIT_PATH,
   CANVAS_TITLE_CANVAS_PATH,
   CANVAS_TITLE_FRAME_PATH,
   CANVAS_TITLE_NODE_PATH,
@@ -11,6 +10,8 @@ import {
   createCanvasTitleHandler,
   registerCanvasTitle,
 } from './canvas-title.mjs'
+import * as canvasTitleModule from './canvas-title.mjs'
+import { DYNAMIC_SKILL_MODELS_PATH, DYNAMIC_SKILL_MOUNT_PATH } from './dynamic-skill-mounting.mjs'
 import { apply as applyWorkbenchHost } from './index.mjs'
 import {
   callNodeHandler,
@@ -28,7 +29,7 @@ import {
 
 const makeTempDir = (t) => withTempWorkspace(t, { prefix: 'canvas-title-test-' })
 
-test('all four routes execute via ctx.llm.prepareCall with lowest reasoningEffort, zero tools, maxOutputTokens, modelOverride, and zero sessionTitle touches', async (t) => {
+test('all three titling routes execute via ctx.llm.prepareCall with lowest reasoningEffort, zero tools, maxOutputTokens, modelOverride, zero sessionTitle touches, and retired /audit returns 404', async (t) => {
   const dir = await makeTempDir(t)
   const { llm, calls } = createMockLlm((record) => {
     const prompt = record.options.messages[0].content[0].text
@@ -131,15 +132,11 @@ test('all four routes execute via ctx.llm.prepareCall with lowest reasoningEffor
   assert.equal(frameRes.body.status, 'renamed')
   assert.equal(frameRes.body.title, '梳理：样本质控与过滤流程')
 
-  // 4. Audit summary
-  const auditRes = await callNodeHandler(handler, makeNodeReq('GET', CANVAS_TITLE_AUDIT_PATH))
-  assert.equal(auditRes.status, 200)
-  assert.equal(auditRes.body.ok, true)
-  assert.equal(auditRes.body.totalCalls, 3)
-  assert.equal(auditRes.body.renamedCount, 3)
-  assert.equal(auditRes.body.totalInputTokens, 100 + 110 + 60)
-  assert.equal(auditRes.body.totalOutputTokens, 16 + 22 + 14)
-  assert.equal(auditRes.body.recentEvents.length, 3)
+  // 4. Retired /audit endpoint returns 404 and no audit ledger file is written
+  assert.equal('CANVAS_TITLE_AUDIT_PATH' in canvasTitleModule, false)
+  const auditRes = await callNodeHandler(handler, makeNodeReq('GET', '/api/workbench/titles/audit'))
+  assert.equal(auditRes.status, 404)
+  await assert.rejects(() => access(join(dir, 'titles', 'audit.json')))
 })
 
 test('blocks and silently degrades candidates containing prompt injection, emoji, NN. prefixes, overflow, paths, secrets, URLs, emails, markdown, quotes, and tool calls', async (t) => {
@@ -381,78 +378,31 @@ test('enforces maxConcurrent = 2 limiter, releases slots cleanly, and degrades g
   assert.equal(failed.body.source, 'fallback')
 })
 
-test('audit ledger persists redacted status/token stats and never leaks raw questions, answers, or error text to disk or API response', async (t) => {
+test('retired /api/workbench/titles/audit returns 404 on both transports and never writes an audit file to disk', async (t) => {
   const dir = await makeTempDir(t)
   const auditFile = join(dir, 'titles', 'audit.json')
-  const secretQuestion = '机密原始提问_CANARY_Q_99481：比较病人队列敏感基因突变'
-  const secretResponse = '机密回答正文_CANARY_R_77213：发现三个候选位点'
-  const secretEvidence = '机密实读证据_CANARY_E_55109：表格第42行数值异常'
-  const secretTitle = '对比：病人队列候选位点差异'
-
-  let callNo = 0
-  const { llm } = createMockLlm(() => {
-    callNo += 1
-    if (callNo === 1) {
-      return {
-        text: JSON.stringify({ title: secretTitle }),
-        usage: { inputTokens: 150, outputTokens: 25 },
-      }
-    }
-    if (callNo === 2) {
-      return {
-        text: JSON.stringify({ action: 'keep', title: '队列分析｜位点排查', reason: 'raw_secret_reason_CANARY_REASON' }),
-        usage: { inputTokens: 120, outputTokens: 12 },
-      }
-    }
-    throw new Error('provider boom CANARY_ERROR_TEXT_888')
-  })
-
-  const handler = createCanvasTitleHandler({ llm }, { auditFile })
-
-  await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, {
-    question: secretQuestion,
-    responseExcerpt: secretResponse,
-    evidenceExcerpt: secretEvidence,
-  }))
-  await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_CANVAS_PATH, {
-    currentTitle: '队列分析｜位点排查',
-    nodesSummary: [{ title: secretTitle, question: secretQuestion }],
-  }))
-  await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, {
-    question: secretQuestion,
-    titleLocked: true,
-    currentTitle: secretTitle,
-  }))
-  await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_FRAME_PATH, {
-    nodeTitles: [secretTitle],
+  const { llm } = createMockLlm(() => ({
+    text: JSON.stringify({ title: '对比：病人队列候选位点差异' }),
+    usage: { inputTokens: 150, outputTokens: 25 },
   }))
 
-  const auditRes = await callNodeHandler(handler, makeNodeReq('GET', `${CANVAS_TITLE_AUDIT_PATH}?limit=10`))
-  assert.equal(auditRes.status, 200)
-  assert.equal(auditRes.body.ok, true)
-  assert.equal(auditRes.body.totalCalls, 4)
-  assert.equal(auditRes.body.renamedCount, 1)
-  assert.equal(auditRes.body.keptCount, 1)
-  assert.equal(auditRes.body.lockedCount, 1)
-  assert.equal(auditRes.body.errorCount, 1)
-  assert.equal(auditRes.body.totalInputTokens, 270)
-  assert.equal(auditRes.body.totalOutputTokens, 37)
+  const handler = createCanvasTitleHandler({ llm }, { stateDir: dir, auditFile })
+  const fetchHandler = createCanvasTitleFetchHandler({ llm }, { stateDir: dir, auditFile })
 
-  const diskRaw = await readFile(auditFile, 'utf8')
-  const apiRaw = JSON.stringify(auditRes.body)
-  assert.equal((await stat(auditFile)).mode & 0o777, 0o600)
+  const nodeRes = await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, {
+    question: '比较病人队列敏感基因突变',
+    responseExcerpt: '发现三个候选位点',
+  }))
+  assert.equal(nodeRes.status, 200)
+  assert.equal(nodeRes.body.status, 'renamed')
 
-  for (const canary of [
-    'CANARY_Q_99481',
-    'CANARY_R_77213',
-    'CANARY_E_55109',
-    'CANARY_REASON',
-    'CANARY_ERROR_TEXT_888',
-    secretTitle,
-  ]) {
-    assert.equal(diskRaw.includes(canary), false, `disk audit must not contain "${canary}"`)
-    assert.equal(apiRaw.includes(canary), false, `API audit response must not contain "${canary}"`)
-  }
+  const auditNodeRes = await callNodeHandler(handler, makeNodeReq('GET', '/api/workbench/titles/audit?limit=10'))
+  assert.equal(auditNodeRes.status, 404)
+
+  const auditFetchRes = await fetchHandler(makeFetchReq('GET', '/api/workbench/titles/audit?limit=10'))
+  assert.equal(auditFetchRes.status, 404)
+
+  await assert.rejects(() => access(auditFile))
 })
 
 test('preserves language anti-thrashing, handles confirmation-only canvas turns, comparative replay V2 fallback, and maxInputBytes truncation', async (t) => {
@@ -505,12 +455,12 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
   const dir = await makeTempDir(t)
   const handler = createCanvasTitleHandler({}, { stateDir: dir })
 
-  assert.equal((await callNodeHandler(handler, makeNodeReq('GET', CANVAS_TITLE_AUDIT_PATH, undefined, { host: 'evil.example' }))).status, 403)
+  assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x' }, { host: 'evil.example' }))).status, 403)
   assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x' }, { origin: '' }))).status, 403)
   assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x' }, { origin: 'http://evil.example' }))).status, 403)
-  assert.equal((await callNodeHandler(handler, makeNodeReq('GET', CANVAS_TITLE_AUDIT_PATH, undefined, { 'sec-fetch-site': 'cross-site' }))).status, 403)
+  assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x' }, { 'sec-fetch-site': 'cross-site' }))).status, 403)
   assert.equal((await callNodeHandler(handler, makeNodeReq('GET', CANVAS_TITLE_NODE_PATH))).status, 405)
-  assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_AUDIT_PATH, {}))).status, 405)
+  assert.equal((await callNodeHandler(handler, makeNodeReq('GET', '/api/workbench/titles/audit'))).status, 404)
   assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, '{bad-json'))).status, 400)
   assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
   assert.equal((await callNodeHandler(handler, makeNodeReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x', modelOverride: { provider: 'deepseek' } }))).status, 400)
@@ -519,9 +469,10 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
 
   // Fetch handler (connection.fetch transport)
   const fetchHandler = createCanvasTitleFetchHandler({}, { stateDir: dir })
-  const crossSite = await fetchHandler(makeFetchReq('GET', CANVAS_TITLE_AUDIT_PATH, undefined, { 'sec-fetch-site': 'cross-site' }))
+  const crossSite = await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x' }, { 'sec-fetch-site': 'cross-site' }))
   assert.equal(crossSite.status, 403)
-  assert.equal((await fetchHandler(makeFetchReq('GET', `http://evil.example${CANVAS_TITLE_AUDIT_PATH}`))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', `http://evil.example${CANVAS_TITLE_NODE_PATH}`, { question: 'x' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', '/api/workbench/titles/audit'))).status, 404)
   assert.equal((await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
   assert.equal((await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x', modelOverride: { provider: 'deepseek' } }))).status, 400)
 
@@ -548,7 +499,7 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
   assert.equal(fetchNodeBody.status, 'fallback')
   assert.equal(fetchNodeBody.reason, 'llm_unavailable')
 
-  // registerCanvasTitle registers all 4 exact connection.fetch routes + webServer prefix route
+  // registerCanvasTitle registers all 3 exact connection.fetch routes + webServer prefix route
   const fetchRoutes = []
   const webRoutes = []
   const mockCtx = {
@@ -571,7 +522,6 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
       [CANVAS_TITLE_NODE_PATH, ['POST']],
       [CANVAS_TITLE_CANVAS_PATH, ['POST']],
       [CANVAS_TITLE_FRAME_PATH, ['POST']],
-      [CANVAS_TITLE_AUDIT_PATH, ['GET']],
     ],
   )
   assert.equal(webRoutes.length, 1)
@@ -601,6 +551,15 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
   assert.ok(fullConnRoutes.some(r => r.path === CANVAS_TITLE_NODE_PATH))
   assert.ok(fullConnRoutes.some(r => r.path === CANVAS_TITLE_CANVAS_PATH))
   assert.ok(fullConnRoutes.some(r => r.path === CANVAS_TITLE_FRAME_PATH))
-  assert.ok(fullConnRoutes.some(r => r.path === CANVAS_TITLE_AUDIT_PATH))
+  assert.ok(fullConnRoutes.some(r => r.path === DYNAMIC_SKILL_MOUNT_PATH))
+  assert.ok(fullConnRoutes.some(r => r.path === DYNAMIC_SKILL_MODELS_PATH))
   assert.ok(fullWebRoutes.some(r => r.path === '/thoughtdag/api/workbench/titles'))
+  assert.ok(fullWebRoutes.some(r => r.path === `/thoughtdag${DYNAMIC_SKILL_MODELS_PATH}`))
+
+  // Retired ADR-0015 card-view and 3 /audit endpoints must NOT be registered
+  assert.equal(fullConnRoutes.some(r => r.path === '/api/workbench/titles/audit'), false)
+  assert.equal(fullConnRoutes.some(r => r.path === '/api/domain-skills/audit'), false)
+  assert.equal(fullConnRoutes.some(r => r.path.startsWith('/api/workbench/card-view')), false)
+  assert.equal(fullWebRoutes.some(r => r.path.includes('/card-view')), false)
+  assert.equal(fullWebRoutes.some(r => r.path.includes('/domain-skills/audit')), false)
 })

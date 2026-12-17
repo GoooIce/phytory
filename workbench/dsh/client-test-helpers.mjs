@@ -588,9 +588,30 @@ export async function mountSidebarDirect(t, options = {}) {
   let virtualNow = 0
   let nextTimerId = 1
   const pendingTimers = new Map()
+  const mediaQueries = []
+  const evalMediaQuery = (query, width) => {
+    const maxMatch = /^\(\s*max-width\s*:\s*(\d+)px\s*\)$/.exec(String(query ?? '').trim())
+    if (maxMatch) return width <= Number(maxMatch[1])
+    const minMatch = /^\(\s*min-width\s*:\s*(\d+)px\s*\)$/.exec(String(query ?? '').trim())
+    if (minMatch) return width >= Number(minMatch[1])
+    return false
+  }
   const win = {
     innerWidth: options.viewport?.width ?? 1440,
     innerHeight: options.viewport?.height ?? 800,
+    matchMedia(query) {
+      const listeners = new Set()
+      const mql = {
+        media: String(query),
+        matches: evalMediaQuery(query, win.innerWidth),
+        addEventListener(type, fn) { if (type === 'change') listeners.add(fn) },
+        removeEventListener(type, fn) { if (type === 'change') listeners.delete(fn) },
+        addListener(fn) { listeners.add(fn) },
+        removeListener(fn) { listeners.delete(fn) },
+      }
+      mediaQueries.push({ query: String(query), mql, listeners })
+      return mql
+    },
     setTimeout(fn, ms = 0) {
       const id = nextTimerId++
       pendingTimers.set(id, { id, fn, delay: Number(ms) || 0, due: virtualNow + (Number(ms) || 0) })
@@ -808,6 +829,20 @@ export async function mountSidebarDirect(t, options = {}) {
         entry.fn()
       }
       await mounted.flush()
+    },
+    setViewport({ width, height } = {}) {
+      if (typeof width === 'number') win.innerWidth = width
+      if (typeof height === 'number') win.innerHeight = height
+      for (const entry of mediaQueries) {
+        const nextMatches = evalMediaQuery(entry.query, win.innerWidth)
+        if (nextMatches !== entry.mql.matches) {
+          entry.mql.matches = nextMatches
+          const ev = { matches: nextMatches, media: entry.query }
+          for (const fn of entry.listeners) fn(ev)
+        }
+      }
+      for (const fn of windowListeners.get('resize') ?? []) fn({ type: 'resize' })
+      return mounted.rerender()
     },
     dispatchWindowEvent(type, detail) {
       for (const fn of windowListeners.get(type) ?? []) fn({ type, detail })

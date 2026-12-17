@@ -60,9 +60,12 @@ import { useWorkbench } from '../store.ts';
 import { dispatchGenerativeSurfaceIntent } from '../lib/generative-surface-host.ts';
 
 export interface SessionChatPaneProps {
+  id?: string;
   workspaceId: string | null;
   sessionId: string | null;
   locale: WorkbenchLocale;
+  collapsed?: boolean;
+  onCollapseChat?: () => void;
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
@@ -333,9 +336,12 @@ export function applySessionChatGenerativeIntent(
 }
 
 export function SessionChatPane({
+  id,
   workspaceId,
   sessionId,
   locale,
+  collapsed = false,
+  onCollapseChat,
   onSelectSession,
   onSendTurnToCanvas,
   onOpenCanvasNode,
@@ -819,8 +825,10 @@ export function SessionChatPane({
 
   return (
     <aside
+      id={id}
       className="wb-session-chat-pane"
       data-session-chat-pane=""
+      hidden={collapsed || undefined}
       aria-label={isEn ? 'Session Chat' : '会话栏'}
     >
       {/* Chat Pane Header */}
@@ -890,6 +898,19 @@ export function SessionChatPane({
               </div>
             )}
           </div>
+          {onCollapseChat ? (
+            <button
+              type="button"
+              className="wb-report-foot-btn wb-session-chat-collapse-btn"
+              data-session-chat-collapse=""
+              aria-label={isEn ? 'Collapse chat pane' : '折叠对话栏'}
+              title={isEn ? 'Collapse chat pane' : '折叠对话栏'}
+              onClick={onCollapseChat}
+            >
+              <Icon name="chevron-right" size={13} />
+              <span>{isEn ? 'Hide' : '收起'}</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="wb-session-chat-head-actions">
@@ -1011,21 +1032,6 @@ export function SessionChatPane({
           <div className="wb-report-loading-well" role="status">
             <div className="wb-report-linear-bar" aria-hidden="true" />
             <div className="wb-report-skeleton-line" />
-          </div>
-        ) : null}
-
-        {!loadingLog && parsedSession.turns.length === 0 && !sending ? (
-          <div className="wb-session-chat-empty" data-session-chat-empty="">
-            <p className="wb-session-chat-empty-title">
-              {sessionId
-                ? (isEn ? `Session ${sessionId} ready` : `会话 ${sessionId} 已就绪`)
-                : (isEn ? 'Start a linear conversation alongside the Exploration Stage' : '在右侧展开线性对话，实时联动探索舞台')}
-            </p>
-            <p className="wb-session-chat-empty-desc">
-              {isEn
-                ? 'Cite any report card from the center stage, invoke / Phytory Skills, or reference @ workspace files.'
-                : '可点击中栏卡片「引用到右侧」带入筛选与明细行，也可使用 / 禾络技能或 @ 工作区文件。新图表与筛选指令将实时推送到中栏。'}
-            </p>
           </div>
         ) : null}
 

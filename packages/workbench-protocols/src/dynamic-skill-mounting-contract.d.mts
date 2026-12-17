@@ -23,6 +23,11 @@ export type DynamicSkillDriver =
 
 export type DynamicSkillBuiltinPreset = 'standard' | 'ptc' | 'minimal' | 'cordis';
 
+export type FastDecisionStrategy =
+  | 'auto'
+  | 'magpie_only'
+  | 'custom_systemone';
+
 export interface MountedSkillSummary {
   readonly id: string;
   readonly subdomain: string;
@@ -45,17 +50,6 @@ export interface DynamicSkillMountResult {
   readonly turnUiHint?: TurnUiRoutingDecision;
 }
 
-export interface DynamicSkillAuditEntry {
-  readonly timestamp: string;
-  readonly agentPreset: string;
-  readonly routeKind: DynamicSkillRouteKind;
-  readonly driver: DynamicSkillDriver;
-  readonly durationMs: number;
-  readonly mountedSkillIds: readonly string[];
-  readonly phase: DynamicSkillMountPhase;
-  readonly reasonCode: string;
-}
-
 export interface Stage1CandidateSkill {
   readonly name: string;
   readonly group?: string | null;
@@ -75,8 +69,9 @@ export declare const DYNAMIC_SKILL_MOUNT_PHASES: readonly DynamicSkillMountPhase
 export declare const DYNAMIC_SKILL_ROUTE_KINDS: readonly DynamicSkillRouteKind[];
 export declare const DYNAMIC_SKILL_DRIVERS: readonly DynamicSkillDriver[];
 export declare const DYNAMIC_SKILL_BUILTIN_PRESETS: readonly DynamicSkillBuiltinPreset[];
+export declare const FAST_DECISION_STRATEGIES: readonly FastDecisionStrategy[];
 export declare const DYNAMIC_SKILL_MOUNT_PATH: '/api/domain-skills/mount';
-export declare const DYNAMIC_SKILL_AUDIT_PATH: '/api/domain-skills/audit';
+export declare const DYNAMIC_SKILL_MODELS_PATH: '/api/domain-skills/models';
 export declare const DYNAMIC_SKILL_MAX_MOUNTED: 3;
 export declare const DYNAMIC_SKILL_STAGE1_BATCH_SIZE: 120;
 export declare const DYNAMIC_SKILL_STAGE1_TOP_K: 5;
@@ -90,6 +85,7 @@ export declare const DYNAMIC_SKILL_STAGE2_MAX_INPUT_BYTES: number;
 export declare function isValidDynamicSkillMountPhase(value: unknown): value is DynamicSkillMountPhase;
 export declare function isValidDynamicSkillRouteKind(value: unknown): value is DynamicSkillRouteKind;
 export declare function isValidDynamicSkillDriver(value: unknown): value is DynamicSkillDriver;
+export declare function isValidFastDecisionStrategy(value: unknown): value is FastDecisionStrategy;
 export declare function isBuiltinGeneralPreset(presetId: unknown): boolean;
 export declare function extractExplicitSlashSkillNames(prompt: unknown): string[];
 export declare function isGreetingOrUltraShortAck(prompt: unknown): boolean;
@@ -182,5 +178,3 @@ export declare function renderDynamicSkillContent(skill: {
     | { kind: 'opaque'; description: string };
   content: string;
 }): string;
-
-export declare function sanitizeDynamicSkillAuditEntry(raw?: Record<string, unknown>): DynamicSkillAuditEntry;

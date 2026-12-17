@@ -88,7 +88,6 @@ import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
 import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
-import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import type { RefObject } from 'react';
 
 export type { RightDrawerTab };
@@ -273,19 +272,6 @@ export function CanvasRightDrawer({
       hasExecution,
     }));
   }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
-
-  const cardAnchorMap = useMemo<ReadonlyMap<number, string> | undefined>(() => {
-    if (!isThoughtDetailNode || !node.data.response) return undefined;
-    const sliced = sliceMarkdownForCardView(node.data.response);
-    if (sliced.blocks.length === 0) return undefined;
-    const map = new Map<number, string>();
-    for (const block of sliced.blocks) {
-      if (!map.has(block.anchorMatch.blockIndex)) {
-        map.set(block.anchorMatch.blockIndex, block.anchorId);
-      }
-    }
-    return map.size > 0 ? map : undefined;
-  }, [isThoughtDetailNode, node.data.response]);
 
   useEffect(() => {
     if (focusSection === 'premise-drift' && driftSectionRef.current) {
@@ -996,7 +982,6 @@ export function CanvasRightDrawer({
                   <SafeMarkdownView
                     text={node.data.response}
                     citationContext={answerCitationContext}
-                    cardAnchors={cardAnchorMap}
                     highlightedAnchorId={focusAnchorId ?? null}
                     generativeUi={{
                       mode: 'interactive',
@@ -1010,6 +995,19 @@ export function CanvasRightDrawer({
                         locale,
                         canMutate: capabilities.canMutateNode,
                         cardArchived: Boolean(node.data.archived),
+                        ...(capabilities.canOpenFullscreen && supportsCardFullscreen
+                          ? {
+                              onOpenFullscreen: (triggerEl?: HTMLElement) => {
+                                if (onOpenFullscreen) {
+                                  onOpenFullscreen((triggerEl ?? drawerAsideRef.current) as HTMLElement);
+                                } else {
+                                  defaultInspectorShell.switchDrawerToFullscreen(node.id, {
+                                    returnFocusEl: triggerEl ?? null,
+                                  });
+                                }
+                              },
+                            }
+                          : {}),
                       },
                     }}
                   />

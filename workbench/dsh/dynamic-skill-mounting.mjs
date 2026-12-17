@@ -1,10 +1,10 @@
 /**
  * Unified Host Pre-Turn Router: Dual-Driver Dynamic Skill Mounting + System One
  * `<turn_ui_hint>` UI Routing, shared one-shot turn injection staging, unbound
- * session artifact sandbox provisioning, atomic `0o600` redacted JSONL audit log,
- * and HTTP routes (`POST /thoughtdag/api/domain-skills/mount`,
- * `GET /thoughtdag/api/domain-skills/audit`) across built-in execution presets
- * (`standard`, `ptc`, `minimal`, `cordis`) (ADR-0018 / ADR-0019 / ADR-0034 Clause 4, #259).
+ * session artifact sandbox provisioning, and HTTP routes
+ * (`POST /thoughtdag/api/domain-skills/mount`,
+ * `GET /thoughtdag/api/domain-skills/models`) across built-in execution presets
+ * (`standard`, `ptc`, `minimal`, `cordis`) (ADR-0018 / ADR-0019 / ADR-0034 / ADR-0037).
  *
  * Strict invariants:
  *   - Discovers candidate skills from workspace/user `.dsh/skills/`, native Cordis
@@ -23,14 +23,13 @@
  *     `<turn_ui_hint>` (`source.kind: 'phytory-turn-ui-hint'`) without mutating user prompt
  *     text, Output Citation truth source, static `ctx.systemPrompt` (KV-cache invariant),
  *     or calling `ctx.skills.invalidate()`.
- *   - Atomic `0o600` JSONL audit log strictly allowlisting 8 non-sensitive metadata fields.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
-  DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MAX_MOUNTED,
+  DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   DYNAMIC_SKILL_NAME_RE,
   DYNAMIC_SKILL_STAGE1_BATCH_SIZE,
@@ -55,7 +54,6 @@ import {
   parseStage2LlmResponse,
   partitionSkillCatalogIntoBatches,
   renderDynamicSkillContent,
-  sanitizeDynamicSkillAuditEntry,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
 import {
   buildSessionArtifactScopeId,
@@ -97,20 +95,15 @@ import {
   resolveWorkspaceCwd,
   safeService,
 } from './host-utils.mjs'
-import {
-  createRedactedJsonlAuditStore,
-  resolveDefaultAuditFilePath,
-} from './redacted-audit-store.mjs'
 
 export {
-  DYNAMIC_SKILL_AUDIT_PATH,
+  DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   TURN_UI_HINT_SOURCE_KIND,
   TURN_UI_ROUTING_TIMEOUT_MS,
 }
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024
-const DEFAULT_MAX_AUDIT_EVENTS = 500
 const DEFAULT_STAGING_TTL_MS = 120_000
 const DEFAULT_MAX_STAGED_ENTRIES = 512
 const DEFAULT_MAX_CONCURRENT = 8
@@ -320,12 +313,6 @@ async function executeNamedDecisionBatch(
   }
 }
 
-// --- Atomic 0o600 redacted JSONL audit log ---
-
-function defaultAuditFilePath(config = {}) {
-  return resolveDefaultAuditFilePath(config, 'dynamic-skills', 'audit.jsonl')
-}
-
 // --- One-shot bounded staging store for pre-routed turns ---
 
 function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAULT_MAX_STAGED_ENTRIES } = {}) {
@@ -429,8 +416,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const turnUiEnabled = config.enableTurnUiRouting !== false
   const maxConcurrent = toPositiveInt(config.maxConcurrent, DEFAULT_MAX_CONCURRENT, 32)
   const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 1024)
-  const maxAuditEvents = toPositiveInt(config.maxAuditEvents, DEFAULT_MAX_AUDIT_EVENTS, 2000)
   const stagingTtlMs = toPositiveInt(config.stagingTtlMs, DEFAULT_STAGING_TTL_MS, 600_000)
+  const discoveryTimeoutMs = toPositiveInt(config.discoveryTimeoutMs, Math.min(2000, stage1TimeoutMs), 60_000)
   const defaultStrategy = typeof config.strategy === 'string' && config.strategy.trim() ? config.strategy.trim() : 'auto'
   const renderSkillFn = typeof config.renderSkillContent === 'function'
     ? config.renderSkillContent
@@ -447,19 +434,13 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     maxOutputTokens,
     timeoutMs: totalTimeoutMs,
     callTimeoutMs: stage1TimeoutMs,
-    discoveryTimeoutMs: Math.min(2000, stage1TimeoutMs),
+    discoveryTimeoutMs,
     maxConcurrent,
     concurrencyPolicy: 'queue',
     fetch: config.fetch,
     resolveMagpieProfile: config.resolveMagpieProfile,
     provider: config.provider,
     model: config.model,
-  })
-
-  const auditStore = createRedactedJsonlAuditStore({
-    filePath: defaultAuditFilePath(config),
-    maxEvents: maxAuditEvents,
-    sanitizeEntry: sanitizeDynamicSkillAuditEntry,
   })
 
   const stagingStore = createStagingStore({
@@ -991,7 +972,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     turnKey = null,
     prompt = '',
     stage = true,
-    recordAudit = true,
   }) {
     const decisionDurationMs = (
       forceZeroDuration
@@ -1028,19 +1008,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
 
     const publicResult = injectionToken ? { ...result, injectionToken } : result
-
-    if (recordAudit) {
-      await auditStore.append({
-        timestamp: new Date().toISOString(),
-        agentPreset,
-        routeKind,
-        driver,
-        durationMs: decisionDurationMs,
-        mountedSkillIds: mountedSkills.map((s) => s.id),
-        phase,
-        reasonCode: safeReason,
-      })
-    }
 
     return {
       result: publicResult,
@@ -1537,7 +1504,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
   }
 
-  async function mountForTurnInternal(rawRequest = {}, { stage = true, recordAudit = true } = {}) {
+  async function mountForTurnInternal(rawRequest = {}, { stage = true } = {}) {
     const startedAt = Date.now()
     const request = isPlainObject(rawRequest) ? rawRequest : {}
     const rawPreset = typeof request.agentPreset === 'string' && request.agentPreset.trim()
@@ -1564,7 +1531,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       parentSignal,
     })
 
-    // Single outcome finalizer for all routing branches, staging, and redacted audit logging.
+    // Single outcome finalizer for all routing branches and staging.
     return finalizeOutcome({
       agentPreset: rawPreset,
       ...skillDecision,
@@ -1574,13 +1541,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       turnKey,
       prompt,
       stage,
-      recordAudit,
     })
   }
 
   async function mountForTurn(request = {}) {
     try {
-      const outcome = await mountForTurnInternal(request, { stage: true, recordAudit: true })
+      const outcome = await mountForTurnInternal(request, { stage: true })
       return outcome.result
     } catch {
       const preset = typeof request?.agentPreset === 'string' && request.agentPreset.trim()
@@ -1660,7 +1626,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
               workspaceSignals,
               signal,
             },
-            { stage: false, recordAudit: true },
+            { stage: false },
           )
           renderedSkills = outcome.renderedSkills
           renderedTurnUiHint = outcome.renderedTurnUiHint ?? null
@@ -1712,7 +1678,13 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
   }
 
+  async function getModels({ refresh = false } = {}, signal) {
+    return decisionClient.getModels({ refresh, signal })
+  }
+
   return {
+    getModels,
+    clearDiscoveryCache: () => decisionClient.clearDiscoveryCache(),
     mountForTurn,
     mountForTurnInternal,
     createPreStepHandler,
@@ -1720,8 +1692,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     consumeStagedInjection: (query) => stagingStore.consume(query),
     stagedCount: () => stagingStore.size(),
     clearStaged: () => stagingStore.clear(),
-    readAuditEntries: (limit) => auditStore.readRecent(limit),
-    auditFilePath: auditStore.filePath,
   }
 }
 
@@ -1797,15 +1767,14 @@ function buildDynamicSkillTransportOptions(service, config = {}) {
         },
       },
       {
-        path: DYNAMIC_SKILL_AUDIT_PATH,
+        path: DYNAMIC_SKILL_MODELS_PATH,
         methods: ['GET'],
-        label: 'skills: redacted audit',
-        webServerLabel: 'workbench dynamic skill audit',
-        async handle({ searchParams }) {
-          const rawLimit = searchParams.get('limit')
-          const limit = rawLimit !== null ? Number(rawLimit) : 50
-          const entries = await service.readAuditEntries(limit)
-          return { ok: true, entries }
+        label: 'skills: fast decision models discovery',
+        webServerLabel: 'workbench fast decision models',
+        handle({ searchParams, signal }) {
+          const refreshParam = searchParams.get('refresh')
+          const refresh = refreshParam === '1' || refreshParam === 'true'
+          return service.getModels({ refresh }, signal)
         },
       },
     ],
@@ -1848,7 +1817,7 @@ export function createDynamicSkillMountingFetchHandler(ctx, config = {}, existin
  * System One `<turn_ui_hint>` routing), single `agent/pre-step` injector, and
  * HTTP endpoints on `dsh`:
  *   - `POST /thoughtdag/api/domain-skills/mount` (and `/api/domain-skills/mount`)
- *   - `GET  /thoughtdag/api/domain-skills/audit` (and `/api/domain-skills/audit`)
+ *   - `GET  /thoughtdag/api/domain-skills/models` (and `/api/domain-skills/models`)
  */
 export function registerDynamicSkillMounting(ctx, config = {}) {
   const service = createDynamicSkillMountingService(ctx, config)

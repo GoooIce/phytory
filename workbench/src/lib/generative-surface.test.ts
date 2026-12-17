@@ -2714,3 +2714,254 @@ test('ADR-0037 T2 (#277): Route A DataTable (stable sort, search/range filter, r
   );
   assert.match(badRangeHtml, /data-bad-slider-fallback=""/);
 });
+
+test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summary preview (title, KPIs, filter state, CTA), plain text clamps deterministically, and Drawer enables @CiteEntity + 3 header upgrade actions', async () => {
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const { ThoughtNodeCard } = await import('../canvas/nodes/ThoughtNodeCard.tsx');
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { decodeGraph } = await import('./model.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
+  const {
+    canDispatchGenerativeSurfaceIntent,
+    dispatchGenerativeSurfaceIntent,
+    resolveGenerativeSurfaceHostBinding,
+  } = await import('./generative-surface-host.ts');
+
+  const explorationMarkdown = [
+    '已完成亚组敏感性核查，摘要如下：',
+    '',
+    '```phytory-ui viewId=subgroup-sensitivity title="亚组敏感性分析"',
+    '$grp = "全部"',
+    'f1 = FilterSelect("亚组", $grp, ["全部", "高危队列", "低危队列"])',
+    'k1 = KpiStrip([{ label: "样本量", value: 128, unit: "例" }, { label: "效应量", value: "+14%", tone: "ok" }])',
+    'a1 = ActionButton("引用样本 S-101", @CiteEntity("sample", "S-101", "样本 S-101"))',
+    'root = Stack([f1, k1, a1])',
+    '```',
+  ].join('\n');
+
+  const longPlainMarkdown = Array.from(
+    { length: 8 },
+    (_, i) => `第 ${i + 1} 段：在对照组与干预组的敏感性检验中，各分层模型保持一致方向且残差分布符合正态假设。`,
+  ).join('\n\n');
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-gen-preview',
+        position: { x: 80, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '分析各亚组敏感性指标',
+          response: explorationMarkdown,
+          summary: '亚组效应一致',
+          dshSessionId: 'sess-t2-canvas',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'thought-plain-long',
+        position: { x: 540, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '解释残差检验结果',
+          response: longPlainMarkdown,
+          summary: '残差符合正态假设',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'composed-cite-target',
+        position: { x: 1000, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '组合探索视图',
+          response: '',
+          canvasResearchView: {
+            version: 1,
+            viewId: 'cv-1',
+            declarations: [],
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const genNode = decoded.nodes[0];
+  const plainNode = decoded.nodes[1];
+  const composedNode = decoded.nodes[2];
+
+  try {
+    useSessionStageStore.getState().reset();
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'project',
+      projectId: 'proj-t2-275',
+      phytoryWorkspaceId: 'ws-t2-275',
+      locale: 'zh',
+      route: 'canvas',
+      nodes: [genNode, plainNode, composedNode],
+      edges: [],
+    });
+
+    // 1. 408px ThoughtNodeCard renders compact summary preview instead of blind-box grey chip
+    const genCardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, { id: genNode.id, data: genNode.data, selected: false }),
+      ),
+    );
+    assert.match(genCardHtml, /data-thought-phytory-ui-chip="thought-gen-preview"/);
+    assert.match(genCardHtml, /data-gen-thought-preview=""/);
+    assert.match(genCardHtml, /data-gen-preview-title=""[^>]*>亚组敏感性分析</);
+    assert.match(genCardHtml, /data-gen-preview-kpis=""/);
+    assert.match(genCardHtml, /样本量/);
+    assert.match(genCardHtml, /128/);
+    assert.match(genCardHtml, /效应量/);
+    assert.match(genCardHtml, /\+14%/);
+    assert.match(genCardHtml, /data-gen-preview-state=""/);
+    assert.match(genCardHtml, /亚组/);
+    assert.match(genCardHtml, /全部/);
+    assert.match(genCardHtml, /data-gen-preview-cta=""/);
+    assert.doesNotMatch(genCardHtml, /生成式探索块 · 在详情中交互查看/);
+    assert.doesNotMatch(genCardHtml, /data-generative-surface=/);
+    assert.doesNotMatch(genCardHtml, /root = Stack/);
+
+    // 2. Long plain-text ThoughtNodeCard renders deterministic height-clamped preview without card-view toggle bar
+    const plainCardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, { id: plainNode.id, data: plainNode.data, selected: false }),
+      ),
+    );
+    assert.match(plainCardHtml, /data-thought-response-layout="compact-clamped"/);
+    assert.match(plainCardHtml, /data-card-view-open-full="thought-plain-long"/);
+    assert.doesNotMatch(plainCardHtml, /data-card-view-bar=|data-card-view-mode-btn=/);
+
+    // 3. CanvasRightDrawer enables @CiteEntity (not disabled) and renders 3 upgrade actions in exploration block header
+    let fullscreenTriggered = false;
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(CanvasRightDrawer, {
+        node: genNode,
+        onOpenFullscreen: () => { fullscreenTriggered = true; },
+        onClose: () => {},
+      }),
+    );
+    assert.match(
+      drawerHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本 S-101<\/button>/,
+      '@CiteEntity ActionButton must be enabled inside CanvasRightDrawer',
+    );
+    assert.match(drawerHtml, /data-gen-drawer-fullscreen="1"/);
+    assert.match(drawerHtml, /data-gen-send-exploration-stage="1"/);
+    assert.match(drawerHtml, /发送到探索舞台/);
+    assert.match(drawerHtml, /data-gen-detach-composed="1"/);
+    assert.match(drawerHtml, /拆为组合视图/);
+
+    // 4. @CiteEntity host capability + dispatch works for BOTH canvas-node and canvas-composed
+    const canvasNodeTarget = {
+      kind: 'canvas-node' as const,
+      nodeId: genNode.id,
+      node: genNode,
+      workspaceId: 'ws-t2-275',
+      containerSurface: 'drawer' as const,
+      locale: 'zh' as const,
+      canMutate: true,
+      onOpenFullscreen: () => { fullscreenTriggered = true; },
+    };
+    const canvasComposedTarget = {
+      kind: 'canvas-composed' as const,
+      nodeId: composedNode.id,
+      workspaceId: 'ws-t2-275',
+      containerSurface: 'canvas-card' as const,
+      locale: 'zh' as const,
+      canMutate: true,
+    };
+    const citeIntent = {
+      type: 'cite_entity' as const,
+      entity: { key: 'sample', value: 'S-101', label: '样本 S-101' },
+    };
+
+    assert.equal(canDispatchGenerativeSurfaceIntent(citeIntent, canvasNodeTarget), true);
+    assert.equal(canDispatchGenerativeSurfaceIntent(citeIntent, canvasComposedTarget), true);
+
+    const nodeCiteRes = dispatchGenerativeSurfaceIntent(citeIntent, canvasNodeTarget);
+    assert.equal(nodeCiteRes.status, 'spawned');
+    if (nodeCiteRes.status === 'spawned') {
+      const child = useWorkbench.getState().nodes.find((n) => n.id === nodeCiteRes.draftId);
+      assert.ok(child, 'canvas-node @CiteEntity must spawn an editable follow-up branch draft');
+      const draftText = child.data.questionDraft?.branchDraftText ?? child.data.question ?? '';
+      assert.match(draftText, /样本 S-101/);
+      assert.match(draftText, /sample=S-101/);
+      assert.equal(child.data.dshTurnState ?? 'idle', 'idle');
+    }
+
+    const composedCiteRes = dispatchGenerativeSurfaceIntent(citeIntent, canvasComposedTarget);
+    assert.equal(composedCiteRes.status, 'spawned');
+    if (composedCiteRes.status === 'spawned') {
+      const child = useWorkbench.getState().nodes.find((n) => n.id === composedCiteRes.draftId);
+      assert.ok(child, 'canvas-composed @CiteEntity must spawn an editable follow-up draft');
+      const draftText = child.data.questionDraft?.branchDraftText ?? child.data.questionDraft?.branchQuestionText ?? child.data.question ?? '';
+      assert.match(draftText, /样本 S-101/);
+      assert.ok(
+        useWorkbench.getState().edges.some((e) => e.source === composedNode.id && e.target === composedCiteRes.draftId),
+        'canvas-composed @CiteEntity must link provenance edge to spawned draft',
+      );
+    }
+
+    // 5. Header upgrade actions: Fullscreen, Send to Exploration Stage, Detach to Composed View Node
+    const binding = resolveGenerativeSurfaceHostBinding(canvasNodeTarget);
+    assert.ok(binding.onOpenFullscreenFence);
+    binding.onOpenFullscreenFence?.();
+    assert.equal(fullscreenTriggered, true);
+
+    const fencePayload = {
+      code: '$grp = "全部"\nk1 = KpiStrip([{ label: "样本量", value: 128 }])\nroot = Stack([k1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sensitivity',
+      title: '亚组敏感性分析',
+    };
+
+    assert.ok(binding.onDetachUiFenceToComposedNode);
+    binding.onDetachUiFenceToComposedNode?.(fencePayload);
+    const detachedNode = useWorkbench.getState().nodes.find((n) => n.data.canvasResearchView !== undefined && n.id !== composedNode.id);
+    assert.ok(detachedNode, 'Detach to Composed View Node must create a Composed View Node on canvas');
+    assert.ok(
+      useWorkbench.getState().edges.some((e) => e.source === genNode.id && e.target === detachedNode.id),
+      'Detached Composed View Node must keep provenance edge from source Thought Node',
+    );
+
+    assert.ok(binding.onSendUiFenceToExplorationStage);
+    binding.onSendUiFenceToExplorationStage?.(fencePayload);
+    const stageSlice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey('ws-t2-275')];
+    assert.ok(stageSlice, 'Send to Exploration Stage must populate workspace stage slice');
+    assert.equal(stageSlice.focusedReportId, 'subgroup-sensitivity');
+    assert.equal(useWorkbench.getState().route, 'session');
+    assert.ok(
+      useWorkbench.getState().toasts.some((t) => t.text.includes('探索舞台')),
+      'Send to Exploration Stage toast must use 探索舞台 wording',
+    );
+
+    // 6. SafeMarkdownView compact-chip mode also renders extracted preview summary
+    const compactMdHtml = renderToStaticMarkup(
+      React.createElement(SafeMarkdownView, {
+        text: explorationMarkdown,
+        generativeUi: { mode: 'compact-chip' },
+      }),
+    );
+    assert.match(compactMdHtml, /data-gen-thought-preview=""/);
+    assert.match(compactMdHtml, /亚组敏感性分析/);
+    assert.match(compactMdHtml, /128/);
+  } finally {
+    useSessionStageStore.getState().reset();
+    resetWorkbenchStore();
+  }
+});

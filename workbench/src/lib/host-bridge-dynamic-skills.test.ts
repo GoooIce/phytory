@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  fetchDynamicSkillAudit,
+  fetchFastDecisionModels,
   mountDynamicDomainSkills,
 } from './host-bridge.ts';
+import * as hostBridge from './host-bridge.ts';
 import { parseSessionJsonl } from './session-turns.ts';
 
 test('mountDynamicDomainSkills posts under built-in general presets to /thoughtdag/api/domain-skills/mount and parses sanitized result', async () => {
@@ -86,27 +87,43 @@ test('mountDynamicDomainSkills fails open on network failure or HTTP 500 without
   assert.deepEqual(errRes.mountedSkills, []);
 });
 
-test('fetchDynamicSkillAudit reads redacted audit entries and fails open on error', async () => {
-  const okFetch: typeof fetch = async () => new Response(JSON.stringify({
-    ok: true,
-    entries: [
-      {
-        timestamp: '2026-12-05T10:00:00.000Z',
-        agentPreset: 'standard',
-        routeKind: 'two_stage',
-        driver: 'decisions',
-        durationMs: 120,
-        mountedSkillIds: ['smoke-check'],
-        phase: 'mounted',
-        reasonCode: 'ok',
-      },
-    ],
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
+test('fetchFastDecisionModels probes /thoughtdag/api/domain-skills/models (+ ?refresh=1) and retired fetchDynamicSkillAudit is removed', async () => {
+  assert.equal('fetchDynamicSkillAudit' in hostBridge, false);
 
-  const audit = await fetchDynamicSkillAudit(10, { fetchImpl: okFetch });
-  assert.equal(audit.ok, true);
-  assert.equal(audit.entries.length, 1);
-  assert.equal(audit.entries[0]?.agentPreset, 'standard');
+  const seenUrls: string[] = [];
+  const okFetch: typeof fetch = async (input) => {
+    seenUrls.push(String(input));
+    return new Response(JSON.stringify({
+      ok: true,
+      magpieConnected: true,
+      magpieOrigin: 'http://127.0.0.1:3425',
+      decisionModels: [
+        { id: 'clef-flash', name: 'Clef Flash', provider: 'magpie', isGroup: false, endpoints: ['/v1/decisions'] },
+      ],
+      llmFallbackAvailable: true,
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const res1 = await fetchFastDecisionModels({}, { fetchImpl: okFetch });
+  assert.equal(res1.ok, true);
+  if (res1.ok) {
+    assert.equal(res1.data.magpieConnected, true);
+    assert.equal(res1.data.decisionModels.length, 1);
+    assert.equal(res1.data.decisionModels[0]?.id, 'clef-flash');
+  }
+
+  const res2 = await fetchFastDecisionModels({ refresh: true }, { fetchImpl: okFetch });
+  assert.equal(res2.ok, true);
+  assert.deepEqual(seenUrls, [
+    '/thoughtdag/api/domain-skills/models',
+    '/thoughtdag/api/domain-skills/models?refresh=1',
+  ]);
+
+  const offlineRes = await fetchFastDecisionModels({}, {
+    fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+  });
+  assert.equal(offlineRes.ok, false);
+  if (!offlineRes.ok) assert.equal(offlineRes.offline, true);
 });
 
 test('parseSessionJsonl ignores skill-invocation messages so original prompt & Output Citation stay byte-for-byte unpolluted', () => {

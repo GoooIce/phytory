@@ -3,7 +3,6 @@ import { dirname } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  CANVAS_TITLE_AUDIT_PATH,
   CANVAS_TITLE_CANVAS_PATH,
   CANVAS_TITLE_FRAME_PATH,
   CANVAS_TITLE_NODE_PATH,
@@ -15,8 +14,8 @@ import {
   type FrameTitleResponse,
   type NodeTitleRequest,
   type NodeTitleResponse,
-  type TitleAuditFetchResult,
 } from './canvas-title-client.ts';
+import * as canvasTitleClientModule from './canvas-title-client.ts';
 import { createCanvasTitleOrchestrator } from './canvas-title-orchestrator.ts';
 import { createWorkbenchProject, listPersistedProjects } from './graph-storage.ts';
 import { DEFAULT_CANVAS_TITLE, decodeGraph, type WorkbenchNode } from './model.ts';
@@ -111,7 +110,6 @@ function makeStubClient(handlers: {
   onNode?: (req: NodeTitleRequest) => Promise<NodeTitleResponse | null> | NodeTitleResponse | null;
   onCanvas?: (req: CanvasTitleRequest) => Promise<CanvasTitleResponse | null> | CanvasTitleResponse | null;
   onFrame?: (req: FrameTitleRequest) => Promise<FrameTitleResponse | null> | FrameTitleResponse | null;
-  onAudit?: (limit?: number) => Promise<TitleAuditFetchResult> | TitleAuditFetchResult;
 } = {}) {
   const calls = {
     node: [] as NodeTitleRequest[],
@@ -154,24 +152,6 @@ function makeStubClient(handlers: {
         source: 'auto',
         reason: 'ok',
         durationMs: 38,
-      };
-    },
-    async fetchAuditSummary(limit) {
-      if (handlers.onAudit) return handlers.onAudit(limit);
-      return {
-        ok: true,
-        data: {
-          ok: true,
-          totalCalls: 0,
-          renamedCount: 0,
-          keptCount: 0,
-          lockedCount: 0,
-          fallbackCount: 0,
-          errorCount: 0,
-          totalInputTokens: 0,
-          totalOutputTokens: 0,
-          recentEvents: [],
-        },
       };
     },
   };
@@ -259,20 +239,6 @@ test('canvas-title HTTP client targets exact host routes with same-origin creden
       if (input.includes(CANVAS_TITLE_FRAME_PATH)) {
         return new Response(JSON.stringify({ ok: true, status: 'renamed', title: '实验：对照分组评估', source: 'auto', reason: 'ok', durationMs: 19 }), { status: 200 });
       }
-      if (input.includes(CANVAS_TITLE_AUDIT_PATH)) {
-        return new Response(JSON.stringify({
-          ok: true,
-          totalCalls: 3,
-          renamedCount: 2,
-          keptCount: 1,
-          lockedCount: 0,
-          fallbackCount: 0,
-          errorCount: 0,
-          totalInputTokens: 420,
-          totalOutputTokens: 64,
-          recentEvents: [],
-        }), { status: 200 });
-      }
       return new Response('not found', { status: 404 });
     },
   });
@@ -296,12 +262,8 @@ test('canvas-title HTTP client targets exact host routes with same-origin creden
 
   const frameRes = await client.requestFrameTitle({ nodeTitles: ['分析：差异表达检验'] });
   assert.equal(frameRes?.title, '实验：对照分组评估');
-
-  const auditRes = await client.fetchAuditSummary(10);
-  assert.equal(auditRes.ok, true);
-  if (auditRes.ok) {
-    assert.equal(auditRes.data.totalInputTokens, 420);
-  }
+  assert.equal('CANVAS_TITLE_AUDIT_PATH' in canvasTitleClientModule, false);
+  assert.equal('fetchAuditSummary' in client, false);
 
   // Offline / network throw / non-JSON degradation must never throw unhandled errors
   const offlineClient = createCanvasTitleClient({
@@ -311,16 +273,12 @@ test('canvas-title HTTP client targets exact host routes with same-origin creden
   assert.equal(await offlineClient.requestNodeTitle({ question: 'offline' }), null);
   assert.equal(await offlineClient.requestCanvasTitle({ nodesSummary: [{ title: 'x' }] }), null);
   assert.equal(await offlineClient.requestFrameTitle({ nodeTitles: ['x'] }), null);
-  const offlineAudit = await offlineClient.fetchAuditSummary();
-  assert.equal(offlineAudit.ok, false);
-  if (!offlineAudit.ok) assert.equal(offlineAudit.offline, true);
 
   const badJsonClient = createCanvasTitleClient({
     baseUrl: 'http://127.0.0.1:3092',
     fetcher: async () => new Response('<html>502 Bad Gateway</html>', { status: 200 }),
   });
   assert.equal(await badJsonClient.requestNodeTitle({ question: 'bad-json' }), null);
-  assert.equal((await badJsonClient.fetchAuditSummary()).ok, false);
 });
 
 test('Thought Node lifecycle: instant deterministic fallback on send, 1 LLM call ONLY on completed, zero on error/cancelled, replayOf baseline forwarding', async () => {
@@ -1083,7 +1041,6 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { AutoTitlingSettingsCard } from '../evidence/SettingsRoute.tsx';
-      import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
       import { useWorkbench } from '../store.ts';
 
       function withStore(patch: Record<string, unknown>, fn: () => string): string {
@@ -1112,123 +1069,44 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
       };
 
       export function renderStates() {
-        const enabledWithAudit = withStore({ autoTitleEnabled: true, autoTitleModel: '' }, () =>
+        const enabledHtml = withStore({ autoTitleEnabled: true, autoTitleModel: '' }, () =>
           renderToStaticMarkup(React.createElement(AutoTitlingSettingsCard, {
             modelCatalog: catalog,
             resolvedHostDefault: resolvedDefault,
             modelsLoading: false,
             locale: 'zh',
-            env: createInMemoryHostEnvironmentPort({
-              initialTitleAudit: {
-                ok: true,
-                data: {
-                  ok: true,
-                  totalCalls: 12,
-                  renamedCount: 8,
-                  keptCount: 3,
-                  lockedCount: 0,
-                  fallbackCount: 1,
-                  errorCount: 0,
-                  totalInputTokens: 5420,
-                  totalOutputTokens: 318,
-                  recentEvents: [
-                    {
-                      timestamp: '2026-12-03T04:20:00.000Z',
-                      targetKind: 'canvas',
-                      status: 'renamed',
-                      model: 'deepseek-account/deepseek-chat',
-                      durationMs: 412,
-                      inputTokens: 610,
-                      outputTokens: 28,
-                      reason: 'ok',
-                      candidateLength: 14,
-                    },
-                    {
-                      timestamp: '2026-12-03T04:21:00.000Z',
-                      targetKind: 'node',
-                      status: 'kept',
-                      model: 'deepseek-account/deepseek-chat',
-                      durationMs: 280,
-                      inputTokens: 430,
-                      outputTokens: 19,
-                      reason: 'model_kept',
-                      candidateLength: 12,
-                    },
-                  ],
-                },
-              },
-            }),
           })),
         );
 
-        const disabledOffline = withStore({ autoTitleEnabled: false, autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat' }, () =>
+        const disabledHtml = withStore({ autoTitleEnabled: false, autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat' }, () =>
           renderToStaticMarkup(React.createElement(AutoTitlingSettingsCard, {
             modelCatalog: catalog,
             resolvedHostDefault: resolvedDefault,
             modelsLoading: false,
             locale: 'zh',
-            env: createInMemoryHostEnvironmentPort({
-              initialTitleAudit: {
-                ok: false,
-                offline: true,
-                error: 'Failed to fetch',
-              },
-            }),
           })),
         );
 
-        const emptyLedger = withStore({ autoTitleEnabled: true, autoTitleModel: '' }, () =>
-          renderToStaticMarkup(React.createElement(AutoTitlingSettingsCard, {
-            modelCatalog: catalog,
-            resolvedHostDefault: resolvedDefault,
-            modelsLoading: false,
-            locale: 'zh',
-            env: createInMemoryHostEnvironmentPort({
-              initialTitleAudit: {
-                ok: true,
-                data: {
-                  ok: true,
-                  totalCalls: 0,
-                  renamedCount: 0,
-                  keptCount: 0,
-                  lockedCount: 0,
-                  fallbackCount: 0,
-                  errorCount: 0,
-                  totalInputTokens: 0,
-                  totalOutputTokens: 0,
-                  recentEvents: [],
-                },
-              },
-            }),
-          })),
-        );
-
-        return { enabledWithAudit, disabledOffline, emptyLedger };
+        return { enabledHtml, disabledHtml };
       }
     `,
   });
 
   try {
     const out = harness.exports.renderStates();
-    assert.match(out.enabledWithAudit, /data-settings-section="auto-titling"/);
-    assert.match(out.enabledWithAudit, /data-auto-title-toggle=""[^>]*checked=""/);
-    assert.match(out.enabledWithAudit, /data-auto-title-model-select=""/);
-    assert.match(out.enabledWithAudit, /跟随宿主默认模型（最低推理强度/);
-    assert.match(out.enabledWithAudit, /DeepSeek Chat/);
-    assert.match(out.enabledWithAudit, /data-auto-title-stat="calls"[^>]*>[\s\S]*12/);
-    assert.match(out.enabledWithAudit, /data-auto-title-stat="tokens"[^>]*>[\s\S]*5,420 \/ 318/);
-    assert.match(out.enabledWithAudit, /data-auto-title-audit-events=""/);
-    assert.match(out.enabledWithAudit, /deepseek-account\/deepseek-chat/);
-    assert.match(out.enabledWithAudit, /model_kept/);
-    assert.doesNotMatch(out.enabledWithAudit, /data-auto-title-disabled-notice=/);
+    assert.match(out.enabledHtml, /data-settings-section="auto-titling"/);
+    assert.match(out.enabledHtml, /data-auto-title-toggle=""[^>]*checked=""/);
+    assert.match(out.enabledHtml, /data-auto-title-model-select=""/);
+    assert.match(out.enabledHtml, /跟随宿主默认模型（最低推理强度/);
+    assert.match(out.enabledHtml, /DeepSeek Chat/);
+    assert.doesNotMatch(out.enabledHtml, /data-auto-title-disabled-notice=/);
+    // ADR-0037: minimal Auto-Titling card has zero refresh-usage button or audit ledger
+    assert.doesNotMatch(out.enabledHtml, /data-auto-title-audit|刷新用量|脱敏状态/);
 
-    assert.match(out.disabledOffline, /data-auto-title-disabled-notice=""/);
-    assert.match(out.disabledOffline, /仅启用本地确定性占位标题/);
-    assert.match(out.disabledOffline, /data-auto-title-audit-offline=""/);
-    assert.match(out.disabledOffline, /selected=""[^>]*data-auto-title-model-option="deepseek-account::deepseek-chat"|data-auto-title-model-option="deepseek-account::deepseek-chat"[^>]*selected=""/);
-
-    assert.match(out.emptyLedger, /data-auto-title-audit-empty=""/);
-    assert.match(out.emptyLedger, /不保存对话原文/);
+    assert.match(out.disabledHtml, /data-auto-title-disabled-notice=""/);
+    assert.match(out.disabledHtml, /仅启用本地确定性占位标题/);
+    assert.match(out.disabledHtml, /selected=""[^>]*data-auto-title-model-option="deepseek-account::deepseek-chat"|data-auto-title-model-option="deepseek-account::deepseek-chat"[^>]*selected=""/);
+    assert.doesNotMatch(out.disabledHtml, /data-auto-title-audit/);
   } finally {
     await harness.dispose();
   }

@@ -1938,7 +1938,7 @@ test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across
       } as any),
     );
     assert.match(focusedZh, /data-report-focused-cite=""[^>]*>引用到对话<\/button>/);
-    assert.match(focusedRowsZh, /data-report-focused-cite=""[^>]*>引用到对话（含 2 行）<\/button>/);
+    assert.match(focusedRowsZh, /data-report-focused-cite=""[^>]*>引用到对话（2 行）<\/button>/);
     assert.doesNotMatch(focusedZh, /引用到右侧追问|微调此视图/);
 
     // 3. GenerativeArtifactSurface unifies English + Chinese copy to "Cite in chat" / "引用到对话"
@@ -1987,6 +1987,419 @@ test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across
     assert.match(chatHtml, /<textarea[^>]*><\/textarea>/, 'citing a stage view must NEVER inject text into the composer textarea');
   } finally {
     resetSessionComposerDrafts();
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app header slimdown with unified overflow menu', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { ReportStageCard } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { GenerativeArtifactSurface } = await import('../components/generative/GenerativeArtifactSurface.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const countPrimaryActions = (html: string): string[] =>
+    Array.from(html.matchAll(/data-stage-primary-action="([^"]+)"/g), (m) => m[1]);
+
+  const extractOverflowMenuHtml = (html: string): string => {
+    const idx = html.indexOf('data-stage-overflow-menu=');
+    return idx >= 0 ? html.slice(idx) : '';
+  };
+
+  const prevWb = useWorkbench.getState();
+  const wsId = 'ws-adr0037-278';
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: 'sess-278',
+    });
+    useSessionStageStore.getState().reset();
+
+    const routeACard = {
+      id: 'cohort-overview',
+      viewId: 'cohort-overview',
+      kind: 'saved_view' as const,
+      title: '队列亚组总览',
+      badge: '已保存视图',
+      source: 'workspace_view' as const,
+      span: 'wide' as const,
+      status: 'ready' as const,
+      pinned: false,
+      stale: false,
+      blocks: [
+        {
+          id: 'gen-1',
+          kind: 'generative_layout' as const,
+          payload: { code: 'm = Metric("样本量", 128)\nroot = Stack([m])' },
+        },
+      ],
+    };
+
+    const versionMeta = {
+      viewId: 'cohort-overview',
+      versionNumber: 2,
+      totalVersions: 3,
+      canUndo: true,
+      canRedo: true,
+      isSaved: false,
+      hasSavedBefore: false,
+      saving: false,
+      saveError: null,
+    };
+
+    // 1. ReportStageCard (wide span): unified 3-action header, zero split footer bar
+    const stageCardHtml = renderLive(
+      React.createElement(ReportStageCard, {
+        card: routeACard,
+        pinned: false,
+        cited: false,
+        workspaceId: wsId,
+        locale: 'zh',
+        viewVersionMeta: versionMeta,
+        onUndoViewRevision: () => {},
+        onRedoViewRevision: () => {},
+        onSaveToWorkspaceViews: () => {},
+        onOpenAudienceExport: () => {},
+        onEnterPresentation: () => {},
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      }),
+    );
+    assert.deepEqual(countPrimaryActions(stageCardHtml), ['cite', 'focus', 'more']);
+    assert.doesNotMatch(stageCardHtml, /wb-report-stage-card-foot/, 'ReportStageCard must unify actions into single-layer header without split Band 4 footer');
+    assert.match(stageCardHtml, /data-report-card-cite="cohort-overview"[^>]*>引用到对话<\/button>/);
+    assert.match(stageCardHtml, /data-report-card-focus="cohort-overview"[^>]*>聚焦展开<\/button>/);
+    assert.match(stageCardHtml, /data-report-card-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
+    const stageOverflow = extractOverflowMenuHtml(stageCardHtml);
+    assert.match(stageOverflow, /data-report-card-pin="cohort-overview"[^>]*>置顶到探索舞台<\/button>/);
+    assert.match(stageOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.match(stageOverflow, /data-report-card-send-canvas="cohort-overview"[^>]*>发送到画布<\/button>/);
+    assert.match(stageOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
+    assert.match(stageOverflow, /data-report-view-redo="cohort-overview"/);
+    assert.match(stageOverflow, /data-report-card-presentation="cohort-overview"[^>]*>进入演示态<\/button>/);
+    assert.match(stageOverflow, /data-report-card-export-brief="cohort-overview"[^>]*>导出受众摘要<\/button>/);
+
+    // 2. ReportFocusedView (Route A): breadcrumb Back stays + top-right action bar has strictly 3 primary actions (cite, overview, more)
+    const focusedHtml = renderLive(
+      React.createElement(ReportFocusedView, {
+        card: routeACard,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        selectedRows: [],
+        workspaceId: wsId,
+        locale: 'zh',
+        viewVersionMeta: versionMeta,
+        onUndoViewRevision: () => {},
+        onRedoViewRevision: () => {},
+        onSaveToWorkspaceViews: () => {},
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onOpenAudienceExport: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      }),
+    );
+    assert.match(focusedHtml, /data-report-focused-back=""/);
+    assert.deepEqual(countPrimaryActions(focusedHtml), ['cite', 'overview', 'more']);
+    assert.match(focusedHtml, /data-report-focused-cite=""[^>]*>引用到对话<\/button>/);
+    assert.match(focusedHtml, /data-report-focused-overview=""[^>]*>返回总览<\/button>/);
+    assert.match(focusedHtml, /data-report-focused-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
+    const focusedOverflow = extractOverflowMenuHtml(focusedHtml);
+    assert.match(focusedOverflow, /data-report-focused-pin=""[^>]*>置顶到探索舞台<\/button>/);
+    assert.match(focusedOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.match(focusedOverflow, /data-report-focused-send-canvas=""[^>]*>发送到画布<\/button>/);
+    assert.match(focusedOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
+    assert.match(focusedOverflow, /data-report-focused-audience-export=""[^>]*>.*导出受众摘要.*<\/button>/);
+
+    // 3. GenerativeArtifactSurface: slimmed from up to 8 visible buttons down to 3 primary actions + unified overflow menu
+    const artifactHtml = renderLive(
+      React.createElement(GenerativeArtifactSurface, {
+        artifactId: 'vortex-sim',
+        scopeId: wsId,
+        workspaceId: wsId,
+        viewId: 'view-vortex-sim',
+        title: '二维涡旋流场',
+        entry: 'index.html',
+        revision: 2,
+        locale: 'zh',
+        onCiteInChat: () => {},
+        onFocusExpand: () => {},
+        onPinToStage: () => {},
+        onSendToCanvas: () => {},
+        onTogglePresentation: () => {},
+        onExportBrief: () => {},
+      }),
+    );
+    assert.deepEqual(countPrimaryActions(artifactHtml), ['cite', 'focus', 'more']);
+    assert.match(artifactHtml, /data-artifact-cite-chat="vortex-sim"[^>]*>引用到对话<\/button>/);
+    assert.match(artifactHtml, /data-artifact-focus-expand="vortex-sim"[^>]*>聚焦展开<\/button>/);
+    assert.match(artifactHtml, /data-artifact-more="vortex-sim"[^>]*>更多 ⋯<\/button>/);
+    const artifactOverflow = extractOverflowMenuHtml(artifactHtml);
+    assert.match(artifactOverflow, /data-artifact-pin-stage="vortex-sim"[^>]*>置顶到探索舞台<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-save-view="vortex-sim"[^>]*>保存为工作区视图<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-send-canvas="vortex-sim"[^>]*>发送到画布<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-rollback="vortex-sim"[^>]*>回退上一版<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-view-source="vortex-sim"[^>]*>查看源码<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-presentation="vortex-sim"[^>]*>进入演示态<\/button>/);
+    assert.match(artifactOverflow, /data-artifact-export-brief="vortex-sim"[^>]*>导出受众摘要<\/button>/);
+  } finally {
+    useSessionStageStore.getState().reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable exploration starters and writeBlocked gating', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionModeRoute } = await import('../session/SessionModeRoute.tsx');
+  const {
+    STAGE_EXPLORATION_STARTERS,
+    triggerStageStarterPrompt,
+  } = await import('../session/WorkspaceReportStage.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const prevWb = useWorkbench.getState();
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    // 1. Blank unbound session: 1 unified guidance card (no separate unbound banner box, no redundant chat empty box)
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: null,
+      sessionModeSessionId: null,
+    });
+    const blankUnboundHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.equal((blankUnboundHtml.match(/data-report-stage-placeholder=""/g) ?? []).length, 1);
+    assert.doesNotMatch(blankUnboundHtml, /data-session-chat-empty=/, 'redundant chat empty box must be removed');
+    assert.doesNotMatch(blankUnboundHtml, /class="wb-report-stage-unbound\b/, 'unbound banner must fold inline into unified empty card when stage is empty');
+    assert.match(blankUnboundHtml, /data-session-unbound-banner=""/);
+    assert.match(blankUnboundHtml, /data-session-bind-workspace=""/);
+    assert.match(blankUnboundHtml, /data-stage-starter-prompts=""/);
+    const starterMatches = blankUnboundHtml.match(/data-stage-starter-prompt="[^"]+"/g) ?? [];
+    assert.ok(starterMatches.length >= 3, 'unified empty state must expose clickable generative exploration starter chips');
+
+    // 2. Blank bound writable session: clickable starters enabled, no unbound inline row
+    useWorkbench.setState({ sessionModeWorkspaceId: 'ws-empty-278', sessionModeSessionId: 'sess-empty-278' });
+    const blankBoundHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.equal((blankBoundHtml.match(/data-report-stage-placeholder=""/g) ?? []).length, 1);
+    assert.doesNotMatch(blankBoundHtml, /data-session-unbound-banner=/);
+    assert.doesNotMatch(blankBoundHtml, /data-session-chat-empty=/);
+    assert.doesNotMatch(blankBoundHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+
+    // 3. writeBlocked (readOnly) disables starter prompt chips and blocks triggerStageStarterPrompt
+    useWorkbench.setState({ readOnly: true });
+    const readOnlyBlankHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.match(readOnlyBlankHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+
+    const blockedResult = triggerStageStarterPrompt({
+      workspaceId: 'ws-empty-278',
+      prompt: STAGE_EXPLORATION_STARTERS[0].prompt.zh,
+      writeBlocked: true,
+    });
+    assert.equal(blockedResult, false);
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-empty-278').composerPrefillDraft, null);
+
+    // 4. Writable starter click populates composerPrefillDraft and notifies onExpandChat callback
+    let expanded = false;
+    const applied = triggerStageStarterPrompt({
+      workspaceId: 'ws-empty-278',
+      prompt: STAGE_EXPLORATION_STARTERS[0].prompt.zh,
+      writeBlocked: false,
+      onApplied: () => { expanded = true; },
+    });
+    assert.equal(applied, true);
+    assert.equal(expanded, true);
+    assert.equal(
+      useSessionStageStore.getState().getWorkspaceSlice('ws-empty-278').composerPrefillDraft?.text,
+      STAGE_EXPLORATION_STARTERS[0].prompt.zh,
+    );
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, normal-mode chat collapse independent of presentation mode, and single-row narrow stage bar', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { readFileSync } = await import('node:fs');
+  const {
+    SESSION_CHAT_COLLAPSED_STORAGE_KEY,
+    SESSION_CHAT_WIDTH_STORAGE_KEY,
+    SESSION_SPLITTER_WIDTH,
+    clampSessionChatWidth,
+    computeSessionChatWidthBounds,
+    readPersistedSessionChatCollapsed,
+    readPersistedSessionChatWidth,
+    resolveSessionSplitterKeyWidth,
+    writePersistedSessionChatCollapsed,
+    writePersistedSessionChatWidth,
+  } = await import('./session-pane-layout.ts');
+  const { SessionModeRoute } = await import('../session/SessionModeRoute.tsx');
+  const { workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  // 1. Clamping guarantees Exploration Stage stays noticeably wider than Chat Pane at both 1440x900 and 1024x768
+  for (const shellWidth of [1180, 972, 760]) {
+    const bounds = computeSessionChatWidthBounds(shellWidth);
+    assert.ok(bounds.defaultChatWidth >= bounds.minChatWidth);
+    assert.ok(bounds.defaultChatWidth <= bounds.maxChatWidth);
+    const maxStageWidth = shellWidth - SESSION_SPLITTER_WIDTH - bounds.maxChatWidth;
+    assert.ok(
+      maxStageWidth > bounds.maxChatWidth,
+      `at shellWidth=${shellWidth}, stage (${maxStageWidth}px) must remain wider than max chat (${bounds.maxChatWidth}px)`,
+    );
+    assert.equal(clampSessionChatWidth(9999, shellWidth), bounds.maxChatWidth);
+    assert.equal(clampSessionChatWidth(50, shellWidth), bounds.minChatWidth);
+  }
+
+  // 2. Keyboard resizing (ArrowLeft widens chat, ArrowRight narrows chat, Home/End clamp, Enter resets)
+  const narrowBounds = computeSessionChatWidthBounds(972);
+  const widened = resolveSessionSplitterKeyWidth('ArrowLeft', 340, 972);
+  assert.ok(widened !== null && widened > 340 && widened <= narrowBounds.maxChatWidth);
+  const narrowed = resolveSessionSplitterKeyWidth('ArrowRight', 340, 972);
+  assert.ok(narrowed !== null && narrowed < 340 && narrowed >= narrowBounds.minChatWidth);
+  assert.equal(resolveSessionSplitterKeyWidth('Home', 340, 972), narrowBounds.minChatWidth);
+  assert.equal(resolveSessionSplitterKeyWidth('End', 340, 972), narrowBounds.maxChatWidth);
+  assert.equal(resolveSessionSplitterKeyWidth('Enter', 420, 972), narrowBounds.defaultChatWidth);
+  assert.equal(resolveSessionSplitterKeyWidth('Tab', 340, 972), null);
+
+  // 3. localStorage persistence helpers for width and normal-mode collapse
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => { backing.set(k, v); },
+  };
+  assert.equal(readPersistedSessionChatWidth(mockStorage), null);
+  assert.equal(readPersistedSessionChatCollapsed(mockStorage), false);
+  writePersistedSessionChatWidth(412, mockStorage);
+  writePersistedSessionChatCollapsed(true, mockStorage);
+  assert.equal(backing.get(SESSION_CHAT_WIDTH_STORAGE_KEY), '412');
+  assert.equal(backing.get(SESSION_CHAT_COLLAPSED_STORAGE_KEY), 'true');
+  assert.equal(readPersistedSessionChatWidth(mockStorage), 412);
+  assert.equal(readPersistedSessionChatCollapsed(mockStorage), true);
+
+  // 4. Rendered SessionModeRoute: expanded normal mode exposes separator + chat collapse toggle; collapsed normal mode hides separator & shows stage expand button (independent of presentation mode)
+  const prevWb = useWorkbench.getState();
+  const wsId = 'ws-layout-278';
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: 'sess-layout-278',
+    });
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    workbenchPanelCoordinator.exitPresentation();
+
+    const expandedHtml = renderLive(
+      React.createElement(SessionModeRoute, { initialChatCollapsed: false, initialChatWidth: 360 }),
+    );
+    assert.match(expandedHtml, /data-session-chat-collapsed="false"/);
+    assert.match(expandedHtml, /data-stage-presentation="off"/);
+    assert.match(expandedHtml, /role="separator"[^>]*aria-orientation="vertical"[^>]*data-session-pane-splitter=""|data-session-pane-splitter=""/);
+    assert.match(expandedHtml, /role="separator"/);
+    assert.match(expandedHtml, /aria-orientation="vertical"/);
+    assert.match(expandedHtml, /data-session-chat-collapse=""/);
+    assert.doesNotMatch(expandedHtml, /data-session-chat-expand=""/);
+
+    const collapsedNormalHtml = renderLive(
+      React.createElement(SessionModeRoute, { initialChatCollapsed: true, initialChatWidth: 360 }),
+    );
+    assert.match(collapsedNormalHtml, /data-session-chat-collapsed="true"/);
+    assert.match(collapsedNormalHtml, /data-stage-presentation="off"/);
+    assert.match(collapsedNormalHtml, /is-chat-collapsed/);
+    assert.doesNotMatch(collapsedNormalHtml, /data-session-pane-splitter=""/);
+    assert.match(collapsedNormalHtml, /data-session-chat-expand=""/);
+
+    // 5. CSS guardrails: single-row stage top bar (zero flex-wrap) and stage-wider-than-chat max-width cap
+    const cssText = readFileSync(new URL('../styles/workbench.css', import.meta.url), 'utf8');
+    const stageBarRule = cssText.match(/\.wb-report-stage-bar\s*\{([^}]*)\}/)?.[1] ?? '';
+    assert.match(stageBarRule, /flex-nowrap/, '.wb-report-stage-bar must stay single-row (flex-nowrap)');
+    assert.doesNotMatch(stageBarRule, /flex-wrap/, '.wb-report-stage-bar must not wrap orphaned buttons');
+    assert.match(cssText, /\.wb-session-pane-splitter\b/, 'workbench.css must style .wb-session-pane-splitter');
+    assert.match(cssText, /\.wb-session-stage-shell\.is-chat-collapsed\s*>\s*\.wb-session-chat-pane/, 'workbench.css must collapse chat pane in normal mode');
+    assert.match(cssText, /max-width:\s*min\(560px,\s*44%\)/, 'chat pane max-width must ensure Exploration Stage stays wider than Chat Pane');
+  } finally {
+    workbenchPanelCoordinator.exitPresentation();
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
     useWorkbench.setState(prevWb);

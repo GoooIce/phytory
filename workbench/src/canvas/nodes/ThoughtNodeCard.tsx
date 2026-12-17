@@ -11,12 +11,9 @@ import {
   recoverFailedThoughtTurn,
   resolveAnswerRequestAnchorNode,
   resolveTurnErrorRecoveryView,
-  resolveValidatedCardInteractiveView,
   retryStructuredThoughtNodeRequest,
-  setNodeCardInteractiveViewMode,
   stopRunningThoughtTurn,
   undoNodeDomainDocReceipt,
-  updateNodeCardInteractiveViewLocalState,
   useClipboardCopyFeedback,
   useInlineNodeRename,
 } from '../../lib/canvas-node-actions.ts';
@@ -61,11 +58,12 @@ import {
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
 } from '../../lib/canvas-turn/index.ts';
+import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
+import { ThoughtGenerativePreviewCard } from '../materials/ThoughtGenerativePreviewCard.tsx';
 import {
-  hasPhytoryArtifactFence,
-  hasPhytoryUiFence,
-  SafeMarkdownView,
-} from '../materials/SafeMarkdownView.tsx';
+  extractMarkdownGenerativePreviews,
+  stripGenerativeFencesForLineCount,
+} from '../../lib/generative-surface/index.ts';
 import { CompactCitationResponse } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
@@ -78,12 +76,6 @@ import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { PaperDraftGateBanner } from '../PaperDraftGateBanner.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
-import type {
-  CardInteractiveViewLocalState,
-  CardViewDriver,
-  CardViewMode,
-} from '../../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-import { CardInteractiveSurface } from '../CardInteractiveSurface.tsx';
 import {
   getCanvasCopy,
   localizeStepKind,
@@ -91,10 +83,14 @@ import {
 } from '../../lib/canvas-i18n.ts';
 import type { ResearchQuestionAnswer } from '../../lib/canvas-turn/index.ts';
 
-function cardViewDriverLabel(driver: CardViewDriver, copy: ReturnType<typeof getCanvasCopy>['thought']): string {
-  if (driver === 'decisions' || driver === 'systemone') return copy.driverNative;
-  if (driver === 'llm') return copy.driverLight;
-  return copy.driverDeterministic;
+const COMPACT_TEXT_CLAMP_CHARS = 260;
+const COMPACT_TEXT_CLAMP_LINES = 6;
+
+function shouldClampThoughtResponsePreview(markdown: string, plainText: string): boolean {
+  const proseOnly = stripGenerativeFencesForLineCount(markdown);
+  if (plainText.length > COMPACT_TEXT_CLAMP_CHARS) return true;
+  if (proseOnly.split(/\r?\n/).length > COMPACT_TEXT_CLAMP_LINES) return true;
+  return false;
 }
 
 function ValidationBadge({ state }: { state: WorkbenchNodeData['validation'] }) {
@@ -241,42 +237,19 @@ export function ThoughtNodeCard({
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
   const response = stripMarkdown(data.response, locale);
   const isStreamingResponse = data.dshTurnState === 'running';
-  const {
-    allowed: allowCardInteractiveView,
-    sliced: slicedCardMarkdown,
-    activeView: activeCardView,
-  } = useMemo(
-    () => resolveValidatedCardInteractiveView(data, { allowWhileWaiting: true }),
-    [data],
+  const isLongPlainResponse = useMemo(
+    () => shouldClampThoughtResponsePreview(data.response, response),
+    [data.response, response],
   );
-  const [ephemeralCardViewMode, setEphemeralCardViewMode] = useState<CardViewMode | null>(null);
-  const effectiveCardViewMode: CardViewMode = activeCardView
-    ? (!canMutate && ephemeralCardViewMode !== null ? ephemeralCardViewMode : activeCardView.mode)
-    : 'compact_text';
-  const isInteractiveCardActive = Boolean(activeCardView && effectiveCardViewMode === 'interactive');
+  const generativePreviews = useMemo(
+    () => (data.dshTurnState !== 'running' && data.response
+      ? extractMarkdownGenerativePreviews(data.response, locale)
+      : []),
+    [data.dshTurnState, data.response, locale],
+  );
   const openFullContentDrawer = (anchorId?: string) => {
     useWorkbench.getState().select(id);
     emitOpenDrawer({ nodeId: id, tab: 'content', ...(anchorId ? { anchorId } : {}) });
-  };
-  const setCardViewMode = (nextMode: CardViewMode) => {
-    if (!activeCardView) return;
-    if (!canMutate) {
-      setEphemeralCardViewMode(nextMode);
-      return;
-    }
-    setNodeCardInteractiveViewMode(id, activeCardView, nextMode);
-  };
-  const handleCardViewLocalStateChange = (nextLocalState: CardInteractiveViewLocalState | undefined) => {
-    if (!activeCardView || !canMutate) return;
-    updateNodeCardInteractiveViewLocalState(id, activeCardView, nextLocalState);
-  };
-  const handleCardFollowupDraft = (promptText: string) => {
-    if (!canMutate) return;
-    try {
-      openBranchDraft(id, { initialGoal: promptText });
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    }
   };
   const evidence = data.evidence;
   const example = researchCanvasExample({ data });
@@ -746,59 +719,17 @@ export function ThoughtNodeCard({
                   <span><MentionText text={data.branchContext} /></span>
                 </div>
               ) : null}
-              {activeCardView ? (
-                <div
-                  className="wb-card-view-bar nodrag nopan"
-                  data-card-view-bar={id}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onMouseDown={(event) => event.stopPropagation()}
-                >
-                  <div className="wb-card-view-segmented" role="group" aria-label={copy.cardViewGroupAria}>
-                    <button
-                      type="button"
-                      className={`wb-card-view-mode-btn nodrag nopan${effectiveCardViewMode === 'interactive' ? ' is-active' : ''}`}
-                      data-card-view-mode-btn="interactive"
-                      aria-pressed={effectiveCardViewMode === 'interactive'}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setCardViewMode('interactive');
-                      }}
-                    >
-                      {copy.cardViewInteractive}
-                    </button>
-                    <button
-                      type="button"
-                      className={`wb-card-view-mode-btn nodrag nopan${effectiveCardViewMode === 'compact_text' ? ' is-active' : ''}`}
-                      data-card-view-mode-btn="compact_text"
-                      aria-pressed={effectiveCardViewMode === 'compact_text'}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setCardViewMode('compact_text');
-                      }}
-                    >
-                      {copy.cardViewCompact}
-                    </button>
-                  </div>
-                  <span className="wb-card-view-bar-caption">
-                    {copy.cardViewCaption(activeCardView.selectedBlocks.length)}
-                  </span>
+              {example ? <div className="wb-question wb-question--lead">{question}</div> : data.record ? (
+                <EvidenceSpecimen record={data.record} variant="compact" answerNodeId={id} />
+              ) : evidence !== null ? (
+                <div className="wb-finding" data-evidence-finding-title="">
+                  {finding}
                 </div>
-              ) : null}
-              {!(isInteractiveCardActive && !example && !data.record && evidence === null) ? (
-                <>
-                  {example ? <div className="wb-question wb-question--lead">{question}</div> : data.record ? (
-                    <EvidenceSpecimen record={data.record} variant="compact" answerNodeId={id} />
-                  ) : evidence !== null ? (
-                    <div className="wb-finding" data-evidence-finding-title="">
-                      {finding}
-                    </div>
-                  ) : (
-                    <div className="wb-question wb-question--lead">{question || finding}</div>
-                  )}
-                  {!example && evidence !== null && question !== '' ? (
-                    <div className="wb-question" data-node-question="">{question}</div>
-                  ) : null}
-                </>
+              ) : (
+                <div className="wb-question wb-question--lead">{question || finding}</div>
+              )}
+              {!example && evidence !== null && question !== '' ? (
+                <div className="wb-question" data-node-question="">{question}</div>
               ) : null}
               {effectiveDynamicSkillMount ? (
                 <DynamicSkillMountStrip
@@ -818,7 +749,7 @@ export function ThoughtNodeCard({
                 ) : (
                   <MentionText text={response} />
                 );
-                if (allowCardInteractiveView && isStreamingResponse) {
+                if (isStreamingResponse) {
                   return (
                     <div
                       className="wb-response wb-response--streaming-clamped"
@@ -829,80 +760,7 @@ export function ThoughtNodeCard({
                     </div>
                   );
                 }
-                if (allowCardInteractiveView && activeCardView && slicedCardMarkdown && effectiveCardViewMode === 'interactive') {
-                  const showInlineQuestion = !example && !data.record && evidence === null && Boolean(question || finding);
-                  return (
-                    <div
-                      className="wb-card-view-interactive"
-                      data-node-response=""
-                      data-thought-response-layout="interactive"
-                      data-card-view-driver={activeCardView.driver}
-                    >
-                      {showInlineQuestion || slicedCardMarkdown.leadText ? (
-                        <div className="wb-card-view-lead" data-card-view-lead="">
-                          {showInlineQuestion ? (
-                            <div className="wb-question wb-card-view-lead-question">{question || finding}</div>
-                          ) : null}
-                          {slicedCardMarkdown.leadText ? (
-                            <div className="wb-card-view-lead-text">
-                              {slicedCardMarkdown.leadText.includes('[') || slicedCardMarkdown.leadText.includes('@') ? (
-                                <CompactCitationResponse
-                                  markdown={slicedCardMarkdown.leadText}
-                                  context={answerCitationContext}
-                                  onSelect={answerCitationContext.onSelectCitation}
-                                  locale={locale}
-                                />
-                              ) : (
-                                <MentionText text={slicedCardMarkdown.leadText} />
-                              )}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      <CardInteractiveSurface
-                        nodeId={id}
-                        record={activeCardView}
-                        sliced={slicedCardMarkdown}
-                        locale={locale}
-                        readOnly={!canMutate}
-                        fallback={(
-                          <div
-                            className="wb-response wb-response--compact-clamped"
-                            data-thought-response-layout="compact-clamped"
-                          >
-                            {compactResponseContent}
-                          </div>
-                        )}
-                        onFollowupDraft={handleCardFollowupDraft}
-                        onJumpAnchor={(anchorId) => openFullContentDrawer(anchorId)}
-                        onUpdateLocalState={handleCardViewLocalStateChange}
-                      />
-                      <div className="wb-card-view-footer nodrag nopan" data-card-view-footer={id}>
-                        <span className="wb-card-view-meta">
-                          {copy.cardViewMeta(
-                            cardViewDriverLabel(activeCardView.driver, copy),
-                            activeCardView.selectedBlocks.length,
-                            usedSourceIds.length,
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          className="wb-card-view-full-link nodrag nopan"
-                          data-card-view-open-full={id}
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onMouseDown={(event) => event.stopPropagation()}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openFullContentDrawer();
-                          }}
-                        >
-                          {copy.viewFullContent}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-                if (allowCardInteractiveView && slicedCardMarkdown && (activeCardView !== null || slicedCardMarkdown.budget === 'compact_candidate')) {
+                if (isLongPlainResponse) {
                   return (
                     <div className="wb-card-view-compact-wrap">
                       <div
@@ -930,46 +788,24 @@ export function ThoughtNodeCard({
                     </div>
                   );
                 }
-                if (allowCardInteractiveView && slicedCardMarkdown && slicedCardMarkdown.budget === 'direct_text') {
-                  return (
-                    <div
-                      className="wb-response"
-                      data-node-response=""
-                      data-thought-response-layout="direct"
-                    >
-                      {compactResponseContent}
-                    </div>
-                  );
-                }
                 return (
-                  <div className="wb-response" data-node-response="">
+                  <div
+                    className="wb-response"
+                    data-node-response=""
+                    data-thought-response-layout="direct"
+                  >
                     {compactResponseContent}
                   </div>
                 );
               })() : null}
-              {data.dshTurnState !== 'running' && data.response && (hasPhytoryUiFence(data.response) || hasPhytoryArtifactFence(data.response)) ? (
-                <button
-                  type="button"
-                  className="wb-gen-thought-chip nodrag nopan"
-                  data-thought-phytory-ui-chip={id}
-                  data-gen-thought-chip=""
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openFullContentDrawer();
-                  }}
-                >
-                  <span>
-                    {hasPhytoryArtifactFence(data.response)
-                      ? (locale === 'en'
-                          ? 'Generative Micro-App · Open details to interact'
-                          : '生成式微应用 · 在详情中交互查看')
-                      : (locale === 'en'
-                          ? 'Generative Exploration Block · Open details to interact'
-                          : '生成式探索块 · 在详情中交互查看')}
-                  </span>
-                </button>
+              {generativePreviews.length > 0 ? (
+                <ThoughtGenerativePreviewCard
+                  summary={generativePreviews[0]}
+                  locale={locale}
+                  nodeId={id}
+                  extraCount={Math.max(0, generativePreviews.length - 1)}
+                  onOpenDetail={() => openFullContentDrawer()}
+                />
               ) : null}
               {mcpReadReceipts.length > 0 ? (
                 <details

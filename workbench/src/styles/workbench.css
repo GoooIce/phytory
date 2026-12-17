@@ -402,9 +402,39 @@
     @apply inline-flex h-7 min-w-0 max-w-[230px] shrink items-center truncate whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
   }
 
-  /* ── Session Mode Shell, Workspace Report Stage & Linear Chat (ADR-0016 / ADR-0020) ─ */
+  /* ── Session Mode Shell, Exploration Stage & Resizable Linear Chat (ADR-0016 / ADR-0020 / ADR-0037) ─ */
   .wb-session-stage-shell {
     @apply flex min-h-0 flex-1 overflow-hidden bg-paper;
+    --wb-session-chat-default-width: 380px;
+  }
+
+  .wb-session-stage-shell.is-chat-collapsed > .wb-session-chat-pane {
+    display: none;
+  }
+
+  .wb-session-stage-shell.is-resizing-panes {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  .wb-session-stage-shell.is-resizing-panes iframe {
+    pointer-events: none;
+  }
+
+  .wb-session-pane-splitter {
+    @apply relative z-10 flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-botanical;
+    touch-action: none;
+  }
+
+  .wb-session-pane-splitter::before {
+    content: '';
+    @apply h-full w-px bg-line transition-colors duration-150;
+  }
+
+  .wb-session-pane-splitter:hover::before,
+  .wb-session-pane-splitter:focus-visible::before,
+  .wb-session-pane-splitter.is-dragging::before {
+    @apply w-[2px] bg-botanical;
   }
 
   .wb-report-stage {
@@ -414,11 +444,17 @@
   }
 
   .wb-report-stage-bar {
-    @apply flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3;
+    @apply flex min-w-0 flex-nowrap items-center justify-between gap-2 border-b border-line pb-3;
   }
 
   .wb-report-stage-tabs {
-    @apply flex min-w-0 flex-wrap items-center gap-1.5;
+    @apply flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+
+  .wb-report-stage-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .wb-report-stage-kicker {
@@ -427,6 +463,7 @@
 
   .wb-report-stage-tab {
     @apply inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-[var(--radius-control)] border border-transparent bg-wash px-2.5 text-[12px] font-medium text-ink-muted transition-colors duration-150 hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    scroll-snap-align: start;
   }
 
   .wb-report-stage-tab.is-active {
@@ -434,7 +471,7 @@
   }
 
   .wb-report-stage-actions {
-    @apply flex shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap;
+    @apply flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap;
   }
 
   .wb-report-stage-meta {
@@ -715,9 +752,17 @@
     .wb-report-span-compact {
       grid-column: span 3 / span 3;
     }
+  }
 
-    .wb-report-stage-bar {
-      flex-wrap: wrap;
+  @container report-stage (max-width: 720px) {
+    .wb-report-stage-kicker {
+      display: none;
+    }
+
+    .wb-report-index-badge {
+      max-width: 148px;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
   }
 
@@ -748,16 +793,98 @@
   }
 
   .wb-report-stage-card--empty {
-    @apply border-dashed bg-surface/80;
+    @apply gap-3 border-dashed bg-surface/85 p-5;
   }
 
-  /* Band 1: single-line nowrap badge + subtle pin indicator + optional stale pill */
+  .wb-stage-starter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 8px;
+  }
+
+  .wb-stage-starter-chip {
+    @apply flex min-w-0 cursor-pointer flex-col items-start gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-left transition-colors duration-150 hover:border-botanical-line hover:bg-botanical-tint/45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-stage-starter-chip-title {
+    @apply text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-stage-starter-chip-prompt {
+    @apply line-clamp-2 text-[11.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-stage-empty-scope-row {
+    @apply mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3;
+  }
+
+  .wb-stage-empty-scope-copy {
+    @apply min-w-0 flex-1 text-[12px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-stage-empty-scope-copy strong {
+    @apply font-semibold text-ink;
+  }
+
+  /* Band 1: metadata badges + unified 3-action header cluster (ADR-0037 #278) */
   .wb-report-stage-card-head {
-    @apply flex min-w-0 items-center justify-between gap-2;
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-2;
   }
 
   .wb-report-stage-card-badges {
-    @apply flex min-w-0 items-center gap-1.5;
+    @apply flex min-w-0 flex-wrap items-center gap-1.5;
+  }
+
+  .wb-stage-card-actions {
+    @apply flex shrink-0 flex-nowrap items-center gap-1.5;
+  }
+
+  .wb-stage-overflow-wrap {
+    @apply relative inline-flex shrink-0 items-center;
+  }
+
+  .wb-stage-overflow-popover {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+  }
+
+  @supports (position-area: block-end) {
+    .wb-stage-overflow-popover {
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      inset: auto;
+      margin-block-start: 4px;
+    }
+  }
+
+  @supports not (position-area: block-end) {
+    .wb-stage-overflow-popover {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    .wb-stage-overflow-popover:not(.is-open) {
+      display: none;
+    }
+  }
+
+  .wb-stage-overflow-menu {
+    @apply flex min-w-[176px] flex-col gap-0.5 rounded-[var(--radius-control)] border border-line-strong bg-surface p-1 shadow-[0_8px_24px_rgba(24,24,27,0.12)];
+  }
+
+  .wb-stage-overflow-item {
+    @apply flex min-h-[28px] w-full cursor-pointer items-center whitespace-nowrap rounded-[4px] border-0 bg-transparent px-2.5 py-1 text-left text-[12px] font-medium text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-stage-overflow-item.is-active {
+    @apply bg-botanical-tint font-semibold text-botanical;
   }
 
   .wb-report-stage-chip {
@@ -1405,7 +1532,7 @@
   }
 
   .wb-report-focused-actions {
-    @apply flex flex-wrap items-center gap-1.5;
+    @apply flex shrink-0 flex-nowrap items-center gap-1.5;
   }
 
   .wb-report-filter-bar {
@@ -1468,9 +1595,31 @@
     @apply rounded bg-wash px-1.5 py-0.5 text-[10.5px] text-ink-muted;
   }
 
-  /* Right First-Class Linear Chat Pane */
+  /* Right First-Class Linear Chat Pane (resizable, stage always wider than chat) */
   .wb-session-chat-pane {
-    @apply flex w-[400px] min-h-0 shrink-0 flex-col border-l border-line bg-surface;
+    @apply flex min-h-0 shrink-0 flex-col border-l border-line bg-surface;
+    width: var(--wb-session-chat-width, var(--wb-session-chat-default-width, 380px));
+    min-width: 280px;
+    max-width: min(560px, 44%);
+  }
+
+  .wb-session-pane-splitter + .wb-session-chat-pane {
+    border-left-width: 0;
+  }
+
+  .wb-session-chat-collapse-btn,
+  .wb-stage-expand-chat-btn {
+    @apply shrink-0 gap-1 whitespace-nowrap;
+  }
+
+  @media (max-width: 1200px) {
+    .wb-session-stage-shell {
+      --wb-session-chat-default-width: 340px;
+    }
+
+    .wb-report-stage {
+      @apply px-3.5 py-3;
+    }
   }
 
   .wb-session-chat-head {
@@ -8769,6 +8918,197 @@
     font-size: 12px;
   }
 
+  /* ── Compact 408px Canvas Generative Preview Card (ADR-0037 T2 / #275) ── */
+  .wb-gen-thought-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    width: 100%;
+    min-block-size: 42px;
+    padding: 9px 10px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--wb-accent-line);
+    background: var(--wb-accent-tint);
+    color: var(--wb-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 150ms cubic-bezier(0.2, 0, 0, 1), background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-gen-thought-preview:hover {
+    border-color: var(--wb-accent);
+    background: var(--wb-card);
+  }
+
+  .wb-gen-thought-preview:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 2px;
+  }
+
+  .wb-gen-preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .wb-gen-preview-head-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .wb-gen-preview-kind {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--wb-accent-line);
+    background: var(--wb-card);
+    color: var(--wb-accent);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .wb-gen-preview-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--wb-ink);
+  }
+
+  .wb-gen-preview-more {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--wb-wash);
+    color: var(--wb-ink-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wb-gen-preview-cta {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wb-accent);
+    white-space: nowrap;
+  }
+
+  .wb-gen-preview-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+
+  .wb-gen-preview-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding: 5px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--wb-line);
+    background: var(--wb-card);
+  }
+
+  .wb-gen-preview-kpi--ok {
+    border-color: var(--wb-accent-line);
+  }
+
+  .wb-gen-preview-kpi--warn {
+    border-color: var(--wb-watch);
+  }
+
+  .wb-gen-preview-kpi--danger {
+    border-color: var(--wb-danger);
+  }
+
+  .wb-gen-preview-kpi-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-preview-kpi-value {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--wb-ink);
+  }
+
+  .wb-gen-preview-kpi-unit {
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-preview-kpi-delta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-preview-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+  }
+
+  .wb-gen-preview-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--wb-line);
+    background: var(--wb-card);
+    font-size: 11px;
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-preview-state-key {
+    color: var(--wb-ink-muted);
+  }
+
+  .wb-gen-preview-state-val {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--wb-ink);
+  }
+
+  .wb-gen-preview-subtitle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--wb-ink-muted);
+  }
+
   /* ── SpecChart, WorkspaceData fallback, Viewport3D & MediaCompare (#249) ── */
   .wb-gen-table-slice-meta {
     font-family: var(--font-mono);
@@ -9506,7 +9846,7 @@
   }
 
   .wb-gen-artifact-actions {
-    @apply flex flex-wrap items-center gap-1.5;
+    @apply flex shrink-0 flex-nowrap items-center gap-1.5;
   }
 
   .wb-gen-mini-btn.is-active {

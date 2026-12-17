@@ -30,10 +30,7 @@ import {
   commitInlineNodeTitleDraft,
   computeExecutionChannelOverridePatch,
   resetNodeExecutionChannelOverride,
-  resolveValidatedCardInteractiveView,
-  toggleNodeCardInteractiveViewMode,
   toggleNodeRejectedExplorationWithUndo,
-  triggerCardInteractiveViewRegeneration,
 } from '../lib/canvas-node-actions.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import { useHostModelCatalog } from '../lib/host-environment-port.ts';
@@ -356,10 +353,6 @@ export function NodeContextMenu({
   const isComposedView = node.data.canvasResearchView !== undefined;
   const isThoughtMenu = node.data.kind === 'thought' && !isComposedView && !node.data.workItemProjection && !node.data.workItemId;
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
-  const { canManage: canManageCardView, activeView: rawActiveCardView } = resolveValidatedCardInteractiveView(node.data, {
-    canMutateNode: capabilities.canMutateNode,
-  });
-  const activeCardView = canManageCardView ? rawActiveCardView : null;
 
   const existingDisplayTitle = nodeDisplayTitle(node.data);
   const thoughtResolvedTitle = capabilities.canEditThoughtTitle
@@ -686,39 +679,6 @@ export function NodeContextMenu({
         }, false)}
       >
         <Icon name="close" /><span>{copy.hideComposedView}</span>
-      </button>,
-    );
-  }
-  if (activeCardView) {
-    moreSubmenuItems.push(
-      <button
-        key="toggle-card-view"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-workbench-menu-toggle-card-view=""
-        onClick={run(() => {
-          toggleNodeCardInteractiveViewMode(node.id, activeCardView, { updateNodeData });
-        })}
-      >
-        <Icon name="layout" />
-        <span>{activeCardView.mode === 'interactive' ? copy.switchToCompact : copy.switchToInteractive}</span>
-      </button>,
-    );
-  }
-  if (canManageCardView) {
-    moreSubmenuItems.push(
-      <button
-        key="regenerate-card-view"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-workbench-menu-regenerate-card-view=""
-        onClick={run(() => {
-          void triggerCardInteractiveViewRegeneration(node.id);
-        })}
-      >
-        <Icon name="spark" /><span>{copy.reevaluateCardView}</span>
       </button>,
     );
   }

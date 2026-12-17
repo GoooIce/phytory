@@ -1,9 +1,9 @@
 // Workbench-local settings. They are UI preferences, not evidence and not
 // credentials; keys/Judge providers stay with the dsh host.
 import {
-  isValidCardViewDecisionStrategy,
-  type CardViewDecisionStrategy,
-} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+  isValidFastDecisionStrategy,
+  type FastDecisionStrategy,
+} from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 
 export const AGENT_MODEL_KEY = 'thoughtdag.workbench.agentModel';
 export const AGENT_REASONING_EFFORT_KEY = 'thoughtdag.workbench.agentReasoningEffort';
@@ -13,13 +13,13 @@ export const THEME_KEY = 'thoughtdag.workbench.theme';
 export const LOCALE_KEY = 'thoughtdag.workbench.locale';
 export const AUTO_TITLE_ENABLED_KEY = 'thoughtdag.workbench.autoTitleEnabled';
 export const AUTO_TITLE_MODEL_KEY = 'thoughtdag.workbench.autoTitleModel';
-export const CARD_VIEW_ENABLED_KEY = 'thoughtdag.workbench.cardInteractiveViewEnabled';
 export const CARD_VIEW_STRATEGY_KEY = 'thoughtdag.workbench.cardViewDecisionStrategy';
 export const CARD_VIEW_DECISION_MODEL_KEY = 'thoughtdag.workbench.cardViewDecisionModel';
 export const CARD_VIEW_FALLBACK_MODEL_KEY = 'thoughtdag.workbench.cardViewFallbackModel';
 export const CARD_VIEW_CUSTOM_ENDPOINT_KEY = 'thoughtdag.workbench.cardViewCustomEndpoint';
 
-export type { CardViewDecisionStrategy };
+export type { FastDecisionStrategy };
+export type CardViewDecisionStrategy = FastDecisionStrategy;
 export type WorkbenchLocale = 'zh' | 'en';
 export const WORKBENCH_THEMES = ['archival-light', 'precision-dark', 'command-dark'] as const;
 export type WorkbenchTheme = (typeof WORKBENCH_THEMES)[number];
@@ -46,8 +46,7 @@ export interface WorkbenchSettings {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
-  cardInteractiveViewEnabled: boolean;
-  cardViewDecisionStrategy: CardViewDecisionStrategy;
+  cardViewDecisionStrategy: FastDecisionStrategy;
   cardViewDecisionModel: string;
   cardViewFallbackModel: string;
   cardViewCustomEndpoint: string;
@@ -59,8 +58,7 @@ export const DEFAULT_AGENT_REASONING_EFFORT = '';
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadlineMs: 120_000 };
 export const DEFAULT_AUTO_TITLE_ENABLED = true;
 export const DEFAULT_AUTO_TITLE_MODEL = '';
-export const DEFAULT_CARD_VIEW_ENABLED = true;
-export const DEFAULT_CARD_VIEW_STRATEGY: CardViewDecisionStrategy = 'auto';
+export const DEFAULT_CARD_VIEW_STRATEGY: FastDecisionStrategy = 'auto';
 export const DEFAULT_CARD_VIEW_DECISION_MODEL = '';
 export const DEFAULT_CARD_VIEW_FALLBACK_MODEL = '';
 export const DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT = '';
@@ -146,9 +144,9 @@ export function parseAutoTitleModelOverride(raw: string | undefined | null): Aut
 // eslint-disable-next-line no-control-regex
 const SETTINGS_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
 
-/** Normalize Card Interactive View decision strategy, falling back to `'auto'`. */
-export function normalizeCardViewDecisionStrategy(raw: unknown): CardViewDecisionStrategy {
-  return isValidCardViewDecisionStrategy(raw) ? raw : DEFAULT_CARD_VIEW_STRATEGY;
+/** Normalize Fast Decision Engine strategy, falling back to `'auto'`. */
+export function normalizeCardViewDecisionStrategy(raw: unknown): FastDecisionStrategy {
+  return isValidFastDecisionStrategy(raw) ? raw : DEFAULT_CARD_VIEW_STRATEGY;
 }
 
 /** Normalize optional primary Magpie/System One decision model ID (`''` = auto-select first discovered). */
@@ -223,10 +221,6 @@ export function loadSettings(): WorkbenchSettings {
   const autoTitleEnabled = rawAutoTitleEnabled === null
     ? DEFAULT_AUTO_TITLE_ENABLED
     : rawAutoTitleEnabled !== 'off' && rawAutoTitleEnabled !== '0' && rawAutoTitleEnabled !== 'false';
-  const rawCardViewEnabled = read(CARD_VIEW_ENABLED_KEY);
-  const cardInteractiveViewEnabled = rawCardViewEnabled === null
-    ? DEFAULT_CARD_VIEW_ENABLED
-    : rawCardViewEnabled !== 'off' && rawCardViewEnabled !== '0' && rawCardViewEnabled !== 'false';
   const recordPresentation = read(PRESENTATION_KEY) === 'on';
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
@@ -238,7 +232,6 @@ export function loadSettings(): WorkbenchSettings {
     locale: read(LOCALE_KEY) === 'en' ? 'en' : 'zh',
     autoTitleEnabled,
     autoTitleModel: normalizeAutoTitleModel(read(AUTO_TITLE_MODEL_KEY) ?? DEFAULT_AUTO_TITLE_MODEL),
-    cardInteractiveViewEnabled,
     cardViewDecisionStrategy: normalizeCardViewDecisionStrategy(read(CARD_VIEW_STRATEGY_KEY)),
     cardViewDecisionModel: normalizeCardViewDecisionModel(read(CARD_VIEW_DECISION_MODEL_KEY)),
     cardViewFallbackModel: normalizeCardViewFallbackModel(read(CARD_VIEW_FALLBACK_MODEL_KEY)),
@@ -292,11 +285,7 @@ export function saveAutoTitleModel(model: string): void {
   }
 }
 
-export function saveCardInteractiveViewEnabled(enabled: boolean): void {
-  write(CARD_VIEW_ENABLED_KEY, enabled ? 'on' : 'off');
-}
-
-export function saveCardViewDecisionStrategy(strategy: CardViewDecisionStrategy): void {
+export function saveCardViewDecisionStrategy(strategy: FastDecisionStrategy): void {
   write(CARD_VIEW_STRATEGY_KEY, normalizeCardViewDecisionStrategy(strategy));
 }
 
