@@ -558,4 +558,57 @@ test('ADR-0037 T2 (#277): Slider, SearchInput, Switch, DataTable options, and Ra
   assert.match(prompt, /sortable/);
   assert.match(prompt, /entityKey/);
   assert.match(prompt, /searchQuery/);
+  assert.match(prompt, /filterColumn\/filterValue/);
+});
+
+test('phytory-ui-contract: declared named block arguments & DataTable options filterColumn/filterValue work while rejecting unknown/duplicate args', () => {
+  const namedProgram = [
+    '$minLog2fc = 0',
+    '$geneQuery = ""',
+    '$sigOnly = false',
+    'kpis = KpiStrip([',
+    '  { label: "队列基因数", value: "4", tone: "neutral" },',
+    '  { label: "显著基因 (p<0.05)", value: "3", tone: "ok" },',
+    '  { label: "最高 log2FC", value: "3.14", delta: "EGFR", tone: "ok" }',
+    '], subtitle: "模拟药物队列数据 · n=4")',
+    'minSlider = Slider("最低 log2FC", $minLog2fc, 0, 4, 0.01)',
+    'geneSearch = SearchInput("基因名", $geneQuery, "搜索基因")',
+    'sigSwitch = Switch("仅显著 (p < 0.05)", $sigOnly, "仅看 p<0.05")',
+    'controls = Grid([minSlider, geneSearch, sigSwitch], columns: 3)',
+    'table = DataTable(["基因(mRNA)", "p值", "log2FC", "显著"], [',
+    '  { "基因(mRNA)": "TP53", "p值": 0.0012, "log2FC": 2.85, "显著": true },',
+    '  { "基因(mRNA)": "KRAS", "p值": 0.0820, "log2FC": 0.76, "显著": false }',
+    '], "队列明细", null, null, { sortable: true, defaultSort: { column: "log2FC", direction: "desc" }, searchQuery: $geneQuery, minColumn: "log2FC", minValue: $minLog2fc, filterColumn: "显著", filterValue: $sigOnly })',
+    'root = Stack([kpis, controls, table], direction: "column", gap: "md")',
+  ].join('\n');
+
+  const parsed = parsePhytoryUi(namedProgram, { isStreaming: false });
+  assert.equal(parsed.ok, true, parsed.errors.join('; '));
+  const evaluated = evaluatePhytoryUiProgram(parsed);
+  assert.equal(evaluated.ok, true, evaluated.errors.join('; '));
+  assert.equal(evaluated.evaluatedNodes.get('kpis').props.subtitle, '模拟药物队列数据 · n=4');
+  assert.equal(evaluated.evaluatedNodes.get('controls').props.columns, 3);
+  assert.equal(evaluated.evaluatedNodes.get('root').props.direction, 'column');
+  assert.equal(evaluated.evaluatedNodes.get('root').props.gap, 'md');
+  assert.equal(evaluated.evaluatedNodes.get('table').props.options.filterColumn, '显著');
+  assert.equal(evaluated.evaluatedNodes.get('table').props.options.filterValue, false);
+  assert.equal(validateGenerativeLayoutPayload({ code: namedProgram }).ok, true);
+
+  // Skipped optional slot via named arg fills gap with null
+  const skippedOptional = parsePhytoryUi('a = BadgeRow(["x"])\nroot = Stack([a], gap: "lg")', { isStreaming: false });
+  assert.equal(skippedOptional.ok, true, skippedOptional.errors.join('; '));
+  const skippedEval = evaluatePhytoryUiProgram(skippedOptional);
+  assert.equal(skippedEval.ok, true);
+  assert.equal(skippedEval.evaluatedNodes.get('root').props.direction, null);
+  assert.equal(skippedEval.evaluatedNodes.get('root').props.gap, 'lg');
+
+  // Fail-closed: unknown named argument, duplicate argument, and positional after named
+  for (const invalid of [
+    'k = KpiStrip([{ label: "n", value: 1 }], bogus: "nope")\nroot = Stack([k])',
+    'a = BadgeRow(["x"])\nroot = Stack([a], "row", direction: "column")',
+    'a = BadgeRow(["x"])\nroot = Stack([a], direction: "row", "md")',
+  ]) {
+    const res = parsePhytoryUi(invalid, { isStreaming: false });
+    assert.equal(res.ok, false, `expected invalid named-arg snippet to fail: ${invalid}`);
+  }
 });

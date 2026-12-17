@@ -148,6 +148,8 @@ export const DATA_TABLE_OPTION_KEYS = Object.freeze([
   'minValue',
   'maxColumn',
   'maxValue',
+  'filterColumn',
+  'filterValue',
   'entityKey',
   'entityValueColumn',
   'entityLabelColumn',
@@ -1220,6 +1222,66 @@ class ExprParser {
     return args;
   }
 
+  parseBlockCallArgs(depth, spec) {
+    this.expectPunct('(');
+    const declaredArgs = Array.isArray(spec?.positionalArgs) ? spec.positionalArgs : [];
+    const slots = [];
+    let posIndex = 0;
+    let seenNamed = false;
+    while (this.peek() && !(this.peek().type === 'punct' && this.peek().value === ')')) {
+      const cur = this.peek();
+      const next = this.tokens[this.pos + 1];
+      if (cur?.type === 'ident' && next?.type === 'punct' && next.value === ':') {
+        const argName = cur.value;
+        this.next(); // ident
+        this.next(); // ':'
+        const slotIdx = declaredArgs.indexOf(argName);
+        if (slotIdx < 0) {
+          throw new Error(`Line ${this.line}: "${spec.name}" has no declared argument "${argName}"`);
+        }
+        if (slots[slotIdx] !== undefined) {
+          throw new Error(`Line ${this.line}: "${spec.name}" received duplicate argument "${argName}"`);
+        }
+        slots[slotIdx] = this.parseExpr(depth + 1);
+        seenNamed = true;
+      } else {
+        if (seenNamed) {
+          throw new Error(`Line ${this.line}: "${spec.name}" positional argument cannot follow named argument`);
+        }
+        if (slots[posIndex] !== undefined) {
+          throw new Error(`Line ${this.line}: "${spec.name}" received duplicate positional argument #${posIndex + 1}`);
+        }
+        slots[posIndex] = this.parseExpr(depth + 1);
+        posIndex += 1;
+      }
+      if (this.peek()?.type === 'punct' && this.peek().value === ',') {
+        this.next();
+      } else {
+        break;
+      }
+    }
+    this.expectPunct(')');
+    if (slots.length > spec.maxArgs) {
+      throw new Error(
+        `Line ${this.line}: "${spec.name}" expects ${spec.minArgs}..${spec.maxArgs} arguments, got ${slots.length}`,
+      );
+    }
+    for (let i = 0; i < spec.minArgs; i += 1) {
+      if (slots[i] === undefined) {
+        const missingName = declaredArgs[i] ? ` ("${declaredArgs[i]}")` : '';
+        throw new Error(
+          `Line ${this.line}: "${spec.name}" is missing required argument #${i + 1}${missingName}`,
+        );
+      }
+    }
+    for (let i = 0; i < slots.length; i += 1) {
+      if (slots[i] === undefined) {
+        slots[i] = { kind: 'literal', value: null };
+      }
+    }
+    return slots;
+  }
+
   parseSingleAction(actionName, depth) {
     if (BANNED_ACTION_LOWER.has(actionName.toLowerCase())) {
       this.failSecurity(`Banned action directive "@${actionName}" is forbidden in phytory-ui`);
@@ -1783,7 +1845,7 @@ export function parsePhytoryUi(rawCode, options = {}) {
 
         const parser = new ExprParser(tokens.slice(3), stmt.line);
         try {
-          const argExprs = parser.parseArgList(0);
+          const argExprs = parser.parseBlockCallArgs(0, spec);
           if (parser.pos < parser.tokens.length) {
             errors.push(`Line ${stmt.line}: unexpected trailing tokens after "${blockName}(...)"`);
             continue;
@@ -2301,12 +2363,21 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
         return;
       }
     }
-    for (const colKey of ['minColumn', 'maxColumn', 'entityValueColumn', 'entityLabelColumn']) {
+    for (const colKey of ['minColumn', 'maxColumn', 'filterColumn', 'entityValueColumn', 'entityLabelColumn']) {
       if (opts[colKey] !== undefined && opts[colKey] !== null) {
         if (typeof opts[colKey] !== 'string' || !opts[colKey].trim() || opts[colKey].length > MAX_PHYTORY_UI_COLUMN_NAME_CHARS) {
           evalErrors.push(`Block "DataTable" (#${nodeId}) options.${colKey} must be a non-empty string`);
           return;
         }
+      }
+    }
+    if (opts.filterValue !== undefined && opts.filterValue !== null) {
+      const validFilterVal = typeof opts.filterValue === 'boolean'
+        || (typeof opts.filterValue === 'number' && Number.isFinite(opts.filterValue))
+        || (typeof opts.filterValue === 'string' && opts.filterValue.length <= MAX_PHYTORY_UI_SEARCH_QUERY_CHARS);
+      if (!validFilterVal) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.filterValue must be a primitive string, finite number, or boolean`);
+        return;
       }
     }
     for (const numKey of ['minValue', 'maxValue']) {
@@ -2532,7 +2603,7 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     'Treat both scientific research inquiries and software engineering tasks with unified project rigor across Session Mode and Canvas Mode.',
     `When a user's idea is still half-formed, involves route trade-offs or scope boundaries, prepares a next-step assignment, or benefits from interactive multi-metric comparisons, local filterable tables, or exploratory KPI summaries, adaptively emit a compact fenced \`\`\`${PHYTORY_UI_FENCE_LANG} block instead of a wall of prose.`,
     'Project visualization alignment & assignment guidance:',
-    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), sortable/filterable comparison tables with optional row-click entity citation (`DataTable` with `options: { sortable, searchQuery, minColumn/minValue, maxColumn/maxValue, entityKey }`), local ephemeral controls (`ToggleGroup`, `FilterSelect`, `Slider`, `SearchInput`, `Switch` bound to `$state`), and filterable verification checklists (`KeyValueList` or `RankedList`).',
+    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), sortable/filterable comparison tables with optional row-click entity citation (`DataTable` with `options: { sortable, searchQuery, minColumn/minValue, maxColumn/maxValue, filterColumn/filterValue, entityKey }`), local ephemeral controls (`ToggleGroup`, `FilterSelect`, `Slider`, `SearchInput`, `Switch` bound to `$state`; boolean `Switch` states can bind `filterValue: $flag` or `$flag ? true : "all"` so OFF shows all rows), and filterable verification checklists (`KeyValueList` or `RankedList`).',
     '- Pair aligned options with `ActionButton(label, @PrefillFollowup(prompt, label?))` so the user can assign a clear, concrete next-step prompt in one click — use direct task instructions when scope is clear, or prefill `/grill-me ...` (converge ambiguous decisions), `/wayfinder ...` (map multi-route explorations), or `/to-spec ...` (freeze an agreed specification) according to scope and ambiguity.',
     '- Push Right / human sign-off safety: `@PrefillFollowup` buttons ONLY prefill an editable draft (Session composer or Canvas Thought Node draft) for human review — they never auto-send turns, never silently mutate `.phytory/work/` truth files, and never replace explicit human approval.',
     'Rules:',

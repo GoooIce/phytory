@@ -3246,3 +3246,29 @@ test('ADR-0037 #275 x #277 regression: 408px Canvas preview summary extracts Sli
     resetWorkbenchStore();
   }
 });
+
+test('DataTable options.filterColumn/filterValue treats boolean false Switch state as unfiltered and true as filtered', async () => {
+  const { transformDataTableRows } = await import('./generative-surface/index.ts');
+  const columns = ['基因(mRNA)', 'p值', '显著'];
+  const rows = [
+    { '基因(mRNA)': 'TP53', 'p值': 0.0012, '显著': true },
+    { '基因(mRNA)': 'KRAS', 'p值': 0.082, '显著': false },
+  ];
+
+  // Switch OFF (boolean false): show all rows rather than filtering to only false rows
+  const allRows = transformDataTableRows({
+    columns,
+    rows,
+    options: { filterColumn: '显著', filterValue: false },
+  });
+  assert.equal(allRows.length, 2);
+
+  // Switch ON (boolean true): filter to matching true rows
+  const sigOnlyRows = transformDataTableRows({
+    columns,
+    rows,
+    options: { filterColumn: '显著', filterValue: true },
+  });
+  assert.equal(sigOnlyRows.length, 1);
+  assert.equal(sigOnlyRows[0].cells[0], 'TP53');
+});

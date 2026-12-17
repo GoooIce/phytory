@@ -23,6 +23,8 @@ export declare const DATA_TABLE_OPTION_KEYS: readonly [
   'minValue',
   'maxColumn',
   'maxValue',
+  'filterColumn',
+  'filterValue',
   'entityKey',
   'entityValueColumn',
   'entityLabelColumn',

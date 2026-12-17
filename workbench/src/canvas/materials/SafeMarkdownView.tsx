@@ -55,6 +55,7 @@ export interface StageAnchorTargetInfo {
 
 export interface MarkdownStageAnchorPolicy {
   resolveUiFence?: (info: {
+    code?: string;
     viewId?: string;
     title?: string;
     blockIndex: number;
@@ -730,6 +731,7 @@ function renderBlocks(
             ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
           };
           const uiAnchor = generativeUi.stageAnchor?.resolveUiFence?.({
+            code: block.code,
             viewId: fenceInfo.viewId ?? undefined,
             title: fenceInfo.title ?? undefined,
             blockIndex: index,

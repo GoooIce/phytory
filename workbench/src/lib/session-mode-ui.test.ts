@@ -2615,3 +2615,81 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
     useWorkbench.setState(prevWb);
   }
 });
+
+test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId does not collapse into a ghost Stage Anchor Card when absent from Exploration Stage', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const prevWb = useWorkbench.getState();
+  const wsId = 'ws-ghost-anchor';
+  const sessId = 'sess-ghost-anchor';
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessId,
+    });
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    const invalidSettledTurn = [
+      '这是尝试生成的探索块：',
+      '```phytory-ui viewId=broken-view title="损坏的视图"',
+      'bad = UnknownWidget("nope")',
+      '```',
+    ].join('\n');
+
+    const logText = [
+      JSON.stringify({ type: 'session', id: sessId, cwd: '/ws-ghost-anchor' }),
+      JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+      JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: '生成一个探索视图' } }),
+      JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: invalidSettledTurn }] } } }),
+      JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } }),
+    ].join('\n');
+    sessionTurnRegistry.seedSessionSnapshot(sessId, {
+      workspaceId: wsId,
+      logText,
+    });
+
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      const html = renderToStaticMarkup(
+        React.createElement(SessionChatPane, {
+          workspaceId: wsId,
+          sessionId: sessId,
+          locale: 'zh',
+          onSelectSession: () => {},
+          onSendTurnToCanvas: () => {},
+        }),
+      );
+      assert.doesNotMatch(
+        html,
+        /data-stage-anchor-card="broken-view"/,
+        'invalid settled phytory-ui absent from stage must not show a fake "Ready on Stage" Stage Anchor Card',
+      );
+      assert.match(
+        html,
+        /wb-gen-fallback|UnknownWidget/,
+        'invalid settled phytory-ui must fall back transparently to validation error/raw source instead of hiding behind a dead anchor',
+      );
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});

@@ -311,6 +311,8 @@ const dataTableOptionShape = {
   minValue: z.number().finite().nullable().optional(),
   maxColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
   maxValue: z.number().finite().nullable().optional(),
+  filterColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
+  filterValue: z.union([z.string().max(MAX_PHYTORY_UI_SEARCH_QUERY_CHARS), z.number().finite(), z.boolean()]).nullable().optional(),
   entityKey: z.string().regex(PHYTORY_UI_FILTER_KEY_RE).nullable().optional(),
   entityValueColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
   entityLabelColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
@@ -398,13 +400,18 @@ export function transformDataTableRows(params: {
     locale = 'zh',
   } = params;
 
-  const activeFilter = filterValue !== undefined
-    && filterValue !== null
-    && String(filterValue) !== ''
-    && String(filterValue).toLowerCase() !== 'all'
-    ? String(filterValue)
+  const effectiveFilterColumn = filterColumn ?? options?.filterColumn ?? null;
+  const effectiveFilterValue = filterValue !== undefined && filterValue !== null
+    ? filterValue
+    : options?.filterValue;
+  const activeFilter = effectiveFilterValue !== undefined
+    && effectiveFilterValue !== null
+    && effectiveFilterValue !== false
+    && String(effectiveFilterValue) !== ''
+    && String(effectiveFilterValue).toLowerCase() !== 'all'
+    ? String(effectiveFilterValue)
     : null;
-  const filterColIndex = filterColumn ? columns.indexOf(filterColumn) : -1;
+  const filterColIndex = effectiveFilterColumn ? columns.indexOf(effectiveFilterColumn) : -1;
 
   const trimmedQuery = typeof options?.searchQuery === 'string'
     ? options.searchQuery.trim().toLowerCase()

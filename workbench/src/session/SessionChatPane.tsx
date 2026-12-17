@@ -12,6 +12,9 @@ import {
   extractGenerativeArtifactRefFromCard,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
+  validateGenerativeLayoutPayload,
+} from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
   SafeMarkdownView,
   type MarkdownStageAnchorPolicy,
 } from '../canvas/materials/SafeMarkdownView.tsx';
@@ -438,7 +441,7 @@ export function SessionChatPane({
   );
   const createTurnStageAnchorPolicy = useCallback(
     (turnIndex: number, isLiveStreamingTurn = false): MarkdownStageAnchorPolicy => ({
-      resolveUiFence: ({ viewId, title, uiBlockIndex, isStreaming }) => {
+      resolveUiFence: ({ code, viewId, title, uiBlockIndex, isStreaming }) => {
         const deterministicId = deterministicSessionUiViewId(turnIndex, uiBlockIndex);
         const editTargetId = (isStreaming || isLiveStreamingTurn)
           && uiBlockIndex === 0
@@ -473,13 +476,27 @@ export function SessionChatPane({
             focused: slice.focusedReportId === matchedCard.id,
           };
         }
-        if (isStreaming || viewId || editTargetId || settledProjectedId) {
+        if (isStreaming || isLiveStreamingTurn) {
           const fallbackId = viewId ?? editTargetId ?? settledProjectedId ?? deterministicId;
           return {
             reportId: fallbackId,
             viewId: fallbackId,
             title: title || (isEn ? 'Exploration View' : '生成式探索块'),
-            status: isStreaming ? 'streaming' : 'ready',
+            status: 'streaming',
+            focused: slice.focusedReportId === fallbackId,
+            pendingProjection: true,
+          };
+        }
+        if (viewId || editTargetId || settledProjectedId) {
+          if (typeof code === 'string' && !validateGenerativeLayoutPayload({ code }).ok) {
+            return null;
+          }
+          const fallbackId = viewId ?? editTargetId ?? settledProjectedId ?? deterministicId;
+          return {
+            reportId: fallbackId,
+            viewId: fallbackId,
+            title: title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: 'ready',
             focused: slice.focusedReportId === fallbackId,
             pendingProjection: true,
           };
