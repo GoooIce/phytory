@@ -8097,14 +8097,19 @@
   /* ADR-0032 Generative Exploration Blocks (`generative-surface`) */
   .wb-gen-surface {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     min-width: 0;
+    max-width: 100%;
     color: var(--wb-ink);
   }
 
   .wb-gen-fence-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
     margin: 8px 0;
     padding: 12px;
     border: 1px solid var(--wb-line);
