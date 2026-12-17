@@ -5,6 +5,28 @@ export declare const MAX_PHYTORY_UI_NODES: number;
 export declare const MAX_PHYTORY_UI_STATE_VARS: 16;
 export declare const MAX_PHYTORY_UI_EXPR_DEPTH: 16;
 export declare const MAX_PHYTORY_UI_BATCH_ACTIONS: 4;
+export declare const MAX_PHYTORY_UI_LABEL_CHARS: 120;
+export declare const MAX_PHYTORY_UI_UNIT_CHARS: 32;
+export declare const MAX_PHYTORY_UI_PLACEHOLDER_CHARS: 160;
+export declare const MAX_PHYTORY_UI_SEARCH_QUERY_CHARS: 200;
+export declare const MAX_PHYTORY_UI_DESCRIPTION_CHARS: 240;
+export declare const MAX_PHYTORY_UI_COLUMN_NAME_CHARS: 128;
+export declare const MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS: 32;
+export declare const PHYTORY_UI_FILTER_KEY_RE: RegExp;
+export declare const PHYTORY_UI_STATE_VAR_RE: RegExp;
+export declare const DATA_TABLE_OPTION_KEYS: readonly [
+  'sortable',
+  'defaultSort',
+  'searchQuery',
+  'searchColumns',
+  'minColumn',
+  'minValue',
+  'maxColumn',
+  'maxValue',
+  'entityKey',
+  'entityValueColumn',
+  'entityLabelColumn',
+];
 
 export declare const BANNED_PHYTORY_UI_CONSTRUCTS: readonly ['Query', 'Mutation'];
 export declare const BANNED_PHYTORY_UI_ACTIONS: readonly ['Run', 'OpenUrl'];

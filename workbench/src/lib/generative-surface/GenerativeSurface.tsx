@@ -12,6 +12,17 @@ import {
 } from 'react';
 import { z } from 'zod';
 import {
+  DATA_TABLE_OPTION_KEYS,
+  MAX_PHYTORY_UI_BATCH_ACTIONS,
+  MAX_PHYTORY_UI_COLUMN_NAME_CHARS,
+  MAX_PHYTORY_UI_DESCRIPTION_CHARS,
+  MAX_PHYTORY_UI_LABEL_CHARS,
+  MAX_PHYTORY_UI_PLACEHOLDER_CHARS,
+  MAX_PHYTORY_UI_SEARCH_QUERY_CHARS,
+  MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS,
+  MAX_PHYTORY_UI_UNIT_CHARS,
+  PHYTORY_UI_FILTER_KEY_RE,
+  PHYTORY_UI_STATE_VAR_RE,
   isWorkspaceDataBinding,
   type PhytoryUiWorkspaceDataBinding,
 } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
@@ -272,31 +283,53 @@ function GenTabsWidget({
   );
 }
 
-const FILTER_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const NUMERIC_CELL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const DATA_TABLE_OPTION_KEY_SET = new Set<string>(DATA_TABLE_OPTION_KEYS);
+
+const dataTableOptionShape = {
+  sortable: z
+    .union([
+      z.boolean(),
+      z.array(z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS)).max(MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS),
+    ])
+    .optional(),
+  defaultSort: z
+    .object({
+      column: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS),
+      direction: z.enum(['asc', 'desc']).optional(),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  searchQuery: z.string().max(MAX_PHYTORY_UI_SEARCH_QUERY_CHARS).nullable().optional(),
+  searchColumns: z
+    .array(z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS))
+    .max(MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS)
+    .nullable()
+    .optional(),
+  minColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
+  minValue: z.number().finite().nullable().optional(),
+  maxColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
+  maxValue: z.number().finite().nullable().optional(),
+  entityKey: z.string().regex(PHYTORY_UI_FILTER_KEY_RE).nullable().optional(),
+  entityValueColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
+  entityLabelColumn: z.string().min(1).max(MAX_PHYTORY_UI_COLUMN_NAME_CHARS).nullable().optional(),
+} satisfies Record<(typeof DATA_TABLE_OPTION_KEYS)[number], z.ZodTypeAny>;
 
 const dataTableOptionsSchema = z
-  .object({
-    sortable: z.union([z.boolean(), z.array(z.string().min(1).max(128)).max(32)]).optional(),
-    defaultSort: z
-      .object({
-        column: z.string().min(1).max(128),
-        direction: z.enum(['asc', 'desc']).optional(),
-      })
-      .strict()
-      .nullable()
-      .optional(),
-    searchQuery: z.string().max(200).nullable().optional(),
-    searchColumns: z.array(z.string().min(1).max(128)).max(32).nullable().optional(),
-    minColumn: z.string().min(1).max(128).nullable().optional(),
-    minValue: z.number().finite().nullable().optional(),
-    maxColumn: z.string().min(1).max(128).nullable().optional(),
-    maxValue: z.number().finite().nullable().optional(),
-    entityKey: z.string().regex(FILTER_KEY_RE).nullable().optional(),
-    entityValueColumn: z.string().min(1).max(128).nullable().optional(),
-    entityLabelColumn: z.string().min(1).max(128).nullable().optional(),
-  })
-  .strict();
+  .object(dataTableOptionShape)
+  .strict()
+  .superRefine((obj, ctx) => {
+    for (const key of Object.keys(obj)) {
+      if (!DATA_TABLE_OPTION_KEY_SET.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `Unsupported DataTable option "${key}"`,
+        });
+      }
+    }
+  });
 
 export interface DataTableSortState {
   column: string;
@@ -394,7 +427,7 @@ export function transformDataTableRows(params: {
     ? columns.indexOf(options.maxColumn)
     : -1;
 
-  const entityKey = typeof options?.entityKey === 'string' && FILTER_KEY_RE.test(options.entityKey.trim())
+  const entityKey = typeof options?.entityKey === 'string' && PHYTORY_UI_FILTER_KEY_RE.test(options.entityKey.trim())
     ? options.entityKey.trim()
     : null;
   const entityValueColIdx = entityKey
@@ -976,7 +1009,7 @@ function GenSearchInputWidget({
           type="search"
           className="wb-gen-search-input"
           value={current}
-          maxLength={200}
+          maxLength={MAX_PHYTORY_UI_SEARCH_QUERY_CHARS}
           placeholder={placeholder || (locale === 'en' ? 'Filter keywords…' : '输入关键词过滤…')}
           data-gen-search-input={binding.stateKey}
           onChange={(event) => {
@@ -985,7 +1018,7 @@ function GenSearchInputWidget({
               type: 'local_state',
               op: 'set',
               key: binding.stateKey,
-              value: event.target.value.slice(0, 200),
+              value: event.target.value.slice(0, MAX_PHYTORY_UI_SEARCH_QUERY_CHARS),
             });
           }}
         />
@@ -1713,15 +1746,15 @@ export function createExplorationCatalog<TContext = unknown>(
       promptDescription: 'Slider(label: string, $stateVar, min: number, max: number, step?: number, unit?: string)',
       schema: z
         .object({
-          label: z.string().min(1).max(120),
+          label: z.string().min(1).max(MAX_PHYTORY_UI_LABEL_CHARS),
           stateVar: z.object({
-            stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+            stateKey: z.string().regex(PHYTORY_UI_STATE_VAR_RE),
             value: z.number().finite(),
           }),
           min: z.number().finite(),
           max: z.number().finite(),
           step: z.number().finite().positive().nullable().optional(),
-          unit: z.string().max(32).nullable().optional(),
+          unit: z.string().max(MAX_PHYTORY_UI_UNIT_CHARS).nullable().optional(),
         })
         .superRefine((val, ctx) => {
           if (val.min >= val.max) {
@@ -1760,12 +1793,12 @@ export function createExplorationCatalog<TContext = unknown>(
       stateVarArgIndices: [1],
       promptDescription: 'SearchInput(label: string, $stateVar, placeholder?: string)',
       schema: z.object({
-        label: z.string().min(1).max(120),
+        label: z.string().min(1).max(MAX_PHYTORY_UI_LABEL_CHARS),
         stateVar: z.object({
-          stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
-          value: z.string().max(200),
+          stateKey: z.string().regex(PHYTORY_UI_STATE_VAR_RE),
+          value: z.string().max(MAX_PHYTORY_UI_SEARCH_QUERY_CHARS),
         }),
-        placeholder: z.string().max(160).nullable().optional(),
+        placeholder: z.string().max(MAX_PHYTORY_UI_PLACEHOLDER_CHARS).nullable().optional(),
       }),
       render: ({ props, env, dispatch }) => (
         <GenSearchInputWidget
@@ -1786,12 +1819,12 @@ export function createExplorationCatalog<TContext = unknown>(
       stateVarArgIndices: [1],
       promptDescription: 'Switch(label: string, $stateVar, description?: string)',
       schema: z.object({
-        label: z.string().min(1).max(120),
+        label: z.string().min(1).max(MAX_PHYTORY_UI_LABEL_CHARS),
         stateVar: z.object({
-          stateKey: z.string().regex(/^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+          stateKey: z.string().regex(PHYTORY_UI_STATE_VAR_RE),
           value: z.boolean(),
         }),
-        description: z.string().max(240).nullable().optional(),
+        description: z.string().max(MAX_PHYTORY_UI_DESCRIPTION_CHARS).nullable().optional(),
       }),
       render: ({ props, dispatch }) => (
         <GenSwitchWidget
@@ -1811,8 +1844,8 @@ export function createExplorationCatalog<TContext = unknown>(
       actionArgIndices: [1],
       promptDescription: 'ActionButton(label: string, action: @Set|@Reset|@StageAction|@CiteEntity|@PrefillFollowup|Action([...]), tone?: "primary"|"neutral")',
       schema: z.object({
-        label: z.string().min(1).max(120),
-        action: z.array(surfaceIntentSchema).min(1).max(4),
+        label: z.string().min(1).max(MAX_PHYTORY_UI_LABEL_CHARS),
+        action: z.array(surfaceIntentSchema).min(1).max(MAX_PHYTORY_UI_BATCH_ACTIONS),
         tone: z.enum(['primary', 'neutral']).optional(),
       }),
       render: ({ props, env, dispatch }) => {

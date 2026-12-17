@@ -68,6 +68,7 @@ export interface ReportFocusedViewProps {
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
   onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
+  onEnterPresentation?: () => void;
   onBack: () => void;
   onTogglePin: () => void;
   onCite: () => void;
@@ -132,6 +133,7 @@ export function ReportFocusedView({
   onUndoViewRevision,
   onRedoViewRevision,
   onSaveToWorkspaceViews,
+  onEnterPresentation,
   onBack,
   onTogglePin,
   onCite,
@@ -439,15 +441,6 @@ export function ReportFocusedView({
             >
               {citeLabel}
             </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-stage-primary-action="overview"
-              data-report-focused-overview=""
-              onClick={onBack}
-            >
-              {actionLabels.overview}
-            </button>
             <StageActionOverflowMenu
               menuKey={`focused:${card.id}`}
               locale={locale}
@@ -573,15 +566,29 @@ export function ReportFocusedView({
               >
                 {actionLabels.sendToCanvas(Boolean(sentCanvasNodeId))}
               </button>
-              <button
-                type="button"
-                role={overflowItemRole}
-                className="wb-stage-overflow-item"
-                data-report-focused-audience-export=""
-                onClick={() => onOpenAudienceExport?.()}
-              >
-                {actionLabels.exportBrief}
-              </button>
+              {onEnterPresentation ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
+                  data-report-focused-presentation=""
+                  aria-pressed={presentationMode}
+                  onClick={onEnterPresentation}
+                >
+                  {actionLabels.presentation(presentationMode)}
+                </button>
+              ) : null}
+              {onOpenAudienceExport ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className="wb-stage-overflow-item"
+                  data-report-focused-audience-export=""
+                  onClick={() => onOpenAudienceExport()}
+                >
+                  {actionLabels.exportBrief}
+                </button>
+              ) : null}
             </StageActionOverflowMenu>
           </div>
         </div>

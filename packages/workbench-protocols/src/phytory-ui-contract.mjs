@@ -131,6 +131,27 @@ export const MAX_PHYTORY_UI_NODES = MAX_STAGE_BLOCKS;
 export const MAX_PHYTORY_UI_STATE_VARS = 16;
 export const MAX_PHYTORY_UI_EXPR_DEPTH = 16;
 export const MAX_PHYTORY_UI_BATCH_ACTIONS = 4;
+export const MAX_PHYTORY_UI_LABEL_CHARS = 120;
+export const MAX_PHYTORY_UI_UNIT_CHARS = 32;
+export const MAX_PHYTORY_UI_PLACEHOLDER_CHARS = 160;
+export const MAX_PHYTORY_UI_SEARCH_QUERY_CHARS = 200;
+export const MAX_PHYTORY_UI_DESCRIPTION_CHARS = 240;
+export const MAX_PHYTORY_UI_COLUMN_NAME_CHARS = 128;
+export const MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS = 32;
+export const PHYTORY_UI_FILTER_KEY_RE = FILTER_KEY_RE;
+export const DATA_TABLE_OPTION_KEYS = Object.freeze([
+  'sortable',
+  'defaultSort',
+  'searchQuery',
+  'searchColumns',
+  'minColumn',
+  'minValue',
+  'maxColumn',
+  'maxValue',
+  'entityKey',
+  'entityValueColumn',
+  'entityLabelColumn',
+]);
 
 export const BANNED_PHYTORY_UI_CONSTRUCTS = Object.freeze([
   'Query',
@@ -208,6 +229,7 @@ const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const NODE_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const STATE_VAR_RE = /^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+export const PHYTORY_UI_STATE_VAR_RE = STATE_VAR_RE;
 const BLOCK_NAME_RE = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 const RESERVED_NODE_IDS = new Set([
   'true',
@@ -2148,24 +2170,12 @@ function resolveActionIntent(act, state, evalContext = undefined) {
   }
 }
 
-const DATA_TABLE_OPTION_KEYS = new Set([
-  'sortable',
-  'defaultSort',
-  'searchQuery',
-  'searchColumns',
-  'minColumn',
-  'minValue',
-  'maxColumn',
-  'maxValue',
-  'entityKey',
-  'entityValueColumn',
-  'entityLabelColumn',
-]);
+const DATA_TABLE_OPTION_KEY_SET = new Set(DATA_TABLE_OPTION_KEYS);
 
 function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
   if (blockName === 'Slider') {
-    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
-      evalErrors.push(`Block "Slider" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
       return;
     }
     const min = props.min;
@@ -2181,8 +2191,8 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
       }
     }
     if (props.unit !== undefined && props.unit !== null) {
-      if (typeof props.unit !== 'string' || props.unit.length > 32) {
-        evalErrors.push(`Block "Slider" (#${nodeId}) unit must be a string (<= 32 chars)`);
+      if (typeof props.unit !== 'string' || props.unit.length > MAX_PHYTORY_UI_UNIT_CHARS) {
+        evalErrors.push(`Block "Slider" (#${nodeId}) unit must be a string (<= ${MAX_PHYTORY_UI_UNIT_CHARS} chars)`);
         return;
       }
     }
@@ -2199,31 +2209,31 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
   }
 
   if (blockName === 'SearchInput') {
-    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
-      evalErrors.push(`Block "SearchInput" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
       return;
     }
     if (props.placeholder !== undefined && props.placeholder !== null) {
-      if (typeof props.placeholder !== 'string' || props.placeholder.length > 160) {
-        evalErrors.push(`Block "SearchInput" (#${nodeId}) placeholder must be a string (<= 160 chars)`);
+      if (typeof props.placeholder !== 'string' || props.placeholder.length > MAX_PHYTORY_UI_PLACEHOLDER_CHARS) {
+        evalErrors.push(`Block "SearchInput" (#${nodeId}) placeholder must be a string (<= ${MAX_PHYTORY_UI_PLACEHOLDER_CHARS} chars)`);
         return;
       }
     }
     const binding = props.stateVar;
-    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'string' || binding.value.length > 200) {
-      evalErrors.push(`Block "SearchInput" (#${nodeId}) $stateVar must hold a string (<= 200 chars)`);
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'string' || binding.value.length > MAX_PHYTORY_UI_SEARCH_QUERY_CHARS) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) $stateVar must hold a string (<= ${MAX_PHYTORY_UI_SEARCH_QUERY_CHARS} chars)`);
     }
     return;
   }
 
   if (blockName === 'Switch') {
-    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > 120) {
-      evalErrors.push(`Block "Switch" (#${nodeId}) requires a non-empty label (<= 120 chars)`);
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "Switch" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
       return;
     }
     if (props.description !== undefined && props.description !== null) {
-      if (typeof props.description !== 'string' || props.description.length > 240) {
-        evalErrors.push(`Block "Switch" (#${nodeId}) description must be a string (<= 240 chars)`);
+      if (typeof props.description !== 'string' || props.description.length > MAX_PHYTORY_UI_DESCRIPTION_CHARS) {
+        evalErrors.push(`Block "Switch" (#${nodeId}) description must be a string (<= ${MAX_PHYTORY_UI_DESCRIPTION_CHARS} chars)`);
         return;
       }
     }
@@ -2241,7 +2251,7 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
       return;
     }
     for (const key of Object.keys(opts)) {
-      if (!DATA_TABLE_OPTION_KEYS.has(key)) {
+      if (!DATA_TABLE_OPTION_KEY_SET.has(key)) {
         evalErrors.push(`Block "DataTable" (#${nodeId}) contains unsupported option "${key}"`);
         return;
       }
@@ -2249,8 +2259,8 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
     if (opts.sortable !== undefined && opts.sortable !== null) {
       const validBool = typeof opts.sortable === 'boolean';
       const validColList = Array.isArray(opts.sortable)
-        && opts.sortable.length <= 32
-        && opts.sortable.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= 128);
+        && opts.sortable.length <= MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS
+        && opts.sortable.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= MAX_PHYTORY_UI_COLUMN_NAME_CHARS);
       if (!validBool && !validColList) {
         evalErrors.push(`Block "DataTable" (#${nodeId}) options.sortable must be boolean or string[]`);
         return;
@@ -2267,7 +2277,7 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
           return;
         }
       }
-      if (typeof opts.defaultSort.column !== 'string' || !opts.defaultSort.column.trim() || opts.defaultSort.column.length > 128) {
+      if (typeof opts.defaultSort.column !== 'string' || !opts.defaultSort.column.trim() || opts.defaultSort.column.length > MAX_PHYTORY_UI_COLUMN_NAME_CHARS) {
         evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort.column must be a non-empty string`);
         return;
       }
@@ -2277,15 +2287,15 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
       }
     }
     if (opts.searchQuery !== undefined && opts.searchQuery !== null) {
-      if (typeof opts.searchQuery !== 'string' || opts.searchQuery.length > 200) {
-        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchQuery must be a string (<= 200 chars)`);
+      if (typeof opts.searchQuery !== 'string' || opts.searchQuery.length > MAX_PHYTORY_UI_SEARCH_QUERY_CHARS) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchQuery must be a string (<= ${MAX_PHYTORY_UI_SEARCH_QUERY_CHARS} chars)`);
         return;
       }
     }
     if (opts.searchColumns !== undefined && opts.searchColumns !== null) {
       const valid = Array.isArray(opts.searchColumns)
-        && opts.searchColumns.length <= 32
-        && opts.searchColumns.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= 128);
+        && opts.searchColumns.length <= MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS
+        && opts.searchColumns.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= MAX_PHYTORY_UI_COLUMN_NAME_CHARS);
       if (!valid) {
         evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchColumns must be string[]`);
         return;
@@ -2293,7 +2303,7 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
     }
     for (const colKey of ['minColumn', 'maxColumn', 'entityValueColumn', 'entityLabelColumn']) {
       if (opts[colKey] !== undefined && opts[colKey] !== null) {
-        if (typeof opts[colKey] !== 'string' || !opts[colKey].trim() || opts[colKey].length > 128) {
+        if (typeof opts[colKey] !== 'string' || !opts[colKey].trim() || opts[colKey].length > MAX_PHYTORY_UI_COLUMN_NAME_CHARS) {
           evalErrors.push(`Block "DataTable" (#${nodeId}) options.${colKey} must be a non-empty string`);
           return;
         }
@@ -2308,7 +2318,7 @@ function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
       }
     }
     if (opts.entityKey !== undefined && opts.entityKey !== null) {
-      if (typeof opts.entityKey !== 'string' || !FILTER_KEY_RE.test(opts.entityKey.trim())) {
+      if (typeof opts.entityKey !== 'string' || !PHYTORY_UI_FILTER_KEY_RE.test(opts.entityKey.trim())) {
         evalErrors.push(`Block "DataTable" (#${nodeId}) options.entityKey must be a valid identifier`);
         return;
       }

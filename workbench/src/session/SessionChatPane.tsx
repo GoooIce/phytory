@@ -41,6 +41,7 @@ import {
   resolveFocusedStageViewId,
   resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,
+  stageTurnUiProjectionKey,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
@@ -436,13 +437,27 @@ export function SessionChatPane({
     stageContextSnapshot && slice.stageContextEnabled && !slice.stageContextDismissedForTurn,
   );
   const createTurnStageAnchorPolicy = useCallback(
-    (turnIndex: number): MarkdownStageAnchorPolicy => ({
+    (turnIndex: number, isLiveStreamingTurn = false): MarkdownStageAnchorPolicy => ({
       resolveUiFence: ({ viewId, title, uiBlockIndex, isStreaming }) => {
         const deterministicId = deterministicSessionUiViewId(turnIndex, uiBlockIndex);
-        const editTargetId = isStreaming && slice.activeRouting?.targetMode === 'edit'
+        const editTargetId = (isStreaming || isLiveStreamingTurn)
+          && uiBlockIndex === 0
+          && slice.activeRouting?.targetMode === 'edit'
           ? (slice.activeRouting.targetViewId ?? null)
           : null;
-        const candidateIds = [viewId, editTargetId, deterministicId].filter(
+        const activeSessionScope = parsedSession.sessionId ?? sessionId ?? null;
+        const settledProjectedId = !isLiveStreamingTurn
+          ? (
+              slice.turnProjectedViewIds[stageTurnUiProjectionKey(activeSessionScope, turnIndex, uiBlockIndex)]
+              ?? (activeSessionScope
+                ? slice.turnProjectedViewIds[stageTurnUiProjectionKey(null, turnIndex, uiBlockIndex)]
+                : undefined)
+              ?? (uiBlockIndex === 0 && turnMountsByIndex[turnIndex]?.turnUiHint?.target.mode === 'edit'
+                ? (turnMountsByIndex[turnIndex]?.turnUiHint?.target.viewId ?? null)
+                : null)
+            )
+          : null;
+        const candidateIds = [viewId, editTargetId, settledProjectedId, deterministicId].filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0,
         );
         const matchedCard = slice.cards.find((card) =>
@@ -458,8 +473,8 @@ export function SessionChatPane({
             focused: slice.focusedReportId === matchedCard.id,
           };
         }
-        if (isStreaming || viewId) {
-          const fallbackId = viewId ?? editTargetId ?? deterministicId;
+        if (isStreaming || viewId || editTargetId || settledProjectedId) {
+          const fallbackId = viewId ?? editTargetId ?? settledProjectedId ?? deterministicId;
           return {
             reportId: fallbackId,
             viewId: fallbackId,
@@ -520,7 +535,11 @@ export function SessionChatPane({
       slice.streamingCardsById,
       slice.streamingArtifactSkeletons,
       slice.activeRouting,
+      slice.turnProjectedViewIds,
       slice.focusedReportId,
+      parsedSession.sessionId,
+      sessionId,
+      turnMountsByIndex,
       focusReport,
       workspaceId,
       isEn,
@@ -528,7 +547,7 @@ export function SessionChatPane({
   );
 
   const streamingStageAnchorPolicy = useMemo(
-    () => createTurnStageAnchorPolicy(parsedSession.turns.length),
+    () => createTurnStageAnchorPolicy(parsedSession.turns.length, true),
     [createTurnStageAnchorPolicy, parsedSession.turns.length],
   );
 
