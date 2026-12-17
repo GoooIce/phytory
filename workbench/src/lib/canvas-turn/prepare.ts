@@ -8,6 +8,7 @@ import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel } from '../execution-channel.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import {
+  resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
   toDynamicSkillMountRecord,
   type DynamicSkillMountRecord,
@@ -821,6 +822,7 @@ export async function mountPreparedTurnDynamicSkills(
     ],
     workspaceId: prepared.workspaceId,
   });
+  const fastDecisionConfig = resolveFastDecisionEngineConfig(deps.store.store.getState());
 
   await runDynamicSkillMountForTurn({
     agentPreset: prepared.preset,
@@ -831,6 +833,8 @@ export async function mountPreparedTurnDynamicSkills(
     workspaceSignals: params.workspaceSignals,
     activeStageViews: stageSummary.activeStageViews,
     focusedStageViewId: stageSummary.focusedStageViewId,
+    citedStageViewId: stageSummary.citedStageViewId,
+    ...fastDecisionConfig,
     preserveOnFailOpen: params.preserveOnFailOpen,
     host: deps.host,
     checkAbort: async () => {

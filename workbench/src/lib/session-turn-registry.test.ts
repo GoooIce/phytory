@@ -1433,3 +1433,93 @@ test('Ticket #260: headless background Session Mode turn projects phytory-ui vie
   assert.doesNotMatch(chatPaneSrc, /syncTurnArtifactTouchesToStage/);
   assert.doesNotMatch(chatPaneSrc, /extractArtifactTouchPathsFromSessionEvents/);
 });
+
+test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine settings and activeStageViews/citedStageViewId on both free-form and explicit /stat-analysis turns', async () => {
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const prevState = useWorkbench.getState();
+  resetWorkbenchStore({
+    cardViewDecisionStrategy: 'custom_systemone',
+    cardViewDecisionModel: 'session-decider-v1',
+    cardViewCustomEndpoint: 'http://192.168.1.44:8090',
+    cardViewFallbackModel: 'harness/agent/deepseek-account/deepseek-chat',
+    autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
+  });
+
+  try {
+    const stageStore = createSessionStageStore();
+    stageStore.getState().upsertGenerativeStageView('ws-fast-dec', {
+      viewId: 'cohort-box',
+      title: '队列箱线图',
+      code: 'root = Stack([])',
+      badge: '生成式探索块',
+      sessionId: 'sess-fast-1',
+    });
+    const sliceBefore = stageStore.getState().getWorkspaceSlice('ws-fast-dec');
+    const card = sliceBefore.cards.find((c) => c.viewId === 'cohort-box');
+    assert.ok(card);
+    stageStore.getState().citeReport('ws-fast-dec', {
+      reportId: card.id,
+      title: card.title,
+      citedAt: Date.now(),
+    });
+
+    const host = createInMemoryHostTurnPort({
+      onCreateSession: async () => 'sess-fast-1',
+      onSubmitPrompt: async ({ sessionId, prompt }) => {
+        host.setSessionEvents(
+          sessionId,
+          [
+            { type: 'turn/start', seq: 1, data: { turn: 1 } },
+            { type: 'user/message', seq: 2, data: { id: 'u-fast-1', content: prompt } },
+            {
+              type: 'assistant/message',
+              seq: 3,
+              data: { message: { id: 'a-fast-1', content: [{ type: 'text', text: '完成分析。' }] } },
+            },
+            { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+          ],
+          { type: 'session', id: sessionId, cwd: '/ws-fast-dec', agentPreset: 'standard' },
+        );
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({ host, stageStore });
+
+    const res = await registry.sendTurn({
+      sessionId: null,
+      workspaceId: 'ws-fast-dec',
+      displayPrompt: '/stat-analysis 对引用箱线图补做方差齐性检验并更新视图',
+      outgoingPrompt: '/stat-analysis 对引用箱线图补做方差齐性检验并更新视图',
+      agentPreset: 'standard',
+      model: 'harness/agent',
+      cwd: '/ws-fast-dec',
+      pollDelayMs: () => 5,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(host.mountSkillCalls.length, 1);
+    const call = host.mountSkillCalls[0]!;
+    assert.equal(call.strategy, 'custom_systemone');
+    assert.equal(call.decisionModel, 'session-decider-v1');
+    assert.equal(call.customEndpoint, 'http://192.168.1.44:8090');
+    assert.deepEqual(call.fallbackModelOverride, {
+      provider: 'deepseek-account',
+      model: 'deepseek-chat',
+    });
+    assert.equal(call.citedStageViewId, 'cohort-box');
+    assert.equal(call.activeStageViews?.length, 1);
+    assert.equal(call.activeStageViews?.[0]?.viewId, 'cohort-box');
+    assert.equal(call.activeStageViews?.[0]?.cited, true);
+  } finally {
+    resetWorkbenchStore({
+      cardViewDecisionStrategy: prevState.cardViewDecisionStrategy,
+      cardViewDecisionModel: prevState.cardViewDecisionModel,
+      cardViewCustomEndpoint: prevState.cardViewCustomEndpoint,
+      cardViewFallbackModel: prevState.cardViewFallbackModel,
+      autoTitleModel: prevState.autoTitleModel,
+    });
+  }
+});

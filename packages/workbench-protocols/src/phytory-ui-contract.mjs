@@ -2336,7 +2336,7 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     '- Descriptor & incremental evolution: after writing or editing files on disk, reference the micro-app in chat with a compact ```phytory-artifact JSON block (`{"artifactId":"<slug>","viewId":"artifact-<slug>","title":"...","entry":"index.html"}`). On follow-up modification turns, apply targeted native file `edit` diffs (10-20 lines) to existing `.phytory/artifacts/<artifactId>/` files rather than rewriting the entire micro-app from scratch.',
     '',
     '### Pre-Turn Advisory UI Routing (<turn_ui_hint>)',
-    '- A transient `<turn_ui_hint>` block may accompany a user turn with a pre-turn heuristic suggestion for modality (`prose` | `phytory_ui` | `artifact`), placement (`inline` <= 450px | `stage` Workspace Report Stage), and target (`new` | `edit:<viewId>`).',
-    '- `<turn_ui_hint>` is strictly advisory: follow it when appropriate (especially `edit:<viewId>` in-place updates rather than creating duplicate parallel cards), and freely override (upgrade or downgrade) the suggested modality, placement, or target whenever inspecting actual workspace files via `read`/`bash` tools reveals that real data size, dimensionality, or user intent warrants a better fit.',
+    '- A transient `<turn_ui_hint>` block may accompany a user turn with a pre-turn heuristic suggestion for modality (`prose` | `phytory_ui` | `artifact`; deterministically mapped to `inline` for `prose` and `stage` Exploration Stage for `phytory_ui`/`artifact`) and target (`new` | `edit:<viewId>`).',
+    '- `<turn_ui_hint>` is strictly advisory: follow it when appropriate (especially `edit:<viewId>` in-place updates rather than creating duplicate parallel cards), and freely override (upgrade or downgrade) the suggested modality or target whenever inspecting actual workspace files via `read`/`bash` tools reveals that real data size, dimensionality, or user intent warrants a better fit.',
   ].join('\n');
 }

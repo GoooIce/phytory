@@ -50,6 +50,14 @@ import { extractGenerativeArtifactRefFromCard } from './generative-artifacts-cli
 import type { DshSkillOption } from './host-bridge.ts';
 import { resolveVisibleStageCards } from './session-stage/stage-filtering.ts';
 import type { WorkspaceStageSlice } from './session-stage/types.ts';
+import {
+  normalizeCardViewCustomEndpoint,
+  normalizeCardViewDecisionModel,
+  normalizeCardViewDecisionStrategy,
+  resolveCardViewFallbackModelOverride,
+  type AutoTitleModelOverrideSpec,
+  type CardViewDecisionStrategy,
+} from './settings.ts';
 
 const DEFAULT_API_BASE = '/thoughtdag/api';
 const FENCED_CODE_BLOCK_RE = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
@@ -94,6 +102,21 @@ export interface LocalPreMountDecision {
   turn: DomainModeTurnMountState;
 }
 
+export interface FastDecisionEngineConfigSource {
+  cardViewDecisionStrategy?: CardViewDecisionStrategy;
+  cardViewDecisionModel?: string;
+  cardViewCustomEndpoint?: string;
+  cardViewFallbackModel?: string;
+  autoTitleModel?: string;
+}
+
+export interface FastDecisionEngineConfig {
+  strategy: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec;
+}
+
 export interface DynamicSkillMountRequest {
   agentPreset: string;
   prompt: string;
@@ -103,6 +126,11 @@ export interface DynamicSkillMountRequest {
   workspaceSignals?: readonly string[];
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
+  strategy?: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   signal?: AbortSignal;
 }
 
@@ -127,6 +155,11 @@ export interface RunDynamicSkillMountOptions {
   workspaceSignals?: readonly string[];
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
+  strategy?: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   knownSkills?: readonly DshSkillOption[];
   /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
   preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
@@ -150,10 +183,11 @@ export interface RunDynamicSkillMountOutcome {
 export interface ActiveStageViewsRoutingSummary {
   activeStageViews: ActiveStageViewSummary[];
   focusedStageViewId: string | null;
+  citedStageViewId: string | null;
 }
 
 export interface CollectActiveStageViewsInput {
-  /** Active Workspace Report Stage slice for the target workspace (when bound). */
+  /** Active Exploration Stage slice for the target workspace (when bound). */
   stageSlice?: WorkspaceStageSlice | null;
   /** Explicit stage view inputs supplied by the caller. */
   extraViews?: readonly ActiveStageViewInput[];
@@ -170,6 +204,8 @@ export interface CollectActiveStageViewsInput {
   focusFirstMarkdownView?: boolean;
   /** Optional explicit focused stage view ID override. */
   focusedStageViewId?: string | null;
+  /** Optional explicit cited target stage view ID (highest priority in target_action). */
+  citedStageViewId?: string | null;
 }
 
 function asPlainRecord(value: unknown): Record<string, unknown> | null {
@@ -205,6 +241,30 @@ function makeTimeoutSignal(ms: number, externalSignal?: AbortSignal): AbortSigna
 
 export function isBuiltinPresetId(presetId: string | undefined | null): boolean {
   return isBuiltinGeneralPreset(presetId ?? '');
+}
+
+/**
+ * Resolve normalized Fast Decision Engine settings from workbench store/settings fields
+ * for pass-through to `POST /thoughtdag/api/domain-skills/mount` (ADR-0037).
+ */
+export function resolveFastDecisionEngineConfig(
+  source: FastDecisionEngineConfigSource | null | undefined,
+): FastDecisionEngineConfig {
+  const strategy = normalizeCardViewDecisionStrategy(source?.cardViewDecisionStrategy);
+  const decisionModel = normalizeCardViewDecisionModel(source?.cardViewDecisionModel) || undefined;
+  const customEndpoint = strategy === 'custom_systemone'
+    ? (normalizeCardViewCustomEndpoint(source?.cardViewCustomEndpoint) || undefined)
+    : undefined;
+  const fallbackModelOverride = resolveCardViewFallbackModelOverride(
+    source?.cardViewFallbackModel,
+    source?.autoTitleModel,
+  ) ?? undefined;
+  return {
+    strategy,
+    ...(decisionModel ? { decisionModel } : {}),
+    ...(customEndpoint ? { customEndpoint } : {}),
+    ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +402,7 @@ export function collectActiveStageViewsForTurn(
 ): ActiveStageViewsRoutingSummary {
   const candidates: ActiveStageViewInput[] = [];
   let resolvedFocusedViewId: string | null = asTrimmedText(input.focusedStageViewId);
+  let resolvedCitedViewId: string | null = asTrimmedText(input.citedStageViewId);
   const slice = input.stageSlice ?? null;
 
   if (slice && slice.cards.length > 0) {
@@ -352,6 +413,12 @@ export function collectActiveStageViewsForTurn(
       ...slice.cards.filter((c) => !visibleIds.has(c.id)),
     ];
     const focusedReportId = asTrimmedText(slice.focusedReportId);
+    const citedRefs = Array.isArray(slice.citedReports) ? slice.citedReports : [];
+    const primaryCitedRef = citedRefs.length > 0 ? citedRefs[citedRefs.length - 1] : null;
+    const primaryCitedReportId = asTrimmedText(primaryCitedRef?.reportId);
+    const primaryCitedExplicitViewId = asTrimmedText(
+      (primaryCitedRef as { viewId?: unknown } | null)?.viewId,
+    );
 
     for (const card of orderedCards) {
       const artifactRef = extractGenerativeArtifactRefFromCard(card);
@@ -361,8 +428,19 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
+        const isCited = Boolean(
+          (resolvedCitedViewId && resolvedCitedViewId === viewId)
+          || (!resolvedCitedViewId
+            && (
+              (primaryCitedExplicitViewId && primaryCitedExplicitViewId === viewId)
+              || (primaryCitedReportId && (primaryCitedReportId === card.id || primaryCitedReportId === card.viewId || primaryCitedReportId === viewId))
+            )),
+        );
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
+        }
+        if (isCited && !resolvedCitedViewId) {
+          resolvedCitedViewId = viewId;
         }
         candidates.push({
           viewId,
@@ -370,6 +448,7 @@ export function collectActiveStageViewsForTurn(
           title: card.title || artifactRef.title,
           surface: 'artifact',
           focused: isFocused,
+          ...(isCited ? { cited: true } : {}),
         });
         continue;
       }
@@ -382,14 +461,26 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
+        const isCited = Boolean(
+          (resolvedCitedViewId && resolvedCitedViewId === viewId)
+          || (!resolvedCitedViewId
+            && (
+              (primaryCitedExplicitViewId && primaryCitedExplicitViewId === viewId)
+              || (primaryCitedReportId && (primaryCitedReportId === card.id || primaryCitedReportId === card.viewId || primaryCitedReportId === viewId))
+            )),
+        );
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
+        }
+        if (isCited && !resolvedCitedViewId) {
+          resolvedCitedViewId = viewId;
         }
         candidates.push({
           viewId,
           title: card.title || viewId,
           surface: 'phytory_ui',
           focused: isFocused,
+          ...(isCited ? { cited: true } : {}),
         });
       }
     }
@@ -400,6 +491,9 @@ export function collectActiveStageViewsForTurn(
     const extraViewId = asTrimmedText(extra.viewId);
     if (extra.focused && !resolvedFocusedViewId && extraViewId) {
       resolvedFocusedViewId = extraViewId;
+    }
+    if (extra.cited && !resolvedCitedViewId && extraViewId) {
+      resolvedCitedViewId = extraViewId;
     }
     candidates.push(extra);
   }
@@ -424,13 +518,18 @@ export function collectActiveStageViewsForTurn(
 
   const activeStageViews = normalizeActiveStageViews(candidates, {
     focusedStageViewId: resolvedFocusedViewId,
+    citedStageViewId: resolvedCitedViewId,
   });
   const focusedStageViewId = activeStageViews.find((v) => v.focused)?.viewId
     ?? asTrimmedText(input.focusedStageViewId)
     ?? null;
+  const citedStageViewId = activeStageViews.find((v) => v.cited)?.viewId
+    ?? asTrimmedText(input.citedStageViewId)
+    ?? null;
   return {
     activeStageViews,
     focusedStageViewId,
+    citedStageViewId,
   };
 }
 
@@ -628,9 +727,25 @@ async function postPreTurnRoutingHttp(
 
   const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
     focusedStageViewId: request.focusedStageViewId,
+    citedStageViewId: request.citedStageViewId,
   });
   const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId
     ?? asTrimmedText(request.focusedStageViewId);
+  const citedStageViewId = normalizedStageViews.find((v) => v.cited)?.viewId
+    ?? asTrimmedText(request.citedStageViewId);
+  const strategy = asTrimmedText(request.strategy);
+  const decisionModel = asTrimmedText(request.decisionModel);
+  const customEndpoint = asTrimmedText(request.customEndpoint);
+  const fallbackModelOverride = request.fallbackModelOverride
+    && typeof request.fallbackModelOverride.provider === 'string'
+    && request.fallbackModelOverride.provider.trim()
+    && typeof request.fallbackModelOverride.model === 'string'
+    && request.fallbackModelOverride.model.trim()
+    ? {
+        provider: request.fallbackModelOverride.provider.trim(),
+        model: request.fallbackModelOverride.model.trim(),
+      }
+    : undefined;
 
   const response = await fetchFn(endpoint, {
     method: 'POST',
@@ -645,6 +760,11 @@ async function postPreTurnRoutingHttp(
       ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
       ...(normalizedStageViews.length > 0 ? { activeStageViews: normalizedStageViews } : {}),
       ...(focusedStageViewId ? { focusedStageViewId } : {}),
+      ...(citedStageViewId ? { citedStageViewId } : {}),
+      ...(strategy ? { strategy } : {}),
+      ...(decisionModel ? { decisionModel } : {}),
+      ...(customEndpoint ? { customEndpoint } : {}),
+      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
     }),
     ...(signal ? { signal } : {}),
   });
@@ -770,6 +890,20 @@ export async function runDynamicSkillMountForTurn(
     knownSkills: options.knownSkills,
   });
 
+  const sharedRoutingFields: Omit<DynamicSkillMountRequest, 'agentPreset' | 'prompt'> = {
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+    ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
+    ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
+    ...(options.citedStageViewId ? { citedStageViewId: options.citedStageViewId } : {}),
+    ...(options.strategy ? { strategy: options.strategy } : {}),
+    ...(options.decisionModel ? { decisionModel: options.decisionModel } : {}),
+    ...(options.customEndpoint ? { customEndpoint: options.customEndpoint } : {}),
+    ...(options.fallbackModelOverride ? { fallbackModelOverride: options.fallbackModelOverride } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+
   if (preMount.immediate) {
     if (preMount.turn.phase !== 'idle') {
       await options.onStateChange?.(preMount.turn, { stage: 'immediate', preMount });
@@ -778,10 +912,7 @@ export async function runDynamicSkillMountForTurn(
       const explicitReq: DynamicSkillMountRequest = {
         agentPreset: preset,
         prompt: mountPrompt,
-        ...(sessionId ? { sessionId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
+        ...sharedRoutingFields,
       };
       const explicitRes = await executePreTurnMountFailOpen(
         hostMountFn ? () => hostMountFn(explicitReq) : null,
@@ -813,12 +944,7 @@ export async function runDynamicSkillMountForTurn(
   const twoStageReq: DynamicSkillMountRequest = {
     agentPreset: preset,
     prompt: mountPrompt,
-    ...(sessionId ? { sessionId } : {}),
-    ...(workspaceId ? { workspaceId } : {}),
-    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-    ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
-    ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
+    ...sharedRoutingFields,
   };
   const mountRes = await executePreTurnMountFailOpen(
     hostMountFn ? () => hostMountFn(twoStageReq) : null,

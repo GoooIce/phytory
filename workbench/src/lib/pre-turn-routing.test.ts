@@ -12,10 +12,12 @@ import {
   classifyLocalPreMount,
   collectActiveStageViewsForTurn,
   isBuiltinPresetId,
+  resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
   sanitizeDynamicSkillMountRecord,
   sanitizeMountedSkillList,
   sanitizeMountedSkillSummary,
+  type DynamicSkillMountRequest,
 } from './pre-turn-routing.ts';
 import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
 
@@ -817,4 +819,136 @@ test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not 
   const dmPopoverMatch = /\.wb-dm-popover\s*\{([^}]*)\}/.exec(css);
   assert.ok(dmPopoverMatch, 'expected .wb-dm-popover rule in workbench.css');
   assert.match(dmPopoverMatch[1], /\bgap-0\b|gap\s*:\s*0\b/, '.wb-dm-popover must explicitly set gap-0 / gap: 0');
+});
+
+test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/model/endpoint/fallback override, collectActiveStageViewsForTurn ranks cited view first, and runDynamicSkillMountForTurn forwards stage views + config on explicit research-action /skill while skipping methodology /skill', async () => {
+  // 1. resolveFastDecisionEngineConfig
+  assert.deepEqual(
+    resolveFastDecisionEngineConfig({
+      cardViewDecisionStrategy: 'custom_systemone',
+      cardViewDecisionModel: '  lan-fast-1  ',
+      cardViewCustomEndpoint: 'http://192.168.1.9:8090/',
+      cardViewFallbackModel: 'harness/agent/deepseek-account/deepseek-chat',
+      autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
+    }),
+    {
+      strategy: 'custom_systemone',
+      decisionModel: 'lan-fast-1',
+      customEndpoint: 'http://192.168.1.9:8090',
+      fallbackModelOverride: { provider: 'deepseek-account', model: 'deepseek-chat' },
+    },
+  );
+  // Non-custom strategy omits stale customEndpoint and falls back to autoTitleModel when cardViewFallbackModel is empty
+  assert.deepEqual(
+    resolveFastDecisionEngineConfig({
+      cardViewDecisionStrategy: 'magpie_only',
+      cardViewDecisionModel: 'router-v1',
+      cardViewCustomEndpoint: 'http://192.168.1.9:8090',
+      cardViewFallbackModel: '',
+      autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
+    }),
+    {
+      strategy: 'magpie_only',
+      decisionModel: 'router-v1',
+      fallbackModelOverride: { provider: 'openai', model: 'gpt-4o-mini' },
+    },
+  );
+
+  // 2. collectActiveStageViewsForTurn prioritizes slice.citedReports and explicit citedStageViewId ahead of focusedReportId
+  const slice = createEmptyWorkspaceStageSlice();
+  slice.focusedReportId = 'card-focused';
+  slice.cards = [
+    {
+      id: 'card-focused',
+      viewId: 'focused-view',
+      kind: 'artifact',
+      title: '聚焦视图',
+      badge: '探索视图',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'generative_layout', layout: { root: { type: 'Stack', children: [] } } }],
+      updatedAt: 2,
+    } as any,
+    {
+      id: 'card-cited',
+      viewId: 'cited-boxplot',
+      kind: 'artifact',
+      title: '引用箱线图',
+      badge: '探索视图',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b2', kind: 'generative_layout', layout: { root: { type: 'Stack', children: [] } } }],
+      updatedAt: 1,
+    } as any,
+  ];
+  slice.citedReports = [
+    { reportId: 'card-cited', title: '引用箱线图', citedAt: 10 },
+  ];
+  const citedSummary = collectActiveStageViewsForTurn({ stageSlice: slice });
+  assert.equal(citedSummary.citedStageViewId, 'cited-boxplot');
+  assert.equal(citedSummary.focusedStageViewId, 'focused-view');
+  assert.equal(citedSummary.activeStageViews[0]?.viewId, 'cited-boxplot');
+  assert.equal(citedSummary.activeStageViews[0]?.cited, true);
+
+  // 3. runDynamicSkillMountForTurn forwards activeStageViews, focusedStageViewId, citedStageViewId, and fast decision config on explicit non-methodology /skill
+  const capturedCalls: DynamicSkillMountRequest[] = [];
+  const mockHost = {
+    async mountDynamicDomainSkills(req: DynamicSkillMountRequest) {
+      capturedCalls.push(req);
+      return {
+        ok: true as const,
+        phase: 'mounted' as const,
+        routeKind: 'explicit_slash' as const,
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'stat-analysis', subdomain: '统计', summary: '统计分析' }],
+        decisionDurationMs: 28,
+        reasonCode: 'explicit_slash',
+        driver: 'decisions' as const,
+        turnUiHint: {
+          modality: 'phytory_ui' as const,
+          placement: 'stage' as const,
+          target: { mode: 'edit' as const, viewId: 'cited-boxplot' },
+          reasonCode: 'ok',
+        },
+      };
+    },
+  };
+
+  const explicitOutcome = await runDynamicSkillMountForTurn({
+    agentPreset: 'standard',
+    displayPrompt: '/stat-analysis 给引用视图增加非参数检验结果',
+    activeStageViews: citedSummary.activeStageViews,
+    focusedStageViewId: citedSummary.focusedStageViewId,
+    citedStageViewId: citedSummary.citedStageViewId,
+    strategy: 'magpie_only',
+    decisionModel: 'router-v2',
+    fallbackModelOverride: { provider: 'openai', model: 'gpt-4o-mini' },
+    host: mockHost,
+  });
+  assert.equal(explicitOutcome.didCallHost, true);
+  assert.equal(capturedCalls.length, 1);
+  assert.equal(capturedCalls[0]?.activeStageViews?.length, 2);
+  assert.equal(capturedCalls[0]?.focusedStageViewId, 'focused-view');
+  assert.equal(capturedCalls[0]?.citedStageViewId, 'cited-boxplot');
+  assert.equal(capturedCalls[0]?.strategy, 'magpie_only');
+  assert.equal(capturedCalls[0]?.decisionModel, 'router-v2');
+  assert.deepEqual(capturedCalls[0]?.fallbackModelOverride, { provider: 'openai', model: 'gpt-4o-mini' });
+  assert.equal(explicitOutcome.resolved.decisionDurationMs, 28);
+
+  // 4. Explicit methodology /grill-me makes ZERO host calls
+  const methodologyOutcome = await runDynamicSkillMountForTurn({
+    agentPreset: 'standard',
+    displayPrompt: '/grill-me 拷问研究边界',
+    activeStageViews: citedSummary.activeStageViews,
+    focusedStageViewId: citedSummary.focusedStageViewId,
+    citedStageViewId: citedSummary.citedStageViewId,
+    strategy: 'magpie_only',
+    host: mockHost,
+  });
+  assert.equal(methodologyOutcome.didCallHost, false);
+  assert.equal(capturedCalls.length, 1);
 });

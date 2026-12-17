@@ -3109,3 +3109,100 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
     'ds-v2-ok',
   );
 });
+
+test('ADR-0037 T1 (#273): Canvas Mode sendDshTurn forwards Fast Decision Engine settings and parent activeStageViews on explicit /stat-analysis turns', async () => {
+  const projectId = 'proj-canvas-fast-decision-config';
+  const parentResponse = [
+    '已生成探索图：',
+    '```phytory-ui viewId=cohort-scatter title="队列散点图"',
+    'root = Stack([])',
+    '```',
+  ].join('\n');
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-ui',
+        data: {
+          kind: 'thought',
+          question: '画队列散点图',
+          response: parentResponse,
+          dshSessionId: 'sess-parent-ui',
+          dshPreset: 'standard',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'child-stat',
+        data: {
+          kind: 'thought',
+          question: '',
+          dshPreset: 'standard',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-stat',
+        source: 'parent-ui',
+        target: 'child-stat',
+        data: { kind: 'thought', passMode: 'output-citation' },
+      },
+    ],
+  })!;
+
+  const promptText = '/stat-analysis 基于散点图补充回归拟合与置信带';
+  const childLog = [
+    { type: 'session', id: 'sess-child-stat-1', cwd: '/repo' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u-stat-1', source: { kind: 'user', rpcId: 'rpc-stat-1' }, content: promptText } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'a-stat-1', content: '已完成拟合。' } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((l) => JSON.stringify(l)).join('\n');
+
+  const env = createTestCanvasTurnEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-canvas-fast', files: {} }] },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-canvas-fast',
+    },
+    host: {
+      onCreateSession: async () => 'sess-child-stat-1',
+      onForkSession: async () => 'sess-child-stat-1',
+      resolveRpcId: () => 'rpc-stat-1',
+      sessionLogs: {
+        'sess-parent-ui': childLog,
+        'sess-child-stat-1': childLog,
+      },
+    },
+  });
+  env.store.store.setState({
+    cardViewDecisionStrategy: 'magpie_only',
+    cardViewDecisionModel: 'canvas-decider-v2',
+    cardViewCustomEndpoint: 'http://192.168.1.99:8090',
+    cardViewFallbackModel: '',
+    autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
+  });
+
+  await sendDshTurn('child-stat', promptText, {
+    preset: 'standard',
+    sourceNodeIds: ['parent-ui'],
+    ...env.deps,
+  });
+
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  const call = env.host.mountSkillCalls[0]!;
+  assert.equal(call.strategy, 'magpie_only');
+  assert.equal(call.decisionModel, 'canvas-decider-v2');
+  assert.equal(call.customEndpoint, undefined, 'Non-custom strategy must not forward stale customEndpoint');
+  assert.deepEqual(call.fallbackModelOverride, {
+    provider: 'deepseek-account',
+    model: 'deepseek-chat',
+  });
+  assert.equal(call.focusedStageViewId, 'cohort-scatter');
+  assert.equal(call.activeStageViews?.length, 1);
+  assert.equal(call.activeStageViews?.[0]?.viewId, 'cohort-scatter');
+
+  await cancelDshTurn('child-stat', { ...env.deps });
+});
