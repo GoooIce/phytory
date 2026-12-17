@@ -1,4 +1,13 @@
-import { useCallback, useEffect } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   usePresentationMode,
@@ -6,6 +15,15 @@ import {
   type IsolatedPanelCanvasHandoffResult,
 } from '../lib/isolated-panel-coordinator.ts';
 import { sendSessionTurnToCanvas } from '../lib/session-canvas-handoff.ts';
+import {
+  clampSessionChatWidth,
+  computeSessionChatWidthBounds,
+  readPersistedSessionChatCollapsed,
+  readPersistedSessionChatWidth,
+  resolveSessionSplitterKeyWidth,
+  writePersistedSessionChatCollapsed,
+  writePersistedSessionChatWidth,
+} from '../lib/session-pane-layout.ts';
 import {
   stageWorkspaceKey,
   useSessionStageStore,
@@ -21,12 +39,18 @@ export interface SessionModeRouteProps {
   onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
   /** Optional override for turn-to-canvas handoff (defaults to `sendSessionTurnToCanvas`). */
   onSendTurnToCanvas?: (turn: SessionTurn, sessionId: string | null) => void;
+  /** Optional initial normal-mode chat collapse override (primarily for SSR/tests; defaults to persisted localStorage). */
+  initialChatCollapsed?: boolean;
+  /** Optional initial chat width override in px (primarily for SSR/tests; defaults to persisted localStorage). */
+  initialChatWidth?: number | null;
 }
 
 export function SessionModeRoute({
   onSendReportToCanvas,
   onSendTurnToCanvas,
-}: SessionModeRouteProps = {}) {
+  initialChatCollapsed,
+  initialChatWidth,
+}: SessionModeRouteProps) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
@@ -46,6 +70,121 @@ export function SessionModeRoute({
   const stagePresentationMode = presentationState.active
     && presentationState.kind === 'stage'
     && presentationState.workspaceKey === stageWsKey;
+
+  const chatPaneId = useId();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
+  const [savedChatWidth, setSavedChatWidth] = useState<number | null>(() => (
+    initialChatWidth !== undefined ? initialChatWidth : readPersistedSessionChatWidth()
+  ));
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(() => (
+    initialChatCollapsed !== undefined ? initialChatCollapsed : readPersistedSessionChatCollapsed()
+  ));
+  const [draggingSplitter, setDraggingSplitter] = useState(false);
+
+  const bounds = computeSessionChatWidthBounds(containerWidth);
+  const effectiveChatWidth = savedChatWidth !== null
+    ? clampSessionChatWidth(savedChatWidth, containerWidth)
+    : bounds.defaultChatWidth;
+
+  const updateChatCollapsed = useCallback((nextCollapsed: boolean) => {
+    setChatCollapsed(nextCollapsed);
+    writePersistedSessionChatCollapsed(nextCollapsed);
+  }, []);
+
+  const ensureChatExpanded = useCallback(() => {
+    setChatCollapsed((prev) => {
+      if (!prev) return prev;
+      writePersistedSessionChatCollapsed(false);
+      return false;
+    });
+  }, []);
+
+  const commitChatWidth = useCallback((nextWidth: number) => {
+    const clamped = clampSessionChatWidth(nextWidth, containerWidth);
+    setSavedChatWidth(clamped);
+    writePersistedSessionChatWidth(clamped);
+  }, [containerWidth]);
+
+  useEffect(() => {
+    const shellEl = shellRef.current;
+    if (!shellEl) return undefined;
+    const measure = () => {
+      const nextWidth = shellEl.getBoundingClientRect().width;
+      if (Number.isFinite(nextWidth) && nextWidth > 0) {
+        setContainerWidth(Math.round(nextWidth));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(shellEl);
+      return () => observer.disconnect();
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    return undefined;
+  }, []);
+
+  const handleSplitterPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || stagePresentationMode || chatCollapsed) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const measuredShellWidth = shellRef.current?.getBoundingClientRect().width || containerWidth;
+    const startWidth = savedChatWidth !== null
+      ? clampSessionChatWidth(savedChatWidth, measuredShellWidth)
+      : computeSessionChatWidthBounds(measuredShellWidth).defaultChatWidth;
+
+    const target = event.currentTarget;
+    try {
+      target.setPointerCapture?.(event.pointerId);
+    } catch { /* ignore unsupported capture */ }
+
+    setDraggingSplitter(true);
+    let latestWidth = startWidth;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      latestWidth = clampSessionChatWidth(startWidth - deltaX, measuredShellWidth);
+      setSavedChatWidth(latestWidth);
+    };
+
+    const finishDrag = () => {
+      setDraggingSplitter(false);
+      writePersistedSessionChatWidth(latestWidth);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      try {
+        if (target.hasPointerCapture?.(event.pointerId)) {
+          target.releasePointerCapture(event.pointerId);
+        }
+      } catch { /* ignore */ }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+  }, [stagePresentationMode, chatCollapsed, containerWidth, savedChatWidth]);
+
+  const handleSplitterKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (stagePresentationMode || chatCollapsed) return;
+    const nextWidth = resolveSessionSplitterKeyWidth(
+      event.key,
+      effectiveChatWidth,
+      containerWidth,
+      { shiftKey: event.shiftKey },
+    );
+    if (nextWidth === null) return;
+    event.preventDefault();
+    commitChatWidth(nextWidth);
+  }, [stagePresentationMode, chatCollapsed, effectiveChatWidth, containerWidth, commitChatWidth]);
+
+  const handleSplitterReset = useCallback(() => {
+    commitChatWidth(bounds.defaultChatWidth);
+  }, [bounds.defaultChatWidth, commitChatWidth]);
 
   // Defensive cleanup if SessionModeRoute unmounts or workspace switches while presenting.
   useEffect(() => {
@@ -165,11 +304,23 @@ export function SessionModeRoute({
       }
     : null;
 
+  const shellStyle: CSSProperties | undefined = savedChatWidth !== null || containerWidth !== null
+    ? ({ '--wb-session-chat-width': `${effectiveChatWidth}px` } as CSSProperties)
+    : undefined;
+
   return (
     <div
-      className={`wb-session-stage-shell${stagePresentationMode ? ' is-stage-presenting' : ''}`}
+      ref={shellRef}
+      className={[
+        'wb-session-stage-shell',
+        stagePresentationMode ? 'is-stage-presenting' : '',
+        chatCollapsed ? 'is-chat-collapsed' : '',
+        draggingSplitter ? 'is-resizing-panes' : '',
+      ].filter(Boolean).join(' ')}
+      style={shellStyle}
       data-session-mode-route=""
       data-stage-presentation={stagePresentationMode ? 'on' : 'off'}
+      data-session-chat-collapsed={chatCollapsed ? 'true' : 'false'}
       data-session-workspace-id={sessionModeWorkspaceId ?? ''}
       data-session-active-id={sessionModeSessionId ?? ''}
     >
@@ -177,6 +328,10 @@ export function SessionModeRoute({
         workspaceId={sessionModeWorkspaceId}
         locale={locale}
         canSendToCanvas={canSendToCanvas}
+        chatCollapsed={chatCollapsed}
+        onExpandChat={() => updateChatCollapsed(false)}
+        onEnsureChatExpanded={ensureChatExpanded}
+        onSelectStarterPrompt={ensureChatExpanded}
         handoffBanner={activeHandoffBanner}
         onSendReportToCanvas={handleSendReportToCanvas}
         onOpenCanvasNode={openCanvasNode}
@@ -186,10 +341,31 @@ export function SessionModeRoute({
         onBindWorkspace={handleBindWorkspace}
       />
 
+      {!stagePresentationMode && !chatCollapsed ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={isEn ? 'Resize exploration stage and chat pane' : '拖拽调整探索舞台与对话栏宽度'}
+          aria-controls={chatPaneId}
+          aria-valuemin={bounds.minChatWidth}
+          aria-valuemax={bounds.maxChatWidth}
+          aria-valuenow={effectiveChatWidth}
+          tabIndex={0}
+          className={`wb-session-pane-splitter${draggingSplitter ? ' is-dragging' : ''}`}
+          data-session-pane-splitter=""
+          onPointerDown={handleSplitterPointerDown}
+          onKeyDown={handleSplitterKeyDown}
+          onDoubleClick={handleSplitterReset}
+        />
+      ) : null}
+
       <SessionChatPane
+        id={chatPaneId}
         workspaceId={sessionModeWorkspaceId}
         sessionId={sessionModeSessionId}
         locale={locale}
+        collapsed={chatCollapsed || stagePresentationMode}
+        onCollapseChat={() => updateChatCollapsed(true)}
         onSelectSession={(nextId) => setSessionModeSession(nextId)}
         onSendTurnToCanvas={handleSendTurnToCanvas}
         onOpenCanvasNode={openCanvasNode}

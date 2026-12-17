@@ -3624,6 +3624,100 @@
     }
     return nextTheme;
   }
+  var NARROW_DESKTOP_MAX_WIDTH = 1200;
+  var NARROW_DESKTOP_MEDIA_QUERY = `(max-width: ${NARROW_DESKTOP_MAX_WIDTH}px)`;
+  function isNarrowDesktopViewport(win) {
+    if (!win || typeof win !== "object") return false;
+    try {
+      if (typeof win.matchMedia === "function") {
+        const mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY);
+        if (mql && typeof mql.matches === "boolean") return mql.matches;
+      }
+    } catch {
+    }
+    const width = win.innerWidth;
+    return typeof width === "number" && Number.isFinite(width) && width > 0 && width <= NARROW_DESKTOP_MAX_WIDTH;
+  }
+  function computeResponsiveSidebarTransition({
+    wasNarrow = null,
+    nextNarrow = false,
+    currentCollapsed = false,
+    autoCollapsedByNarrow = false,
+    userOverrodeNarrow = false,
+    stagePresenting = false
+  }) {
+    const narrow = Boolean(nextNarrow);
+    if (stagePresenting) {
+      if (narrow && wasNarrow !== true) {
+        return {
+          isNarrow: true,
+          autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      if (!narrow && wasNarrow === true) {
+        return {
+          isNarrow: false,
+          autoCollapsedByNarrow: false,
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      return {
+        isNarrow: narrow,
+        autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+        userOverrodeNarrow: Boolean(userOverrodeNarrow),
+        action: "none",
+        suppressFocus: false
+      };
+    }
+    if (narrow) {
+      if (wasNarrow !== true) {
+        if (!currentCollapsed) {
+          return {
+            isNarrow: true,
+            autoCollapsedByNarrow: true,
+            userOverrodeNarrow: false,
+            action: "collapse",
+            suppressFocus: true
+          };
+        }
+        return {
+          isNarrow: true,
+          autoCollapsedByNarrow: false,
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      return {
+        isNarrow: true,
+        autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+        userOverrodeNarrow: Boolean(userOverrodeNarrow),
+        action: "none",
+        suppressFocus: false
+      };
+    }
+    if (wasNarrow === true && autoCollapsedByNarrow && currentCollapsed) {
+      return {
+        isNarrow: false,
+        autoCollapsedByNarrow: false,
+        userOverrodeNarrow: false,
+        action: "restore",
+        suppressFocus: false
+      };
+    }
+    return {
+      isNarrow: false,
+      autoCollapsedByNarrow: false,
+      userOverrodeNarrow: false,
+      action: "none",
+      suppressFocus: false
+    };
+  }
   function shouldAutoCollapseForPresentation(mode) {
     const isStageOrLedgerRoute = Boolean(
       mode && typeof mode.route === "string" && mode.route !== "" && mode.route !== "canvas" && mode.route !== "aux"
@@ -3634,7 +3728,8 @@
     wasPresenting,
     nextPresenting,
     currentCollapsed,
-    collapsedBeforePresentation
+    collapsedBeforePresentation,
+    keepCollapsedForNarrow = false
   }) {
     if (nextPresenting === wasPresenting) {
       return {
@@ -3652,7 +3747,7 @@
         suppressFocus: !currentCollapsed
       };
     }
-    const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true;
+    const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true && !keepCollapsedForNarrow;
     return {
       stagePresenting: false,
       collapsedBeforePresentation: null,
@@ -4292,6 +4387,9 @@
       const sidebarBridgeRef = React.useRef(null);
       const stagePresentingRef = React.useRef(false);
       const collapsedBeforePresentationRef = React.useRef(null);
+      const narrowViewportRef = React.useRef(null);
+      const autoCollapsedByNarrowRef = React.useRef(false);
+      const userOverrodeNarrowRef = React.useRef(false);
       const suppressCollapsedFocusRef = React.useRef(false);
       const pendingSearchFocusRef = React.useRef(false);
       const quickNewBusyRef = React.useRef(false);
@@ -4319,6 +4417,10 @@
       };
       const focusSidebarSearchInput = React.useCallback(() => {
         if (collapsedRef.current) {
+          if (narrowViewportRef.current === true) {
+            userOverrodeNarrowRef.current = true;
+            autoCollapsedByNarrowRef.current = false;
+          }
           pendingSearchFocusRef.current = true;
           suppressCollapsedFocusRef.current = false;
           ctx.layout.toggleSidebar();
@@ -4407,12 +4509,20 @@
                 });
               }
               const nextPresenting = shouldAutoCollapseForPresentation(mode);
+              const prevBeforePresentation = collapsedBeforePresentationRef.current;
+              const keepCollapsedForNarrow = Boolean(
+                narrowViewportRef.current === true && !userOverrodeNarrowRef.current
+              );
               const transition = computePresentationCollapseTransition({
                 wasPresenting: stagePresentingRef.current,
                 nextPresenting,
                 currentCollapsed: collapsedRef.current,
-                collapsedBeforePresentation: collapsedBeforePresentationRef.current
+                collapsedBeforePresentation: prevBeforePresentation,
+                keepCollapsedForNarrow
               });
+              if (stagePresentingRef.current && !nextPresenting && keepCollapsedForNarrow && prevBeforePresentation === false && collapsedRef.current === true) {
+                autoCollapsedByNarrowRef.current = true;
+              }
               stagePresentingRef.current = transition.stagePresenting;
               collapsedBeforePresentationRef.current = transition.collapsedBeforePresentation;
               if (transition.action === "collapse") {
@@ -4434,6 +4544,60 @@
         return () => {
           alive = false;
           offMode();
+        };
+      }, []);
+      React.useEffect(() => {
+        if (!win) return void 0;
+        const syncNarrowViewport = (explicitMatches) => {
+          const nextNarrow = typeof explicitMatches === "boolean" ? explicitMatches : isNarrowDesktopViewport(win);
+          const transition = computeResponsiveSidebarTransition({
+            wasNarrow: narrowViewportRef.current,
+            nextNarrow,
+            currentCollapsed: collapsedRef.current,
+            autoCollapsedByNarrow: autoCollapsedByNarrowRef.current,
+            userOverrodeNarrow: userOverrodeNarrowRef.current,
+            stagePresenting: stagePresentingRef.current
+          });
+          narrowViewportRef.current = transition.isNarrow;
+          autoCollapsedByNarrowRef.current = transition.autoCollapsedByNarrow;
+          userOverrodeNarrowRef.current = transition.userOverrodeNarrow;
+          if (transition.action === "collapse") {
+            suppressCollapsedFocusRef.current = transition.suppressFocus;
+            ctx.layout.toggleSidebar();
+          } else if (transition.action === "restore") {
+            ctx.layout.toggleSidebar();
+          }
+        };
+        let mql = null;
+        const onMediaChange = (event) => syncNarrowViewport(typeof event?.matches === "boolean" ? event.matches : void 0);
+        const onResize = () => syncNarrowViewport();
+        try {
+          if (typeof win.matchMedia === "function") {
+            mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY);
+            if (typeof mql?.addEventListener === "function") {
+              mql.addEventListener("change", onMediaChange);
+            } else if (typeof mql?.addListener === "function") {
+              mql.addListener(onMediaChange);
+            }
+          }
+        } catch {
+        }
+        if (typeof win.addEventListener === "function") {
+          win.addEventListener("resize", onResize);
+        }
+        syncNarrowViewport(typeof mql?.matches === "boolean" ? mql.matches : void 0);
+        return () => {
+          try {
+            if (typeof mql?.removeEventListener === "function") {
+              mql.removeEventListener("change", onMediaChange);
+            } else if (typeof mql?.removeListener === "function") {
+              mql.removeListener(onMediaChange);
+            }
+          } catch {
+          }
+          if (typeof win.removeEventListener === "function") {
+            win.removeEventListener("resize", onResize);
+          }
         };
       }, []);
       React.useEffect(() => {
@@ -4483,6 +4647,10 @@
         };
       }, []);
       const toggle = () => {
+        if (narrowViewportRef.current === true) {
+          userOverrodeNarrowRef.current = true;
+          autoCollapsedByNarrowRef.current = false;
+        }
         suppressCollapsedFocusRef.current = false;
         toggleRef.current?.focus();
         ctx.layout.toggleSidebar();

@@ -39,6 +39,11 @@ import {
   type WorkbenchTheme,
 } from '../../lib/settings.ts';
 import { useWorkbench } from '../../store.ts';
+import {
+  StageActionOverflowMenu,
+  getStageActionLabels,
+  getStageOverflowItemRole,
+} from '../StageActionOverflowMenu.tsx';
 
 const ISOLATED_PANEL_BOOT_TIMEOUT_MS = 12_000;
 
@@ -380,6 +385,7 @@ export interface GenerativeArtifactSurfaceProps {
   onSendToCanvas?: () => void;
   onViewInCanvas?: (nodeId: string) => void;
   onTogglePresentation?: () => void;
+  onExportBrief?: () => void;
   onFocusExpand?: () => void;
   onCiteInChat?: () => void;
   citedInChat?: boolean;
@@ -435,6 +441,7 @@ export function GenerativeArtifactSurface({
   onSendToCanvas,
   onViewInCanvas,
   onTogglePresentation,
+  onExportBrief,
   onFocusExpand,
   onCiteInChat,
   citedInChat = false,
@@ -812,6 +819,8 @@ export function GenerativeArtifactSurface({
 
   const textFiles = (inspection?.files ?? []).filter((f) => f.isText);
   const activeSourceFile = textFiles.find((f) => f.path === selectedFilePath) ?? textFiles[0] ?? null;
+  const actionLabels = getStageActionLabels(locale);
+  const overflowItemRole = getStageOverflowItemRole();
 
   return (
     <section
@@ -878,24 +887,11 @@ export function GenerativeArtifactSurface({
           </div>
 
           <div className="wb-gen-artifact-actions">
-            {onFocusExpand ? (
-              <button
-                type="button"
-                className="wb-gen-mini-btn"
-                data-artifact-focus-expand={artifactId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onFocusExpand();
-                }}
-              >
-                {isEn ? 'Focus' : '聚焦展开'}
-              </button>
-            ) : null}
-
             {onCiteInChat ? (
               <button
                 type="button"
                 className={`wb-gen-mini-btn${citedInChat ? ' is-active' : ''}`}
+                data-stage-primary-action="cite"
                 data-artifact-cite-chat={artifactId}
                 aria-pressed={citedInChat}
                 onClick={(event) => {
@@ -903,121 +899,159 @@ export function GenerativeArtifactSurface({
                   onCiteInChat();
                 }}
               >
-                {citedInChat ? (isEn ? 'Cited' : '已引用') : (isEn ? 'Cite' : '引用到对话')}
+                {actionLabels.cite({ cited: citedInChat })}
               </button>
             ) : null}
 
-            {onPinToStage ? (
-              <button
-                type="button"
-                className={`wb-gen-mini-btn${pinned ? ' is-active' : ''}`}
-                data-artifact-pin-stage={artifactId}
-                aria-pressed={pinned}
-                disabled={readOnly}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onPinToStage();
-                }}
-              >
-                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin to Stage' : '固定到探索舞台')}
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              className={`wb-gen-mini-btn${savedViewMeta?.isSaved ? ' is-active' : ''}`}
-              data-artifact-save-view={artifactId}
-              disabled={!canSaveToWorkspaceViews}
-              title={
-                isSessionSandbox
-                  ? (isEn ? 'Bind a workspace to persist views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
-                  : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区视图（.phytory/views/）')
-              }
-              onClick={(event) => {
-                event.stopPropagation();
-                void handleSaveView();
-              }}
-            >
-              {isSavingView
-                ? (isEn ? 'Saving…' : '保存中…')
-                : savedViewMeta?.isSaved
-                  ? (isEn ? 'Saved View' : '已保存视图')
-                  : (isEn ? 'Save View' : '保存视图')}
-            </button>
-
-            {sentCanvasNodeId && onViewInCanvas ? (
-              <button
-                type="button"
-                className="wb-gen-mini-btn is-active"
-                data-artifact-view-canvas={artifactId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onViewInCanvas(sentCanvasNodeId);
-                }}
-              >
-                {isEn ? 'On Canvas' : '在画布查看'}
-              </button>
-            ) : onSendToCanvas ? (
+            {onFocusExpand ? (
               <button
                 type="button"
                 className="wb-gen-mini-btn"
-                data-artifact-send-canvas={artifactId}
-                disabled={readOnly}
+                data-stage-primary-action="focus"
+                data-artifact-focus-expand={artifactId}
                 onClick={(event) => {
                   event.stopPropagation();
-                  onSendToCanvas();
+                  onFocusExpand();
                 }}
               >
-                {isEn ? 'Send to Canvas' : '发送到画布'}
+                {actionLabels.focus}
               </button>
             ) : null}
 
-            <button
-              type="button"
-              className="wb-gen-mini-btn"
-              data-artifact-rollback={artifactId}
-              disabled={!canRollback}
-              onClick={(event) => {
-                event.stopPropagation();
-                void handleRollback();
-              }}
+            <StageActionOverflowMenu
+              menuKey={`artifact:${artifactId}`}
+              locale={locale}
+              triggerClassName="wb-gen-mini-btn wb-report-foot-more"
+              triggerDataProps={{ 'data-artifact-more': artifactId }}
             >
-              {busyAction === 'rollback'
-                ? (isEn ? 'Rolling back…' : '回退中…')
-                : (isEn ? 'Rollback' : '版本回退')}
-            </button>
+              {onPinToStage ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className={`wb-stage-overflow-item${pinned ? ' is-active' : ''}`}
+                  data-artifact-pin-stage={artifactId}
+                  aria-pressed={pinned}
+                  disabled={readOnly}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onPinToStage();
+                  }}
+                >
+                  {actionLabels.pin(pinned)}
+                </button>
+              ) : null}
 
-            {onTogglePresentation ? (
               <button
                 type="button"
-                className={`wb-gen-mini-btn${presentationMode ? ' is-active' : ''}`}
-                data-artifact-presentation={artifactId}
-                aria-pressed={presentationMode}
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${savedViewMeta?.isSaved ? ' is-active' : ''}`}
+                data-artifact-save-view={artifactId}
+                disabled={!canSaveToWorkspaceViews}
+                title={
+                  isSessionSandbox
+                    ? (isEn ? 'Bind a workspace to persist views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                    : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区视图（.phytory/views/）')
+                }
                 onClick={(event) => {
                   event.stopPropagation();
-                  onTogglePresentation();
+                  void handleSaveView();
                 }}
               >
-                {presentationMode
-                  ? (isEn ? 'Exit Presentation' : '退出演示态')
-                  : (isEn ? 'Presentation' : '演示态')}
+                {actionLabels.saveView({
+                  saving: isSavingView,
+                  isSaved: savedViewMeta?.isSaved === true,
+                  hasSavedBefore: savedViewMeta?.hasSavedBefore === true,
+                })}
               </button>
-            ) : null}
 
-            <button
-              type="button"
-              className={`wb-gen-mini-btn${showSource ? ' is-active' : ''}`}
-              data-artifact-view-source={artifactId}
-              aria-pressed={showSource}
-              onClick={(event) => {
-                event.stopPropagation();
-                handleToggleSource();
-              }}
-            >
-              {showSource
-                ? (isEn ? 'Hide Source' : '收起源码')
-                : (isEn ? 'View Source' : '查看源码')}
-            </button>
+              {sentCanvasNodeId && onViewInCanvas ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className="wb-stage-overflow-item is-active"
+                  data-artifact-view-canvas={artifactId}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onViewInCanvas(sentCanvasNodeId);
+                  }}
+                >
+                  {actionLabels.sendToCanvas(true)}
+                </button>
+              ) : onSendToCanvas ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className="wb-stage-overflow-item"
+                  data-artifact-send-canvas={artifactId}
+                  disabled={readOnly}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSendToCanvas();
+                  }}
+                >
+                  {actionLabels.sendToCanvas(false)}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                role={overflowItemRole}
+                className="wb-stage-overflow-item"
+                data-artifact-rollback={artifactId}
+                disabled={!canRollback}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void handleRollback();
+                }}
+              >
+                {actionLabels.rollback(busyAction === 'rollback')}
+              </button>
+
+              <button
+                type="button"
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${showSource ? ' is-active' : ''}`}
+                data-artifact-view-source={artifactId}
+                aria-pressed={showSource}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleToggleSource();
+                }}
+              >
+                {actionLabels.viewSource(showSource)}
+              </button>
+
+              {onTogglePresentation ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
+                  data-artifact-presentation={artifactId}
+                  aria-pressed={presentationMode}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onTogglePresentation();
+                  }}
+                >
+                  {actionLabels.presentation(presentationMode)}
+                </button>
+              ) : null}
+
+              {onExportBrief ? (
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className="wb-stage-overflow-item"
+                  data-artifact-export-brief={artifactId}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onExportBrief();
+                  }}
+                >
+                  {actionLabels.exportBrief}
+                </button>
+              ) : null}
+            </StageActionOverflowMenu>
           </div>
         </header>
       ) : null}
