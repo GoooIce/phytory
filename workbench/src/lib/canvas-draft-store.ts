@@ -231,6 +231,7 @@ export function citeEntityToCanvasDraft(
     }
     const draftId = openBranchDraft(sourceNodeId, {
       initialGoal: '',
+      researchMode: 'thought',
       citedEntities: [entity],
       position: options.position,
       selectDraft,

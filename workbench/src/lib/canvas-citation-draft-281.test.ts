@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
+import { decodeGraph } from './model.ts';
 
 const LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -439,5 +440,71 @@ test('#281: Drawer stays anchored on source, unsent draft hides TurnProvenancePa
     assert.equal(res.rootDisplayQuestion, '解释该探索视图的关键异常值');
   } finally {
     harness.dispose();
+  }
+});
+
+test('citeEntityToCanvasDraft from a legacy evidence-goal parent creates an inline thought draft without synthetic 请继续说明 goal (#281)', async () => {
+  const { citeEntityToCanvasDraft } = await import('./canvas-draft-store.ts');
+  const { isInlineThoughtDraft } = await import('./canvas-drafts.ts');
+  const { createWorkbenchStore } = await import('../store.ts');
+
+  const wb = createWorkbenchStore();
+  try {
+    const graph = decodeGraph({
+      nodes: [
+        {
+          id: 'src-evidence-parent',
+          position: { x: 100, y: 120 },
+          data: {
+            kind: 'thought',
+            question: '证据模式基线分析',
+            response: '基线结论已完成。',
+            dshSessionId: 'sess-evidence-1',
+            questionDraft: {
+              version: 1,
+              requestId: 'src-evidence-parent',
+              projectId: 'proj-281-evidence',
+              intent: 'root',
+              sourceNodeIds: [],
+              sourceSnapshots: [],
+              question: '证据模式基线分析',
+              contextText: '',
+              createdAt: '2026-12-17T00:00:00.000Z',
+              updatedAt: '2026-12-17T00:00:00.000Z',
+              composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v2026.12' },
+              researchGoal: { text: '证据模式基线分析', maxCalls: 8, deadlineMs: 120000 },
+            },
+          },
+        },
+      ],
+      edges: [],
+    });
+    assert.ok(graph);
+    const parentNode = graph.nodes[0]!;
+    wb.store.setState({
+      ready: true,
+      readOnly: false,
+      source: 'project',
+      projectId: 'proj-281-evidence',
+      projectName: '证据父节点引用回归',
+      nodes: graph.nodes,
+      edges: graph.edges,
+      selectedId: parentNode.id,
+      selectedIds: [parentNode.id],
+    });
+
+    const cited = citeEntityToCanvasDraft(
+      parentNode.id,
+      { key: 'view', value: 'drug-cohort', viewId: 'drug-cohort', label: '药物队列核心指标' },
+      { store: wb },
+    );
+    const created = wb.store.getState().nodes.find((node) => node.id === cited.draftId);
+    assert.ok(created?.data.questionDraft);
+    assert.equal(isInlineThoughtDraft(created.data.questionDraft), true);
+    assert.equal(created.data.questionDraft.researchGoal, undefined);
+    assert.equal(created.data.questionDraft.branchDraftText, '');
+    assert.equal(created.data.questionDraft.citedEntities?.[0]?.label, '药物队列核心指标');
+  } finally {
+    wb.dispose();
   }
 });

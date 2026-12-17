@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { canWriteGraph, defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
+import { canvasCitedEntityDedupeKey } from '../lib/execution-context.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -662,7 +663,7 @@ export function ResearchCanvasDraftInput({
         >
           {citedEntities.map((item) => (
             <span
-              key={`${item.key}\u0000${item.value}`}
+              key={canvasCitedEntityDedupeKey(item)}
               className="wb-draft-cited-item"
               role="listitem"
               data-draft-cited-item=""

@@ -141,6 +141,33 @@ export function isUnsentCanvasDraftNode<T extends Pick<WorkbenchNode, 'data'>>(
   return true;
 }
 
+/** True when a Canvas draft represents a follow-up/branch rather than a standalone new root conversation. */
+export function isFollowUpCanvasDraft(
+  draft: Pick<CanvasQuestionDraft, 'branchParentNodeId' | 'sourceNodeIds' | 'intent'>,
+  primaryParentId?: string | null,
+): boolean {
+  return Boolean(
+    primaryParentId
+    || draft.branchParentNodeId
+    || draft.sourceNodeIds.length > 0
+    || draft.intent === 'branch'
+    || draft.intent === 'continue'
+    || draft.intent === 'fan-in',
+  );
+}
+
+function isReusableCitationDraftCandidate<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
+  node: T,
+  projectId?: string,
+): boolean {
+  if (node.data.archived || !isUnsentCanvasDraftNode(node)) return false;
+  const draft = node.data.questionDraft!;
+  if (projectId && draft.projectId !== projectId) return false;
+  if (draft.branchSendIntent) return false;
+  if (draft.researchRevision || Object.hasOwn(draft.composition, 'hypothesisScope')) return false;
+  return true;
+}
+
 /** Find an existing open unsent branch draft belonging to `sourceId` (for Canvas citation reuse, #281). */
 export function findReusableUnsentBranchDraft<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
   sourceId: string,
@@ -148,11 +175,8 @@ export function findReusableUnsentBranchDraft<T extends Pick<WorkbenchNode, 'id'
   projectId?: string,
 ): T | undefined {
   const candidates = nodes.filter((node) => {
-    if (node.data.archived || !isUnsentCanvasDraftNode(node)) return false;
+    if (!isReusableCitationDraftCandidate(node, projectId)) return false;
     const draft = node.data.questionDraft!;
-    if (projectId && draft.projectId !== projectId) return false;
-    if (draft.branchSendIntent) return false;
-    if (draft.researchRevision || Object.hasOwn(draft.composition, 'hypothesisScope')) return false;
     return draft.branchParentNodeId === sourceId
       || (draft.intent === 'branch' && draft.sourceNodeIds.length === 1 && draft.sourceNodeIds[0] === sourceId);
   });
@@ -173,11 +197,8 @@ export function findReusableUnsentComposedDraft<T extends Pick<WorkbenchNode, 'i
   );
   if (linkedTargetIds.size === 0) return undefined;
   const candidates = nodes.filter((node) => {
-    if (!linkedTargetIds.has(node.id) || node.data.archived || !isUnsentCanvasDraftNode(node)) return false;
+    if (!linkedTargetIds.has(node.id) || !isReusableCitationDraftCandidate(node, projectId)) return false;
     const draft = node.data.questionDraft!;
-    if (projectId && draft.projectId !== projectId) return false;
-    if (draft.branchSendIntent) return false;
-    if (draft.researchRevision || Object.hasOwn(draft.composition, 'hypothesisScope')) return false;
     return draft.intent === 'root' && draft.sourceNodeIds.length === 0;
   });
   return candidates.length > 0 ? candidates[candidates.length - 1] : undefined;
@@ -1791,53 +1812,7 @@ export function applyCanvasDraftCommand(
       };
     }
 
-    case 'add-cited-entity': {
-      const node = graph.nodes.find(item => item.id === command.nodeId);
-      const draft = node?.data.questionDraft;
-      if (!node || !draft || draft.projectId !== graph.projectId || node.data.archived || !isUnsentCanvasDraftNode(node)) {
-        throw new Error('只能修改当前画布中尚未发送的草稿');
-      }
-      if ('branchSendIntent' in draft && draft.branchSendIntent) {
-        throw new Error('请先取消等待发送，再修改草稿。');
-      }
-      const normalized = normalizeCanvasCitedEntity(command.entity);
-      if (!normalized) {
-        return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
-      }
-      const merged = mergeCanvasCitedEntities(draft.citedEntities, [normalized]);
-      if (!merged.changed) {
-        return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
-      }
-      const updated = prepareCanvasDraft({
-        ...draft,
-        baseDraft: draft,
-        nodes,
-        edges,
-        citedEntities: merged.entities,
-        now,
-      });
-      if (draft.branchDraftText !== undefined) {
-        updated.branchDraftText = draft.branchDraftText;
-      }
-      return {
-        graph: {
-          projectId: graph.projectId,
-          nodes: graph.nodes.map(item => (item.id !== command.nodeId ? item : {
-            ...item,
-            data: {
-              ...item.data,
-              question: updated.question,
-              questionDraft: updated,
-              modifiedAt: updated.updatedAt,
-            },
-          })),
-          edges,
-        },
-        draftId: node.id,
-        focusDraftInput: true,
-      };
-    }
-
+    case 'add-cited-entity':
     case 'remove-cited-entity': {
       const node = graph.nodes.find(item => item.id === command.nodeId);
       const draft = node?.data.questionDraft;
@@ -1847,11 +1822,24 @@ export function applyCanvasDraftCommand(
       if ('branchSendIntent' in draft && draft.branchSendIntent) {
         throw new Error('请先取消等待发送，再修改草稿。');
       }
-      const targetDedupeKey = canvasCitedEntityDedupeKey({ key: command.key, value: command.value });
-      const existing = draft.citedEntities ?? [];
-      const nextEntities = existing.filter((item) => canvasCitedEntityDedupeKey(item) !== targetDedupeKey);
-      if (nextEntities.length === existing.length) {
-        return { graph, draftId: node.id, noOp: true };
+      let nextEntities: CanvasCitedEntity[];
+      if (command.type === 'add-cited-entity') {
+        const normalized = normalizeCanvasCitedEntity(command.entity);
+        if (!normalized) {
+          return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
+        }
+        const merged = mergeCanvasCitedEntities(draft.citedEntities, [normalized]);
+        if (!merged.changed) {
+          return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
+        }
+        nextEntities = merged.entities;
+      } else {
+        const targetDedupeKey = canvasCitedEntityDedupeKey({ key: command.key, value: command.value });
+        const existing = draft.citedEntities ?? [];
+        nextEntities = existing.filter((item) => canvasCitedEntityDedupeKey(item) !== targetDedupeKey);
+        if (nextEntities.length === existing.length) {
+          return { graph, draftId: node.id, noOp: true };
+        }
       }
       const updated = prepareCanvasDraft({
         ...draft,
@@ -1879,7 +1867,7 @@ export function applyCanvasDraftCommand(
           edges,
         },
         draftId: node.id,
-        focusDraftInput: false,
+        focusDraftInput: command.type === 'add-cited-entity',
       };
     }
 

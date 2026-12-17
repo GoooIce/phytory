@@ -192,6 +192,26 @@ test('page reload preserves synchronized locale across workbench store and host 
   } finally {
     freshEnv.restore();
   }
+
+  // Case C: Stored 'en' matching provisional host locale 'en' still calls setLocale('en') so async host settings adoption cannot revert it
+  const fakeHostProvisional = createFakeHostLocaleBridge('en');
+  const provisionalEnv = installTestWindow({
+    initialStorage: { [LOCALE_KEY]: 'en' },
+    host: fakeHostProvisional.host,
+  });
+  try {
+    const wb = createWorkbenchStore();
+    wb.startPersistence();
+    assert.equal(wb.store.getState().locale, 'en');
+    assert.deepEqual(
+      fakeHostProvisional.setCalls,
+      ['en'],
+      'must still commit stored locale to host LocaleRuntime when provisional active locale already matches',
+    );
+    wb.reset();
+  } finally {
+    provisionalEnv.restore();
+  }
 });
 
 test('default Exploration Block badges localize dynamically by active locale while custom badges stay untouched (#285)', () => {

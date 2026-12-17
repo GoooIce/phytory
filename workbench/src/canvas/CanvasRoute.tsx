@@ -117,7 +117,7 @@ import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { isBranchReferenceEdge } from '../lib/canvas-drafts.ts';
+import { isBranchReferenceEdge, isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
 import { addBranchReference, launchInlineThoughtOnCanvas, openBranchDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-draft-store.ts';
 import { CanvasEmptyOverlay } from './EmptyCanvasTipsCarousel.tsx';
 import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
@@ -918,7 +918,7 @@ function CanvasSurface() {
     const internal = flowStore.getState().nodeLookup.get(node.id);
     const measuredWidth = internal?.measured?.width;
     const measuredHeight = internal?.measured?.height;
-    const fallbackDraftHeight = node.data.questionDraft && !node.data.canvasExecution && !node.data.researchDelivery
+    const fallbackDraftHeight = isUnsentCanvasDraftNode(node)
       ? Math.max(rect.height, 340)
       : rect.height;
     const effectiveRect = {

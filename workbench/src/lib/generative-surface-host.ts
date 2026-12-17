@@ -396,25 +396,6 @@ export function canDispatchGenerativeSurfaceIntent(
 }
 
 /**
- * Format an editable Canvas follow-up prompt derived from a `@CiteEntity` intent (Route B parity).
- */
-export function formatCanvasEntityCitationFollowupPrompt(
-  entity: { key: string; value: string; label?: string },
-  locale: WorkbenchLocale = 'zh',
-): string {
-  const refText = `${entity.key}=${entity.value}`;
-  const cleanLabel = entity.label?.trim();
-  if (locale === 'en') {
-    return cleanLabel && cleanLabel !== refText
-      ? `Continue analyzing "${cleanLabel}" (${refText}): `
-      : `Continue analyzing ${refText}: `;
-  }
-  return cleanLabel && cleanLabel !== refText
-    ? `围绕「${cleanLabel}」（${refText}）继续分析：`
-    : `围绕 ${refText} 继续分析：`;
-}
-
-/**
  * Single shared Session Mode dispatcher for external `<GenerativeSurface>` intents.
  * Preserved as a thin facade over `dispatchGenerativeSurfaceIntent`.
  */
@@ -925,18 +906,15 @@ export function citeCanvasUiFence(
   target: CanvasNodeHostTarget,
   deps?: GenerativeSurfaceHostDeps,
 ): GenerativeSurfaceIntentDispatchResult {
-  const wbStore = deps?.workbenchStore ?? useWorkbench;
-  const locale = target.locale ?? wbStore.getState().locale;
   const cleanViewId = normalizeNonEmpty(payload.viewId);
   const cleanTitle = normalizeNonEmpty(payload.title);
-  const fallbackLabel = locale === 'en' ? 'Exploration View' : '生成式探索块';
   return dispatchGenerativeSurfaceIntent(
     {
       type: 'cite_entity',
       entity: {
         key: cleanViewId ? 'view' : 'block',
         value: cleanViewId ?? `#${payload.blockIndex + 1}`,
-        label: cleanTitle ?? fallbackLabel,
+        ...(cleanTitle ? { label: cleanTitle } : {}),
       },
     },
     target,
@@ -957,14 +935,14 @@ export function citeCanvasArtifactFence(
   const cleanViewId = normalizeNonEmpty(payload.descriptor.viewId);
   const cleanArtifactId = normalizeNonEmpty(payload.descriptor.artifactId) ?? `artifact-${payload.blockIndex + 1}`;
   const cleanTitle = normalizeNonEmpty(payload.descriptor.title);
-  const fallbackLabel = locale === 'en' ? 'Micro-App' : '生成式微应用';
+  const label = cleanTitle ?? (cleanViewId ? (locale === 'en' ? 'Micro-App' : '生成式微应用') : undefined);
   return dispatchGenerativeSurfaceIntent(
     {
       type: 'cite_entity',
       entity: {
         key: cleanViewId ? 'view' : 'artifact',
         value: cleanViewId ?? cleanArtifactId,
-        label: cleanTitle ?? fallbackLabel,
+        ...(label ? { label } : {}),
       },
     },
     target,

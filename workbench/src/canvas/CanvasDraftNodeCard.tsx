@@ -12,7 +12,7 @@ import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
-import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, isFollowUpCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getNodeChannelOverride,
 } from '../lib/canvas-turn/index.ts';
@@ -209,14 +209,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       })
     : null;
   const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
-  const isFollowUpDraft = Boolean(
-    parentId
-    || draft.branchParentNodeId
-    || draft.sourceNodeIds.length > 0
-    || draft.intent === 'branch'
-    || draft.intent === 'continue'
-    || draft.intent === 'fan-in',
-  );
+  const isFollowUpDraft = isFollowUpCanvasDraft(draft, parentId);
   const draftHeaderLabel = inlineDraft
     ? (isFollowUpDraft ? copy.followUpDraft : copy.newConversation)
     : null;

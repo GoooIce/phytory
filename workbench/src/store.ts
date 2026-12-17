@@ -3561,7 +3561,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       if (store.getState().locale !== storedLocale) {
         store.setState({ locale: storedLocale });
       }
-      if (hostLocale !== null && hostLocale !== storedLocale) {
+      if (hostLocale !== null) {
         setHostLocale(storedLocale);
       }
     } else if (hostLocale !== null && store.getState().locale !== hostLocale) {

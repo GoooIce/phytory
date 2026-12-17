@@ -223,7 +223,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       } catch {
         storedLocale = null
       }
-      if (storedLocale && hostBridge.getLocale() !== storedLocale) {
+      if (storedLocale) {
         hostBridge.setLocale(storedLocale)
       }
       return hostBridge.subscribeLocale((nextLocale) => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useWorkbench } from '../store.ts';
-import { isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
+import { isFollowUpCanvasDraft, isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
+import { canvasCitedEntityDedupeKey } from '../lib/execution-context.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
@@ -721,13 +722,7 @@ export function CanvasRightDrawer({
             {isThoughtDetailNode && isUnsentDraft ? (() => {
               const draft = node.data.questionDraft!;
               const typedText = (draft.branchDraftText ?? '').trim();
-              const isFollowUpDraft = Boolean(
-                draft.branchParentNodeId
-                || draft.sourceNodeIds.length > 0
-                || draft.intent === 'branch'
-                || draft.intent === 'continue'
-                || draft.intent === 'fan-in',
-              );
+              const isFollowUpDraft = isFollowUpCanvasDraft(draft);
               const citedEntities = draft.citedEntities ?? [];
               return (
                 <section style={{ minWidth: 0 }} data-drawer-unsent-draft="">
@@ -735,7 +730,7 @@ export function CanvasRightDrawer({
                     <div className="wb-draft-cited-items" data-drawer-draft-cited-items="" style={{ marginBottom: 8 }}>
                       {citedEntities.map((item) => (
                         <span
-                          key={`${item.key}\u0000${item.value}`}
+                          key={canvasCitedEntityDedupeKey(item)}
                           className="wb-draft-cited-item"
                           data-draft-cited-item=""
                           data-draft-cited-key={item.key}
