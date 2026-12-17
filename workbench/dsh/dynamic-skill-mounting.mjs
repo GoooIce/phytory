@@ -1087,36 +1087,31 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         (name) => resolveExplicitSkillRole(name) === 'methodology',
       )
 
+      const buildExplicitSlashMountResult = ({
+        driver = 'local',
+        forceZeroDuration = true,
+        turnUiOutcome = EMPTY_TURN_UI_OUTCOME,
+      } = {}) => ({
+        skillDecision: {
+          routeKind: 'explicit_slash',
+          phase: skillPhase,
+          driver,
+          reasonCode: skillReasonCode,
+          mountedSkills: mountedSummaries,
+          renderedSkills,
+          forceZeroDuration,
+        },
+        turnUiOutcome,
+      })
+
       if (allExplicitAreMethodology) {
-        return {
-          skillDecision: {
-            routeKind: 'explicit_slash',
-            phase: skillPhase,
-            driver: 'local',
-            reasonCode: skillReasonCode,
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            forceZeroDuration: true,
-          },
-          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
-        }
+        return buildExplicitSlashMountResult()
       }
 
       const turnUiContext = await prepareTurnUiContext(request, sessionId)
       const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
       if (!driverAvailable) {
-        return {
-          skillDecision: {
-            routeKind: 'explicit_slash',
-            phase: skillPhase,
-            driver: 'local',
-            reasonCode: skillReasonCode,
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            forceZeroDuration: true,
-          },
-          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
-        }
+        return buildExplicitSlashMountResult()
       }
 
       const turnUiBudget = createDecisionBudget(
@@ -1137,18 +1132,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
             })
           : null
         if (!turnUiReq) {
-          return {
-            skillDecision: {
-              routeKind: 'explicit_slash',
-              phase: skillPhase,
-              driver: 'local',
-              reasonCode: skillReasonCode,
-              mountedSkills: mountedSummaries,
-              renderedSkills,
-              forceZeroDuration: true,
-            },
-            turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
-          }
+          return buildExplicitSlashMountResult()
         }
 
         const namedBatch = await executeNamedDecisionBatch(
@@ -1167,31 +1151,16 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         const resolvedDriver = turnUiRes?.ok && turnUiRes.driver
           ? turnUiRes.driver
           : (turnUiRes?.driver ?? 'fallback')
-        return {
-          skillDecision: {
-            routeKind: 'explicit_slash',
-            phase: skillPhase,
-            driver: resolvedDriver,
-            reasonCode: skillReasonCode,
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            forceZeroDuration: false,
-          },
+        return buildExplicitSlashMountResult({
+          driver: resolvedDriver,
+          forceZeroDuration: false,
           turnUiOutcome,
-        }
+        })
       } catch {
-        return {
-          skillDecision: {
-            routeKind: 'explicit_slash',
-            phase: skillPhase,
-            driver: 'fallback',
-            reasonCode: skillReasonCode,
-            mountedSkills: mountedSummaries,
-            renderedSkills,
-            forceZeroDuration: false,
-          },
-          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
-        }
+        return buildExplicitSlashMountResult({
+          driver: 'fallback',
+          forceZeroDuration: false,
+        })
       } finally {
         turnUiBudget.dispose()
       }

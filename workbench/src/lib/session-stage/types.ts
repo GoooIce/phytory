@@ -258,6 +258,9 @@ export interface UpsertGenerativeStageViewInput {
   isStreaming?: boolean;
   /** Owning turn identifier for streaming rollback / cleanup on cancel or settle. */
   streamTurnId?: string;
+  /** Settled turn index and UI block ordinal for post-settle Stage Anchor lookup (ADR-0037 #276). */
+  turnIndex?: number;
+  uiBlockIndex?: number;
 }
 
 export interface StageStreamingCardMeta {
@@ -367,6 +370,8 @@ export interface WorkspaceStageSlice {
   streamingCardsById: Record<string, StageStreamingCardMeta>;
   /** Lightweight Route B micro-app skeleton placeholders shown before files settle (ADR-0037). */
   streamingArtifactSkeletons: StageArtifactSkeletonEntry[];
+  /** Settled `(sessionScope, turnIndex, uiBlockIndex) -> viewId/cardId` projection map for chat Stage Anchor collapse (ADR-0037 #276). */
+  turnProjectedViewIds: Record<string, string>;
   /** True when background turn completions queued a deferred stage metadata reload while off-screen (Q9=A). */
   pendingRefresh: boolean;
   /** True when a non-blocking stage metadata reload was deferred while off-screen. */
@@ -495,6 +500,7 @@ export interface SessionStageStoreState {
         | 'activeRouting'
         | 'streamingCardsById'
         | 'streamingArtifactSkeletons'
+        | 'turnProjectedViewIds'
       >
     >,
   ) => void;
@@ -659,6 +665,15 @@ export function stageWorkspaceKey(workspaceId: string | null | undefined): strin
   return trimmed || UNBOUND_KEY;
 }
 
+export function stageTurnUiProjectionKey(
+  sessionId: string | null | undefined,
+  turnIndex: number,
+  uiBlockIndex: number,
+): string {
+  const scope = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'local';
+  return `${scope}:t${turnIndex}:u${uiBlockIndex}`;
+}
+
 export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
   return {
     cards: [],
@@ -700,6 +715,7 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     activeRouting: null,
     streamingCardsById: {},
     streamingArtifactSkeletons: [],
+    turnProjectedViewIds: {},
     pendingRefresh: false,
     pendingStageReload: false,
   };

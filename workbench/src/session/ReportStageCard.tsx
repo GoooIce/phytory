@@ -879,7 +879,6 @@ export interface ReportStageCardProps {
   onRedoViewRevision?: (viewId: string) => void;
   onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onEnterPresentation?: (card: ReportStageCard) => void;
-  onOpenAudienceExport?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
   onTogglePin: (card: ReportStageCard) => void;
@@ -932,7 +931,6 @@ export function ReportStageCard({
   onRedoViewRevision,
   onSaveToWorkspaceViews,
   onEnterPresentation,
-  onOpenAudienceExport,
   onFocus,
   onCite,
   onTogglePin,
@@ -1040,7 +1038,6 @@ export function ReportStageCard({
             }
             workbenchPanelCoordinator.toggleStagePresentation(workspaceId, { reportId: card.id });
           }}
-          onExportBrief={onOpenAudienceExport ? () => onOpenAudienceExport(card) : undefined}
         />
       </article>
     );
@@ -1221,17 +1218,6 @@ export function ReportStageCard({
                 onClick={() => onEnterPresentation(card)}
               >
                 {actionLabels.presentation(presentationMode)}
-              </button>
-            ) : null}
-            {onOpenAudienceExport ? (
-              <button
-                type="button"
-                role={overflowItemRole}
-                className="wb-stage-overflow-item"
-                data-report-card-export-brief={card.id}
-                onClick={() => onOpenAudienceExport(card)}
-              >
-                {actionLabels.exportBrief}
               </button>
             ) : null}
           </StageActionOverflowMenu>

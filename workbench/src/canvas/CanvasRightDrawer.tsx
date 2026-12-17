@@ -990,6 +990,7 @@ export function CanvasRightDrawer({
                         kind: 'canvas-node',
                         nodeId: node.id,
                         node,
+                        requestAnchorNode,
                         workspaceId: effectiveWorkspaceId,
                         containerSurface: 'drawer',
                         locale,

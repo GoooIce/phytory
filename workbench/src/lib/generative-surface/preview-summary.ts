@@ -217,6 +217,59 @@ export function extractPhytoryUiPreviewSummary(
           }
           break;
         }
+        case 'Slider': {
+          if (stateItems.length < MAX_PREVIEW_STATES && typeof props.label === 'string') {
+            const stateVar = props.stateVar && typeof props.stateVar === 'object'
+              ? (props.stateVar as { value?: unknown })
+              : null;
+            const rawNum = typeof stateVar?.value === 'number' && Number.isFinite(stateVar.value)
+              ? stateVar.value
+              : (typeof props.min === 'number' && Number.isFinite(props.min) ? props.min : null);
+            if (rawNum !== null) {
+              const unit = typeof props.unit === 'string' && props.unit.trim() ? props.unit.trim() : '';
+              const formatted = formatPreviewScalar(rawNum);
+              stateItems.push({
+                label: props.label,
+                value: unit ? `${formatted} ${unit}` : formatted,
+              });
+            }
+          }
+          break;
+        }
+        case 'SearchInput': {
+          if (typeof props.label === 'string') {
+            const stateVar = props.stateVar && typeof props.stateVar === 'object'
+              ? (props.stateVar as { value?: unknown })
+              : null;
+            const query = typeof stateVar?.value === 'string'
+              ? clampPreviewText(stateVar.value, 24)
+              : undefined;
+            if (query) {
+              if (stateItems.length < MAX_PREVIEW_STATES) {
+                stateItems.push({ label: props.label, value: query });
+              }
+            } else if (secondaryStates.length < MAX_PREVIEW_STATES) {
+              secondaryStates.push({
+                label: props.label,
+                value: en ? 'All' : '全部',
+              });
+            }
+          }
+          break;
+        }
+        case 'Switch': {
+          if (stateItems.length < MAX_PREVIEW_STATES && typeof props.label === 'string') {
+            const stateVar = props.stateVar && typeof props.stateVar === 'object'
+              ? (props.stateVar as { value?: unknown })
+              : null;
+            const checked = Boolean(stateVar?.value);
+            stateItems.push({
+              label: props.label,
+              value: checked ? (en ? 'On' : '开') : (en ? 'Off' : '关'),
+            });
+          }
+          break;
+        }
         case 'Tabs': {
           if (stateItems.length < MAX_PREVIEW_STATES && Array.isArray(props.tabs) && props.tabs.length > 0) {
             const tabNodes = props.tabs

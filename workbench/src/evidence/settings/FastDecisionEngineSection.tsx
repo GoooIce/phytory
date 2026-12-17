@@ -314,7 +314,9 @@ export function FastDecisionEngineSettingsCard({
                   applyManualModel();
                 }
               }}
-              placeholder="例如 clef-flash 或 bailian/decision-model-preview"
+              placeholder={locale === 'en'
+                ? 'e.g. group/decision-fast or provider/decision-model'
+                : '例如 group/decision-fast 或 provider/decision-model'}
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}

@@ -184,6 +184,8 @@ export interface TurnEndGenerativeUiViewProjection {
   span?: ReportCardSpan;
   code: string;
   sessionId: string | null;
+  turnIndex: number;
+  uiBlockIndex: number;
   eventId: string;
 }
 
@@ -368,6 +370,8 @@ export function extractTurnEndGenerativeProjections(
         ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
         code: block.code,
         sessionId: effectiveSessionId,
+        turnIndex: turn.index,
+        uiBlockIndex: currentUiIndex,
         eventId: `fence-view:${eventScopeId}:t${turn.index}:b${blockIndex}`,
       });
     });

@@ -49,6 +49,7 @@ import {
   computeStageViewContentFingerprint,
   createEmptyWorkspaceStageSlice,
   nextStageId,
+  stageTurnUiProjectionKey,
   stageWorkspaceKey,
   type ApplyCanvasViewReplayResult,
   type ApplyStageActionResult,
@@ -124,6 +125,7 @@ export {
   MAX_STAGE_VIEW_REVISIONS,
   computeStageViewContentFingerprint,
   createEmptyWorkspaceStageSlice,
+  stageTurnUiProjectionKey,
   stageWorkspaceKey,
 } from './session-stage/types.ts';
 
@@ -1167,14 +1169,33 @@ export function createSessionStageStore(
       if (!card) {
         return { applied: false, error: 'Invalid generative view payload' };
       }
-      set((state) => updateSlice(state, workspaceId, (prev) =>
-        applyViewRevisionToSlice(prev, card, {
+      const projectionKey = typeof input.turnIndex === 'number'
+        && Number.isInteger(input.turnIndex)
+        && input.turnIndex >= 0
+        ? stageTurnUiProjectionKey(
+            input.sessionId,
+            input.turnIndex,
+            typeof input.uiBlockIndex === 'number' && Number.isInteger(input.uiBlockIndex) && input.uiBlockIndex >= 0
+              ? input.uiBlockIndex
+              : 0,
+          )
+        : null;
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const nextSlice = applyViewRevisionToSlice(prev, card, {
           focusOnNew: input.focus !== false,
           forceFocus: input.focus === true,
           pin: input.pin === true,
           eventId: input.eventId,
-        }),
-      ));
+        });
+        if (!projectionKey) return nextSlice;
+        return {
+          ...nextSlice,
+          turnProjectedViewIds: {
+            ...nextSlice.turnProjectedViewIds,
+            [projectionKey]: card.viewId ?? card.id,
+          },
+        };
+      }));
       return {
         applied: true,
         reportId: card.id,
@@ -1901,6 +1922,8 @@ export function createSessionStageStore(
             code: uiView.code,
             badge: '生成式探索块',
             sessionId: uiView.sessionId,
+            turnIndex: uiView.turnIndex,
+            uiBlockIndex: uiView.uiBlockIndex,
             eventId: uiView.eventId,
           });
         }

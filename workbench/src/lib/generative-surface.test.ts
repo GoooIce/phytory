@@ -2965,3 +2965,284 @@ test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summa
     resetWorkbenchStore();
   }
 });
+
+test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 引用到对话 and matching Canvas Drawer actions/labels on both phytory-ui and phytory-artifact blocks', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { decodeGraph } = await import('./model.ts');
+  const { resolveGenerativeSurfaceHostBinding } = await import('./generative-surface-host.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+
+  const mixedResponse = [
+    '已生成探索块与微应用：',
+    '',
+    '```phytory-ui viewId=subgroup-sens title="亚组敏感性分析"',
+    'm1 = Metric("样本量", 128, "例")',
+    'root = Stack([m1])',
+    '```',
+    '',
+    '```phytory-artifact',
+    JSON.stringify({
+      artifactId: 'vortex-sim',
+      viewId: 'view-vortex-sim',
+      title: '二维涡旋流场',
+      entry: 'index.html',
+    }),
+    '```',
+  ].join('\n');
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-mixed-drawer',
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          summary: '混合生成式节点',
+          question: '生成亚组分析与流场仿真',
+          response: mixedResponse,
+          dshSessionId: 'sess-drawer-mixed',
+          dshTurnState: 'completed',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+  const thoughtNode = decoded.nodes[0];
+
+  const renderLive = (el: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const prevWbInit = { ...wbInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    try {
+      return renderToStaticMarkup(el);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+    }
+  };
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'project',
+      projectId: 'proj-drawer-mixed',
+      phytoryWorkspaceId: 'ws-drawer-mixed',
+      locale: 'zh',
+      route: 'canvas',
+      nodes: [thoughtNode],
+      edges: [],
+    });
+
+    const drawerZhHtml = renderLive(
+      React.createElement(CanvasRightDrawer, {
+        node: thoughtNode,
+        onOpenFullscreen: () => {},
+        onClose: () => {},
+      }),
+    );
+
+    // 1. phytory-ui block in CanvasRightDrawer exposes all 4 Canvas Drawer actions with unified copy
+    assert.match(drawerZhHtml, /data-gen-drawer-cite="1"[^>]*>引用到对话<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-drawer-fullscreen="1"[^>]*>全屏<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-send-exploration-stage="1"[^>]*>发送到探索舞台<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-detach-composed="1"[^>]*>拆为组合视图节点<\/button>/);
+
+    // 2. phytory-artifact block in CanvasRightDrawer exposes matching Canvas Drawer actions and NEVER reuses Exploration Stage labels
+    assert.match(drawerZhHtml, /data-artifact-cite-chat="vortex-sim"[^>]*>引用到对话<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-drawer-fullscreen="vortex-sim"[^>]*>全屏<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-send-exploration-stage="vortex-sim"[^>]*>发送到探索舞台<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-detach-composed="vortex-sim"[^>]*>拆为组合视图节点<\/button>/);
+    assert.doesNotMatch(drawerZhHtml, /data-artifact-pin-stage="vortex-sim"/, 'Canvas Drawer artifact must NOT reuse Exploration Stage Pin action');
+    assert.doesNotMatch(drawerZhHtml, /置顶到探索舞台/, 'Canvas Drawer artifact must NOT reuse 置顶到探索舞台 copy');
+    assert.doesNotMatch(drawerZhHtml, /data-artifact-send-canvas="vortex-sim"/, 'Canvas Drawer artifact must NOT reuse Exploration Stage Send to Canvas action');
+    assert.doesNotMatch(drawerZhHtml, />发送到画布</, 'Canvas Drawer artifact must NOT reuse 发送到画布 copy');
+
+    // 3. English locale labels match cleanly across both block kinds
+    useWorkbench.setState({ locale: 'en' });
+    const drawerEnHtml = renderLive(
+      React.createElement(CanvasRightDrawer, {
+        node: thoughtNode,
+        onOpenFullscreen: () => {},
+        onClose: () => {},
+      }),
+    );
+    assert.match(drawerEnHtml, /data-gen-drawer-cite="1"[^>]*>Cite in chat<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-drawer-fullscreen="1"[^>]*>Fullscreen<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-send-exploration-stage="1"[^>]*>Send to Exploration Stage<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-detach-composed="1"[^>]*>Detach to Composed View Node<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-cite-chat="vortex-sim"[^>]*>Cite in chat<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-drawer-fullscreen="vortex-sim"[^>]*>Fullscreen<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-send-exploration-stage="vortex-sim"[^>]*>Send to Exploration Stage<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-detach-composed="vortex-sim"[^>]*>Detach to Composed View Node<\/button>/);
+
+    // 4. Invoking Canvas Drawer "引用到对话" spawns editable Canvas follow-up citation drafts referencing the block/view
+    useWorkbench.setState({ locale: 'zh' });
+    const binding = resolveGenerativeSurfaceHostBinding({
+      kind: 'canvas-node',
+      nodeId: thoughtNode.id,
+      node: thoughtNode,
+      workspaceId: 'ws-drawer-mixed',
+      containerSurface: 'drawer',
+      locale: 'zh',
+      canMutate: true,
+      onOpenFullscreen: () => {},
+    });
+    assert.ok(binding.onCiteUiFence, 'canvas-node host binding must expose onCiteUiFence');
+    assert.ok(binding.onCiteArtifactFence, 'canvas-node host binding must expose onCiteArtifactFence');
+
+    const beforeCount = useWorkbench.getState().nodes.length;
+    binding.onCiteUiFence?.({
+      code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sens',
+      title: '亚组敏感性分析',
+    });
+    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 1);
+    const uiCitationDraft = useWorkbench.getState().nodes.at(-1);
+    assert.ok(uiCitationDraft);
+    const uiDraftText = uiCitationDraft.data.questionDraft?.branchDraftText ?? uiCitationDraft.data.question ?? '';
+    assert.match(uiDraftText, /亚组敏感性分析/);
+    assert.match(uiDraftText, /subgroup-sens/);
+    assert.equal(uiCitationDraft.data.dshTurnState ?? 'idle', 'idle');
+
+    binding.onCiteArtifactFence?.({
+      descriptor: {
+        schemaVersion: 'generative-artifact/1',
+        artifactId: 'vortex-sim',
+        viewId: 'view-vortex-sim',
+        title: '二维涡旋流场',
+        entry: 'index.html',
+      },
+      blockIndex: 2,
+    });
+    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 2);
+    const artCitationDraft = useWorkbench.getState().nodes.at(-1);
+    assert.ok(artCitationDraft);
+    const artDraftText = artCitationDraft.data.questionDraft?.branchDraftText ?? artCitationDraft.data.question ?? '';
+    assert.match(artDraftText, /二维涡旋流场/);
+    assert.match(artDraftText, /view-vortex-sim/);
+    assert.equal(artCitationDraft.data.dshTurnState ?? 'idle', 'idle');
+  } finally {
+    useSessionStageStore.getState().reset();
+    resetWorkbenchStore();
+  }
+});
+
+test('ADR-0037 #275 x #277 regression: 408px Canvas preview summary extracts Slider, SearchInput, and Switch active states', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const { ThoughtNodeCard } = await import('../canvas/nodes/ThoughtNodeCard.tsx');
+  const { extractPhytoryUiPreviewSummary } = await import('./generative-surface/preview-summary.ts');
+  const { decodeGraph } = await import('./model.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+
+  const controlsCode = [
+    '$alpha = 0.05',
+    '$query = "TP53"',
+    '$onlySig = true',
+    's1 = Slider("显著性阈值", $alpha, 0, 0.2, 0.01, "p")',
+    'q1 = SearchInput("基因检索", $query, "输入基因名")',
+    'sw1 = Switch("仅看显著项", $onlySig, "隐藏非显著结果")',
+    'm1 = Metric("命中基因", 14, "个")',
+    'root = Stack([s1, q1, sw1, m1])',
+  ].join('\n');
+
+  const zhSummary = extractPhytoryUiPreviewSummary(
+    controlsCode,
+    { viewId: 'gene-filter', title: '基因显著性筛选' },
+    0,
+    'zh',
+  );
+  assert.deepEqual(zhSummary.stateItems, [
+    { label: '显著性阈值', value: '0.05 p' },
+    { label: '基因检索', value: 'TP53' },
+    { label: '仅看显著项', value: '开' },
+  ]);
+
+  const enCode = [
+    '$cutoff = 2.5',
+    '$search = ""',
+    '$norm = false',
+    's1 = Slider("Fold Cutoff", $cutoff, 0, 10, 0.5)',
+    'q1 = SearchInput("Gene Search", $search, "Search...")',
+    'sw1 = Switch("Normalized", $norm)',
+    'root = Stack([s1, q1, sw1])',
+  ].join('\n');
+  const enSummary = extractPhytoryUiPreviewSummary(
+    enCode,
+    { viewId: 'gene-filter-en', title: 'Gene Filter' },
+    0,
+    'en',
+  );
+  assert.deepEqual(enSummary.stateItems, [
+    { label: 'Fold Cutoff', value: '2.5' },
+    { label: 'Normalized', value: 'Off' },
+  ]);
+
+  // Empty SearchInput alone falls back gracefully to a secondary state pill instead of dropping out
+  const searchOnlySummary = extractPhytoryUiPreviewSummary(
+    '$search = ""\nq1 = SearchInput("基因检索", $search)\nroot = Stack([q1])',
+    { title: '快速检索' },
+    0,
+    'zh',
+  );
+  assert.deepEqual(searchOnlySummary.stateItems, [
+    { label: '基因检索', value: '全部' },
+  ]);
+
+  // 408px ThoughtNodeCard renders the extracted Slider / SearchInput / Switch state pills visibly
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-controls-preview',
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          question: '筛选显著基因',
+          response: `\`\`\`phytory-ui viewId=gene-filter title="基因显著性筛选"\n${controlsCode}\n\`\`\``,
+          dshTurnState: 'completed',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  resetWorkbenchStore();
+  try {
+    useWorkbench.setState({
+      ready: true,
+      locale: 'zh',
+      nodes: decoded.nodes,
+      edges: [],
+    });
+    const cardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, {
+          id: decoded.nodes[0].id,
+          data: decoded.nodes[0].data,
+          selected: false,
+        }),
+      ),
+    );
+    assert.match(cardHtml, /data-gen-preview-state=""/);
+    assert.match(cardHtml, /显著性阈值/);
+    assert.match(cardHtml, /0\.05 p/);
+    assert.match(cardHtml, /基因检索/);
+    assert.match(cardHtml, /TP53/);
+    assert.match(cardHtml, /仅看显著项/);
+  } finally {
+    resetWorkbenchStore();
+  }
+});

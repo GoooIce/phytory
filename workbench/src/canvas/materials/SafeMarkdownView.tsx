@@ -667,26 +667,34 @@ function renderBlocks(
                 readOnly={binding.readOnly}
                 onPrefillFollowup={binding.onArtifactPrefillFollowup}
                 onCite={binding.onArtifactCite}
+                onCiteInChat={
+                  !binding.readOnly && binding.onCiteArtifactFence
+                    ? () => binding.onCiteArtifactFence?.({ descriptor: desc, blockIndex: index })
+                    : undefined
+                }
+                onOpenFullscreen={
+                  binding.onOpenFullscreenFence
+                    ? (triggerEl) => binding.onOpenFullscreenFence?.(triggerEl)
+                    : undefined
+                }
+                onSendToExplorationStage={
+                  !binding.readOnly && binding.onSendArtifactFenceToExplorationStage
+                    ? () => binding.onSendArtifactFenceToExplorationStage?.({ descriptor: desc, blockIndex: index })
+                    : undefined
+                }
+                onDetachToComposedNode={
+                  !binding.readOnly && binding.onDetachArtifactFenceToComposedNode
+                    ? () => binding.onDetachArtifactFenceToComposedNode?.({ descriptor: desc, blockIndex: index })
+                    : undefined
+                }
                 onPinToStage={
-                  !binding.readOnly && (binding.onPinArtifactFence || binding.onSendArtifactFenceToExplorationStage)
-                    ? () => {
-                        if (binding.onPinArtifactFence) {
-                          binding.onPinArtifactFence({ descriptor: desc, blockIndex: index });
-                        } else {
-                          binding.onSendArtifactFenceToExplorationStage?.({ descriptor: desc, blockIndex: index });
-                        }
-                      }
+                  !binding.readOnly && binding.onPinArtifactFence
+                    ? () => binding.onPinArtifactFence?.({ descriptor: desc, blockIndex: index })
                     : undefined
                 }
                 onSendToCanvas={
-                  !binding.readOnly && (binding.onSendArtifactFenceToCanvas || binding.onDetachArtifactFenceToComposedNode)
-                    ? () => {
-                        if (binding.onSendArtifactFenceToCanvas) {
-                          binding.onSendArtifactFenceToCanvas({ descriptor: desc, blockIndex: index });
-                        } else {
-                          binding.onDetachArtifactFenceToComposedNode?.({ descriptor: desc, blockIndex: index });
-                        }
-                      }
+                  !binding.readOnly && binding.onSendArtifactFenceToCanvas
+                    ? () => binding.onSendArtifactFenceToCanvas?.({ descriptor: desc, blockIndex: index })
                     : undefined
                 }
               />
@@ -768,7 +776,13 @@ function renderBlocks(
                   {fenceInfo.title ? ` · ${fenceInfo.title}` : ''}
                 </span>
                 {!blockStreaming && (
-                  (!binding.readOnly && (binding.onPinUiFence || binding.onSendUiFenceToCanvas || binding.onSendUiFenceToExplorationStage || binding.onDetachUiFenceToComposedNode))
+                  (!binding.readOnly && (
+                    binding.onPinUiFence
+                    || binding.onSendUiFenceToCanvas
+                    || binding.onCiteUiFence
+                    || binding.onSendUiFenceToExplorationStage
+                    || binding.onDetachUiFenceToComposedNode
+                  ))
                   || Boolean(binding.onOpenFullscreenFence)
                 ) ? (
                   <div className="wb-gen-fence-actions nodrag nopan">
@@ -798,6 +812,20 @@ function renderBlocks(
                         }}
                       >
                         {en ? 'Send to Canvas' : '发送到当前画布'}
+                      </button>
+                    ) : null}
+                    {!binding.readOnly && binding.onCiteUiFence ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-stage-primary-action="cite"
+                        data-gen-drawer-cite={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          binding.onCiteUiFence?.(actionPayload);
+                        }}
+                      >
+                        {en ? 'Cite in chat' : '引用到对话'}
                       </button>
                     ) : null}
                     {binding.onOpenFullscreenFence ? (
@@ -836,7 +864,7 @@ function renderBlocks(
                           binding.onDetachUiFenceToComposedNode?.(actionPayload);
                         }}
                       >
-                        {en ? 'Detach to Composed View' : '拆为组合视图'}
+                        {en ? 'Detach to Composed View Node' : '拆为组合视图节点'}
                       </button>
                     ) : null}
                   </div>

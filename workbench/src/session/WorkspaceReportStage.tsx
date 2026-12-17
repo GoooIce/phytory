@@ -454,7 +454,6 @@ export function WorkspaceReportStage({
 
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
   const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
-  const [audienceExportCardId, setAudienceExportCardId] = useState<string | null>(null);
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
   const presentExitBtnRef = useRef<HTMLButtonElement>(null);
   const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
@@ -1389,6 +1388,15 @@ export function WorkspaceReportStage({
             onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
             onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
             onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
+            onEnterPresentation={() => {
+              if (presentationMode) {
+                pendingPresentationFocusRef.current = 'toggle';
+                handleExitPresentation();
+              } else {
+                pendingPresentationFocusRef.current = 'exit';
+                handleEnterPresentation(focusedCard.id);
+              }
+            }}
             onBack={() => focusReport(workspaceId, null)}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
@@ -1483,10 +1491,6 @@ export function WorkspaceReportStage({
                 onEnterPresentation={(target) => {
                   pendingPresentationFocusRef.current = 'exit';
                   handleEnterPresentation(target.id);
-                }}
-                onOpenAudienceExport={(target) => {
-                  setAudienceExportCardId(target.id);
-                  setAudienceExportOpen(true);
                 }}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
@@ -1585,20 +1589,12 @@ export function WorkspaceReportStage({
 
       <AudienceExportDialog
         open={audienceExportOpen}
-        card={
-          (audienceExportCardId ? allCards.find((c) => c.id === audienceExportCardId) : null)
-          ?? focusedCard
-          ?? visibleCards[0]
-          ?? null
-        }
+        card={focusedCard ?? visibleCards[0] ?? null}
         locale={locale}
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
         activeFilters={focusedCard ? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined) : slice.sharedFilters}
-        onClose={() => {
-          setAudienceExportOpen(false);
-          setAudienceExportCardId(null);
-        }}
+        onClose={() => setAudienceExportOpen(false)}
       />
     </section>
   );

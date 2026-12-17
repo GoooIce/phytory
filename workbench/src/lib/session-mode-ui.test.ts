@@ -1784,6 +1784,199 @@ test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, R
   }
 });
 
+test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.target.viewId stays collapsed to Stage Anchor Card during streaming and after settle', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const wsId = 'ws-276-edit-settle';
+  const sessionId = 'sess-276-edit-settle';
+  const prevWb = useWorkbench.getState();
+
+  const renderLive = (el: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(el);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState({
+      ...prevWb,
+      locale: 'zh',
+      route: 'session',
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessionId,
+    });
+
+    const turn0Response = [
+      '已创建初始探索视图：',
+      '',
+      '```phytory-ui viewId=cohort-overview title="队列总览"',
+      'm1 = Metric("样本量", 128, "例")',
+      'root = Stack([m1])',
+      '```',
+    ].join('\n');
+    const turn0Log = [
+      JSON.stringify({ type: 'session', id: sessionId, cwd: '/ws-276-edit' }),
+      JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+      JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: '生成队列总览' } }),
+      JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: turn0Response }] } } }),
+      JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } }),
+    ].join('\n');
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText: turn0Log,
+    });
+
+    // Phase 1: Turn 1 streams an UNNAMED phytory-ui edit targeted to `cohort-overview` via turnUiHint
+    useSessionStageStore.getState().setActiveTurnRouting(wsId, {
+      turnId: 'turn-edit-1',
+      sessionId,
+      modality: 'phytory_ui',
+      targetMode: 'edit',
+      targetViewId: 'cohort-overview',
+      targetTitle: '队列总览',
+      startedAt: Date.now(),
+    });
+    useSessionStageStore.getState().upsertGenerativeStageView(wsId, {
+      viewId: 'cohort-overview',
+      title: '队列总览',
+      code: 'm1 = Metric("样本量", 256, "例")\nroot = Stack([m1])',
+      sessionId,
+      isStreaming: true,
+      streamTurnId: 'turn-edit-1',
+    });
+
+    // 1a. Mid-stream with unclosed unnamed fence
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText: turn0Log,
+      sending: true,
+      streamText: '正在按你的要求更新：\n```phytory-ui\nm1 = Metric("样本量", 256, "例")\nroot = Stack([m1])',
+      ingestStageEvents: false,
+    });
+    const streamingOpenHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.doesNotMatch(streamingOpenHtml, /data-generative-surface=/, 'Streaming unnamed edit must collapse to Stage Anchor Card');
+    assert.equal(
+      (streamingOpenHtml.match(/data-stage-anchor-card="cohort-overview"/g) ?? []).length,
+      2,
+      'Both turn 0 and live streaming turn 1 edit must anchor to cohort-overview',
+    );
+
+    // 1b. Mid-stream after unnamed fence closes and trailing prose streams
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText: turn0Log,
+      sending: true,
+      streamText: '已更新指标：\n```phytory-ui\nm1 = Metric("样本量", 256, "例")\nroot = Stack([m1])\n```\n样本量已刷新为 256。',
+      ingestStageEvents: false,
+    });
+    const streamingClosedHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.doesNotMatch(streamingClosedHtml, /data-generative-surface=/, 'Closed unnamed fence during active streaming must not flicker to live GenerativeSurface');
+    assert.equal((streamingClosedHtml.match(/data-stage-anchor-card="cohort-overview"/g) ?? []).length, 2);
+
+    // Phase 2: Turn 1 settles (`ingestSessionLogEvents` with `turnUiEditViewId` + `clearActiveTurnStreaming`)
+    const turn1Response = [
+      '已更新指标：',
+      '',
+      '```phytory-ui',
+      'm1 = Metric("样本量", 256, "例")',
+      'root = Stack([m1])',
+      '```',
+      '',
+      '样本量已刷新为 256。',
+    ].join('\n');
+    const settledTwoTurnLog = [
+      turn0Log,
+      JSON.stringify({ type: 'turn/start', seq: 5, data: { turn: 2 } }),
+      JSON.stringify({ type: 'user/message', seq: 6, data: { id: 'u2', content: '把样本量更新成 256' } }),
+      JSON.stringify({ type: 'assistant/message', seq: 7, data: { message: { id: 'a2', content: [{ type: 'text', text: turn1Response }] } } }),
+      JSON.stringify({ type: 'turn/end', seq: 8, data: { turn: 2, reason: { kind: 'completed' } } }),
+    ].join('\n');
+
+    useSessionStageStore.getState().ingestSessionLogEvents(wsId, settledTwoTurnLog, {
+      sessionId,
+      includeTurnEndProjections: true,
+      turnUiEditViewId: { turnIndex: 1, viewId: 'cohort-overview' },
+    });
+    useSessionStageStore.getState().clearActiveTurnStreaming(wsId, 'turn-edit-1');
+
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText: settledTwoTurnLog,
+      sending: false,
+      streamText: '',
+      ingestStageEvents: false,
+    });
+
+    const settledHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.doesNotMatch(
+      settledHtml,
+      /data-generative-surface=/,
+      'Post-settle unnamed phytory-ui edit must NOT render a second live GenerativeSurface in chat',
+    );
+    assert.equal(
+      (settledHtml.match(/data-stage-anchor-card="cohort-overview"/g) ?? []).length,
+      2,
+      'Settled unnamed edit turn must collapse to a Stage Anchor Card pointing to cohort-overview',
+    );
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.length, 1);
+
+    // Subsequent log reload without turnUiEditViewId must keep the settled projection intact (no duplicate card or uncollapse)
+    useSessionStageStore.getState().ingestSessionLogEvents(wsId, settledTwoTurnLog, {
+      sessionId,
+      includeTurnEndProjections: true,
+    });
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.length, 1);
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
 test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across stage surfaces and structured target viewId chip above composer without mutating textarea', async () => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -2072,7 +2265,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
       saveError: null,
     };
 
-    // 1. ReportStageCard (wide span): unified 3-action header, zero split footer bar
+    // 1. ReportStageCard (wide span): unified 3-action header, zero split footer bar, no unrequested Export Brief
     const stageCardHtml = renderLive(
       React.createElement(ReportStageCard, {
         card: routeACard,
@@ -2084,7 +2277,6 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
         onSaveToWorkspaceViews: () => {},
-        onOpenAudienceExport: () => {},
         onEnterPresentation: () => {},
         onFocus: () => {},
         onCite: () => {},
@@ -2105,9 +2297,9 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(stageOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
     assert.match(stageOverflow, /data-report-view-redo="cohort-overview"/);
     assert.match(stageOverflow, /data-report-card-presentation="cohort-overview"[^>]*>进入演示态<\/button>/);
-    assert.match(stageOverflow, /data-report-card-export-brief="cohort-overview"[^>]*>导出受众摘要<\/button>/);
+    assert.doesNotMatch(stageOverflow, /data-report-card-export-brief|导出受众摘要/, 'Overview ReportStageCard must not add unrequested Export Brief');
 
-    // 2. ReportFocusedView (Route A): breadcrumb Back stays + top-right action bar has strictly 3 primary actions (cite, overview, more)
+    // 2. ReportFocusedView (Route A): single left breadcrumb Back (no duplicate right overview button), Presentation Mode + Export Brief in overflow menu
     const focusedHtml = renderLive(
       React.createElement(ReportFocusedView, {
         card: routeACard,
@@ -2121,6 +2313,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
         onSaveToWorkspaceViews: () => {},
+        onEnterPresentation: () => {},
         onBack: () => {},
         onTogglePin: () => {},
         onCite: () => {},
@@ -2132,18 +2325,36 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
       }),
     );
     assert.match(focusedHtml, /data-report-focused-back=""/);
-    assert.deepEqual(countPrimaryActions(focusedHtml), ['cite', 'overview', 'more']);
+    assert.doesNotMatch(focusedHtml, /data-report-focused-overview=/, 'ReportFocusedView must not render a duplicate second 返回总览 button');
+    assert.deepEqual(countPrimaryActions(focusedHtml), ['cite', 'more']);
     assert.match(focusedHtml, /data-report-focused-cite=""[^>]*>引用到对话<\/button>/);
-    assert.match(focusedHtml, /data-report-focused-overview=""[^>]*>返回总览<\/button>/);
     assert.match(focusedHtml, /data-report-focused-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
     const focusedOverflow = extractOverflowMenuHtml(focusedHtml);
     assert.match(focusedOverflow, /data-report-focused-pin=""[^>]*>置顶到探索舞台<\/button>/);
     assert.match(focusedOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
     assert.match(focusedOverflow, /data-report-focused-send-canvas=""[^>]*>发送到画布<\/button>/);
     assert.match(focusedOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
+    assert.match(focusedOverflow, /data-report-focused-presentation=""[^>]*>进入演示态<\/button>/);
     assert.match(focusedOverflow, /data-report-focused-audience-export=""[^>]*>.*导出受众摘要.*<\/button>/);
 
-    // 3. GenerativeArtifactSurface: slimmed from up to 8 visible buttons down to 3 primary actions + unified overflow menu
+    // 2b. WorkspaceReportStage wires Presentation Mode into ReportFocusedView overflow menu cleanly
+    const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
+    useSessionStageStore.getState().seedCards(wsId, [routeACard]);
+    useSessionStageStore.getState().focusReport(wsId, routeACard.id);
+    const liveFocusedStageHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(liveFocusedStageHtml, /data-report-focused-presentation=""[^>]*>进入演示态<\/button>/);
+    assert.doesNotMatch(liveFocusedStageHtml, /data-report-focused-overview=/);
+
+    // 3. GenerativeArtifactSurface: slimmed from up to 8 visible buttons down to 3 primary actions + unified overflow menu (no unrequested Export Brief)
     const artifactHtml = renderLive(
       React.createElement(GenerativeArtifactSurface, {
         artifactId: 'vortex-sim',
@@ -2159,7 +2370,6 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         onPinToStage: () => {},
         onSendToCanvas: () => {},
         onTogglePresentation: () => {},
-        onExportBrief: () => {},
       }),
     );
     assert.deepEqual(countPrimaryActions(artifactHtml), ['cite', 'focus', 'more']);
@@ -2173,7 +2383,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(artifactOverflow, /data-artifact-rollback="vortex-sim"[^>]*>回退上一版<\/button>/);
     assert.match(artifactOverflow, /data-artifact-view-source="vortex-sim"[^>]*>查看源码<\/button>/);
     assert.match(artifactOverflow, /data-artifact-presentation="vortex-sim"[^>]*>进入演示态<\/button>/);
-    assert.match(artifactOverflow, /data-artifact-export-brief="vortex-sim"[^>]*>导出受众摘要<\/button>/);
+    assert.doesNotMatch(artifactOverflow, /data-artifact-export-brief|导出受众摘要/, 'Micro-app header must not add unrequested Export Brief');
   } finally {
     useSessionStageStore.getState().reset();
     useWorkbench.setState(prevWb);

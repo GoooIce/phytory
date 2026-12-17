@@ -385,12 +385,13 @@ export interface GenerativeArtifactSurfaceProps {
   onSendToCanvas?: () => void;
   onViewInCanvas?: (nodeId: string) => void;
   onTogglePresentation?: () => void;
-  onExportBrief?: () => void;
   onFocusExpand?: () => void;
   onCiteInChat?: () => void;
   citedInChat?: boolean;
   onOpenDetails?: () => void;
-  onOpenFullscreen?: () => void;
+  onOpenFullscreen?: (triggerEl?: HTMLElement) => void;
+  onSendToExplorationStage?: () => void;
+  onDetachToComposedNode?: () => void;
   onInspectionChange?: (inspection: GenerativeArtifactInspection) => void;
 }
 
@@ -441,12 +442,13 @@ export function GenerativeArtifactSurface({
   onSendToCanvas,
   onViewInCanvas,
   onTogglePresentation,
-  onExportBrief,
   onFocusExpand,
   onCiteInChat,
   citedInChat = false,
   onOpenDetails,
   onOpenFullscreen,
+  onSendToExplorationStage,
+  onDetachToComposedNode,
   onInspectionChange,
 }: GenerativeArtifactSurfaceProps) {
   const activeStageStore = propStageStore ?? useSessionStageStore;
@@ -918,6 +920,48 @@ export function GenerativeArtifactSurface({
               </button>
             ) : null}
 
+            {chromeMode === 'full' && !presentationMode && onOpenFullscreen ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn"
+                data-artifact-drawer-fullscreen={artifactId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenFullscreen(event.currentTarget);
+                }}
+              >
+                {isEn ? 'Fullscreen' : '全屏'}
+              </button>
+            ) : null}
+
+            {!readOnly && onSendToExplorationStage ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn"
+                data-artifact-send-exploration-stage={artifactId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSendToExplorationStage();
+                }}
+              >
+                {isEn ? 'Send to Exploration Stage' : '发送到探索舞台'}
+              </button>
+            ) : null}
+
+            {!readOnly && onDetachToComposedNode ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn"
+                data-artifact-detach-composed={artifactId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDetachToComposedNode();
+                }}
+              >
+                {isEn ? 'Detach to Composed View Node' : '拆为组合视图节点'}
+              </button>
+            ) : null}
+
             <StageActionOverflowMenu
               menuKey={`artifact:${artifactId}`}
               locale={locale}
@@ -1034,21 +1078,6 @@ export function GenerativeArtifactSurface({
                   }}
                 >
                   {actionLabels.presentation(presentationMode)}
-                </button>
-              ) : null}
-
-              {onExportBrief ? (
-                <button
-                  type="button"
-                  role={overflowItemRole}
-                  className="wb-stage-overflow-item"
-                  data-artifact-export-brief={artifactId}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onExportBrief();
-                  }}
-                >
-                  {actionLabels.exportBrief}
                 </button>
               ) : null}
             </StageActionOverflowMenu>
