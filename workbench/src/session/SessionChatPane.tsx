@@ -8,7 +8,13 @@ import {
 import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
-import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import {
+  extractGenerativeArtifactRefFromCard,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
+  SafeMarkdownView,
+  type MarkdownStageAnchorPolicy,
+} from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
@@ -31,6 +37,7 @@ import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
+  deterministicSessionUiViewId,
   splitUserCitedPrefix,
   stageWorkspaceKey,
   useSessionStageStore,
@@ -420,6 +427,103 @@ export function SessionChatPane({
   const isStageContextAttached = Boolean(
     stageContextSnapshot && slice.stageContextEnabled && !slice.stageContextDismissedForTurn,
   );
+  const createTurnStageAnchorPolicy = useCallback(
+    (turnIndex: number): MarkdownStageAnchorPolicy => ({
+      resolveUiFence: ({ viewId, title, uiBlockIndex, isStreaming }) => {
+        const deterministicId = deterministicSessionUiViewId(turnIndex, uiBlockIndex);
+        const editTargetId = isStreaming && slice.activeRouting?.targetMode === 'edit'
+          ? (slice.activeRouting.targetViewId ?? null)
+          : null;
+        const candidateIds = [viewId, editTargetId, deterministicId].filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+        );
+        const matchedCard = slice.cards.find((card) =>
+          candidateIds.some((id) => card.id === id || card.viewId === id),
+        );
+        if (matchedCard) {
+          const cardIsStreaming = Boolean(slice.streamingCardsById[matchedCard.id]) || isStreaming;
+          return {
+            reportId: matchedCard.id,
+            viewId: matchedCard.viewId ?? matchedCard.id,
+            title: matchedCard.title || title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: cardIsStreaming ? 'streaming' : 'ready',
+            focused: slice.focusedReportId === matchedCard.id,
+          };
+        }
+        if (isStreaming || viewId) {
+          const fallbackId = viewId ?? editTargetId ?? deterministicId;
+          return {
+            reportId: fallbackId,
+            viewId: fallbackId,
+            title: title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: isStreaming ? 'streaming' : 'ready',
+            focused: slice.focusedReportId === fallbackId,
+            pendingProjection: true,
+          };
+        }
+        return null;
+      },
+      resolveArtifactFence: ({ artifactId, viewId, title, isStreaming }) => {
+        if (isStreaming) {
+          const skel = slice.streamingArtifactSkeletons.find(
+            (s) => !artifactId || s.artifactId === artifactId,
+          ) ?? slice.streamingArtifactSkeletons[0];
+          const reportId = skel?.viewId ?? skel?.artifactId ?? viewId ?? artifactId ?? 'pending-artifact';
+          return {
+            reportId,
+            viewId: skel?.viewId ?? viewId ?? null,
+            artifactId: skel?.artifactId ?? artifactId ?? null,
+            title: skel?.title || title || (isEn ? 'Generative Micro-App' : '生成式微应用'),
+            status: 'streaming',
+            focused: false,
+            pendingProjection: true,
+          };
+        }
+        const matchedCard = slice.cards.find((card) => {
+          const ref = extractGenerativeArtifactRefFromCard(card);
+          if (artifactId && ref?.artifactId === artifactId) return true;
+          if (viewId && (card.viewId === viewId || card.id === viewId)) return true;
+          return false;
+        });
+        const isSkeletonActive = Boolean(
+          artifactId && slice.streamingArtifactSkeletons.some((s) => s.artifactId === artifactId),
+        );
+        const resolvedReportId = matchedCard?.id ?? viewId ?? artifactId ?? 'artifact';
+        return {
+          reportId: resolvedReportId,
+          viewId: matchedCard?.viewId ?? viewId ?? null,
+          artifactId: artifactId ?? null,
+          title: matchedCard?.title || title || artifactId || (isEn ? 'Generative Micro-App' : '生成式微应用'),
+          status: isSkeletonActive ? 'streaming' : 'ready',
+          focused: Boolean(matchedCard && slice.focusedReportId === matchedCard.id),
+          pendingProjection: !matchedCard,
+        };
+      },
+      onFocusStageTarget: (target, fallbackEmit) => {
+        if (target.pendingProjection && fallbackEmit) {
+          fallbackEmit();
+          return;
+        }
+        focusReport(workspaceId, target.reportId);
+      },
+    }),
+    [
+      slice.cards,
+      slice.streamingCardsById,
+      slice.streamingArtifactSkeletons,
+      slice.activeRouting,
+      slice.focusedReportId,
+      focusReport,
+      workspaceId,
+      isEn,
+    ],
+  );
+
+  const streamingStageAnchorPolicy = useMemo(
+    () => createTurnStageAnchorPolicy(parsedSession.turns.length),
+    [createTurnStageAnchorPolicy, parsedSession.turns.length],
+  );
+
   const actionLogById = useMemo(() => {
     const map = new Map<string, StageActionLogEntry>();
     for (const entry of slice.actionLog) {
@@ -836,21 +940,6 @@ export function SessionChatPane({
                   type="button"
                   role="menuitem"
                   className="wb-session-chat-menu-item"
-                  data-session-open-host=""
-                  disabled={!sessionId}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    if (sessionId && !sessionTurnRegistry.openNativeSession(sessionId)) {
-                      notify('info', isEn ? 'Host session view unavailable in this runtime.' : '当前运行环境不支持直接打开宿主原会话。');
-                    }
-                  }}
-                >
-                  {isEn ? 'Open in host native session' : '在宿主原会话中打开'}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-session-chat-menu-item"
                   data-session-chat-reload=""
                   disabled={!sessionId || loadingLog}
                   onClick={() => {
@@ -918,7 +1007,7 @@ export function SessionChatPane({
             <p className="wb-session-chat-empty-title">
               {sessionId
                 ? (isEn ? `Session ${sessionId} ready` : `会话 ${sessionId} 已就绪`)
-                : (isEn ? 'Start a linear conversation alongside the Report Stage' : '在右侧展开线性对话，实时联动中栏报表台')}
+                : (isEn ? 'Start a linear conversation alongside the Exploration Stage' : '在右侧展开线性对话，实时联动探索舞台')}
             </p>
             <p className="wb-session-chat-empty-desc">
               {isEn
@@ -981,6 +1070,7 @@ export function SessionChatPane({
                         generativeUi={{
                           mode: 'interactive',
                           isStreaming: false,
+                          stageAnchor: createTurnStageAnchorPolicy(turn.index),
                           host: {
                             kind: 'session-chat',
                             workspaceId,
@@ -1130,6 +1220,7 @@ export function SessionChatPane({
                   generativeUi={{
                     mode: 'interactive',
                     isStreaming: true,
+                    stageAnchor: streamingStageAnchorPolicy,
                     host: {
                       kind: 'session-chat',
                       workspaceId,

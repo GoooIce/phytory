@@ -3,6 +3,9 @@
  * filter sanitization, and refresh-batch helpers for the Workspace Report Stage.
  */
 import {
+  extractGenerativeArtifactRefFromCard,
+} from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
   canonicalizeReportFilters,
   type ReportFilterDef,
   type ReportFilterValue,
@@ -188,12 +191,21 @@ export function applyViewRevisionToSlice(
   } = {},
 ): WorkspaceStageSlice {
   const viewId = incomingCard.viewId?.trim();
+  const incomingArtifactId = extractGenerativeArtifactRefFromCard(incomingCard)?.artifactId ?? null;
   const fp = incomingCard.fingerprint ?? computeStageViewContentFingerprint(incomingCard);
-  const existingIdx = viewId
-    ? prev.cards.findIndex((c) => c.viewId === viewId || c.id === incomingCard.id)
-    : prev.cards.findIndex((c) => c.id === incomingCard.id);
+  const existingIdx = prev.cards.findIndex((c) => {
+    if (c.id === incomingCard.id) return true;
+    if (viewId && c.viewId === viewId) return true;
+    if (incomingArtifactId) {
+      const existingArtifactId = extractGenerativeArtifactRefFromCard(c)?.artifactId;
+      if (existingArtifactId && existingArtifactId === incomingArtifactId) return true;
+    }
+    return false;
+  });
   const existingCard = existingIdx >= 0 ? prev.cards[existingIdx] : undefined;
-  const existingPinned = prev.pinnedReportIds.includes(incomingCard.id) || existingCard?.pinned === true;
+  const existingPinned = prev.pinnedReportIds.includes(incomingCard.id)
+    || (existingCard ? prev.pinnedReportIds.includes(existingCard.id) : false)
+    || existingCard?.pinned === true;
   const shouldPin = options.pin === true || existingPinned;
 
   const finalCard: ReportStageCard = {
@@ -204,7 +216,7 @@ export function applyViewRevisionToSlice(
   };
 
   let nextCards: ReportStageCard[];
-  if (existingIdx >= 0 && viewId) {
+  if (existingIdx >= 0 && (viewId || incomingArtifactId)) {
     nextCards = [...prev.cards];
     nextCards[existingIdx] = finalCard;
   } else {
@@ -215,15 +227,17 @@ export function applyViewRevisionToSlice(
   const nextPinnedIds = shouldPin
     ? (prev.pinnedReportIds.includes(finalCard.id)
         ? prev.pinnedReportIds
-        : [finalCard.id, ...prev.pinnedReportIds])
+        : [finalCard.id, ...prev.pinnedReportIds.filter((id) => !existingCard || id !== existingCard.id)])
     : prev.pinnedReportIds;
 
   let nextHistoryByViewId = prev.viewHistoryByViewId;
+  const wasStreamingCard = Boolean(prev.streamingCardsById[finalCard.id]);
+  const wasStreamingOnly = wasStreamingCard && (!viewId || !prev.viewHistoryByViewId[viewId]);
   if (viewId) {
     const prevEntry = prev.viewHistoryByViewId[viewId];
     const baseSnapshots = prevEntry
       ? prevEntry.snapshots.slice(0, prevEntry.currentIndex + 1)
-      : existingCard
+      : existingCard && !wasStreamingOnly
         ? [{ ...existingCard, fingerprint: existingCard.fingerprint ?? computeStageViewContentFingerprint(existingCard) }]
         : [];
     const lastSnap = baseSnapshots[baseSnapshots.length - 1];
@@ -257,7 +271,14 @@ export function applyViewRevisionToSlice(
     };
   }
 
-  const shouldFocus = options.forceFocus === true || (existingIdx < 0 && options.focusOnNew === true);
+  let nextStreamingCardsById = prev.streamingCardsById;
+  if (wasStreamingCard) {
+    const copy = { ...prev.streamingCardsById };
+    delete copy[finalCard.id];
+    nextStreamingCardsById = copy;
+  }
+
+  const shouldFocus = options.forceFocus === true || ((existingIdx < 0 || wasStreamingOnly) && options.focusOnNew === true);
   const hiddenByTab = !cardMatchesStageCategory(finalCard, prev.category);
 
   return {
@@ -265,6 +286,7 @@ export function applyViewRevisionToSlice(
     cards: nextCards,
     pinnedReportIds: nextPinnedIds,
     viewHistoryByViewId: nextHistoryByViewId,
+    streamingCardsById: nextStreamingCardsById,
     ...(shouldFocus ? { focusedReportId: finalCard.id } : {}),
     ...(shouldFocus && hiddenByTab ? { category: 'overview' as const } : {}),
     ...(options.logEntry ? { actionLog: [...prev.actionLog, options.logEntry].slice(-MAX_ACTION_LOG) } : {}),
@@ -281,7 +303,8 @@ export function mergeCardsPreservingState(
   const mergedIncoming = incoming.map((card) => {
     const existing = prevSlice.cards.find((c) => c.id === card.id || (card.viewId && c.viewId === card.viewId));
     const viewHistory = card.viewId ? prevSlice.viewHistoryByViewId[card.viewId] : undefined;
-    const baseCard = viewHistory && existing ? existing : card;
+    const isStreamingCard = Boolean(prevSlice.streamingCardsById[card.id] || (existing && prevSlice.streamingCardsById[existing.id]));
+    const baseCard = (viewHistory || isStreamingCard) && existing ? existing : card;
     const activeFilters = baseCard.activeFilters ?? existing?.activeFilters;
     return {
       ...baseCard,

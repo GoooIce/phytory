@@ -1561,7 +1561,7 @@ export async function replayNodeViewInSessionMode(
     return {
       ok: false,
       reason: 'no-replay-context',
-      message: '该画布节点未记录可回放的报表台视角快照。',
+      message: '该画布节点未记录可回放的探索舞台视角快照。',
       nodeId: node.id,
       workspaceId: fallbackWorkspaceId,
       sessionId: null,

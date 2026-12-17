@@ -21,6 +21,9 @@ import {
   resolveArtifactScopeId,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
+  parsePhytoryUi,
+} from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
   BASE_STAGE_VIEWS,
   buildComposedReportArtifactCard,
   buildReportStageCardFromArtifact,
@@ -53,6 +56,7 @@ import {
   type SaveStageArtifactOverride,
   type SaveStageViewResult,
   type SessionStageStoreState,
+  type StageArtifactSkeletonEntry,
   type StageCategory,
   type StageFallbackNotice,
   type StageViewHistoryEntry,
@@ -94,9 +98,12 @@ export type {
   ParsedUserPromptParts,
   SelectedVariableRef,
   SessionStageStoreState,
+  StageActiveTurnRoutingState,
   StageActionLogEntry,
+  StageArtifactSkeletonEntry,
   StageCategory,
   StageFallbackNotice,
+  StageStreamingCardMeta,
   StageRefreshChange,
   StageViewReplayBanner,
   SynthesizedStageContext,
@@ -131,8 +138,10 @@ export {
 } from './session-stage/stage-filtering.ts';
 
 export {
+  deterministicSessionUiViewId,
   extractArtifactTouchPathsFromSessionEvents,
   extractStageEventsFromSessionLog,
+  extractStreamingGenerativeFences,
   extractTurnEndGenerativeProjections,
   normalizeChartToComposedReportAction,
 } from './session-stage/stage-actions.ts';
@@ -706,11 +715,16 @@ export function createSessionStageStore(
         if (reportId === null) {
           return { ...prev, focusedReportId: null };
         }
-        const target = prev.cards.find((c) => c.id === reportId);
+        const target = prev.cards.find((c) => (
+          c.id === reportId
+          || c.viewId === reportId
+          || extractGenerativeArtifactRefFromCard(c)?.artifactId === reportId
+        ));
+        const resolvedId = target ? target.id : reportId;
         const shouldResetCategory = target ? !cardMatchesStageCategory(target, prev.category) : false;
         return {
           ...prev,
-          focusedReportId: reportId,
+          focusedReportId: resolvedId,
           ...(shouldResetCategory ? { category: 'overview' as const } : {}),
         };
       }));
@@ -866,6 +880,130 @@ export function createSessionStageStore(
       })));
     },
 
+    setActiveTurnRouting(workspaceId, routing) {
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        activeRouting: routing,
+      })));
+    },
+
+    clearActiveTurnRouting(workspaceId, turnId) {
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        if (!prev.activeRouting) return prev;
+        if (turnId && prev.activeRouting.turnId !== turnId) return prev;
+        return {
+          ...prev,
+          activeRouting: null,
+        };
+      }));
+    },
+
+    upsertStreamingArtifactSkeleton(workspaceId, input) {
+      const turnId = input.turnId.trim();
+      if (!turnId) return;
+      const artifactId = typeof input.artifactId === 'string' && input.artifactId.trim()
+        ? input.artifactId.trim()
+        : null;
+      const viewId = typeof input.viewId === 'string' && input.viewId.trim()
+        ? input.viewId.trim()
+        : (artifactId ? `artifact-${artifactId}` : null);
+      const title = typeof input.title === 'string' && input.title.trim()
+        ? input.title.trim()
+        : (artifactId ?? '生成式微应用');
+      const mode: 'new' | 'edit' = input.mode === 'edit' ? 'edit' : 'new';
+      const now = nowFn();
+
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const list = [...prev.streamingArtifactSkeletons];
+        // Match existing skeleton for this turn (same artifactId, OR promote a pending artifactId===null slot in-place)
+        const existingIdx = list.findIndex((entry) =>
+          entry.turnId === turnId
+          && (
+            (artifactId !== null && entry.artifactId === artifactId)
+            || (artifactId !== null && entry.artifactId === null)
+            || (artifactId === null && entry.artifactId === null)
+          ),
+        );
+        if (existingIdx >= 0) {
+          const prevEntry = list[existingIdx]!;
+          list[existingIdx] = {
+            ...prevEntry,
+            sessionId: input.sessionId ?? prevEntry.sessionId,
+            artifactId: artifactId ?? prevEntry.artifactId,
+            viewId: viewId ?? prevEntry.viewId,
+            title: input.title?.trim() || prevEntry.title || title,
+            mode: input.mode ?? prevEntry.mode,
+          };
+        } else {
+          const entry: StageArtifactSkeletonEntry = {
+            id: `${turnId}:${artifactId ?? 'pending'}`,
+            turnId,
+            sessionId: input.sessionId ?? null,
+            artifactId,
+            viewId,
+            title,
+            mode,
+            startedAt: now,
+          };
+          list.unshift(entry);
+        }
+        return {
+          ...prev,
+          streamingArtifactSkeletons: list,
+        };
+      }));
+    },
+
+    clearActiveTurnStreaming(workspaceId, turnId) {
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const nextRouting = prev.activeRouting && prev.activeRouting.turnId === turnId
+          ? null
+          : prev.activeRouting;
+        const ownedCardIds = Object.entries(prev.streamingCardsById)
+          .filter(([, meta]) => meta.turnId === turnId)
+          .map(([id]) => id);
+        const nextSkeletons = prev.streamingArtifactSkeletons.filter((s) => s.turnId !== turnId);
+        const skeletonsChanged = nextSkeletons.length !== prev.streamingArtifactSkeletons.length;
+        if (ownedCardIds.length === 0 && nextRouting === prev.activeRouting && !skeletonsChanged) {
+          return prev;
+        }
+        const nextStreaming = { ...prev.streamingCardsById };
+        let nextCards = prev.cards;
+        let nextFocused = prev.focusedReportId;
+
+        if (ownedCardIds.length > 0) {
+          const cardsCopy = [...prev.cards];
+          for (const cardId of ownedCardIds) {
+            const meta = prev.streamingCardsById[cardId];
+            delete nextStreaming[cardId];
+            const idx = cardsCopy.findIndex((c) => c.id === cardId);
+            if (idx < 0 || !meta) continue;
+            const history = prev.viewHistoryByViewId[meta.viewId];
+            const settledSnap = history?.snapshots[history.currentIndex];
+            if (settledSnap) {
+              const existingPinned = prev.pinnedReportIds.includes(cardId) || cardsCopy[idx]?.pinned === true;
+              cardsCopy[idx] = { ...settledSnap, pinned: existingPinned };
+            } else {
+              cardsCopy.splice(idx, 1);
+              if (nextFocused === cardId) {
+                nextFocused = null;
+              }
+            }
+          }
+          nextCards = cardsCopy;
+        }
+
+        return {
+          ...prev,
+          activeRouting: nextRouting,
+          streamingCardsById: nextStreaming,
+          streamingArtifactSkeletons: nextSkeletons,
+          cards: nextCards,
+          focusedReportId: nextFocused,
+        };
+      }));
+    },
+
     applyStageAction(workspaceId, rawAction, options = {}): ApplyStageActionResult {
       const now = nowFn();
       const slice = get().getWorkspaceSlice(workspaceId);
@@ -922,6 +1060,86 @@ export function createSessionStageStore(
           return { applied: false, error: slugCheck.error };
         }
       }
+      if (input.isStreaming === true) {
+        const streamingViewId = trimmedViewId || (typeof input.id === 'string' ? input.id.trim() : '');
+        const slugCheck = validateViewSlug(streamingViewId);
+        if (!slugCheck.ok) {
+          return { applied: false, error: slugCheck.error };
+        }
+        const resolvedViewId = slugCheck.slug;
+        // eslint-disable-next-line no-control-regex
+        if (typeof input.code !== 'string' || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.code)) {
+          return { applied: false, error: 'Invalid streaming phytory-ui code' };
+        }
+        const parsedStream = parsePhytoryUi(input.code, { isStreaming: true });
+        if (!parsedStream.ok) {
+          return { applied: false, error: parsedStream.errors[0] ?? 'Invalid streaming phytory-ui syntax' };
+        }
+        const now = nowFn();
+        const streamTurnId = input.streamTurnId?.trim() || 'stream';
+        const streamingCard: ReportStageCard = {
+          id: resolvedViewId,
+          viewId: resolvedViewId,
+          kind: 'artifact',
+          title: input.title.trim() || resolvedViewId,
+          ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+          badge: input.badge ?? '生成式探索块',
+          source: 'session_artifact',
+          status: 'ready',
+          span: input.span ?? 'wide',
+          pinned: input.pin === true,
+          stale: false,
+          blocks: [
+            {
+              id: 'gen-1',
+              kind: 'generative_layout',
+              title: input.title.trim() || resolvedViewId,
+              payload: { code: input.code },
+            },
+          ],
+          provenance: {
+            mode: 'declarative-session-view',
+            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+            updatedAt: now,
+          },
+        };
+        set((state) => updateSlice(state, workspaceId, (prev) => {
+          const existingIdx = prev.cards.findIndex((c) => c.viewId === resolvedViewId || c.id === resolvedViewId);
+          const existingCard = existingIdx >= 0 ? prev.cards[existingIdx] : undefined;
+          const cardId = existingCard?.id ?? resolvedViewId;
+          const pinned = input.pin === true || prev.pinnedReportIds.includes(cardId) || existingCard?.pinned === true;
+          const nextCard: ReportStageCard = {
+            ...streamingCard,
+            id: cardId,
+            ...(existingCard?.source === 'workspace_view' ? { source: 'workspace_view' } : {}),
+            pinned,
+          };
+          const nextCards = existingIdx >= 0
+            ? prev.cards.map((c, idx) => (idx === existingIdx ? nextCard : c))
+            : [nextCard, ...prev.cards];
+          const prevMeta = prev.streamingCardsById[cardId];
+          return {
+            ...prev,
+            cards: nextCards,
+            streamingCardsById: {
+              ...prev.streamingCardsById,
+              [cardId]: {
+                turnId: streamTurnId,
+                kind: 'phytory_ui',
+                viewId: resolvedViewId,
+                startedAt: prevMeta?.startedAt ?? now,
+              },
+            },
+            ...(input.focus === true ? { focusedReportId: cardId } : {}),
+          };
+        }));
+        return {
+          applied: true,
+          reportId: resolvedViewId,
+          viewId: resolvedViewId,
+        };
+      }
+
       const card = buildComposedReportArtifactCard(
         {
           ...(trimmedViewId ? { id: trimmedViewId, viewId: trimmedViewId } : (input.id ? { id: input.id } : {})),
@@ -963,6 +1181,18 @@ export function createSessionStageStore(
     },
 
     upsertGenerativeArtifactCard(workspaceId, input: UpsertGenerativeArtifactStageCardInput) {
+      const slice = get().getWorkspaceSlice(workspaceId);
+      if (input.eventId && slice.appliedEventIds[input.eventId]) {
+        const existingCard = slice.cards.find((c) => {
+          const ref = extractGenerativeArtifactRefFromCard(c);
+          return ref?.artifactId === input.artifactId || (input.viewId && c.viewId === input.viewId);
+        }) ?? null;
+        return {
+          applied: true,
+          ...(existingCard ? { reportId: existingCard.id, ...(existingCard.viewId ? { viewId: existingCard.viewId } : {}) } : {}),
+          card: existingCard,
+        };
+      }
       const resolvedScope = typeof input.scopeId === 'string' && input.scopeId.trim()
         ? resolveArtifactScopeId({ workspaceId: input.scopeId.trim(), sessionId: input.sessionId ?? null })
         : resolveArtifactScopeId({ workspaceId, sessionId: input.sessionId ?? null });
@@ -1659,6 +1889,7 @@ export function createSessionStageStore(
       if (options.includeTurnEndProjections !== false) {
         const turnProjections = extractTurnEndGenerativeProjections(eventsOrLogText, {
           ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options.turnUiEditViewId ? { turnUiEditViewId: options.turnUiEditViewId } : {}),
         });
         for (const uiView of turnProjections.uiViews) {
           get().upsertGenerativeStageView(workspaceId, {
@@ -1675,6 +1906,19 @@ export function createSessionStageStore(
           get().syncArtifactTouchPaths(workspaceId, group.paths, {
             sessionId: group.sessionId,
             eventIdPrefix: group.eventIdPrefix,
+          });
+        }
+        for (const desc of turnProjections.artifactDescriptors) {
+          get().upsertGenerativeArtifactCard(workspaceId, {
+            sessionId: desc.sessionId,
+            artifactId: desc.artifactId,
+            viewId: desc.viewId,
+            title: desc.title,
+            subtitle: desc.subtitle,
+            description: desc.description,
+            entry: desc.entry,
+            eventId: desc.eventId,
+            focus: false,
           });
         }
       }

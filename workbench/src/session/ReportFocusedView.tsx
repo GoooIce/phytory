@@ -43,6 +43,7 @@ export interface ReportFocusedViewProps {
   canSendToCanvas?: boolean;
   sentCanvasNodeId?: string | null;
   loading?: boolean;
+  isStreaming?: boolean;
   error?: string | null;
   activeFilters: Record<string, ReportFilterValue>;
   sharedFilters?: Record<string, ReportFilterValue>;
@@ -106,6 +107,7 @@ export function ReportFocusedView({
   canSendToCanvas = true,
   sentCanvasNodeId = null,
   loading = false,
+  isStreaming = false,
   error = null,
   activeFilters,
   sharedFilters,
@@ -343,6 +345,11 @@ export function ReportFocusedView({
             {isEn ? '← Back to overview grid' : '← 返回总览网格'}
           </button>
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {isStreaming ? (
+            <span className="wb-report-streaming-pill" data-report-streaming-pill="">
+              {isEn ? 'Streaming…' : '流式生成中…'}
+            </span>
+          ) : null}
           {generativeArtifactRef ? (
             <>
               <span
@@ -611,7 +618,8 @@ export function ReportFocusedView({
                 blocks={blocks}
                 focused
                 locale={locale}
-                readOnly={presentationMode}
+                readOnly={presentationMode || isStreaming}
+                isStreaming={isStreaming}
                 workspaceId={workspaceId}
                 selectedRows={selectedRows}
                 onToggleRow={onToggleRow}

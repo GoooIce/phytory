@@ -1522,3 +1522,306 @@ test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine se
     });
   }
 });
+
+test('ADR-0037 T1 (#276): pre-turn turnUiHint drives on-demand Exploration Stage routing status and stays silent on prose', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-routing-276';
+  stageStore.getState().upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-box',
+    title: '队列箱线图',
+    code: 'm = Metric("N", 80)\nroot = Stack([m])',
+    badge: '生成式探索块',
+    sessionId: 'sess-r-276',
+  });
+
+  let nextTurnUiHint: any = null;
+  const releaseRef: { fn: (() => void) | null } = { fn: null };
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-r-276': makeHostMeta('sess-r-276', '路由测试会话', '/ws-r') },
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 18,
+      reasonCode: 'no_skill_match',
+      driver: 'decisions',
+      ...(nextTurnUiHint ? { turnUiHint: nextTurnUiHint } : {}),
+    }),
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u1', content: prompt } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: '完成。' }] } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws-r', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+      }, 2);
+      releaseRef.fn = () => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      };
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+
+  // 1. Edit hit on existing stage view -> exposes turnUiHint on streamingMount & activeRouting with resolved title
+  nextTurnUiHint = {
+    modality: 'phytory_ui',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cohort-box' },
+    reasonCode: 'ok',
+  };
+  const editPromise = registry.sendTurn({
+    sessionId: 'sess-r-276',
+    workspaceId: wsId,
+    displayPrompt: '给箱线图增加 p 值标注',
+    outgoingPrompt: '给箱线图增加 p 值标注',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-r',
+    pollDelayMs: () => 50,
+  });
+  try {
+    await flushMicrotasks();
+
+    const editSnap = registry.getSessionSnapshot('sess-r-276');
+    assert.deepEqual(editSnap.streamingMount?.turnUiHint, nextTurnUiHint);
+    const editRouting = stageStore.getState().getWorkspaceSlice(wsId).activeRouting;
+    assert.ok(editRouting, 'edit turnUiHint must expose activeRouting on Exploration Stage');
+    assert.equal(editRouting.modality, 'phytory_ui');
+    assert.equal(editRouting.targetMode, 'edit');
+    assert.equal(editRouting.targetViewId, 'cohort-box');
+    assert.equal(editRouting.targetTitle, '队列箱线图');
+  } finally {
+    releaseRef.fn?.();
+    await editPromise;
+  }
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).activeRouting, null, 'activeRouting clears after settle');
+
+  // 2. Prose hit -> completely silent on Exploration Stage (activeRouting stays null)
+  nextTurnUiHint = {
+    modality: 'prose',
+    placement: 'inline',
+    target: { mode: 'new' },
+    reasonCode: 'ok',
+  };
+  const prosePromise = registry.sendTurn({
+    sessionId: 'sess-r-276',
+    workspaceId: wsId,
+    displayPrompt: '解释一下什么是 Mann-Whitney U 检验',
+    outgoingPrompt: '解释一下什么是 Mann-Whitney U 检验',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-r',
+    pollDelayMs: () => 50,
+  });
+  try {
+    await flushMicrotasks();
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).activeRouting, null, 'prose modality must stay silent on Exploration Stage');
+  } finally {
+    releaseRef.fn?.();
+    await prosePromise;
+  }
+});
+
+test('ADR-0037 T1 (#276): Route A streaming projection incrementally updates Exploration Stage with stable viewId across observer and /stream transports', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-stream-proj-276';
+  const releaseRef: { fn: (() => void) | null } = { fn: null };
+
+  const settledFence = [
+    '正在构建对比视图：',
+    '```phytory-ui viewId=cohort-live title="流式队列对比" span=wide',
+    'm1 = Metric("样本量", 128, "例")',
+    'note = Callout("tip", "分层一致", "主效应稳健")',
+    'root = Stack([m1, note])',
+    '```',
+  ].join('\n');
+
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-stream-a': makeHostMeta('sess-stream-a', '流式投影会话', '/ws-sa') },
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-sa-1', content: prompt } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a-sa-1', content: [{ type: 'text', text: settledFence }] } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws-sa', agentPreset: 'standard' },
+      );
+      releaseRef.fn = () => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      };
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+  const turnPromise = registry.sendTurn({
+    sessionId: 'sess-stream-a',
+    workspaceId: wsId,
+    displayPrompt: '生成队列对比探索视图',
+    outgoingPrompt: '生成队列对比探索视图',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-sa',
+    pollDelayMs: () => 50,
+  });
+
+  try {
+    await flushMicrotasks();
+
+    // Chunk 1: incomplete opening fence header (no newline yet) must NOT mint partial slug 'co'
+    host.emitSnapshot('sess-stream-a', liveSnapshot({
+      running: true,
+      liveAnswers: [{ sessionId: 'sess-stream-a', turn: 1, step: 1, attemptId: 'att-1', text: '正在构建：\n```phytory-ui viewId=co' }],
+    }));
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).cards.length, 0);
+
+    // Chunk 2: complete fence header + partial body with unclosed trailing line -> projects immediately
+    host.emitSnapshot('sess-stream-a', liveSnapshot({
+      running: true,
+      liveAnswers: [{
+        sessionId: 'sess-stream-a',
+        turn: 1,
+        step: 1,
+        attemptId: 'att-1',
+        text: '正在构建对比视图：\n```phytory-ui viewId=cohort-live title="流式队列对比" span=wide\nm1 = Metric("样本量", 128, "例")\nroot = Stack([m1, note])\nnote = Callout("tip", "分层',
+      }],
+    }));
+    const midSlice = stageStore.getState().getWorkspaceSlice(wsId);
+    assert.equal(midSlice.cards.length, 1);
+    assert.equal(midSlice.cards[0]?.id, 'cohort-live');
+    assert.equal(midSlice.cards[0]?.viewId, 'cohort-live');
+    assert.equal(midSlice.cards[0]?.title, '流式队列对比');
+    assert.ok(midSlice.streamingCardsById['cohort-live'], 'card must be flagged streaming during incremental projection');
+  } finally {
+    releaseRef.fn?.();
+    await turnPromise;
+  }
+
+  // After settle: exact same single card, streaming flag cleared, exactly v1/1
+  const settledSlice = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(settledSlice.cards.length, 1);
+  assert.equal(settledSlice.cards[0]?.id, 'cohort-live');
+  assert.equal(settledSlice.streamingCardsById['cohort-live'], undefined);
+  assert.equal(stageStore.getState().getStageViewVersionMeta(wsId, 'cohort-live')?.totalVersions, 1);
+});
+
+test('ADR-0037 T1 (#276): Route B renders lightweight skeleton on artifact hint/tool-touch without premature iframe and hydrates smoothly into a single artifact card on settle', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-stream-b-276';
+  const releaseRef: { fn: (() => void) | null } = { fn: null };
+
+  const settledReply = [
+    '已生成离线二维涡旋流场微应用：',
+    '```phytory-artifact',
+    JSON.stringify({
+      artifactId: 'vortex-sim',
+      viewId: 'view-vortex-sim',
+      title: '二维涡旋流场',
+      entry: 'index.html',
+    }),
+    '```',
+  ].join('\n');
+
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-stream-b': makeHostMeta('sess-stream-b', '微应用骨架测试', '/ws-sb') },
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 14,
+      reasonCode: 'no_skill_match',
+      driver: 'decisions',
+      turnUiHint: {
+        modality: 'artifact',
+        placement: 'stage',
+        target: { mode: 'new' },
+        reasonCode: 'ok',
+      },
+    }),
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      const midEvents = [
+        { type: 'turn/start', seq: 1, data: { turn: 1 } },
+        { type: 'user/message', seq: 2, data: { id: 'u-sb-1', content: prompt } },
+        {
+          type: 'tool/call',
+          seq: 3,
+          data: {
+            callId: 'call-vortex-1',
+            name: 'write_file',
+            arguments: JSON.stringify({ path: '.phytory/artifacts/vortex-sim/index.html' }),
+          },
+        },
+        { type: 'tool/result', seq: 4, data: { callId: 'call-vortex-1', name: 'write_file', content: 'ok' } },
+      ];
+      host.setSessionEvents(
+        sessionId,
+        midEvents,
+        { type: 'session', id: sessionId, cwd: '/ws-sb', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+      }, 2);
+      releaseRef.fn = () => {
+        host.setSessionEvents(
+          sessionId,
+          [
+            ...midEvents,
+            { type: 'assistant/message', seq: 5, data: { message: { id: 'a-sb-1', content: [{ type: 'text', text: settledReply }] } } },
+            { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+          ],
+          { type: 'session', id: sessionId, cwd: '/ws-sb', agentPreset: 'standard' },
+        );
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      };
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+  const turnPromise = registry.sendTurn({
+    sessionId: 'sess-stream-b',
+    workspaceId: wsId,
+    displayPrompt: '做一个二维涡旋流场离线仿真微应用',
+    outgoingPrompt: '做一个二维涡旋流场离线仿真微应用',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-sb',
+    pollDelayMs: () => 5,
+  });
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const midSlice = stageStore.getState().getWorkspaceSlice(wsId);
+    assert.equal(midSlice.cards.length, 0, 'Route B must NOT mount a premature live iframe card before settle');
+    assert.equal(midSlice.streamingArtifactSkeletons.length, 1, 'Route B must display a single lightweight skeleton placeholder during streaming');
+    assert.equal(midSlice.streamingArtifactSkeletons[0]?.artifactId, 'vortex-sim', 'mid-turn file touch enriches existing turn skeleton in-place');
+    assert.equal(midSlice.activeRouting?.modality, 'artifact');
+  } finally {
+    releaseRef.fn?.();
+    await turnPromise;
+  }
+
+  // On settle: skeleton clears and hydrates smoothly into 1 live artifact card with rich descriptor title/viewId
+  const settledSlice = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(settledSlice.streamingArtifactSkeletons.length, 0);
+  assert.equal(settledSlice.activeRouting, null);
+  const artifactCards = settledSlice.cards.filter((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'vortex-sim');
+  assert.equal(artifactCards.length, 1, 'tool touch + settled descriptor must hydrate into a single deduplicated card');
+  assert.equal(artifactCards[0]?.title, '二维涡旋流场');
+  assert.equal(artifactCards[0]?.viewId, 'view-vortex-sim');
+});

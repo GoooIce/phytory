@@ -22,6 +22,10 @@
  *   object/array rebuilt strictly on mutation (React 19 invariant).
  */
 import { useCallback, useSyncExternalStore } from 'react';
+import {
+  extractArtifactTouchesFromPaths,
+  extractGenerativeArtifactRefFromCard,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import {
   collectActiveStageViewsForTurn,
@@ -54,7 +58,9 @@ import {
 } from './session-draft-store.ts';
 import { sessionLabel } from './session-label.ts';
 import {
+  extractArtifactTouchPathsFromSessionEvents,
   extractStageEventsFromSessionLog,
+  extractStreamingGenerativeFences,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
@@ -1012,6 +1018,7 @@ export function createSessionTurnRegistry(
       const transport: 'observer' | 'stream' = useNativeObserver ? 'observer' : 'stream';
 
       const myToken = ++nextTurnToken;
+      const turnId = `turn-${myToken}`;
       const startedAt = nowFn();
       const expectedTurnIndex = existingSnap?.sessionData.parsed.turns.length ?? 0;
       const initialEvents = existingSnap?.sessionData.rawEvents ?? [];
@@ -1212,11 +1219,16 @@ export function createSessionTurnRegistry(
         });
 
         if (stageSource) {
+          const turnUiHint = resolvedMount.turnUiHint;
+          const turnUiEditViewId = turnUiHint?.target.mode === 'edit' && turnUiHint.target.viewId
+            ? { turnIndex: expectedTurnIndex, viewId: turnUiHint.target.viewId }
+            : null;
           getStageStore().getState().ingestSessionLogEvents(originWorkspaceId, stageSource, {
             autoRefresh: snap.autoRefresh,
             deferQueries: !isStageVisible(originWorkspaceId),
             sessionId: snap.parsedSession.sessionId ?? snapSid,
             includeTurnEndProjections: snap.includeTurnEndProjections !== false,
+            ...(turnUiEditViewId ? { turnUiEditViewId } : {}),
           });
         }
       };
@@ -1235,6 +1247,122 @@ export function createSessionTurnRegistry(
           responseMarkdowns: priorTurns.slice().reverse().map((turn) => turn?.response),
           focusedStageViewId: input.focusedStageViewId,
         });
+
+        const syncTurnUiRoutingToStage = (state: DomainModeTurnMountState) => {
+          const hint = state.turnUiHint ?? null;
+          const stageApi = getStageStore().getState();
+          if (!hint) {
+            stageApi.clearActiveTurnRouting(originWorkspaceId, turnId);
+            return;
+          }
+          const isStageHit = hint.modality === 'phytory_ui'
+            || hint.modality === 'artifact'
+            || hint.target.mode === 'edit';
+          if (!isStageHit) {
+            stageApi.clearActiveTurnRouting(originWorkspaceId, turnId);
+            return;
+          }
+          const targetViewId = hint.target.mode === 'edit' ? (hint.target.viewId ?? null) : null;
+          const slice = stageApi.getWorkspaceSlice(originWorkspaceId);
+          const matchedCard = targetViewId
+            ? slice.cards.find((c) => c.viewId === targetViewId || c.id === targetViewId)
+            : undefined;
+          const matchedSummary = targetViewId
+            ? stageRoutingSummary.activeStageViews.find((v) => v.viewId === targetViewId)
+            : undefined;
+          const modality: 'phytory_ui' | 'artifact' = hint.modality === 'artifact'
+            || matchedSummary?.surface === 'artifact'
+            ? 'artifact'
+            : 'phytory_ui';
+          const targetArtifactId = hint.target.mode === 'edit' ? (hint.target.artifactId ?? null) : null;
+          stageApi.setActiveTurnRouting(originWorkspaceId, {
+            turnId,
+            sessionId: boundSessionId,
+            modality,
+            targetMode: hint.target.mode,
+            targetViewId,
+            targetTitle: matchedCard?.title ?? matchedSummary?.title ?? null,
+            artifactId: targetArtifactId ?? matchedSummary?.artifactId ?? null,
+            startedAt: nowFn(),
+          });
+          if (modality === 'artifact') {
+            stageApi.upsertStreamingArtifactSkeleton(originWorkspaceId, {
+              turnId,
+              sessionId: boundSessionId,
+              artifactId: targetArtifactId ?? matchedSummary?.artifactId ?? null,
+              viewId: targetViewId,
+              title: matchedCard?.title ?? matchedSummary?.title ?? (input.displayPrompt.trim().split('\n')[0]?.slice(0, 48) || null),
+              mode: hint.target.mode,
+            });
+          }
+        };
+
+        const projectStreamingArtifactTouchesToStage = (rawPaths: readonly string[]) => {
+          if (rawPaths.length === 0) return;
+          const touches = extractArtifactTouchesFromPaths(rawPaths);
+          if (touches.length === 0) return;
+          const stageApi = getStageStore().getState();
+          for (const touch of touches) {
+            const targetWs = touch.scopeId ? null : originWorkspaceId;
+            const slice = stageApi.getWorkspaceSlice(targetWs);
+            const existing = slice.cards
+              .map((c) => ({ card: c, ref: extractGenerativeArtifactRefFromCard(c) }))
+              .find((entry) => entry.ref?.artifactId === touch.artifactId);
+            stageApi.upsertStreamingArtifactSkeleton(targetWs, {
+              turnId,
+              sessionId: touch.sessionId ?? boundSessionId,
+              artifactId: touch.artifactId,
+              viewId: existing?.ref?.viewId ?? `artifact-${touch.artifactId}`,
+              title: existing?.card.title ?? touch.artifactId,
+              mode: existing ? 'edit' : 'new',
+            });
+          }
+        };
+
+        const lastStreamUiCodeByViewId = new Map<string, string>();
+        const projectStreamingTextToStage = (text: string) => {
+          if (!text || (!text.includes('```') && !text.includes('~~~'))) return;
+          const turnUiHint = resolvedMount.turnUiHint;
+          const turnUiEditViewId = turnUiHint?.target.mode === 'edit' ? (turnUiHint.target.viewId ?? null) : null;
+          const extracted = extractStreamingGenerativeFences(text, {
+            turnIndex: expectedTurnIndex,
+            turnUiEditViewId,
+            fallbackTitle: input.displayPrompt,
+          });
+          const stageApi = getStageStore().getState();
+          for (const fence of extracted.uiFences) {
+            const sig = `${fence.title}\u0000${fence.span ?? ''}\u0000${fence.code}`;
+            if (lastStreamUiCodeByViewId.get(fence.viewId) === sig) continue;
+            const res = stageApi.upsertGenerativeStageView(originWorkspaceId, {
+              viewId: fence.viewId,
+              title: fence.title,
+              ...(fence.span ? { span: fence.span } : {}),
+              code: fence.code,
+              badge: '生成式探索块',
+              sessionId: boundSessionId,
+              isStreaming: true,
+              streamTurnId: turnId,
+            });
+            if (res.applied) {
+              lastStreamUiCodeByViewId.set(fence.viewId, sig);
+            }
+          }
+          for (const artFence of extracted.artifactFences) {
+            const desc = artFence.descriptor;
+            const slice = stageApi.getWorkspaceSlice(originWorkspaceId);
+            const existing = desc?.artifactId
+              ? slice.cards.find((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === desc.artifactId)
+              : undefined;
+            stageApi.upsertStreamingArtifactSkeleton(originWorkspaceId, {
+              turnId,
+              sessionId: boundSessionId,
+              artifactId: desc?.artifactId ?? null,
+              viewId: desc?.viewId ?? null,
+              title: desc?.title ?? (input.displayPrompt.trim().split('\n')[0]?.slice(0, 48) || null),
+              mode: existing ? 'edit' : 'new',
+            });
+          }
+        };
 
         const runMountForSession = async (targetSid: string | null) => {
           const fastDecisionConfig = resolveFastDecisionEngineConfig(useWorkbench.getState());
@@ -1255,7 +1383,10 @@ export function createSessionTurnRegistry(
             onStateChange: (state) => {
               resolvedMount = state;
               if (!isStillActiveTurn()) return;
-              const visibleMount = state.phase === 'idle' || state.phase === 'skipped' ? null : state;
+              syncTurnUiRoutingToStage(state);
+              const visibleMount = (state.phase === 'idle' || state.phase === 'skipped') && !state.turnUiHint
+                ? null
+                : state;
               updateEntry(boundKey, boundSessionId, (prev) => (
                 prev.streamingMount === visibleMount
                   ? prev
@@ -1265,6 +1396,9 @@ export function createSessionTurnRegistry(
             checkAbort: checkNotCancelled,
           });
           resolvedMount = outcome.resolved;
+          if (isStillActiveTurn()) {
+            syncTurnUiRoutingToStage(outcome.resolved);
+          }
         };
 
         if (useNativeObserver) {
@@ -1308,6 +1442,7 @@ export function createSessionTurnRegistry(
                   ? prev
                   : { ...prev, streamText: latestLive }
               ));
+              projectStreamingTextToStage(latestLive);
             }
             const mappedApproval = mapHostInteractionToApproval(snapshot.interaction);
             applyApprovalsUpdate(() => (mappedApproval ? [mappedApproval] : []));
@@ -1346,6 +1481,14 @@ export function createSessionTurnRegistry(
 
           const emitPollUpdate = (update: IncrementalSessionPollUpdate, forceEmit = false) => {
             if (!forceEmit && !update.gotNewEvents && update.fallbackLogText === undefined) return;
+            if (!forceEmit && Array.isArray(update.allEvents) && update.allEvents.length > 0) {
+              const turnOnlyEvents = update.allEvents.filter((evt) => {
+                const seq = typeof evt.seq === 'number' ? evt.seq : 0;
+                return seq > initialSeq;
+              });
+              const touchPaths = extractArtifactTouchPathsFromSessionEvents(turnOnlyEvents);
+              projectStreamingArtifactTouchesToStage(touchPaths);
+            }
             applySessionSnapshot({
               sessionId: finalizedSessionId,
               parsedSession: update.parsedSession,
@@ -1442,6 +1585,7 @@ export function createSessionTurnRegistry(
                 updateEntry(boundKey, boundSessionId, (prev) => (
                   prev.streamText === full ? prev : { ...prev, streamText: full }
                 ));
+                projectStreamingTextToStage(full);
               },
               onTool: (tool) => {
                 if (!isStillActiveTurn()) return;
@@ -1449,6 +1593,9 @@ export function createSessionTurnRegistry(
                 updateEntry(boundKey, boundSessionId, (prev) => (
                   prev.activeToolHint === hint ? prev : { ...prev, activeToolHint: hint }
                 ));
+                if (typeof tool.query === 'string' && tool.query.includes('.phytory/artifacts/')) {
+                  projectStreamingArtifactTouchesToStage([tool.query]);
+                }
               },
               onSession: (nextSid) => {
                 streamedSessionId = nextSid;
@@ -1587,6 +1734,7 @@ export function createSessionTurnRegistry(
         };
       } finally {
         releaseObserver();
+        getStageStore().getState().clearActiveTurnStreaming(originWorkspaceId, turnId);
         const activeRt = runtimeByKey.get(boundKey);
         if (activeRt && activeRt.turnToken === myToken) {
           activeRt.activeTurn = null;

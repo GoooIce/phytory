@@ -1510,10 +1510,276 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     presentationAppShellHtml,
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, OpenUI, or CopilotReadable brand strings');
+    assert.doesNotMatch(
+      html,
+      /工作区报表台|工作区预设视图|原预设卡片|通用底座视图|在宿主原会话中打开|报表台视角与分类|中栏报表台|Workspace Report Stage/i,
+      'ADR-0037 (#276): legacy Workspace Report Stage / preset-view copy must not appear in Session Mode UI',
+    );
   }
+  assert.match(boundWithPackGridHtml, /aria-label="探索舞台"/);
+  assert.match(boundWithPackGridHtml, /<span class="wb-report-stage-kicker">探索舞台<\/span>/);
+  assert.match(emptyStageHtml, /探索舞台/);
 
   // 8. HostEnvironmentPort.catalog.loadSkills preserves workspaceSignals for slash filtering
   const sessionSkillsRes = await harness.testFetchSessionSkills();
   assert.deepEqual(sessionSkillsRes.workspaceSignals, ['git']);
   assert.equal(sessionSkillsRes.skills.length, 1);
+});
+
+test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, Route B skeleton, and right chat Stage Anchor Card collapse (single live source of truth)', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const prevWb = useWorkbench.getState();
+  const wsId = 'ws-adr0037-276';
+  const sessionId = 'sess-adr0037-276';
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessionId,
+    });
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    // 1. On-demand routing indicator: visible on edit/phytory_ui/artifact, silent on null (prose)
+    useSessionStageStore.getState().seedStageState(wsId, {
+      loadedOnce: true,
+      activeRouting: {
+        turnId: 'turn-1',
+        sessionId,
+        modality: 'phytory_ui',
+        targetMode: 'edit',
+        targetViewId: 'cohort-overview',
+        targetTitle: '队列亚组总览',
+        startedAt: Date.now(),
+      },
+    });
+    const editRoutingHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(editRoutingHtml, /data-stage-routing-indicator="phytory_ui"/);
+    assert.match(editRoutingHtml, /正在更新：队列亚组总览/);
+
+    useSessionStageStore.getState().setActiveTurnRouting(wsId, {
+      turnId: 'turn-2',
+      sessionId,
+      modality: 'artifact',
+      targetMode: 'new',
+      startedAt: Date.now(),
+    });
+    const artRoutingHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(artRoutingHtml, /data-stage-routing-indicator="artifact"/);
+    assert.match(artRoutingHtml, /正在生成微应用…/);
+
+    useSessionStageStore.getState().clearActiveTurnRouting(wsId);
+    const silentRoutingHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.doesNotMatch(silentRoutingHtml, /data-stage-routing-indicator=/);
+
+    // 2. Route A streaming incremental rendering on Exploration Stage (closed nodes render + unresolved skeleton, zero error fallback)
+    useSessionStageStore.getState().upsertGenerativeStageView(wsId, {
+      viewId: 'cohort-stream',
+      title: '流式亚组概览',
+      code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1, pendingChild])\npendingChild = Callout("tip", "生成',
+      sessionId,
+      isStreaming: true,
+      streamTurnId: 'turn-stream-a',
+    });
+    const routeAStreamHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(routeAStreamHtml, /data-report-card-streaming="true"/);
+    assert.match(routeAStreamHtml, /流式生成中…/);
+    assert.match(routeAStreamHtml, /128/);
+    assert.match(routeAStreamHtml, /data-gen-skeleton="pendingChild"/);
+    assert.doesNotMatch(routeAStreamHtml, /data-report-block-fallback=/);
+
+    // 3. Route B skeleton placeholder on Exploration Stage (zero premature iframe, hides empty placeholder)
+    useSessionStageStore.getState().reset();
+    useSessionStageStore.getState().seedStageState(wsId, { loadedOnce: true });
+    useSessionStageStore.getState().upsertStreamingArtifactSkeleton(wsId, {
+      turnId: 'turn-stream-b',
+      sessionId,
+      artifactId: 'vortex-sim',
+      viewId: 'view-vortex-sim',
+      title: '二维涡旋流场',
+      mode: 'new',
+    });
+    const routeBSkelHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(routeBSkelHtml, /data-stage-artifact-skeleton="vortex-sim"/);
+    assert.match(routeBSkelHtml, /二维涡旋流场/);
+    assert.doesNotMatch(routeBSkelHtml, /data-report-stage-placeholder=""/);
+    assert.doesNotMatch(routeBSkelHtml, /<iframe\b/);
+
+    // 4. Settled Session Mode chat collapses projected phytory-ui AND phytory-artifact into compact Stage Anchor Cards (ZERO second GenerativeSurface or iframe in chat!)
+    useSessionStageStore.getState().reset();
+    const settledResponse = [
+      '已为您同步探索视图与微应用：',
+      '',
+      '```phytory-ui viewId=cohort-overview title="队列亚组总览"',
+      'm1 = Metric("样本量", 256, "例")',
+      'root = Stack([m1])',
+      '```',
+      '',
+      '```phytory-artifact',
+      JSON.stringify({
+        artifactId: 'vortex-sim',
+        viewId: 'view-vortex-sim',
+        title: '二维涡旋流场',
+        entry: 'index.html',
+      }),
+      '```',
+    ].join('\n');
+    const logText = [
+      JSON.stringify({ type: 'session', id: sessionId, cwd: '/ws-276' }),
+      JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+      JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: '生成队列总览和流场仿真' } }),
+      JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: settledResponse }] } } }),
+      JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } }),
+    ].join('\n');
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText,
+    });
+
+    const settledChatHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(settledChatHtml, /data-stage-anchor-card="cohort-overview"/);
+    assert.match(settledChatHtml, /data-stage-anchor-kind="phytory-ui"/);
+    assert.match(settledChatHtml, /队列亚组总览/);
+    assert.match(settledChatHtml, /data-stage-anchor-card="view-vortex-sim"/);
+    assert.match(settledChatHtml, /data-stage-anchor-kind="phytory-artifact"/);
+    assert.match(settledChatHtml, /二维涡旋流场/);
+    assert.doesNotMatch(settledChatHtml, /data-generative-surface=/, 'SessionChatPane must NOT render a second live GenerativeSurface');
+    assert.doesNotMatch(settledChatHtml, /<iframe\b/, 'SessionChatPane must NOT render a second live iframe');
+
+    // Clicking / invoking focusReport by artifactId or viewId resolves and focuses the exact stage card
+    useSessionStageStore.getState().focusReport(wsId, 'vortex-sim');
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'view-vortex-sim');
+    useSessionStageStore.getState().focusReport(wsId, 'cohort-overview');
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'cohort-overview');
+
+    // 5. Streaming SessionChatPane ALSO renders compact streaming Stage Anchor Cards (zero live GenerativeSurface / iframe)
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText,
+      sending: true,
+      streamText: '正在流式生成：\n```phytory-ui viewId=live-trend title="趋势分析"\nm = Metric("R2", 0.94)\nroot = Stack([m])',
+      ingestStageEvents: false,
+    });
+    const streamingChatHtml = renderLive(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(streamingChatHtml, /data-stage-anchor-card="live-trend"/);
+    assert.match(streamingChatHtml, /data-stage-anchor-status="streaming"/);
+    assert.doesNotMatch(streamingChatHtml, /data-generative-surface=/);
+    assert.doesNotMatch(streamingChatHtml, /<iframe\b/);
+
+    // 6. Canvas Drawer SafeMarkdownView (no stageAnchor) still renders full interactive GenerativeSurface & GenerativeArtifactSurface
+    const canvasDrawerHtml = renderLive(
+      React.createElement(SafeMarkdownView, {
+        text: settledResponse,
+        generativeUi: {
+          mode: 'interactive',
+          isStreaming: false,
+          host: {
+            kind: 'canvas-node',
+            nodeId: 'n-canvas-1',
+            workspaceId: wsId,
+            sessionId,
+            containerSurface: 'drawer',
+            locale: 'zh',
+          },
+        },
+      }),
+    );
+    assert.match(canvasDrawerHtml, /data-generative-surface="ready"/);
+    assert.match(canvasDrawerHtml, /data-generative-artifact-surface="vortex-sim"/);
+    assert.doesNotMatch(canvasDrawerHtml, /data-stage-anchor-card=/);
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
 });
