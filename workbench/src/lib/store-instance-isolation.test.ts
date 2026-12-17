@@ -94,7 +94,6 @@ test('two createWorkbenchStore() instances keep title action handlers completely
         requestCanvasTitle: async () => ({ ok: true, action: 'rename', title: 'A专属标题', source: 'auto', status: 'renamed', reason: 'llm', durationMs: 1 }),
         requestNodeTitle: async () => ({ ok: true, title: '节点A', source: 'auto', status: 'renamed', reason: 'llm', durationMs: 1 }),
         requestFrameTitle: async () => ({ ok: true, title: '区域A', source: 'auto', status: 'renamed', reason: 'llm', durationMs: 1 }),
-        fetchAuditSummary: async () => ({ ok: false, offline: false, error: 'stub' }),
       },
       listProjects: async () => [],
       loadProject: async () => ({ graph: { source: 'project', projectId: 'proj-a', nodes: [], edges: [] }, decoded: null, error: null }),

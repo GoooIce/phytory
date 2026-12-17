@@ -106,6 +106,7 @@ export interface CanvasNodeHostTarget {
   readonly readOnly?: boolean;
   readonly canMutate?: boolean;
   readonly cardArchived?: boolean;
+  readonly onOpenFullscreen?: (triggerEl?: HTMLElement) => void;
   readonly onCloseFullscreen?: () => void;
 }
 
@@ -185,6 +186,11 @@ export interface ResolvedGenerativeSurfaceHostBinding {
   readonly onSendUiFenceToCanvas?: (payload: PhytoryUiFenceActionPayload) => void;
   readonly onPinArtifactFence?: (payload: PhytoryArtifactFenceActionPayload) => void;
   readonly onSendArtifactFenceToCanvas?: (payload: PhytoryArtifactFenceActionPayload) => void;
+  readonly onOpenFullscreenFence?: (triggerEl?: HTMLElement) => void;
+  readonly onSendUiFenceToExplorationStage?: (payload: PhytoryUiFenceActionPayload) => void;
+  readonly onDetachUiFenceToComposedNode?: (payload: PhytoryUiFenceActionPayload) => void;
+  readonly onSendArtifactFenceToExplorationStage?: (payload: PhytoryArtifactFenceActionPayload) => void;
+  readonly onDetachArtifactFenceToComposedNode?: (payload: PhytoryArtifactFenceActionPayload) => void;
 }
 
 type WorkbenchSnapshotState = ReturnType<typeof useWorkbench.getState>;
@@ -376,8 +382,27 @@ export function canDispatchGenerativeSurfaceIntent(
       readOnly: target.readOnly,
     });
   }
-  if (intent.type !== 'prefill_followup') return false;
+  if (intent.type !== 'prefill_followup' && intent.type !== 'cite_entity') return false;
   return !isCanvasGenerativeTargetBlocked(target, state);
+}
+
+/**
+ * Format an editable Canvas follow-up prompt derived from a `@CiteEntity` intent (Route B parity).
+ */
+export function formatCanvasEntityCitationFollowupPrompt(
+  entity: { key: string; value: string; label?: string },
+  locale: WorkbenchLocale = 'zh',
+): string {
+  const refText = `${entity.key}=${entity.value}`;
+  const cleanLabel = entity.label?.trim();
+  if (locale === 'en') {
+    return cleanLabel && cleanLabel !== refText
+      ? `Continue analyzing "${cleanLabel}" (${refText}): `
+      : `Continue analyzing ${refText}: `;
+  }
+  return cleanLabel && cleanLabel !== refText
+    ? `围绕「${cleanLabel}」（${refText}）继续分析：`
+    : `围绕 ${refText} 继续分析：`;
 }
 
 /**
@@ -492,7 +517,7 @@ export function dispatchGenerativeSurfaceIntent(
   }
 
   // Canvas Mode surfaces (`canvas-node` and `canvas-composed`)
-  if (intent.type !== 'prefill_followup') return { status: 'ignored' };
+  if (intent.type !== 'prefill_followup' && intent.type !== 'cite_entity') return { status: 'ignored' };
   if (isCanvasGenerativeTargetBlocked(target, liveState, { requireLiveNode: true })) {
     return { status: 'blocked' };
   }
@@ -501,14 +526,19 @@ export function dispatchGenerativeSurfaceIntent(
     return { status: 'blocked' };
   }
 
+  const locale = target.locale ?? liveState.locale;
+  const draftPrompt = intent.type === 'cite_entity'
+    ? formatCanvasEntityCitationFollowupPrompt(intent.entity, locale)
+    : intent.prompt;
+
   try {
     if (selfNode.data.canvasResearchView === undefined) {
-      const draftId = openBranchDraft(target.nodeId, { initialGoal: intent.prompt });
+      const draftId = openBranchDraft(target.nodeId, { initialGoal: draftPrompt });
       target.onCloseFullscreen?.();
       return { status: 'spawned', draftId };
     }
     const draftId = openThoughtDraft({
-      initialText: intent.prompt,
+      initialText: draftPrompt,
       position: {
         x: Math.round(selfNode.position.x + 480),
         y: Math.round(selfNode.position.y),
@@ -738,6 +768,267 @@ export function sendGenerativeArtifactFenceToCanvas(
   });
 }
 
+function buildExplorationCardFromCanvasFence(
+  payload: PhytoryUiFenceActionPayload,
+  target: CanvasNodeHostTarget,
+  effectiveSessionId: string | null,
+  locale: WorkbenchLocale,
+) {
+  const isEn = locale === 'en';
+  const nodeData = target.node?.data;
+  const titleSeed = payload.title?.trim()
+    || nodeData?.displayTitle?.trim()
+    || nodeData?.summary?.trim()
+    || nodeData?.question?.trim().split('\n')[0]?.slice(0, 48)
+    || (isEn ? 'Exploration View' : '探索视图');
+  const cleanViewId = payload.viewId?.trim() || undefined;
+  const safeNodeScope = target.nodeId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'node';
+  const reportId = cleanViewId || `gen-${safeNodeScope}-b${payload.blockIndex}`;
+  return {
+    reportId,
+    viewId: cleanViewId,
+    title: titleSeed,
+    span: payload.span,
+    card: buildComposedReportArtifactCard(
+      {
+        id: reportId,
+        ...(cleanViewId ? { viewId: cleanViewId } : {}),
+        title: titleSeed,
+        ...(payload.span ? { span: payload.span } : {}),
+        badge: isEn ? 'Generative Exploration' : '生成式探索块',
+        blocks: [
+          {
+            id: 'gen-1',
+            kind: 'generative_layout',
+            title: titleSeed,
+            payload: { code: payload.code },
+          },
+        ],
+      },
+      { sessionId: effectiveSessionId },
+    ),
+  };
+}
+
+/**
+ * Send a Canvas Drawer `phytory-ui` exploration block into the Session Mode Exploration Stage (ADR-0037 T2 / #275).
+ */
+export function sendCanvasUiFenceToExplorationStage(
+  payload: PhytoryUiFenceActionPayload,
+  target: CanvasNodeHostTarget,
+  deps?: GenerativeSurfaceHostDeps,
+): { applied: boolean; reportId?: string; error?: string } {
+  const wbStore = deps?.workbenchStore ?? useWorkbench;
+  const stageStore = deps?.stageStore ?? useSessionStageStore;
+  const wb = wbStore.getState();
+  const locale = target.locale ?? wb.locale;
+  const isEn = locale === 'en';
+  if (isCanvasGenerativeTargetBlocked(target, wb)) {
+    return { applied: false, error: isEn ? 'Canvas is read-only.' : '当前画布处于只读状态。' };
+  }
+  const workspaceId = resolveGenerativeSurfaceWorkspaceId(target, wb);
+  const effectiveSessionId = resolveGenerativeSurfaceSessionId(target, wb);
+  const built = buildExplorationCardFromCanvasFence(payload, target, effectiveSessionId, locale);
+
+  let appliedReportId: string | undefined;
+  let error: string | undefined;
+  if (built.viewId) {
+    const upserted = stageStore.getState().upsertGenerativeStageView(workspaceId, {
+      viewId: built.viewId,
+      title: built.title,
+      ...(built.span ? { span: built.span } : {}),
+      code: payload.code,
+      badge: isEn ? 'Generative Exploration' : '生成式探索块',
+      sessionId: effectiveSessionId,
+      focus: true,
+    });
+    if (upserted.applied) {
+      stageStore.getState().focusReport(workspaceId, built.viewId);
+      appliedReportId = built.viewId;
+    } else {
+      error = upserted.error || (isEn ? 'Could not update exploration view.' : '无法更新该探索视图。');
+    }
+  } else {
+    const res = stageStore.getState().applyStageAction(workspaceId, {
+      action: 'emit_composed_report',
+      id: built.reportId,
+      title: built.title,
+      ...(built.span ? { span: built.span } : {}),
+      badge: isEn ? 'Generative Exploration' : '生成式探索块',
+      blocks: [
+        {
+          id: 'gen-1',
+          kind: 'generative_layout',
+          title: built.title,
+          payload: { code: payload.code },
+        },
+      ],
+    });
+    if (res.applied && res.reportId) {
+      stageStore.getState().focusReport(workspaceId, res.reportId);
+      appliedReportId = res.reportId;
+    } else {
+      error = res.fallbackNotice || (isEn ? 'Could not send exploration block.' : '无法将该探索块发送到探索舞台。');
+    }
+  }
+
+  if (!appliedReportId) {
+    wb.notify('error', error ?? (isEn ? 'Could not send exploration block.' : '无法将该探索块发送到探索舞台。'));
+    return { applied: false, error };
+  }
+
+  wb.enterSessionMode({
+    workspaceId,
+    ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+    ...(workspaceId === null ? { explicitUnbound: true } : {}),
+  });
+  target.onCloseFullscreen?.();
+  wbStore.getState().notify(
+    'success',
+    isEn ? 'Sent exploration block to Exploration Stage.' : '已将生成式探索块发送到探索舞台。',
+  );
+  return { applied: true, reportId: appliedReportId };
+}
+
+/**
+ * Detach a Canvas Drawer `phytory-ui` exploration block into an independent Canvas Composed View Node
+ * while preserving a provenance edge from the source Thought Node (ADR-0037 T2 / #275).
+ */
+export function detachCanvasUiFenceToComposedNode(
+  payload: PhytoryUiFenceActionPayload,
+  target: CanvasNodeHostTarget,
+  deps?: GenerativeSurfaceHostDeps,
+) {
+  const wbStore = deps?.workbenchStore ?? useWorkbench;
+  const coordinator = deps?.coordinator ?? workbenchPanelCoordinator;
+  const wb = wbStore.getState();
+  const locale = target.locale ?? wb.locale;
+  const isEn = locale === 'en';
+  if (isCanvasGenerativeTargetBlocked(target, wb)) {
+    const err = isEn ? 'Canvas is read-only.' : '当前画布处于只读状态。';
+    wb.notify('error', err);
+    return { ok: false, error: err };
+  }
+  const workspaceId = resolveGenerativeSurfaceWorkspaceId(target, wb);
+  const effectiveSessionId = resolveGenerativeSurfaceSessionId(target, wb);
+  const built = buildExplorationCardFromCanvasFence(payload, target, effectiveSessionId, locale);
+  if (!built.card) {
+    const err = isEn ? 'Invalid exploration block.' : '探索块未通过校验，无法拆为组合视图。';
+    wb.notify('error', err);
+    return { ok: false, error: err };
+  }
+  const res = coordinator.handoffReportCardToCanvas(built.card, {
+    sessionId: effectiveSessionId,
+    workspaceId,
+    locale,
+  });
+  if (res.ok && res.nodeId) {
+    const latest = wbStore.getState();
+    const hasEdge = latest.edges.some((e) => e.source === target.nodeId && e.target === res.nodeId);
+    if (!hasEdge && latest.nodes.some((n) => n.id === target.nodeId)) {
+      latest.addProvenanceEdge(target.nodeId, res.nodeId);
+    }
+    target.onCloseFullscreen?.();
+  }
+  return res;
+}
+
+/**
+ * Send a Canvas Drawer `phytory-artifact` micro-app block into the Session Mode Exploration Stage.
+ */
+export function sendCanvasArtifactFenceToExplorationStage(
+  payload: PhytoryArtifactFenceActionPayload,
+  target: CanvasNodeHostTarget,
+  deps?: GenerativeSurfaceHostDeps,
+): { applied: boolean; reportId?: string; error?: string } {
+  const wbStore = deps?.workbenchStore ?? useWorkbench;
+  const stageStore = deps?.stageStore ?? useSessionStageStore;
+  const wb = wbStore.getState();
+  const locale = target.locale ?? wb.locale;
+  const isEn = locale === 'en';
+  if (isCanvasGenerativeTargetBlocked(target, wb)) {
+    return { applied: false, error: isEn ? 'Canvas is read-only.' : '当前画布处于只读状态。' };
+  }
+  const workspaceId = resolveGenerativeSurfaceWorkspaceId(target, wb);
+  const effectiveSessionId = resolveGenerativeSurfaceSessionId(target, wb);
+  const res = emitGenerativeArtifactToStage({
+    workspaceId,
+    sessionId: effectiveSessionId,
+    descriptor: payload.descriptor,
+    stageStore,
+    pin: true,
+    focus: true,
+  });
+  if (res.applied && res.reportId) {
+    stageStore.getState().focusReport(workspaceId, res.reportId);
+    wb.enterSessionMode({
+      workspaceId,
+      ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+      ...(workspaceId === null ? { explicitUnbound: true } : {}),
+    });
+    target.onCloseFullscreen?.();
+    wbStore.getState().notify(
+      'success',
+      isEn ? 'Sent micro-app to Exploration Stage.' : '已将生成式微应用发送到探索舞台。',
+    );
+    return { applied: true, reportId: res.reportId };
+  }
+  const err = res.fallbackNotice || (isEn ? 'Could not send micro-app.' : '无法将该生成式微应用发送到探索舞台。');
+  wb.notify('error', err);
+  return { applied: false, error: err };
+}
+
+/**
+ * Detach a Canvas Drawer `phytory-artifact` micro-app into an independent Canvas Composed View Node.
+ */
+export function detachCanvasArtifactFenceToComposedNode(
+  payload: PhytoryArtifactFenceActionPayload,
+  target: CanvasNodeHostTarget,
+  deps?: GenerativeSurfaceHostDeps,
+) {
+  const wbStore = deps?.workbenchStore ?? useWorkbench;
+  const coordinator = deps?.coordinator ?? workbenchPanelCoordinator;
+  const wb = wbStore.getState();
+  const locale = target.locale ?? wb.locale;
+  const isEn = locale === 'en';
+  if (isCanvasGenerativeTargetBlocked(target, wb)) {
+    const err = isEn ? 'Canvas is read-only.' : '当前画布处于只读状态。';
+    wb.notify('error', err);
+    return { ok: false, error: err };
+  }
+  const workspaceId = resolveGenerativeSurfaceWorkspaceId(target, wb);
+  const effectiveSessionId = resolveGenerativeSurfaceSessionId(target, wb);
+  const card = buildReportStageCardFromArtifact({
+    workspaceId,
+    sessionId: effectiveSessionId,
+    artifactId: payload.descriptor.artifactId,
+    viewId: payload.descriptor.viewId,
+    title: payload.descriptor.title,
+    subtitle: payload.descriptor.subtitle,
+    description: payload.descriptor.description,
+    entry: payload.descriptor.entry,
+  });
+  if (!card) {
+    const err = isEn ? 'Invalid micro-app descriptor.' : '微应用引用未通过校验，无法拆为组合视图。';
+    wb.notify('error', err);
+    return { ok: false, error: err };
+  }
+  const res = coordinator.handoffReportCardToCanvas(card, {
+    sessionId: effectiveSessionId,
+    workspaceId,
+    locale,
+  });
+  if (res.ok && res.nodeId) {
+    const latest = wbStore.getState();
+    const hasEdge = latest.edges.some((e) => e.source === target.nodeId && e.target === res.nodeId);
+    if (!hasEdge && latest.nodes.some((n) => n.id === target.nodeId)) {
+      latest.addProvenanceEdge(target.nodeId, res.nodeId);
+    }
+    target.onCloseFullscreen?.();
+  }
+  return res;
+}
+
 /**
  * Resolve one cohesive Generative Surface Host binding for any of the 4 workbench surface targets.
  * Consumed by `SafeMarkdownView`, `ReportStageCard`, `CanvasComposedViewCard`, `CanvasRightDrawer`,
@@ -819,6 +1110,36 @@ export function resolveGenerativeSurfaceHostBinding(
       target.kind === 'session-chat' && !readOnly
         ? (payload) => {
             sendGenerativeArtifactFenceToCanvas(payload, target, deps);
+          }
+        : undefined,
+    onOpenFullscreenFence:
+      target.kind === 'canvas-node' && target.onOpenFullscreen
+        ? (triggerEl) => {
+            target.onOpenFullscreen?.(triggerEl);
+          }
+        : undefined,
+    onSendUiFenceToExplorationStage:
+      target.kind === 'canvas-node' && !readOnly
+        ? (payload) => {
+            sendCanvasUiFenceToExplorationStage(payload, target, deps);
+          }
+        : undefined,
+    onDetachUiFenceToComposedNode:
+      target.kind === 'canvas-node' && !readOnly
+        ? (payload) => {
+            detachCanvasUiFenceToComposedNode(payload, target, deps);
+          }
+        : undefined,
+    onSendArtifactFenceToExplorationStage:
+      target.kind === 'canvas-node' && !readOnly
+        ? (payload) => {
+            sendCanvasArtifactFenceToExplorationStage(payload, target, deps);
+          }
+        : undefined,
+    onDetachArtifactFenceToComposedNode:
+      target.kind === 'canvas-node' && !readOnly
+        ? (payload) => {
+            detachCanvasArtifactFenceToComposedNode(payload, target, deps);
           }
         : undefined,
   };

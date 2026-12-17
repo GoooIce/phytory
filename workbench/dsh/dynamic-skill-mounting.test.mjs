@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { locateDshPackageJson } from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import {
-  DYNAMIC_SKILL_AUDIT_PATH,
+  DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   createDynamicSkillMountingFetchHandler,
   createDynamicSkillMountingHandler,
   createDynamicSkillMountingService,
   registerDynamicSkillMounting,
 } from './dynamic-skill-mounting.mjs'
+import * as dynamicSkillMountingModule from './dynamic-skill-mounting.mjs'
 import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs'
 import { apiJson, createMockLlm, makeFetchReq } from './test-host.mjs'
 
@@ -454,29 +455,8 @@ test('584-skill catalog runs 5 parallel Stage-1 batches in 1 RTT under standard 
   assert.equal(stage2Request.candidates.some((c) => c.name === 'hallucinated-ghost-skill'), false)
   assert.ok(stage2Request.candidates[0].description.includes('Detailed instructions for neutral skill'))
 
-  const fileStat = await stat(auditFile)
-  assert.equal(fileStat.mode & 0o777, 0o600)
-  const rawAudit = await readFile(auditFile, 'utf8')
-  assert.equal(rawAudit.includes(canaryPrompt), false, 'canary prompt must NEVER appear in audit log')
-  assert.equal(rawAudit.includes('CANARY_PRIVATE_PROMPT'), false)
-  assert.equal(rawAudit.includes(secretKey), false, 'secret API key must NEVER appear in audit log')
-  const lines = rawAudit.trim().split('\n')
-  assert.equal(lines.length, 1)
-  const parsedLine = JSON.parse(lines[0])
-  assert.deepEqual(Object.keys(parsedLine).sort(), [
-    'agentPreset',
-    'driver',
-    'durationMs',
-    'mountedSkillIds',
-    'phase',
-    'reasonCode',
-    'routeKind',
-    'timestamp',
-  ])
-  assert.equal(parsedLine.agentPreset, 'standard')
-  assert.deepEqual(parsedLine.mountedSkillIds, ['neutral-skill-012', 'neutral-skill-580'])
-  assert.equal(parsedLine.routeKind, 'two_stage')
-  assert.equal(parsedLine.phase, 'mounted')
+  // Retired dynamic-skill JSONL audit ledger must never be written to disk
+  await assert.rejects(() => access(auditFile))
 })
 
 test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, hallucinated filtering, custom SystemOne, and ctx.llm fallback all obey fail-open', async (t) => {
@@ -686,7 +666,7 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, halluci
   assert.equal(llmCallCount, 3)
 })
 
-test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce origin fence, redact paths, and support one-shot staging across Canvas and brand-new Session turns without double-deciding', async (t) => {
+test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /models enforce origin fence, probe Magpie decision models, retire /audit with 404, and support one-shot staging across Canvas and brand-new Session turns without double-deciding', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-http-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
@@ -922,13 +902,28 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
   assert.equal(turn3Out.messages[1].source.name, 'neutral-skill-001')
   assert.equal(turn3Out.messages[2].source.kind, 'phytory-turn-ui-hint')
 
-  const auditFetchResp = await fetchHandler(makeFetchReq('GET', `${DYNAMIC_SKILL_AUDIT_PATH}?limit=10`))
-  assert.equal(auditFetchResp.status, 200)
-  const auditJson = await auditFetchResp.json()
-  assert.equal(auditJson.ok, true)
-  assert.equal(auditJson.entries.length, 3)
-  assert.equal(JSON.stringify(auditJson).includes(originalPrompt), false)
-  assert.equal(JSON.stringify(auditJson).includes(turn3Prompt), false)
+  // 4) GET /models probes Magpie decision models (and supports ?refresh=1) while retired GET /audit returns 404
+  assert.equal('DYNAMIC_SKILL_AUDIT_PATH' in dynamicSkillMountingModule, false)
+
+  const modelsNodeRes = await apiJson(nodeHandler, `/thoughtdag${DYNAMIC_SKILL_MODELS_PATH}`, { method: 'GET' })
+  assert.equal(modelsNodeRes.status, 200)
+  assert.equal(modelsNodeRes.json.ok, true)
+  assert.equal(modelsNodeRes.json.magpieConnected, true)
+  assert.equal(modelsNodeRes.json.decisionModels.length, 1)
+  assert.equal(modelsNodeRes.json.decisionModels[0].id, 'router-fast')
+
+  const modelsFetchRes = await fetchHandler(makeFetchReq('GET', `${DYNAMIC_SKILL_MODELS_PATH}?refresh=1`))
+  assert.equal(modelsFetchRes.status, 200)
+  const modelsJson = await modelsFetchRes.json()
+  assert.equal(modelsJson.ok, true)
+  assert.equal(modelsJson.decisionModels[0].id, 'router-fast')
+
+  const auditNodeRes = await apiJson(nodeHandler, '/thoughtdag/api/domain-skills/audit?limit=10', { method: 'GET' })
+  assert.equal(auditNodeRes.status, 404)
+
+  const auditFetchResp = await fetchHandler(makeFetchReq('GET', '/api/domain-skills/audit?limit=10'))
+  assert.equal(auditFetchResp.status, 404)
+  await assert.rejects(() => access(auditFile))
 })
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')

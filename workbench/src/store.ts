@@ -60,10 +60,6 @@ import {
   DEFAULT_CANVAS_TITLE,
 } from './lib/model.ts';
 import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-} from '../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-import {
   buildDeterministicFrameTitleSuggestion,
   buildDeterministicNodeTitleFallback,
   createTitleActionRegistry,
@@ -110,7 +106,6 @@ import {
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
-  saveCardInteractiveViewEnabled,
   saveCardViewCustomEndpoint,
   saveCardViewDecisionModel,
   saveCardViewDecisionStrategy,
@@ -119,7 +114,7 @@ import {
   savePaper,
   saveTheme,
   saveRecordPresentation,
-  type CardViewDecisionStrategy,
+  type FastDecisionStrategy,
   type WorkbenchLocale,
   type WorkbenchTheme,
 } from './lib/settings.ts';
@@ -343,8 +338,7 @@ export interface WorkbenchState {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
-  cardInteractiveViewEnabled: boolean;
-  cardViewDecisionStrategy: CardViewDecisionStrategy;
+  cardViewDecisionStrategy: FastDecisionStrategy;
   cardViewDecisionModel: string;
   cardViewFallbackModel: string;
   cardViewCustomEndpoint: string;
@@ -580,8 +574,7 @@ export interface WorkbenchState {
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
-  setCardInteractiveViewEnabled: (enabled: boolean) => void;
-  setCardViewDecisionStrategy: (strategy: CardViewDecisionStrategy) => void;
+  setCardViewDecisionStrategy: (strategy: FastDecisionStrategy) => void;
   setCardViewDecisionModel: (model: string) => void;
   setCardViewFallbackModel: (model: string) => void;
   setCardViewCustomEndpoint: (endpoint: string) => void;
@@ -1002,7 +995,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
-      cardInteractiveViewEnabled: settings.cardInteractiveViewEnabled,
       cardViewDecisionStrategy: settings.cardViewDecisionStrategy,
       cardViewDecisionModel: settings.cardViewDecisionModel,
       cardViewFallbackModel: settings.cardViewFallbackModel,
@@ -1680,28 +1672,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
       const target = state.nodes.find((node) => node.id === id);
       if (!target || target.data.archived) return null;
-      let effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
+      const effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
         && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
         ? Object.fromEntries(
             Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
           ) as Partial<WorkbenchNodeData>
         : patch;
-      if ('cardInteractiveView' in effectivePatch) {
-        if (!isCardInteractiveViewAllowedForNode(target.data)) {
-          effectivePatch = Object.fromEntries(
-            Object.entries(effectivePatch).filter(([key]) => key !== 'cardInteractiveView'),
-          ) as Partial<WorkbenchNodeData>;
-        } else if (effectivePatch.cardInteractiveView !== undefined) {
-          const normalized = normalizeCardInteractiveViewRecord(effectivePatch.cardInteractiveView);
-          effectivePatch = { ...effectivePatch, cardInteractiveView: normalized };
-        }
-      }
       const nodes = state.nodes.map((node) => {
         if (node.id !== id) return node;
         const nextData: WorkbenchNodeData = { ...node.data, ...effectivePatch };
-        if ('cardInteractiveView' in effectivePatch && effectivePatch.cardInteractiveView === undefined) {
-          delete nextData.cardInteractiveView;
-        }
         return { ...node, data: nextData };
       });
       return {
@@ -2250,10 +2229,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const normalized = normalizeAutoTitleModel(model);
     saveAutoTitleModel(normalized);
     set({ autoTitleModel: normalized });
-  },
-  setCardInteractiveViewEnabled: (cardInteractiveViewEnabled) => {
-    saveCardInteractiveViewEnabled(cardInteractiveViewEnabled);
-    set({ cardInteractiveViewEnabled });
   },
   setCardViewDecisionStrategy: (strategy) => {
     const normalized = normalizeCardViewDecisionStrategy(strategy);

@@ -5,15 +5,11 @@
  *  - `canWriteGraph(state, intent, options?)`: unified write-lock predicate across
  *    `'graph-edit'`, `'projection-refresh'`, and `'persist'` intents.
  *  - `executeGraphTransaction(...)`: atomic commit-time lock, expectation (`projectId`,
- *    `workspaceId`, `bindingEpoch`), archived-node guard, truth-projected title &
- *    `cardInteractiveView` invariant enforcement, undo history, revision, and dirty state.
+ *    `workspaceId`, `bindingEpoch`), archived-node guard, truth-projected title
+ *    invariant enforcement, undo history, revision, and dirty state.
  *  - Exclusive `projection-refresh` authority token held solely by the Workspace Binding
  *    Coordinator so work-item panels cannot bypass epoch/lock validation.
  */
-import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import {
   recordHistory,
   type HistoryState,
@@ -332,7 +328,6 @@ export type GraphWriteResult<TResult = void> =
 /**
  * Enforce node-level invariants on edited nodes:
  *  - Truth-projected nodes never accept canvas-side `displayTitle` / `titleSource` / `titleLocked` overrides.
- *  - `cardInteractiveView` is stripped from ineligible nodes and normalized on eligible ones.
  */
 function sanitizeEditedNode(prevNode: WorkbenchNode | undefined, nextNode: WorkbenchNode): WorkbenchNode {
   let nextData: WorkbenchNodeData = nextNode.data;
@@ -352,22 +347,6 @@ function sanitizeEditedNode(prevNode: WorkbenchNode | undefined, nextNode: Workb
       if (prevNode.data.titleLocked !== undefined) nextData.titleLocked = prevNode.data.titleLocked;
       else delete nextData.titleLocked;
       changed = true;
-    }
-  }
-
-  if (nextData.cardInteractiveView !== undefined) {
-    const eligibilityBase = prevNode?.data ?? nextData;
-    if (!isCardInteractiveViewAllowedForNode(eligibilityBase)) {
-      if (!changed) nextData = { ...nextData };
-      delete nextData.cardInteractiveView;
-      changed = true;
-    } else {
-      const normalized = normalizeCardInteractiveViewRecord(nextData.cardInteractiveView);
-      if (normalized !== nextData.cardInteractiveView) {
-        if (!changed) nextData = { ...nextData };
-        nextData.cardInteractiveView = normalized;
-        changed = true;
-      }
     }
   }
 

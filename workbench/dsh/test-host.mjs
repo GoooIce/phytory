@@ -514,7 +514,7 @@ export async function withTempWorkspace(tOrOptions, optionsOrFn = {}) {
 /**
  * Shared mock `ctx.llm` supporting `listProviders`, `listModels`, and `prepareCall` streaming.
  * Deduplicates the harness previously copied verbatim across `canvas-title.test.mjs` and
- * `card-interactive-view.test.mjs`.
+ * `dynamic-skill-mounting.test.mjs`.
  */
 export function createMockLlm(responder, options = {}) {
   const calls = []

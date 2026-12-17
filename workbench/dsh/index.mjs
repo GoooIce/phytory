@@ -38,7 +38,6 @@ import { createPhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 import { registerCanvasTitle } from './canvas-title.mjs';
-import { registerCardInteractiveView } from './card-interactive-view.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
 import { registerPhytoryUiPrompt } from './phytory-ui-prompt.mjs';
@@ -120,7 +119,6 @@ export async function apply(ctx, config) {
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   registerCanvasTitle(ctx, config);
-  registerCardInteractiveView(ctx, config);
   registerWorkspaceReports(ctx, runtimeConfig);
   registerStageActionTool(ctx, runtimeConfig);
   registerPhytoryUiPrompt(ctx);
