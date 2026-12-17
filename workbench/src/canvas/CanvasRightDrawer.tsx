@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useWorkbench } from '../store.ts';
+import { isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
@@ -173,6 +174,7 @@ export function CanvasRightDrawer({
     () => [],
   );
   const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && node.data.canvasResearchView === undefined;
+  const isUnsentDraft = isUnsentCanvasDraftNode(node);
   const requestAnchorNode = useMemo(
     () => resolveAnswerRequestAnchorNode(node.data, nodes),
     [node.data, nodes],
@@ -716,7 +718,45 @@ export function CanvasRightDrawer({
             {node.data.revisionInvarianceCheck ? (
               <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" readOnly={!capabilities.canMutateNode} />
             ) : null}
-            {isThoughtDetailNode && node.data.question ? (
+            {isThoughtDetailNode && isUnsentDraft ? (() => {
+              const draft = node.data.questionDraft!;
+              const typedText = (draft.branchDraftText ?? '').trim();
+              const isFollowUpDraft = Boolean(
+                draft.branchParentNodeId
+                || draft.sourceNodeIds.length > 0
+                || draft.intent === 'branch'
+                || draft.intent === 'continue'
+                || draft.intent === 'fan-in',
+              );
+              const citedEntities = draft.citedEntities ?? [];
+              return (
+                <section style={{ minWidth: 0 }} data-drawer-unsent-draft="">
+                  {citedEntities.length > 0 ? (
+                    <div className="wb-draft-cited-items" data-drawer-draft-cited-items="" style={{ marginBottom: 8 }}>
+                      {citedEntities.map((item) => (
+                        <span
+                          key={`${item.key}\u0000${item.value}`}
+                          className="wb-draft-cited-item"
+                          data-draft-cited-item=""
+                          data-draft-cited-key={item.key}
+                          data-draft-cited-value={item.value}
+                        >
+                          <span className="wb-draft-cited-item-label" title={item.label}>{item.label}</span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
+                  {typedText ? (
+                    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{typedText}</div>
+                  ) : (
+                    <p className="wb-drawer-empty-caption" style={{ margin: 0 }}>
+                      {isFollowUpDraft ? copy.draft.followUpDraftPending : copy.draft.newConversationDraftPending}
+                    </p>
+                  )}
+                </section>
+              );
+            })() : isThoughtDetailNode && node.data.question ? (
               <section style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{node.data.question}</div>
@@ -1048,7 +1088,7 @@ export function CanvasRightDrawer({
             {isThoughtDetailNode && node.data.importSessionId ? (
               <SessionCopyDrawerSection node={node} capabilities={capabilities} locale={locale} />
             ) : null}
-            {isThoughtDetailNode ? (
+            {isThoughtDetailNode && !isUnsentDraft ? (
               <TurnProvenancePanel node={node} />
             ) : null}
             {node.data.workItemProjection ? (

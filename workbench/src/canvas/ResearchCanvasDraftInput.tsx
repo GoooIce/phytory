@@ -28,6 +28,7 @@ import {
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
   removeBranchReference,
+  removeDraftCitedEntity,
   setDraftContextPassMode,
 } from '../lib/canvas-draft-store.ts';
 import {
@@ -105,6 +106,9 @@ export function ResearchCanvasDraftInput({
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
   const selected = useWorkbench(state => state.selectedId === nodeId);
+  const focusRequestMatches = useWorkbench(
+    state => state.focusRequest?.id === nodeId && Boolean(state.focusRequest.draftInput),
+  );
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
@@ -271,9 +275,9 @@ export function ResearchCanvasDraftInput({
   ]);
 
   useEffect(() => {
-    if (!eligible || !selected || locked || !input.current) return;
+    if (!eligible || (!selected && !focusRequestMatches) || locked || !input.current) return;
     syncComposerCursor(focusDraftTextareaAtEnd(input.current));
-  }, [eligible, selected, focusNonce, locked, projectId, nodeId, syncComposerCursor]);
+  }, [eligible, selected, focusRequestMatches, focusNonce, locked, projectId, nodeId, syncComposerCursor]);
 
   const forceFork = Boolean(
     node?.data.forceFork
@@ -349,7 +353,10 @@ export function ResearchCanvasDraftInput({
     : [];
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
+  const citedEntities = draft.citedEntities ?? [];
   const canToggleContextPassMode = passModeState?.canSessionCarry ?? false;
+  const parentStaticallyMissingSession = passModeState?.parentStaticallyMissingSession ?? false;
+  const canSelectSessionCarry = passModeState?.canSelectSessionCarry ?? false;
   const effectivePassMode = passModeState?.effectivePassMode ?? null;
   const hasHistory = effectivePassMode === 'session-carry';
   const pendingRefIds = hasHistory && parentId
@@ -384,23 +391,30 @@ export function ResearchCanvasDraftInput({
 
   const parentLabel = compactParentLabel(parent);
   const extraCount = (strategy.kind === 'continue' || strategy.kind === 'fork') ? strategy.extraSourceIds.length : 0;
-  const strategyLabel = strategy.kind === 'continue'
-    ? (parentLabel
-      ? copy.strategyContinueNamed(parentLabel, extraCount)
-      : copy.strategyContinueAnon(extraCount))
-    : strategy.kind === 'fork'
+  const showStaticMissingSessionHint = Boolean(
+    parentStaticallyMissingSession
+    && effectivePassMode === 'output-citation'
+    && !activeCarryBlock,
+  );
+  const strategyLabel = showStaticMissingSessionHint
+    ? copy.strategyStaticMissingSession
+    : strategy.kind === 'continue'
       ? (parentLabel
-        ? copy.strategyForkNamed(parentLabel, extraCount)
-        : copy.strategyForkAnon(extraCount))
-      : strategy.kind === 'blocked'
-        ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
-          ? copy.strategyWaitingParent
-          : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
-        : sourceNodeIds.length > 0
-          ? (parentLabel && sourceNodeIds.length === 1
-            ? copy.strategyOutputSingle(parentLabel)
-            : copy.strategyOutputMulti(sourceNodeIds.length))
-          : copy.strategyNewSession;
+        ? copy.strategyContinueNamed(parentLabel, extraCount)
+        : copy.strategyContinueAnon(extraCount))
+      : strategy.kind === 'fork'
+        ? (parentLabel
+          ? copy.strategyForkNamed(parentLabel, extraCount)
+          : copy.strategyForkAnon(extraCount))
+        : strategy.kind === 'blocked'
+          ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
+            ? copy.strategyWaitingParent
+            : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
+          : sourceNodeIds.length > 0
+            ? (parentLabel && sourceNodeIds.length === 1
+              ? copy.strategyOutputSingle(parentLabel)
+              : copy.strategyOutputMulti(sourceNodeIds.length))
+            : copy.strategyNewSession;
 
   const isEmptyDropTarget = canToggleContextPassMode
     ? nextSummary.total === 0
@@ -639,6 +653,42 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
+      {citedEntities.length > 0 ? (
+        <div
+          className="wb-draft-cited-items"
+          data-draft-cited-items={nodeId}
+          role="list"
+          aria-label={copy.citedItemsAria}
+        >
+          {citedEntities.map((item) => (
+            <span
+              key={`${item.key}\u0000${item.value}`}
+              className="wb-draft-cited-item"
+              role="listitem"
+              data-draft-cited-item=""
+              data-draft-cited-key={item.key}
+              data-draft-cited-value={item.value}
+              data-draft-cited-view-id={item.viewId || undefined}
+            >
+              <span className="wb-draft-cited-item-label" title={item.label}>
+                {item.label}
+              </span>
+              {!wireLocked ? (
+                <button
+                  type="button"
+                  className="wb-draft-cited-item-remove"
+                  data-draft-cited-remove={`${item.key}:${item.value}`}
+                  aria-label={copy.removeCitedItemAria(item.label)}
+                  title={copy.removeCitedItemAria(item.label)}
+                  onClick={() => action(() => removeDraftCitedEntity(nodeId, item.key, item.value))}
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div
         ref={autocompleteAnchorRef}
         className="wb-draft-input-anchor"
@@ -656,7 +706,7 @@ export function ResearchCanvasDraftInput({
             value={text}
             disabled={locked}
             maxLength={24000}
-            placeholder={copy.promptPlaceholder}
+            placeholder={citedEntities.length > 0 ? copy.citedPromptPlaceholder : copy.promptPlaceholder}
             {...composer.textareaHandlers}
             onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
           />
@@ -1022,10 +1072,10 @@ export function ResearchCanvasDraftInput({
             <button
               type="button"
               className={`wb-context-pass-btn${effectivePassMode === 'session-carry' ? ' is-active is-carry' : ''}`}
-              disabled={wireLocked}
+              disabled={wireLocked || !canSelectSessionCarry}
               data-context-pass-toggle="session-carry"
               aria-pressed={effectivePassMode === 'session-carry'}
-              title={copy.sessionCarryTitle}
+              title={parentStaticallyMissingSession ? copy.sessionCarryDisabledMissingSession : copy.sessionCarryTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
             >
               {copy.sessionCarry}
@@ -1077,7 +1127,11 @@ export function ResearchCanvasDraftInput({
         )}
       </div>
 
-      <div className="wb-dsh-strategy-hint" data-dsh-strategy-hint={strategy.kind}>
+      <div
+        className="wb-dsh-strategy-hint"
+        data-dsh-strategy-hint={strategy.kind}
+        data-dsh-static-missing-session={showStaticMissingSessionHint ? 'true' : undefined}
+      >
         {strategyLabel}
       </div>
       {activeModelHealth && activeModelHealth.status !== 'ok' ? (

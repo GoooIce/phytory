@@ -269,6 +269,7 @@ export interface FocusRequest {
   zoom?: number;
   savedEvidence?: true;
   draftInput?: true;
+  preserveSelection?: true;
   researchLocator?: ResearchLocatorNavigation;
   verificationVisit?: VerificationVisit;
   pdfHighlight?: PdfHighlightTarget;
@@ -480,7 +481,7 @@ export interface WorkbenchState {
   setViewport: (viewport: WorkbenchViewport) => void;
   requestFit: () => void;
   markFitHandled: (nonce: number) => void;
-  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
+  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; preserveSelection?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
   markFocusHandled: (nonce: number) => void;
   openSourceReader: (
     nodeId: string,
@@ -1335,11 +1336,16 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         })()
       : {};
     return {
-      selectedIds: [id],
-      selectedId: id,
-      selectedEdgeId: null,
+      ...(options?.preserveSelection
+        ? {}
+        : {
+            selectedIds: [id],
+            selectedId: id,
+            selectedEdgeId: null,
+          }),
       focusRequest: { id, nonce: nextFocusNonce(state), ...(options?.savedEvidence ? { savedEvidence: true } : {}),
         ...(options?.draftInput ? { draftInput: true } : {}),
+        ...(options?.preserveSelection ? { preserveSelection: true } : {}),
         ...(options?.researchLocator ? { researchLocator: options.researchLocator } : {}),
         ...(options?.verificationVisit ? { verificationVisit: options.verificationVisit } : {}),
         ...(options?.pdfHighlight ? { pdfHighlight: options.pdfHighlight } : {}),
@@ -3649,7 +3655,8 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       },
     );
     if (result.noOp) return result;
-    const selectId = (commitOptions.selectDraft ?? true) ? result.draftId : undefined;
+    const selectDraft = commitOptions.selectDraft ?? true;
+    const selectId = selectDraft ? result.draftId : undefined;
     const tx = store.getState().transactGraph(
       'graph-edit',
       { projectId: state.projectId, requireProject: true },
@@ -3667,7 +3674,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       throw new Error('请先打开或新建一个可保存的画布。');
     }
     if (result.draftId && (commitOptions.focusDraftInput ?? result.focusDraftInput)) {
-      store.getState().focusNode(result.draftId, { draftInput: true });
+      store.getState().focusNode(result.draftId, {
+        draftInput: true,
+        ...(selectDraft ? {} : { preserveSelection: true }),
+      });
     }
     return result;
   }

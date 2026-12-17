@@ -171,7 +171,7 @@ test('Slice 2: applyCanvasDraftCommand creates thought, branch, panel-revision, 
       {
         id: 't-answer',
         position: { x: 100, y: 100 },
-        data: { kind: 'thought', question: '基础问题', response: '基础回答' },
+        data: { kind: 'thought', question: '基础问题', response: '基础回答', dshSessionId: 'sess-t-answer' },
       },
       {
         id: 'mat-1',
@@ -273,7 +273,7 @@ test('Slice 3: canonical reconcile-sources, set-pass-mode, and prefix-free isBra
     version: 1,
     state: {
       nodes: [
-        { id: 'alpha-turn', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '主线问题', response: '主线回答内容' } },
+        { id: 'alpha-turn', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '主线问题', response: '主线回答内容', dshSessionId: 'sess-alpha-turn' } },
         { id: 'beta-doc', position: { x: 0, y: 260 }, data: { kind: 'file', question: 'data.csv', workspacePath: 'data.csv', workspacePathStatus: 'matched' } },
         { id: 'gamma-note', position: { x: 0, y: 520 }, data: { kind: 'note', question: '实验记录', response: '' } },
       ],
@@ -678,4 +678,126 @@ test('Slice 5: create-comparative-replay derives immutable replayOf sibling with
   assert.equal(provEdge.data.edgeRole, 'provenance');
   assert.equal(provEdge.data.isEvidenceLineage, true);
   assert.equal(provEdge.data.supersedesNodeId, 'orig-turn');
+});
+
+test('#281: static missing-session parent defaults to output-citation, running parent keeps session-carry, and citedEntities commands/codec dedupe & round-trip', async () => {
+  const {
+    isUnsentCanvasDraftNode,
+    isParentStaticallyMissingHostSession,
+  } = await import('./canvas-drafts.ts');
+  const { encodeGraph } = await import('./model.ts');
+  const projectId = 'proj-281-drafts';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'p-no-session',
+        position: { x: 100, y: 100 },
+        data: { kind: 'thought', question: '导入节点', response: '无宿主会话的回答' },
+      },
+      {
+        id: 'p-running',
+        position: { x: 100, y: 340 },
+        data: { kind: 'thought', question: '运行中父节点', response: '', dshTurnState: 'running' },
+      },
+      {
+        id: 'p-with-session',
+        position: { x: 100, y: 580 },
+        data: { kind: 'thought', question: '有会话节点', response: '完成回答', dshSessionId: 'sess-real-1' },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const noSessParent = baseGraph.nodes.find((n) => n.id === 'p-no-session')!;
+  const runningParent = baseGraph.nodes.find((n) => n.id === 'p-running')!;
+  const liveParent = baseGraph.nodes.find((n) => n.id === 'p-with-session')!;
+  assert.equal(isParentStaticallyMissingHostSession(noSessParent), true);
+  assert.equal(isParentStaticallyMissingHostSession(runningParent), false);
+  assert.equal(isParentStaticallyMissingHostSession(liveParent), false);
+
+  // 1) Branch from static missing-session parent defaults to output-citation & blocks switching to session-carry
+  const staticBranch = applyCanvasDraftCommand(
+    { projectId, nodes: baseGraph.nodes, edges: baseGraph.edges },
+    {
+      type: 'create-branch',
+      sourceId: 'p-no-session',
+      draftId: 'draft-no-sess',
+      initialGoal: '',
+      citedEntities: [{ key: 'view', value: 'drug-cohort', label: '药物队列核心指标', viewId: 'drug-cohort' }],
+    },
+    { now: '2026-12-17T00:00:00Z' },
+  );
+  const draftNode = staticBranch.graph.nodes.find((n) => n.id === 'draft-no-sess')!;
+  assert.equal(isUnsentCanvasDraftNode(draftNode), true);
+  assert.equal(draftNode.data.questionDraft?.contextPassMode, 'output-citation');
+  assert.equal(draftNode.data.questionDraft?.branchDraftText, '');
+  assert.deepEqual(draftNode.data.questionDraft?.citedEntities, [
+    { key: 'view', value: 'drug-cohort', label: '药物队列核心指标', viewId: 'drug-cohort' },
+  ]);
+  const draftEdge = staticBranch.graph.edges.find((e) => e.target === 'draft-no-sess' && isContextEdge(e))!;
+  assert.equal(draftEdge.data.contextPassMode, 'output-citation');
+  assert.throws(
+    () => applyCanvasDraftCommand(staticBranch.graph, { type: 'set-pass-mode', nodeId: 'draft-no-sess', mode: 'session-carry' }),
+    /无宿主会话/,
+  );
+
+  // 2) Dedupe add-cited-entity by key+value, append distinct entity, then remove one
+  const dupRes = applyCanvasDraftCommand(
+    staticBranch.graph,
+    {
+      type: 'add-cited-entity',
+      nodeId: 'draft-no-sess',
+      entity: { key: 'view', value: 'drug-cohort', label: '药物队列核心指标', viewId: 'drug-cohort' },
+    },
+    { now: '2026-12-17T00:01:00Z' },
+  );
+  assert.equal(dupRes.noOp, true);
+  assert.equal(dupRes.focusDraftInput, true);
+
+  const appended = applyCanvasDraftCommand(
+    staticBranch.graph,
+    {
+      type: 'add-cited-entity',
+      nodeId: 'draft-no-sess',
+      entity: { key: 'sample', value: 'S-101', label: '样本 S-101' },
+    },
+    { now: '2026-12-17T00:02:00Z' },
+  );
+  assert.equal(appended.noOp, undefined);
+  const appendedNode = appended.graph.nodes.find((n) => n.id === 'draft-no-sess')!;
+  assert.equal(appendedNode.data.questionDraft?.citedEntities?.length, 2);
+  assert.equal(appendedNode.data.questionDraft?.branchDraftText, '');
+
+  // Round-trip citedEntities through encodeGraph / decodeGraph & fail-closed on malformed entry
+  const encoded = encodeGraph({ nodes: [...appended.graph.nodes], edges: [...appended.graph.edges] }, baseGraph);
+  const decoded = decodeGraph(encoded)!;
+  const decodedDraft = decoded.nodes.find((n) => n.id === 'draft-no-sess')?.data.questionDraft;
+  assert.equal(decodedDraft?.citedEntities?.length, 2);
+  assert.equal(decodedDraft?.citedEntities?.[0]?.viewId, 'drug-cohort');
+
+  const malformed = structuredClone(encoded) as Record<string, unknown>;
+  const malformedNodes = (malformed.nodes ?? (malformed.state as { nodes?: unknown[] })?.nodes) as Array<{ id: string; data: Record<string, unknown> }>;
+  const targetRaw = malformedNodes.find((n) => n.id === 'draft-no-sess')!;
+  (targetRaw.data.questionDraft as Record<string, unknown>).citedEntities = [{ key: '', value: 'bad', label: '' }];
+  const decodedMalformed = decodeGraph(malformed)!;
+  assert.equal(decodedMalformed.nodes.find((n) => n.id === 'draft-no-sess')?.data.questionDraft, undefined);
+
+  const removed = applyCanvasDraftCommand(
+    appended.graph,
+    { type: 'remove-cited-entity', nodeId: 'draft-no-sess', key: 'view', value: 'drug-cohort' },
+    { now: '2026-12-17T00:03:00Z' },
+  );
+  const afterRemove = removed.graph.nodes.find((n) => n.id === 'draft-no-sess')!;
+  assert.deepEqual(afterRemove.data.questionDraft?.citedEntities, [
+    { key: 'sample', value: 'S-101', label: '样本 S-101' },
+  ]);
+
+  // 3) Branch from running parent (no dshSessionId yet) stays session-carry for queued continuation
+  const runningBranch = applyCanvasDraftCommand(
+    { projectId, nodes: baseGraph.nodes, edges: baseGraph.edges },
+    { type: 'create-branch', sourceId: 'p-running', draftId: 'draft-running-child', initialGoal: '等父节点完成后继续' },
+    { now: '2026-12-17T00:04:00Z' },
+  );
+  const runningChild = runningBranch.graph.nodes.find((n) => n.id === 'draft-running-child')!;
+  assert.equal(runningChild.data.questionDraft?.contextPassMode, 'session-carry');
 });

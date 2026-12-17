@@ -601,6 +601,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       resetDefault: en ? 'Reset' : '恢复默认',
       followUpDraft: en ? 'Follow-up draft' : '追问草稿',
       newConversation: en ? 'New conversation' : '新建对话',
+      newConversationDraft: en ? 'New conversation draft' : '新对话草稿',
       followUpDraftPending: en ? 'Follow-up draft (pending input)' : '追问草稿（待输入）',
       newConversationDraftPending: en ? 'New conversation draft (pending input)' : '新对话草稿（待输入）',
       untitledDraft: en ? 'Draft' : '待发送草稿',
@@ -617,6 +618,13 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       promptPlaceholder: en
         ? 'Ask a question, type / for skills or @ to cite sources (Enter to send, Shift+Enter for newline)'
         : '输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）',
+      citedPromptPlaceholder: en
+        ? 'Ask a follow-up about the cited items… (Enter to send, Shift+Enter for newline)'
+        : '围绕已引用内容继续提问…（Enter 发送，Shift+Enter 换行）',
+      citedItemsAria: en ? 'Attached citation items' : '已挂载引用项',
+      removeCitedItemAria: (label: string) => (
+        en ? `Remove citation item ${label}` : `移除引用项 ${label}`
+      ),
       onCanvasTag: en ? 'On canvas' : '已在画布',
       pinToCanvas: en ? 'Pin as source card' : '固定为画布资料卡',
       pinning: en ? 'Pinning…' : '固定中…',
@@ -632,6 +640,9 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       sessionCarryTitle: en
         ? 'Continue full parent session history (additional sources injected incrementally)'
         : '延续父节点完整会话历史（额外资料与跨分支引用增量注入）',
+      sessionCarryDisabledMissingSession: en
+        ? 'Parent node has no host session; Session carry is unavailable'
+        : '父节点无宿主会话，无法使用会话延续',
       outputCitation: en ? 'Output citation' : '仅引输出',
       outputCitationTitle: en
         ? 'Start an isolated session citing only the parent output and artifact pointers'
@@ -647,6 +658,9 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       strategyWaitingParent: en ? 'Will carry session after parent completes' : '等待父轮完成后续接',
       strategyBlockedPreset: en ? 'Cannot carry session · incompatible parent session' : '当前无法续接 · 父会话模式不兼容',
       strategyBlockedMissing: en ? 'Cannot carry session · parent session unavailable' : '当前无法续接 · 父会话不可延续',
+      strategyStaticMissingSession: en
+        ? 'Parent has no host session · created with Output citation'
+        : '父节点无宿主会话，已按仅引输出创建',
       strategyContinueNamed: (label: string, extra: number) => (
         en
           ? `Continue "${label}"${extra > 0 ? ` · +${extra} attached` : ''}`

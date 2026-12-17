@@ -5,7 +5,10 @@ import {
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
-import { compileExecutionContext } from '../execution-context.ts';
+import {
+  compileExecutionContext,
+  formatCanvasCitedEntitiesContext,
+} from '../execution-context.ts';
 import {
   resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
@@ -541,6 +544,8 @@ export async function prepareThoughtTurnInternal(
     assertPostAwaitTargetWritable(deps.store, input, effectiveNodes);
   };
 
+  const draftCitedEntities = targetNode.data.questionDraft?.citedEntities;
+
   if (input.track === 'structured') {
     const draft = input.draft!;
     const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
@@ -554,6 +559,7 @@ export async function prepareThoughtTurnInternal(
         question: trimmedQuestion,
         intent: effectiveSourceNodeIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: effectiveSourceNodeIds,
+        ...(draftCitedEntities?.length ? { citedEntities: draftCitedEntities } : {}),
         nodes: effectiveNodes,
         edges: effectiveEdges,
         omitMaterials: true,
@@ -575,6 +581,7 @@ export async function prepareThoughtTurnInternal(
         question: trimmedQuestion,
         intent: extraIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: extraIds,
+        ...(draftCitedEntities?.length ? { citedEntities: draftCitedEntities } : {}),
         nodes: effectiveNodes,
         edges: effectiveEdges,
         omitMaterials: true,
@@ -589,8 +596,14 @@ export async function prepareThoughtTurnInternal(
       if (materialNodes.length > 0) {
         await applyResearchPrep(promptText, materialNodes, materialIds, undefined, false);
       }
-    } else if (workspaceId && strategy.kind === 'create') {
-      await applyResearchPrep(promptText, [], [], undefined, true);
+    } else {
+      const citedBlock = formatCanvasCitedEntitiesContext(draftCitedEntities);
+      if (citedBlock) {
+        promptText = [citedBlock, '[当前问题]', promptText].join('\n\n');
+      }
+      if (workspaceId && strategy.kind === 'create') {
+        await applyResearchPrep(promptText, [], [], undefined, true);
+      }
     }
   }
 

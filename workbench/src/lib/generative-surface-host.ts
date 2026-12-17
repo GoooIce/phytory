@@ -22,7 +22,12 @@ import {
   buildComposedReportArtifactCard,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import { openBranchDraft, openThoughtDraft } from './canvas-draft-store.ts';
+import {
+  citeEntityToCanvasDraft,
+  openBranchDraft,
+  openThoughtDraft,
+} from './canvas-draft-store.ts';
+import { normalizeCanvasCitedEntity } from './execution-context.ts';
 import {
   canWriteGraph,
   type GraphWriteLockState,
@@ -530,9 +535,32 @@ export function dispatchGenerativeSurfaceIntent(
   }
 
   const locale = target.locale ?? liveState.locale;
-  const draftPrompt = intent.type === 'cite_entity'
-    ? formatCanvasEntityCitationFollowupPrompt(intent.entity, locale)
-    : intent.prompt;
+
+  if (intent.type === 'cite_entity') {
+    const citedEntity = normalizeCanvasCitedEntity(
+      {
+        key: intent.entity.key,
+        value: intent.entity.value,
+        label: intent.entity.label,
+        ...(intent.entity.key === 'view' ? { viewId: intent.entity.value } : {}),
+        sourceNodeId: target.nodeId,
+      },
+      locale,
+    );
+    if (!citedEntity) return { status: 'ignored' };
+    try {
+      const { draftId } = citeEntityToCanvasDraft(target.nodeId, citedEntity, {
+        selectDraft: false,
+      });
+      target.onCloseFullscreen?.();
+      return { status: 'spawned', draftId };
+    } catch (err) {
+      wbStore.getState().notify('error', err instanceof Error ? err.message : String(err));
+      return { status: 'error' };
+    }
+  }
+
+  const draftPrompt = intent.prompt;
 
   try {
     if (selfNode.data.canvasResearchView === undefined) {
@@ -907,7 +935,7 @@ export function citeCanvasUiFence(
       entity: {
         key: cleanViewId ? 'view' : 'block',
         value: cleanViewId ?? `#${payload.blockIndex + 1}`,
-        label: cleanTitle ?? cleanViewId ?? fallbackLabel,
+        label: cleanTitle ?? fallbackLabel,
       },
     },
     target,
@@ -923,16 +951,19 @@ export function citeCanvasArtifactFence(
   target: CanvasNodeHostTarget,
   deps?: GenerativeSurfaceHostDeps,
 ): GenerativeSurfaceIntentDispatchResult {
+  const wbStore = deps?.workbenchStore ?? useWorkbench;
+  const locale = target.locale ?? wbStore.getState().locale;
   const cleanViewId = normalizeNonEmpty(payload.descriptor.viewId);
   const cleanArtifactId = normalizeNonEmpty(payload.descriptor.artifactId) ?? `artifact-${payload.blockIndex + 1}`;
   const cleanTitle = normalizeNonEmpty(payload.descriptor.title);
+  const fallbackLabel = locale === 'en' ? 'Micro-App' : '生成式微应用';
   return dispatchGenerativeSurfaceIntent(
     {
       type: 'cite_entity',
       entity: {
         key: cleanViewId ? 'view' : 'artifact',
         value: cleanViewId ?? cleanArtifactId,
-        label: cleanTitle ?? cleanViewId ?? cleanArtifactId,
+        label: cleanTitle ?? fallbackLabel,
       },
     },
     target,

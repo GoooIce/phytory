@@ -245,7 +245,12 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     : copy.newConversationDraftPending;
   const sanitizedDraftText = sanitizeOverviewDraftText(draft.branchDraftText);
   const sanitizedTitle = sanitizeOverviewDraftText(title);
-  const draftPreview = sanitizedDraftText || sanitizedTitle || draftPendingPlaceholder;
+  const isEmptyInlineDraft = inlineDraft && draft.branchDraftText !== undefined && sanitizedDraftText === '';
+  const draftPreview = isEmptyInlineDraft
+    ? draftPendingPlaceholder
+    : (sanitizedDraftText || sanitizedTitle || draftPendingPlaceholder);
+  const cardAriaLabel = verification?.label
+    ?? (isEmptyInlineDraft ? (draftHeaderLabel ?? copy.untitledDraft) : (sanitizedDraftText || title));
   const draftInspection = !sent && !identityMismatch && projectId
     ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
@@ -277,7 +282,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
-      aria-label={copy.cardAria(verification?.label ?? title)}
+      aria-label={copy.cardAria(cardAriaLabel)}
       aria-current={selected ? 'true' : undefined}
       onClick={() => useWorkbench.getState().select(id)}
       onDoubleClick={(event) => {

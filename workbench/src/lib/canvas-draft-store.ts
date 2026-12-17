@@ -6,6 +6,8 @@ import {
 } from '../store.ts';
 import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
 import {
+  findReusableUnsentBranchDraft,
+  findReusableUnsentComposedDraft,
   hasAncestorContext,
   isBranchReferenceEdge,
   isInlineThoughtDraft,
@@ -13,6 +15,7 @@ import {
   notifyDraftPassModeChanged,
   submitsBranchKey,
   wireReferenceToFollowUpInGraph,
+  type CanvasCitedEntity,
   type CanvasQuestionDraft,
 } from './canvas-drafts.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
@@ -51,7 +54,13 @@ export function saveCanvasQuestionDraft(
 
 /** Start an inline root thought card directly on the canvas. */
 export function openThoughtDraft(
-  options: { position?: { x: number; y: number }; initialText?: string; store?: WorkbenchStoreInstance } = {},
+  options: {
+    position?: { x: number; y: number };
+    initialText?: string;
+    citedEntities?: readonly CanvasCitedEntity[];
+    selectDraft?: boolean;
+    store?: WorkbenchStoreInstance;
+  } = {},
 ): string {
   const wb = options.store ?? defaultWorkbench;
   const state = wb.store.getState();
@@ -59,8 +68,13 @@ export function openThoughtDraft(
     throw new Error('请先打开或新建一个可编辑的画布');
   }
   const res = commitCanvasDraftCommand(
-    { type: 'create-thought', position: options.position, initialText: options.initialText },
-    { focusDraftInput: true, selectDraft: true, store: wb },
+    {
+      type: 'create-thought',
+      position: options.position,
+      initialText: options.initialText,
+      citedEntities: options.citedEntities,
+    },
+    { focusDraftInput: true, selectDraft: options.selectDraft ?? true, store: wb },
   );
   return res.draftId!;
 }
@@ -107,6 +121,8 @@ export function openBranchDraft(
     researchMode?: 'thought' | 'evidence';
     limits?: { maxCalls: number; deadlineMs: number };
     contextPassMode?: ContextPassMode;
+    citedEntities?: readonly CanvasCitedEntity[];
+    selectDraft?: boolean;
     store?: WorkbenchStoreInstance;
   } = {},
 ): string {
@@ -124,10 +140,131 @@ export function openBranchDraft(
       researchMode: options.researchMode,
       limits: options.limits,
       contextPassMode: options.contextPassMode,
+      citedEntities: options.citedEntities,
     },
-    { focusDraftInput: true, selectDraft: true, store: wb },
+    { focusDraftInput: true, selectDraft: options.selectDraft ?? true, store: wb },
   );
   return res.draftId!;
+}
+
+/** Append a structured Citation Item to an existing unsent Canvas draft, deduping by `key + value`. */
+export function addDraftCitedEntity(
+  nodeId: string,
+  entity: CanvasCitedEntity,
+  options: {
+    selectDraft?: boolean;
+    focusDraftInput?: boolean;
+    store?: WorkbenchStoreInstance;
+  } = {},
+): { draftId: string; deduplicated: boolean } {
+  const wb = options.store ?? defaultWorkbench;
+  const state = wb.store.getState();
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
+    throw new Error('只能修改当前画布中尚未发送的草稿');
+  }
+  const selectDraft = options.selectDraft ?? false;
+  const focusDraftInput = options.focusDraftInput ?? true;
+  const res = commitCanvasDraftCommand(
+    { type: 'add-cited-entity', nodeId, entity },
+    { recordHistory: true, selectDraft, focusDraftInput, store: wb },
+  );
+  if (res.noOp && focusDraftInput) {
+    wb.store.getState().focusNode(nodeId, {
+      draftInput: true,
+      ...(selectDraft ? {} : { preserveSelection: true }),
+    });
+  }
+  return { draftId: res.draftId ?? nodeId, deduplicated: Boolean(res.noOp) };
+}
+
+/** Remove one structured Citation Item from an unsent Canvas draft by `key + value`. */
+export function removeDraftCitedEntity(
+  nodeId: string,
+  key: string,
+  value: string,
+  options: { store?: WorkbenchStoreInstance } = {},
+): void {
+  const wb = options.store ?? defaultWorkbench;
+  const state = wb.store.getState();
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
+    throw new Error('只能修改当前画布中尚未发送的草稿');
+  }
+  commitCanvasDraftCommand(
+    { type: 'remove-cited-entity', nodeId, key, value },
+    { recordHistory: true, selectDraft: false, focusDraftInput: false, store: wb },
+  );
+}
+
+/**
+ * Attach a structured Citation Item to an existing unsent draft for `sourceNodeId` (reusing & deduping),
+ * or spawn a new empty-body draft with the Citation Item attached without hijacking drawer focus (#281).
+ */
+export function citeEntityToCanvasDraft(
+  sourceNodeId: string,
+  entity: CanvasCitedEntity,
+  options: {
+    selectDraft?: boolean;
+    position?: { x: number; y: number };
+    store?: WorkbenchStoreInstance;
+  } = {},
+): { draftId: string; reused: boolean; deduplicated: boolean } {
+  const wb = options.store ?? defaultWorkbench;
+  const state = wb.store.getState();
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok || !state.projectId) {
+    throw new Error('请先打开或新建一个可编辑的画布');
+  }
+  const sourceNode = state.nodes.find((item) => item.id === sourceNodeId && !item.data.archived);
+  if (!sourceNode) {
+    throw new Error('来源节点已不存在');
+  }
+  const selectDraft = options.selectDraft ?? false;
+
+  if (sourceNode.data.canvasResearchView === undefined) {
+    const existing = findReusableUnsentBranchDraft(sourceNodeId, state.nodes, state.projectId);
+    if (existing) {
+      const added = addDraftCitedEntity(existing.id, entity, {
+        selectDraft,
+        focusDraftInput: true,
+        store: wb,
+      });
+      return { draftId: added.draftId, reused: true, deduplicated: added.deduplicated };
+    }
+    const draftId = openBranchDraft(sourceNodeId, {
+      initialGoal: '',
+      citedEntities: [entity],
+      position: options.position,
+      selectDraft,
+      store: wb,
+    });
+    return { draftId, reused: false, deduplicated: false };
+  }
+
+  const existingComposedDraft = findReusableUnsentComposedDraft(
+    sourceNodeId,
+    state.nodes,
+    state.edges,
+    state.projectId,
+  );
+  if (existingComposedDraft) {
+    const added = addDraftCitedEntity(existingComposedDraft.id, entity, {
+      selectDraft,
+      focusDraftInput: true,
+      store: wb,
+    });
+    return { draftId: added.draftId, reused: true, deduplicated: added.deduplicated };
+  }
+  const draftId = openThoughtDraft({
+    initialText: '',
+    citedEntities: [entity],
+    position: options.position ?? {
+      x: Math.round(sourceNode.position.x + 480),
+      y: Math.round(sourceNode.position.y),
+    },
+    selectDraft,
+    store: wb,
+  });
+  wb.store.getState().addProvenanceEdge(sourceNodeId, draftId);
+  return { draftId, reused: false, deduplicated: false };
 }
 
 /** Land an inline revision follow-up card directly on canvas from CanvasExecutionPanel 「准备新修订」. */

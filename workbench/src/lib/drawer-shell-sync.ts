@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { getCanvasCopy, localizeStepKind } from './canvas-i18n.ts';
 import { getWorkItemCardCopy } from './canvas-specialty-i18n.ts';
 import { savedCanvasView } from './canvas-composed-view.ts';
+import { isUnsentCanvasDraftNode } from './canvas-drafts.ts';
 import { readAnswerChartExcerpt } from './figures/chart-node-projection.ts';
 import {
   getDefaultHostEnvironmentPort,
@@ -123,6 +124,21 @@ export function resolveDrawerNodeIdentity(
 
   if (data.kind === 'thought') {
     const kindLabel = localizeStepKind('thought', locale);
+    if (isUnsentCanvasDraftNode(node)) {
+      const draft = data.questionDraft!;
+      const isFollowUpDraft = Boolean(
+        draft.branchParentNodeId
+        || draft.sourceNodeIds.length > 0
+        || draft.intent === 'branch'
+        || draft.intent === 'continue'
+        || draft.intent === 'fan-in',
+      );
+      return {
+        kindLabel,
+        title: alias ?? (isFollowUpDraft ? copy.draft.followUpDraft : copy.draft.newConversationDraft),
+        kindTone: 'thought',
+      };
+    }
     const resolved = resolveThoughtNodeSemanticTitle(data, copy.drawer.title);
     return {
       kindLabel,

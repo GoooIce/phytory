@@ -33,6 +33,8 @@ export interface ComputeCanvasSafeRectInput {
   inspectorWidth: number;
   toastOpen: boolean;
   executionPanelLeft?: number | null;
+  /** Optional height reserved from wrapper bottom for floating bottom HUD controls (e.g. zoom pill). */
+  bottomHudHeight?: number;
 }
 
 const DEFAULT_EDGE_PAD = 24;
@@ -49,7 +51,12 @@ export function isInspectorOverlayWidth(surfaceWidth: number): boolean {
 export function computeCanvasSafeRect(input: ComputeCanvasSafeRectInput): CanvasSafeRect {
   const pad = DEFAULT_EDGE_PAD;
   const topPad = pad;
-  const bottomPad = input.toastOpen ? 96 : pad;
+  const hudBottomPad = typeof input.bottomHudHeight === 'number'
+    && Number.isFinite(input.bottomHudHeight)
+    && input.bottomHudHeight > 0
+    ? Math.ceil(input.bottomHudHeight) + 16
+    : pad;
+  const bottomPad = Math.max(input.toastOpen ? 96 : pad, hudBottomPad);
 
   let visibleWidth = input.wrapperRect.width;
   const wrapperRight = input.wrapperRect.right ?? (input.wrapperRect.left + input.wrapperRect.width);
@@ -154,6 +161,9 @@ export function computeFocusNodeViewport(
   }
   if (typeof options.targetZoom !== 'number' && width * zoom > availableWidth) {
     zoom = clamp(Math.min(zoom, availableWidth / width));
+  }
+  if (typeof options.targetZoom !== 'number' && height * zoom > availableHeight) {
+    zoom = clamp(Math.min(zoom, availableHeight / height));
   }
 
   return {

@@ -2898,10 +2898,17 @@ test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summa
     if (nodeCiteRes.status === 'spawned') {
       const child = useWorkbench.getState().nodes.find((n) => n.id === nodeCiteRes.draftId);
       assert.ok(child, 'canvas-node @CiteEntity must spawn an editable follow-up branch draft');
-      const draftText = child.data.questionDraft?.branchDraftText ?? child.data.question ?? '';
-      assert.match(draftText, /样本 S-101/);
-      assert.match(draftText, /sample=S-101/);
+      const draftText = child.data.questionDraft?.branchDraftText ?? '';
+      assert.equal(draftText, '', 'canvas-node @CiteEntity must keep draft textarea empty without leaking slug text');
+      assert.doesNotMatch(draftText, /sample=S-101/);
+      assert.deepEqual(child.data.questionDraft?.citedEntities, [
+        { key: 'sample', value: 'S-101', label: '样本 S-101', sourceNodeId: genNode.id },
+      ]);
       assert.equal(child.data.dshTurnState ?? 'idle', 'idle');
+      // Preserves selection on source node so right drawer stays anchored while focusing draft input
+      assert.equal(useWorkbench.getState().focusRequest?.id, nodeCiteRes.draftId);
+      assert.equal(useWorkbench.getState().focusRequest?.draftInput, true);
+      assert.equal(useWorkbench.getState().focusRequest?.preserveSelection, true);
     }
 
     const composedCiteRes = dispatchGenerativeSurfaceIntent(citeIntent, canvasComposedTarget);
@@ -2909,8 +2916,11 @@ test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summa
     if (composedCiteRes.status === 'spawned') {
       const child = useWorkbench.getState().nodes.find((n) => n.id === composedCiteRes.draftId);
       assert.ok(child, 'canvas-composed @CiteEntity must spawn an editable follow-up draft');
-      const draftText = child.data.questionDraft?.branchDraftText ?? child.data.questionDraft?.branchQuestionText ?? child.data.question ?? '';
-      assert.match(draftText, /样本 S-101/);
+      const draftText = child.data.questionDraft?.branchDraftText ?? '';
+      assert.equal(draftText, '', 'canvas-composed @CiteEntity must keep draft textarea empty');
+      assert.deepEqual(child.data.questionDraft?.citedEntities, [
+        { key: 'sample', value: 'S-101', label: '样本 S-101', sourceNodeId: composedNode.id },
+      ]);
       assert.ok(
         useWorkbench.getState().edges.some((e) => e.source === composedNode.id && e.target === composedCiteRes.draftId),
         'canvas-composed @CiteEntity must link provenance edge to spawned draft',
@@ -3100,6 +3110,7 @@ test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 
     assert.ok(binding.onCiteArtifactFence, 'canvas-node host binding must expose onCiteArtifactFence');
 
     const beforeCount = useWorkbench.getState().nodes.length;
+    useWorkbench.setState({ selectedId: thoughtNode.id, selectedIds: [thoughtNode.id] });
     binding.onCiteUiFence?.({
       code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1])',
       blockIndex: 1,
@@ -3109,11 +3120,17 @@ test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 
     assert.equal(useWorkbench.getState().nodes.length, beforeCount + 1);
     const uiCitationDraft = useWorkbench.getState().nodes.at(-1);
     assert.ok(uiCitationDraft);
-    const uiDraftText = uiCitationDraft.data.questionDraft?.branchDraftText ?? uiCitationDraft.data.question ?? '';
-    assert.match(uiDraftText, /亚组敏感性分析/);
-    assert.match(uiDraftText, /subgroup-sens/);
+    assert.equal(uiCitationDraft.data.questionDraft?.branchDraftText, '');
+    assert.doesNotMatch(uiCitationDraft.data.question ?? '', /view=|subgroup-sens/);
+    assert.deepEqual(uiCitationDraft.data.questionDraft?.citedEntities, [
+      { key: 'view', value: 'subgroup-sens', label: '亚组敏感性分析', viewId: 'subgroup-sens', sourceNodeId: thoughtNode.id },
+    ]);
+    assert.equal(useWorkbench.getState().selectedId, thoughtNode.id, 'Citing from drawer must not hijack selectedId from source node');
+    assert.equal(useWorkbench.getState().focusRequest?.id, uiCitationDraft.id);
+    assert.equal(useWorkbench.getState().focusRequest?.preserveSelection, true);
     assert.equal(uiCitationDraft.data.dshTurnState ?? 'idle', 'idle');
 
+    // Second citation from the SAME source node reuses the existing unsent branch draft and appends (no duplicate card!)
     binding.onCiteArtifactFence?.({
       descriptor: {
         schemaVersion: 'generative-artifact/1',
@@ -3124,13 +3141,27 @@ test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 
       },
       blockIndex: 2,
     });
-    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 2);
-    const artCitationDraft = useWorkbench.getState().nodes.at(-1);
-    assert.ok(artCitationDraft);
-    const artDraftText = artCitationDraft.data.questionDraft?.branchDraftText ?? artCitationDraft.data.question ?? '';
-    assert.match(artDraftText, /二维涡旋流场/);
-    assert.match(artDraftText, /view-vortex-sim/);
-    assert.equal(artCitationDraft.data.dshTurnState ?? 'idle', 'idle');
+    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 1, 'Subsequent citation from same source node must reuse existing unsent branch draft');
+    const reusedDraft = useWorkbench.getState().nodes.find((n) => n.id === uiCitationDraft.id);
+    assert.ok(reusedDraft);
+    assert.equal(reusedDraft.data.questionDraft?.branchDraftText, '');
+    assert.deepEqual(reusedDraft.data.questionDraft?.citedEntities, [
+      { key: 'view', value: 'subgroup-sens', label: '亚组敏感性分析', viewId: 'subgroup-sens', sourceNodeId: thoughtNode.id },
+      { key: 'view', value: 'view-vortex-sim', label: '二维涡旋流场', viewId: 'view-vortex-sim', sourceNodeId: thoughtNode.id },
+    ]);
+
+    // Repeating the same viewId deduplicates while still focusing the draft input
+    const nonceBeforeDup = useWorkbench.getState().focusRequest?.nonce ?? 0;
+    binding.onCiteUiFence?.({
+      code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sens',
+      title: '亚组敏感性分析',
+    });
+    const afterDup = useWorkbench.getState().nodes.find((n) => n.id === uiCitationDraft.id);
+    assert.equal(afterDup?.data.questionDraft?.citedEntities?.length, 2, 'Duplicate key+value citation must be deduplicated');
+    assert.ok((useWorkbench.getState().focusRequest?.nonce ?? 0) > nonceBeforeDup, 'Deduplicated citation must still focus draft input');
+    assert.equal(afterDup?.data.dshTurnState ?? 'idle', 'idle');
   } finally {
     useSessionStageStore.getState().reset();
     resetWorkbenchStore();

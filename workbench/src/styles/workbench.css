@@ -3190,6 +3190,26 @@
     @apply mt-1 text-[11.5px] text-ink-faint;
   }
 
+  .wb-dsh-strategy-hint[data-dsh-static-missing-session='true'] {
+    @apply text-ink-muted;
+  }
+
+  .wb-draft-cited-items {
+    @apply mb-1.5 flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-draft-cited-item {
+    @apply inline-flex max-w-full items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2.5 py-0.5 text-[11.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-draft-cited-item-label {
+    @apply truncate;
+  }
+
+  .wb-draft-cited-item-remove {
+    @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] leading-none text-botanical hover:bg-botanical/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
   /* ── Workspace Path Relocate Modal & Picker ─────────────────────────────── */
   .wb-relocate-dialog:modal {
     overscroll-behavior: contain;

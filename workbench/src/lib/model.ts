@@ -542,6 +542,17 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
       || typeof goal.text !== 'string' || !goal.text.trim() || goal.text.length > 24000
       || [goal.maxCalls, goal.deadlineMs].some(value => !Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > 2_147_483_647)) return undefined;
   }
+  if (draft.citedEntities !== undefined) {
+    if (!Array.isArray(draft.citedEntities) || !draft.citedEntities.every(entry => {
+      const item = asRecord(entry);
+      return item
+        && typeof item.key === 'string' && item.key.trim() !== ''
+        && typeof item.value === 'string' && item.value.trim() !== ''
+        && typeof item.label === 'string' && item.label.trim() !== ''
+        && (item.viewId === undefined || typeof item.viewId === 'string')
+        && (item.sourceNodeId === undefined || typeof item.sourceNodeId === 'string');
+    })) return undefined;
+  }
   return draft as unknown as CanvasQuestionDraft;
 }
 
