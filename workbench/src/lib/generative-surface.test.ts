@@ -3303,3 +3303,307 @@ test('DataTable options.filterColumn/filterValue treats boolean false Switch sta
   assert.equal(sigOnlyRows.length, 1);
   assert.equal(sigOnlyRows[0].cells[0], 'TP53');
 });
+
+test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling controls, Grid(columns=3) uses container queries without 2+1 orphan voids, and ReportStageBlocksSurface suppresses duplicate generative_layout card titles', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const {
+    ReportStageCard,
+    ReportStageBlocksSurface,
+    shouldRenderStageBlockTitle,
+  } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+
+  // 1. SearchInput + sibling Slider / Switch / FilterSelect markup & Grid(columns=3) container wrapper
+  const controlsCode = [
+    '$cutoff = 0.05',
+    '$query = "TP53"',
+    '$sigOnly = true',
+    '$cohort = "全部"',
+    'sl = Slider("p 值阈值", $cutoff, 0.001, 0.2, 0.005)',
+    'sq = SearchInput("基因检索", $query, "按基因名筛选…")',
+    'sw = Switch("仅看显著项", $sigOnly, "过滤 p < 阈值")',
+    'sel = FilterSelect("队列", $cohort, ["全部", "高危", "低危"])',
+    'g3 = Grid([sl, sq, sw], 3)',
+    'root = Stack([g3, sel])',
+  ].join('\n');
+
+  const controlsHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code: controlsCode, isStreaming: false },
+      locale: 'zh',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-grid-wrap" data-gen-block="Grid"><div class="wb-gen-grid wb-gen-grid--cols-3" data-grid-count="3">/,
+    'Grid(columns=3) must render inside .wb-gen-grid-wrap containment wrapper with data-grid-count',
+  );
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-control wb-gen-search-control nodrag nopan" data-gen-block="SearchInput"><label for="[^"]+" class="wb-gen-control-label">基因检索<\/label><div class="wb-gen-search-field"><input[^>]*type="search"[^>]*autoCorrect="off"[^>]*autoCapitalize="none"[^>]*spellCheck="false"/i,
+    'SearchInput must render label before .wb-gen-search-field with search-safe input attributes',
+  );
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-control wb-gen-select-control nodrag nopan" data-gen-block="FilterSelect">/,
+    'FilterSelect must opt into .wb-gen-select-control for label-above-input control row alignment',
+  );
+
+  // 2. CSS regression assertions for SearchInput alignment and 3-column Grid container queries
+  const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  assert.match(
+    css,
+    /\.wb-gen-search-control,\s*\.wb-gen-select-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;[^}]*justify-content:\s*flex-start;[^}]*flex-wrap:\s*nowrap;[^}]*gap:\s*4px;[^}]*min-inline-size:\s*0;[^}]*\}/s,
+    '.wb-gen-search-control and .wb-gen-select-control must stack label above input with consistent 4px gap',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-search-field\s*\{[^}]*display:\s*flex;[^}]*inline-size:\s*100%;[^}]*\}/s,
+    '.wb-gen-search-field must stretch to full track inline-size',
+  );
+  const searchFieldRule = css.match(/\.wb-gen-search-field\s*\{[^}]*\}/s)?.[0] ?? '';
+  assert.doesNotMatch(
+    searchFieldRule,
+    /flex:\s*1\s+1\s+160px/,
+    '.wb-gen-search-field must not set a vertical flex-basis inside column-flex .wb-gen-search-control',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-switch-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;[^}]*justify-content:\s*flex-start;[^}]*\}/s,
+    '.wb-gen-switch-control must top-align inside control grid rows alongside Slider and SearchInput',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-stack--row:has\(>\s*\.wb-gen-control\)\s*\{[^}]*align-items:\s*flex-start;[^}]*\}/s,
+    'horizontal control rows must align sibling controls from their top label edge',
+  );
+
+  assert.match(
+    css,
+    /\.wb-gen-grid-wrap\s*\{[^}]*inline-size:\s*100%;[^}]*container-type:\s*inline-size;[^}]*container-name:\s*wb-gen-grid;[^}]*\}/s,
+    '.wb-gen-grid-wrap must establish a named inline-size container with definite 100% inline-size',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    '.wb-gen-grid--cols-3 must stay 3-up in wide containers',
+  );
+
+  const gridCq469Idx = css.indexOf('@container wb-gen-grid (max-width: 469px)');
+  const gridCq309Idx = css.indexOf('@container wb-gen-grid (max-width: 309px)');
+  assert.ok(gridCq469Idx >= 0, 'expected @container wb-gen-grid (max-width: 469px) rule');
+  assert.ok(gridCq309Idx > gridCq469Idx, 'expected @container wb-gen-grid (max-width: 309px) to follow (max-width: 469px)');
+
+  const gridCq469Block = css.slice(gridCq469Idx, gridCq309Idx);
+  assert.match(
+    gridCq469Block,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    'narrow .wb-gen-grid--cols-3 must step down to 2 equal columns',
+  );
+  assert.match(
+    gridCq469Block,
+    /\.wb-gen-grid--cols-3\s*>\s*:last-child:nth-child\(odd\)\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*\}/s,
+    'narrow .wb-gen-grid--cols-3 must span an odd trailing child across both columns to prevent a 2+1 orphan void',
+  );
+
+  const gridCq309Block = css.slice(gridCq309Idx, gridCq309Idx + 320);
+  assert.match(
+    gridCq309Block,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*\}/s,
+    'ultra-narrow .wb-gen-grid--cols-3 must stack cleanly into 1 column',
+  );
+  assert.match(
+    gridCq309Block,
+    /\.wb-gen-grid--cols-3\s*>\s*:last-child:nth-child\(odd\)\s*\{[^}]*grid-column:\s*auto;[^}]*\}/s,
+    'ultra-narrow .wb-gen-grid--cols-3 must reset grid-column to auto',
+  );
+
+  // 3. Duplicate title suppression in Overview, Focused View, and Presentation Mode
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'chart', title: '图表' }, '其他标题'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '亚组敏感度探索' }, '亚组敏感度探索'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '  亚组敏感度探索  ' }, '亚组敏感度探索'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '亚组交互筛查' }, '综合研究面板'), true);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '独立块标题' }, null), true);
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-284',
+    phytoryWorkspaceId: 'ws-284',
+    sessionModeWorkspaceId: 'ws-284',
+  });
+
+  const duplicateTitle = '亚组敏感度探索';
+  const duplicateCard = buildComposedReportArtifactCard(
+    {
+      id: 'card-284-dup',
+      title: duplicateTitle,
+      blocks: [
+        {
+          id: 'gen-1',
+          kind: 'generative_layout',
+          title: `  ${duplicateTitle}  `,
+          payload: { code: controlsCode },
+        },
+      ],
+    },
+    { sessionId: 'sess-284' },
+  );
+  assert.ok(duplicateCard);
+
+  const multiBlockCard = buildComposedReportArtifactCard(
+    {
+      id: 'card-284-multi',
+      title: '综合研究面板',
+      blocks: [
+        { id: 'sum-1', kind: 'summary', title: '结论摘要', markdown: '多块卡片保留各自小节标题' },
+        { id: 'gen-1', kind: 'generative_layout', title: '亚组交互筛查', payload: { code: controlsCode } },
+        { id: 'gen-2', kind: 'generative_layout', title: '参数灵敏度', payload: { code: 'm1 = Metric("样本", 42)\nroot = Stack([m1])' } },
+      ],
+    },
+    { sessionId: 'sess-284' },
+  );
+  assert.ok(multiBlockCard);
+
+  const countOccurrences = (haystack: string, needle: string): number =>
+    haystack.split(needle).length - 1;
+
+  try {
+    // 3a. Overview card (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
+    for (const presentationMode of [false, true]) {
+      const overviewHtml = await renderWithLiveStores(
+        React.createElement(ReportStageCard, {
+          card: duplicateCard,
+          pinned: false,
+          cited: false,
+          workspaceId: 'ws-284',
+          presentationMode,
+          locale: 'zh',
+          onFocus: () => {},
+          onCite: () => {},
+          onTogglePin: () => {},
+          onRefresh: () => {},
+          onSendToCanvas: () => {},
+        }),
+      );
+      assert.equal(
+        countOccurrences(overviewHtml, `>${duplicateTitle}<`),
+        1,
+        `Overview card (presentationMode=${presentationMode}) must render title T exactly once`,
+      );
+      assert.match(overviewHtml, new RegExp(`<h2 class="wb-report-stage-card-title">${duplicateTitle}</h2>`));
+      assert.doesNotMatch(overviewHtml, /<h3 class="wb-report-block-title">/);
+    }
+
+    // 3b. Focused View (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
+    for (const presentationMode of [false, true]) {
+      const focusedHtml = await renderWithLiveStores(
+        React.createElement(ReportFocusedView, {
+          card: duplicateCard,
+          pinned: false,
+          cited: false,
+          activeFilters: {},
+          sharedFilters: {},
+          selectedRows: [],
+          workspaceId: 'ws-284',
+          presentationMode,
+          locale: 'zh',
+          onBack: () => {},
+          onTogglePin: () => {},
+          onCite: () => {},
+          onSendToCanvas: () => {},
+          onRefresh: () => {},
+          onToggleRow: () => {},
+          onClearRows: () => {},
+        }),
+      );
+      assert.equal(
+        countOccurrences(focusedHtml, `>${duplicateTitle}<`),
+        1,
+        `Focused view (presentationMode=${presentationMode}) must render title T exactly once`,
+      );
+      assert.match(focusedHtml, new RegExp(`<h2 class="wb-report-focused-title">${duplicateTitle}</h2>`));
+      assert.doesNotMatch(focusedHtml, /<h3 class="wb-report-block-title">/);
+    }
+
+    // 3c. Multi-block card with distinct sub-block titles preserves all distinct <h3> headings in Overview, Focused, and Presentation Mode
+    const multiOverviewHtml = await renderWithLiveStores(
+      React.createElement(ReportStageCard, {
+        card: multiBlockCard,
+        pinned: false,
+        cited: false,
+        workspaceId: 'ws-284',
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      }),
+    );
+    assert.match(multiOverviewHtml, /<h2 class="wb-report-stage-card-title">综合研究面板<\/h2>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
+
+    const multiPresentationHtml = await renderWithLiveStores(
+      React.createElement(ReportFocusedView, {
+        card: multiBlockCard,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        sharedFilters: {},
+        selectedRows: [],
+        workspaceId: 'ws-284',
+        presentationMode: true,
+        locale: 'zh',
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      }),
+    );
+    assert.match(multiPresentationHtml, /<h2 class="wb-report-focused-title">综合研究面板<\/h2>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
+
+    // 3d. Direct ReportStageBlocksSurface honors cardTitle suppression when provided and keeps heading when omitted
+    const suppressedDirectHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: duplicateCard.id,
+        cardTitle: duplicateTitle,
+        blocks: duplicateCard.blocks ?? [],
+        workspaceId: 'ws-284',
+        locale: 'zh',
+      }),
+    );
+    assert.doesNotMatch(suppressedDirectHtml, /<h3 class="wb-report-block-title">/);
+
+    const standaloneDirectHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: duplicateCard.id,
+        blocks: duplicateCard.blocks ?? [],
+        workspaceId: 'ws-284',
+        locale: 'zh',
+      }),
+    );
+    assert.match(standaloneDirectHtml, /<h3 class="wb-report-block-title">\s*亚组敏感度探索\s*<\/h3>/);
+  } finally {
+    resetWorkbenchStore();
+    useSessionStageStore.getState().reset();
+  }
+});

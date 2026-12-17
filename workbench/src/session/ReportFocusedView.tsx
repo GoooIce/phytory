@@ -643,6 +643,7 @@ export function ReportFocusedView({
             {blocks.length > 0 ? (
               <ReportStageBlocksSurface
                 cardId={card.id}
+                cardTitle={card.title}
                 blocks={blocks}
                 focused
                 locale={locale}

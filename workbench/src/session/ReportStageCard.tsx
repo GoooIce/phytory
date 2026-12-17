@@ -56,6 +56,7 @@ import {
 
 interface StageSurfaceRenderContext {
   cardId: string;
+  cardTitle?: string | null;
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
@@ -521,6 +522,26 @@ function StageExtensionBlockRenderer({
   );
 }
 
+function normalizeStageHeadingText(title?: string | null): string {
+  return typeof title === 'string' ? title.trim().replace(/\s+/g, ' ') : '';
+}
+
+export function shouldRenderStageBlockTitle(
+  block: Pick<ReportStageBlock, 'kind' | 'title'>,
+  cardTitle?: string | null,
+): boolean {
+  const blockHeading = normalizeStageHeadingText(block.title);
+  if (!blockHeading) return false;
+  if (block.kind === 'chart') return false;
+  if (block.kind === 'generative_layout') {
+    const parentHeading = normalizeStageHeadingText(cardTitle);
+    if (parentHeading && blockHeading === parentHeading) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function StageBlockSurfaceSlot({
   block,
   ctx,
@@ -644,7 +665,7 @@ function StageBlockSurfaceSlot({
       data-report-block-id={block.id}
       data-report-block-kind={block.kind}
     >
-      {block.title && block.kind !== 'chart' ? (
+      {shouldRenderStageBlockTitle(block, ctx.cardTitle) ? (
         <h3 className="wb-report-block-title">{block.title}</h3>
       ) : null}
       {body}
@@ -685,6 +706,7 @@ export function dispatchReportStageSurfaceIntent(
  */
 export function ReportStageBlocksSurface({
   cardId,
+  cardTitle = null,
   blocks,
   focused = false,
   locale = 'zh',
@@ -706,6 +728,7 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent,
 }: {
   cardId: string;
+  cardTitle?: string | null;
   blocks: readonly ReportStageBlock[];
   focused?: boolean;
   locale?: WorkbenchLocale;
@@ -767,6 +790,7 @@ export function ReportStageBlocksSurface({
 
   const surfaceCtx: StageSurfaceRenderContext = {
     cardId,
+    cardTitle,
     focused,
     locale,
     readOnly: stageHostBinding.readOnly,
@@ -1255,6 +1279,7 @@ export function ReportStageCard({
         ) : hasContent ? (
           <ReportStageBlocksSurface
             cardId={card.id}
+            cardTitle={card.title}
             blocks={blocks}
             focused={false}
             locale={locale}

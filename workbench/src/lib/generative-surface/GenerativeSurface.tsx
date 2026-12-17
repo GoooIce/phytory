@@ -843,7 +843,7 @@ function GenFilterSelectWidget({
   const current = binding.value !== undefined && binding.value !== null ? String(binding.value) : (normalized[0]?.value ?? '');
 
   return (
-    <div className="wb-gen-control nodrag nopan" data-gen-block="FilterSelect">
+    <div className="wb-gen-control wb-gen-select-control nodrag nopan" data-gen-block="FilterSelect">
       <label htmlFor={selectId} className="wb-gen-control-label">
         {label}
       </label>
@@ -1017,6 +1017,9 @@ function GenSearchInputWidget({
           className="wb-gen-search-input"
           value={current}
           maxLength={MAX_PHYTORY_UI_SEARCH_QUERY_CHARS}
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
           placeholder={placeholder || (locale === 'en' ? 'Filter keywords…' : '输入关键词过滤…')}
           data-gen-search-input={binding.stateKey}
           onChange={(event) => {
@@ -1304,11 +1307,13 @@ export function createExplorationCatalog<TContext = unknown>(
         columns: z.number().int().min(1).max(4).optional(),
       }),
       render: ({ props, renderChildren }) => (
-        <div
-          className={`wb-gen-grid wb-gen-grid--cols-${props.columns ?? 2}`}
-          data-gen-block="Grid"
-        >
-          {renderChildren(props.children)}
+        <div className="wb-gen-grid-wrap" data-gen-block="Grid">
+          <div
+            className={`wb-gen-grid wb-gen-grid--cols-${props.columns ?? 2}`}
+            data-grid-count={props.children.length}
+          >
+            {renderChildren(props.children)}
+          </div>
         </div>
       ),
     }),
