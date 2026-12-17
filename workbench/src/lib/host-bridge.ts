@@ -10,17 +10,20 @@ import {
   WORKBENCH_STATE_PATHS,
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 import {
-  fetchDynamicSkillAudit,
+  fetchFastDecisionModels,
   mountDynamicDomainSkills,
   type ActiveStageViewInput,
   type ActiveStageViewSummary,
-  type DynamicSkillAuditEntry,
   type DynamicSkillDriver,
   type DynamicSkillMountClientDeps,
   type DynamicSkillMountPhase,
   type DynamicSkillMountRequest,
   type DynamicSkillMountResult,
   type DynamicSkillRouteKind,
+  type FastDecisionFetchResult,
+  type FastDecisionModelDescriptor,
+  type FastDecisionModelsSnapshot,
+  type FetchFastDecisionModelsOptions,
   type MountedSkillSummary,
   type TurnUiRoutingDecision,
 } from './pre-turn-routing.ts';
@@ -1789,17 +1792,20 @@ export async function hostVersion(): Promise<{ version: string | null; latest: s
 }
 
 export {
-  fetchDynamicSkillAudit,
+  fetchFastDecisionModels,
   mountDynamicDomainSkills,
   type ActiveStageViewInput,
   type ActiveStageViewSummary,
-  type DynamicSkillAuditEntry,
   type DynamicSkillDriver,
   type DynamicSkillMountClientDeps,
   type DynamicSkillMountPhase,
   type DynamicSkillMountRequest,
   type DynamicSkillMountResult,
   type DynamicSkillRouteKind,
+  type FastDecisionFetchResult,
+  type FastDecisionModelDescriptor,
+  type FastDecisionModelsSnapshot,
+  type FetchFastDecisionModelsOptions,
   type MountedSkillSummary,
   type TurnUiRoutingDecision,
 };

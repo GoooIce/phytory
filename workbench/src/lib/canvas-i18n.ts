@@ -382,9 +382,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       moveBlockUp: en ? 'Move block up' : '块前移（末项上移）',
       moveBlockDown: en ? 'Move block down' : '块后移（首项下移）',
       hideComposedView: en ? 'Hide view' : '撤下视图',
-      switchToCompact: en ? 'Switch to compact text' : '切换为精简原文',
-      switchToInteractive: en ? 'Switch to interactive view' : '切换为交互视图',
-      reevaluateCardView: en ? 'Re-evaluate card view' : '重新决策卡面视图',
       overrideChannel: en ? 'Override execution channel…' : '覆盖本节点执行通道…',
       overrideChannelTitle: en ? 'Override execution channel' : '覆盖本节点执行通道',
       overrideModel: en ? 'Model' : '模型',
@@ -466,18 +463,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       rejectedDefaultReason: en
         ? ': Marked as an excluded branch (kept on canvas only)'
         : '：已标记为排除分支，仅保留在画布思维层',
-      cardViewGroupAria: en ? 'Card view mode' : '卡面视图模式',
-      cardViewInteractive: en ? 'Interactive' : '交互视图',
-      cardViewCompact: en ? 'Compact text' : '精简原文',
-      cardViewCaption: (count: number) => (en ? `${count} blocks · Full text in drawer` : `已选 ${count} 块 · 完整内容见右侧`),
-      cardViewMeta: (driver: string, count: number, usedCount: number) => (
-        en
-          ? `${driver} · ${count} blocks${usedCount > 0 ? ` · ${usedCount} sources` : ''}`
-          : `${driver} · ${count} 块${usedCount > 0 ? ` · 引用 ${usedCount} 份来源` : ''}`
-      ),
-      driverNative: en ? 'Native' : '原生决策',
-      driverLight: en ? 'Light' : '轻量决策',
-      driverDeterministic: en ? 'Preview' : '确定性预览',
       viewFullContent: en ? 'View full content →' : '查看完整内容 →',
       runningFallback: en ? 'Calling model and tools…' : '正在调用模型与工具，请稍候…',
       stop: en ? 'Stop' : '停止',

@@ -26,11 +26,10 @@ import {
   createDesktopReleaseController,
 } from './desktop-release-slice.ts';
 import {
-  createAutoTitlingDiagnosticsController,
-  createCardViewDiagnosticsController,
+  createFastDecisionProbesController,
   createHostDiagnosticsController,
-  deriveCardViewRoutingState,
-  validateCardViewCustomEndpointInput,
+  deriveFastDecisionRoutingState,
+  validateFastDecisionCustomEndpointInput,
 } from './diagnostics-and-probes-slice.ts';
 import {
   computeModelChannelSelection,
@@ -227,33 +226,16 @@ test('WorkspaceConventionsController loads bound workspace convention, persists 
   });
 });
 
-// ── 4. Auto-Titling, Card View & Host Diagnostics Slice ──────────────────────
+// ── 4. Fast Decision Engine Probes & Host Diagnostics Slice ──────────────────
 
-test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titling audit, and card-view routing without test-only props', async () => {
+test('Diagnostics & Probes controllers load/refresh host diagnostics and Fast Decision Engine model discovery without retired audit ledgers', async () => {
   const env = createInMemoryHostEnvironmentPort({
     readHostDiagnostics: async () => ({
       version: { version: '2.4.0', latest: '2.5.0' },
       sessionCount: 7,
       error: null,
     }),
-    titleClient: {
-      fetchAuditSummary: async () => ({
-        ok: true,
-        data: {
-          ok: true,
-          totalCalls: 5,
-          renamedCount: 4,
-          keptCount: 1,
-          lockedCount: 0,
-          fallbackCount: 0,
-          errorCount: 0,
-          totalInputTokens: 900,
-          totalOutputTokens: 60,
-          recentEvents: [],
-        },
-      }),
-    },
-    cardViewClient: {
+    fastDecisionClient: {
       fetchModels: async () => ({
         ok: true,
         data: {
@@ -262,22 +244,6 @@ test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titli
           magpieOrigin: 'http://127.0.0.1:3425',
           decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
           llmFallbackAvailable: true,
-        },
-      }),
-      fetchAudit: async () => ({
-        ok: true,
-        data: {
-          ok: true,
-          totalCalls: 10,
-          upgradedCount: 6,
-          keptCompactCount: 4,
-          fallbackCount: 0,
-          errorCount: 0,
-          driverCounts: { decisions: 10, systemone: 0, llm: 0, fallback: 0 },
-          avgDurationMs: 120,
-          totalInputTokens: 400,
-          totalOutputTokens: 0,
-          recentEvents: [],
         },
       }),
     },
@@ -291,35 +257,28 @@ test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titli
     error: null,
   });
 
-  const titleDiag = createAutoTitlingDiagnosticsController(env);
-  await titleDiag.loadAudit();
-  assert.equal(titleDiag.getSnapshot().loading, false);
-  assert.equal(titleDiag.getSnapshot().result?.ok, true);
+  const fastProbe = createFastDecisionProbesController(env);
+  await fastProbe.probeModels(false);
+  const probeSnap = fastProbe.getSnapshot();
+  assert.equal(probeSnap.modelsProbing, false);
 
-  const cardDiag = createCardViewDiagnosticsController(env);
-  await Promise.all([cardDiag.probeModels(false), cardDiag.loadAudit()]);
-  const cardSnap = cardDiag.getSnapshot();
-  assert.equal(cardSnap.modelsProbing, false);
-  assert.equal(cardSnap.auditLoading, false);
-
-  const routing = deriveCardViewRoutingState({
-    enabled: true,
+  const routing = deriveFastDecisionRoutingState({
     strategy: 'auto',
     decisionModel: '',
     fallbackModel: '',
     customEndpoint: '',
-    modelsResult: cardSnap.modelsResult,
+    modelsResult: probeSnap.modelsResult,
     modelCatalog: env.catalog.getModelCatalogSnapshot().catalog,
     locale: 'zh',
   });
   assert.equal(routing.magpieTierState.tone, 'ready');
-  assert.equal(routing.auditStatusPill.tone, 'native');
+  assert.equal(routing.statusPill.tone, 'native');
   assert.equal(routing.effectiveSelectedDecisionModel, 'clef-flash');
 
   // Custom endpoint validation rejects credentials & query strings, accepts clean http(s)
-  assert.equal(validateCardViewCustomEndpointInput('http://user:pass@127.0.0.1:8094', 'zh').ok, false);
-  assert.equal(validateCardViewCustomEndpointInput('http://127.0.0.1:8094?foo=1', 'en').ok, false);
-  const validEp = validateCardViewCustomEndpointInput('http://127.0.0.1:8094/', 'zh');
+  assert.equal(validateFastDecisionCustomEndpointInput('http://user:pass@127.0.0.1:8094', 'zh').ok, false);
+  assert.equal(validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094?foo=1', 'en').ok, false);
+  const validEp = validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094/', 'zh');
   assert.equal(validEp.ok, true);
   if (validEp.ok) assert.equal(validEp.normalized, 'http://127.0.0.1:8094');
 });
@@ -667,22 +626,7 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     }),
     canOpenModelConnection: () => true,
     openModelConnection: () => true,
-    initialTitleAudit: {
-      ok: true,
-      data: {
-        ok: true,
-        totalCalls: 9,
-        renamedCount: 7,
-        keptCount: 2,
-        lockedCount: 0,
-        fallbackCount: 0,
-        errorCount: 0,
-        totalInputTokens: 1200,
-        totalOutputTokens: 90,
-        recentEvents: [],
-      },
-    },
-    initialCardViewModels: {
+    initialFastDecisionModels: {
       ok: true,
       data: {
         ok: true,
@@ -690,22 +634,6 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
         magpieOrigin: 'http://127.0.0.1:3425',
         decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
         llmFallbackAvailable: true,
-      },
-    },
-    initialCardViewAudit: {
-      ok: true,
-      data: {
-        ok: true,
-        totalCalls: 6,
-        upgradedCount: 4,
-        keptCompactCount: 2,
-        fallbackCount: 0,
-        errorCount: 0,
-        driverCounts: { decisions: 6, systemone: 0, llm: 0, fallback: 0 },
-        avgDurationMs: 110,
-        totalInputTokens: 310,
-        totalOutputTokens: 0,
-        recentEvents: [],
       },
     },
   });
@@ -749,8 +677,11 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     assert.doesNotMatch(html, /data-settings-section="roles"/);
     assert.doesNotMatch(html, /data-settings-section="tutorial"/);
     assert.doesNotMatch(html, /data-settings-section="execution-budget"/);
-    assert.match(html, /data-auto-title-stat="calls"[^>]*>[\s\S]*9/);
-    assert.match(html, /原生决策已激活/);
+    assert.doesNotMatch(html, /data-settings-section="card-interactive-view"/);
+    assert.doesNotMatch(html, /data-auto-title-audit|data-card-view-audit|data-card-view-toggle/);
+    assert.match(html, /data-settings-section="auto-titling"/);
+    assert.match(html, /data-settings-section="fast-decision-engine"/);
+    assert.match(html, /原生快决策已激活/);
     assert.doesNotMatch(html, /data-settings-section="desktop-domain-packs"/);
     assert.match(html, /data-settings-section="desktop-release"/);
   } finally {
