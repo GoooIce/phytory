@@ -3,12 +3,45 @@
  * First-party `phytory-desktop-host` entry launched by Electron main under:
  *   ELECTRON_RUN_AS_NODE=1 <Electron> --expose-internals host-entry.mjs <dshNodeModulesDir> <profileDir> <overlayFile>
  */
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import { getSharedActiveTasksRegistry } from '../../../workbench/dsh/active-tasks-registry.mjs';
 
 const MAX_FATAL_DIAGNOSTIC_CHARS = 64 * 1024;
+
+export function resolveAuthenticatedEntryUrl(ctx, baseUrl) {
+  const entries = [];
+  ctx?.emit?.(ctx.webServer, 'webserver/entry-url', baseUrl, entries);
+  const authenticatedUrl =
+    entries.find((entry) => entry?.open && typeof entry.url === 'string' && entry.url.length > 0)?.url
+    ?? entries.find((entry) => typeof entry?.url === 'string' && entry.url.length > 0)?.url
+    ?? ctx?.connection?.authenticatedUrl?.(baseUrl);
+  if (typeof authenticatedUrl !== 'string' || authenticatedUrl.length === 0) {
+    throw new Error('Failed to resolve authenticated web entry URL from dsh host');
+  }
+  return authenticatedUrl;
+}
+
+export function collectHostIndexInjections(ctx) {
+  const collect = ctx?.webServer?.collectIndexInjections;
+  if (typeof collect !== 'function') return [];
+  const injections = collect.call(ctx.webServer, ctx?.connection?.browserPeer);
+  return Array.isArray(injections) ? injections : [];
+}
+
+function isDirectEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argv1) return false;
+  const entryPath = fileURLToPath(moduleUrl);
+  const resolvedArgv = resolve(argv1);
+  if (resolvedArgv === entryPath) return true;
+  try {
+    return realpathSync(resolvedArgv) === realpathSync(entryPath);
+  } catch {
+    return false;
+  }
+}
 
 function send(msg) {
   return new Promise((resolve, reject) => {
@@ -134,7 +167,7 @@ async function main() {
   bootedCtx = ctx;
 
   const baseUrl = `${ctx.webServer.protocol}//127.0.0.1:${String(ctx.webServer.port)}`;
-  const authenticatedUrl = ctx.connection.authenticatedUrl(baseUrl);
+  const authenticatedUrl = resolveAuthenticatedEntryUrl(ctx, baseUrl);
   const hmrLoaded = Boolean(ctx.get('hmr'));
   const loaderHasInternal = Boolean(ctx.get('loader')?.internal);
 
@@ -145,17 +178,19 @@ async function main() {
     port: ctx.webServer.port,
     hmrLoaded,
     loaderHasInternal,
-    injections: ctx.webServer.collectIndexInjections?.() || [],
+    injections: collectHostIndexInjections(ctx),
   });
 }
 
-main().catch(async (error) => {
-  const message = error instanceof Error ? error.message : String(error);
-  const diagnostic = inspect(error, { depth: 4, maxArrayLength: 50 }).slice(0, MAX_FATAL_DIAGNOSTIC_CHARS);
-  try {
-    await send({ type: 'fatal', message, diagnostic });
-  } catch {}
-  console.error('[phytory-desktop-host] FATAL:', error);
-  process.exitCode = 1;
-  if (process.connected) process.disconnect();
-});
+if (isDirectEntrypoint()) {
+  main().catch(async (error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    const diagnostic = inspect(error, { depth: 4, maxArrayLength: 50 }).slice(0, MAX_FATAL_DIAGNOSTIC_CHARS);
+    try {
+      await send({ type: 'fatal', message, diagnostic });
+    } catch {}
+    console.error('[phytory-desktop-host] FATAL:', error);
+    process.exitCode = 1;
+    if (process.connected) process.disconnect();
+  });
+}

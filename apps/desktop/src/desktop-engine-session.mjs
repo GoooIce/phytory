@@ -69,7 +69,7 @@ export const DEFAULT_RECOVERY_STATUS = Object.freeze({
 });
 
 const SECRET_QUERY_PARAM_RE = /([?&](?:t|token|auth|api[_-]?key|secret|access_token|password)=)([^&\s"'`<>]+)/gi;
-const SESSION_COOKIE_RE = /(\bdsh_session=)([^;\s"'`<>]+)/gi;
+const SESSION_COOKIE_RE = /(\b(?:dsh_session|dsh-auth-[A-Za-z0-9_-]+)=)([^;\s"'`<>]+)/gi;
 const COOKIE_HEADER_RE = /(\bcookie\s*:\s*)([^\r\n]+)/gi;
 const BEARER_TOKEN_RE = /(\b(?:authorization\s*:\s*)?bearer\s+)([A-Za-z0-9._~+/=-]{6,})/gi;
 const SK_API_KEY_RE = /\bsk-[A-Za-z0-9_-]{8,}\b/g;
