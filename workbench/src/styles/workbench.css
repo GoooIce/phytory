@@ -4445,6 +4445,42 @@
     @apply m-0 text-[11.5px] leading-relaxed text-ink-muted;
   }
 
+  .wb-workspace-popover-section {
+    @apply px-1 pt-0.5 text-[11px] font-medium tracking-[0.02em] text-ink-muted;
+  }
+
+  .wb-ungrouped-canvas-bar {
+    @apply flex flex-wrap items-center justify-between gap-2.5 border-b border-line-strong bg-surface/95 px-4 py-2 text-[12px] text-ink;
+  }
+
+  .wb-ungrouped-canvas-copy {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-2;
+  }
+
+  .wb-ungrouped-canvas-badge {
+    @apply inline-flex shrink-0 items-center rounded-full border border-status-warn/30 bg-status-warn-tint px-2 py-0.5 text-[11px] font-semibold text-status-warn;
+  }
+
+  .wb-ungrouped-canvas-desc {
+    @apply min-w-0 text-[12px] leading-snug text-ink-muted;
+  }
+
+  .wb-ungrouped-canvas-empty {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-ungrouped-canvas-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-ungrouped-assign-btn {
+    @apply inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/80 px-2.5 text-[12px] font-medium text-botanical transition-colors duration-150 hover:border-botanical hover:bg-botanical-tint disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-ungrouped-add-btn {
+    @apply inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2.5 text-[12px] font-medium text-ink transition-colors duration-150 hover:border-botanical-line hover:bg-wash disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
   .wb-workspace-popover-list {
     @apply flex max-h-[240px] flex-col gap-0.5 overflow-y-auto py-0.5;
     scrollbar-width: thin;

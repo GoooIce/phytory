@@ -11,7 +11,8 @@ import {
 } from './graph-storage.ts';
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
 import { executeCanvasTitleRegeneration } from './title-actions.ts';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import type { MoveCanvasWorkspaceResult } from './workspace-binding-coordinator.ts';
 import {
   defaultPresentationModeStore,
   isPresentationActiveForContext,
@@ -207,7 +208,7 @@ function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getSt
 /** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
 export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
   const state = useWorkbench.getState();
-  if (!canWriteGraph(state, 'graph-edit').ok) return false;
+  if (!canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
     ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
@@ -397,6 +398,13 @@ export async function deleteSidebarCanvas(projectId: string): Promise<boolean> {
   if (state.ready) return state.deleteCanvas(projectId);
   await deleteWorkbenchProject(projectId);
   return true;
+}
+
+export async function moveSidebarCanvasToWorkspace(
+  projectId: string,
+  workspaceId: string,
+): Promise<MoveCanvasWorkspaceResult> {
+  return defaultWorkspaceBindingCoordinator.moveCanvasToWorkspace(projectId, workspaceId);
 }
 
 export function subscribeSidebarProjects(listener: () => void): () => void {
@@ -596,6 +604,7 @@ export const sidebarBridge = {
   regenerateProjectTitle: regenerateSidebarCanvasTitle,
   archiveProject: archiveSidebarCanvas,
   deleteProject: deleteSidebarCanvas,
+  moveCanvasToWorkspace: moveSidebarCanvasToWorkspace,
   sessionAssociations: readSidebarSessionAssociations,
   subscribeSessionAssociations: subscribeSidebarSessionAssociations,
   referenceSession: referenceSidebarSession,

@@ -32,7 +32,9 @@ import {
   type GraphTransactionStateSlice,
 } from './canvas-graph-transaction.ts';
 import {
+  UNBOUND_WORKSPACE_SENTINEL,
   inheritedCanvasWorkspace,
+  isExplicitlyUnboundCanvasWorkspace,
   readHostDefaultWorkspaceId,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
@@ -163,6 +165,16 @@ export interface PostBindFlushResult {
   probed: boolean;
 }
 
+export interface MoveCanvasWorkspaceResult {
+  ok: boolean;
+  changed: boolean;
+  projectId: string;
+  workspaceId: string | null;
+  bindingEpoch: number;
+  probed: boolean;
+  error?: string;
+}
+
 export interface ReferenceFlushAndReconcileInput {
   projectId: string;
   workspaceId: string;
@@ -245,6 +257,10 @@ export interface WorkspaceBindingCoordinator {
   isBindingCurrent(projectId: string | null, workspaceId: string | null, epoch: number): boolean;
   syncActiveBinding(): void;
   bindProjectWorkspace(projectId: string, workspaceId: string): void;
+  moveCanvasToWorkspace(
+    projectId: string,
+    targetWorkspaceId: string,
+  ): Promise<MoveCanvasWorkspaceResult>;
   runPostBindPipeline(
     projectId: string,
     workspaceId: string,
@@ -374,6 +390,7 @@ export function createWorkspaceBindingCoordinator(config: {
   // Instance-scoped state (replaces module globals from CanvasRoute.tsx:351 & local refs)
   let defaultInitAttempted = false;
   let lastActivatedDefaultWorkspaceId: string | null = null;
+  let suppressBoundEventProjectId: string | null = null;
   const attemptedAutoFlushKeys = new Set<string>();
   const inFlightPipelines = new Map<string, Promise<PostBindFlushResult>>();
   const contentConflictRetries = new Map<string, ContentConflictRetryHandler>();
@@ -439,7 +456,7 @@ export function createWorkspaceBindingCoordinator(config: {
         ok: false,
         changed: false,
         reason: 'workspace-mismatch',
-        message: '快照工作区与当前画布绑定工作区不一致，已丢弃',
+        message: '快照工作区与当前画布所属工作区不一致，已丢弃',
       };
     }
 
@@ -867,7 +884,7 @@ export function createWorkspaceBindingCoordinator(config: {
   function syncNativeDefaultWorkspace(): void {
     if (disposed) return;
     const state = store.getState();
-    if (!canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return;
+    if (!canWriteGraph(state, 'graph-edit', { requireReady: true, allowUngrouped: true }).ok) return;
     const deps = resolveDeps();
     if (!deps.hasHostBridge()) return;
 
@@ -918,6 +935,9 @@ export function createWorkspaceBindingCoordinator(config: {
       if (state.phytoryWorkspaceId !== null) {
         state.setPhytoryWorkspaceId(null);
       }
+      if (state.ungroupedReadOnly) {
+        store.setState({ ungroupedReadOnly: false });
+      }
       if (state.phytorySnapshot !== null && state.source !== 'corpus' && state.source !== 'share') {
         store.setState({ phytorySnapshot: null });
       }
@@ -925,8 +945,16 @@ export function createWorkspaceBindingCoordinator(config: {
     }
     const deps = resolveDeps();
     const bound = deps.resolveBoundWorkspace(state.projectId, state.nodes);
+    const wsState = deps.hasHostBridge() ? readHostWorkspacesState(deps.host) : null;
+    const nextUngroupedReadOnly = bound === null && (
+      isExplicitlyUnboundCanvasWorkspace(state.projectId)
+      || (wsState?.phase === 'ready' && wsState.items.length > 0)
+    );
     if (bound !== state.phytoryWorkspaceId) {
       state.setPhytoryWorkspaceId(bound);
+    }
+    if (Boolean(store.getState().ungroupedReadOnly) !== nextUngroupedReadOnly) {
+      store.setState({ ungroupedReadOnly: nextUngroupedReadOnly });
     }
   }
 
@@ -1058,6 +1086,7 @@ export function createWorkspaceBindingCoordinator(config: {
       const lockOrRouteChanged = state.route !== prev.route
         || state.ready !== prev.ready
         || state.readOnly !== prev.readOnly
+        || state.ungroupedReadOnly !== prev.ungroupedReadOnly
         || state.recordPresentation !== prev.recordPresentation
         || state.switchingProject !== prev.switchingProject
         || state.projectRecovery !== prev.projectRecovery;
@@ -1078,6 +1107,7 @@ export function createWorkspaceBindingCoordinator(config: {
       const targetProjectId = detail?.projectId ?? state.projectId;
       const nextWsId = detail?.workspaceId ? detail.workspaceId.trim() : null;
       if (!targetProjectId) return;
+      if (suppressBoundEventProjectId === targetProjectId) return;
 
       if (state.source === 'project' && state.projectId === targetProjectId) {
         if (state.phytoryWorkspaceId !== nextWsId) {
@@ -1178,6 +1208,134 @@ export function createWorkspaceBindingCoordinator(config: {
         }
       }
     }
+  }
+
+  async function moveCanvasToWorkspace(
+    projectId: string,
+    rawTargetWorkspaceId: string,
+  ): Promise<MoveCanvasWorkspaceResult> {
+    const currentEpoch = getBindingEpoch();
+    const normalizedProjectId = typeof projectId === 'string' ? projectId.trim() : '';
+    if (!normalizedProjectId) {
+      return {
+        ok: false,
+        changed: false,
+        projectId: '',
+        workspaceId: null,
+        bindingEpoch: currentEpoch,
+        probed: false,
+        error: '缺少画布身份',
+      };
+    }
+
+    const targetWorkspaceId = typeof rawTargetWorkspaceId === 'string' ? rawTargetWorkspaceId.trim() : '';
+    if (!targetWorkspaceId || targetWorkspaceId === UNBOUND_WORKSPACE_SENTINEL) {
+      return {
+        ok: false,
+        changed: false,
+        projectId: normalizedProjectId,
+        workspaceId: null,
+        bindingEpoch: currentEpoch,
+        probed: false,
+        error: '请选择有效的目标工作区',
+      };
+    }
+
+    const deps = resolveDeps();
+    if (deps.hasHostBridge()) {
+      const wsState = readHostWorkspacesState(deps.host);
+      if (wsState?.phase === 'ready' && !wsState.items.some((item) => item.workspaceId === targetWorkspaceId)) {
+        return {
+          ok: false,
+          changed: false,
+          projectId: normalizedProjectId,
+          workspaceId: null,
+          bindingEpoch: currentEpoch,
+          probed: false,
+          error: '目标工作区不存在或已移除登记',
+        };
+      }
+    }
+
+    const beforeState = store.getState();
+    const isActiveProject = beforeState.source === 'project' && beforeState.projectId === normalizedProjectId;
+    const previousWorkspaceId = isActiveProject
+      ? beforeState.phytoryWorkspaceId
+      : deps.resolveBoundWorkspace(normalizedProjectId, []);
+
+    if (previousWorkspaceId === targetWorkspaceId) {
+      return {
+        ok: true,
+        changed: false,
+        projectId: normalizedProjectId,
+        workspaceId: targetWorkspaceId,
+        bindingEpoch: currentEpoch,
+        probed: false,
+      };
+    }
+
+    // Persist new ownership and emit workspaceBound for external listeners (sidebar, topbar chip),
+    // while orchestrating active-canvas transition deterministically right here.
+    suppressBoundEventProjectId = normalizedProjectId;
+    try {
+      deps.rememberWorkspace(normalizedProjectId, targetWorkspaceId);
+    } finally {
+      suppressBoundEventProjectId = null;
+    }
+
+    if (!isActiveProject) {
+      return {
+        ok: true,
+        changed: true,
+        projectId: normalizedProjectId,
+        workspaceId: targetWorkspaceId,
+        bindingEpoch: getBindingEpoch(),
+        probed: false,
+      };
+    }
+
+    contentConflictRetries.clear();
+    store.setState({ workItemConflicts: {}, ungroupedReadOnly: false });
+
+    const preUpdateState = store.getState();
+    if (preUpdateState.phytoryWorkspaceId !== targetWorkspaceId) {
+      preUpdateState.setPhytoryWorkspaceId(targetWorkspaceId);
+    } else {
+      bumpBindingEpoch();
+    }
+
+    const afterState = store.getState();
+    const nextEpoch = afterState.bindingEpoch;
+
+    // Clear stale projection nodes belonging to the previous workspace before subscribing to the target.
+    if (
+      afterState.phytorySnapshot !== null
+      && afterState.phytorySnapshot.workspaceId !== targetWorkspaceId
+    ) {
+      applyProjectionSnapshot(null, {
+        projectId: normalizedProjectId,
+        workspaceId: targetWorkspaceId,
+        bindingEpoch: nextEpoch,
+      });
+    }
+
+    syncProjectionSubscription();
+
+    lastProbeKey = `${normalizedProjectId}:${targetWorkspaceId}:${nextEpoch}`;
+    const pipeline = await runPostBindPipeline(normalizedProjectId, targetWorkspaceId, {
+      expectedEpoch: nextEpoch,
+      notifyOnImportFlush: true,
+      force: true,
+    });
+
+    return {
+      ok: true,
+      changed: true,
+      projectId: normalizedProjectId,
+      workspaceId: targetWorkspaceId,
+      bindingEpoch: nextEpoch,
+      probed: pipeline.probed,
+    };
   }
 
   async function refreshActiveSnapshot(): Promise<PhytoryWorkspaceSnapshot | null> {
@@ -1351,6 +1509,7 @@ export function createWorkspaceBindingCoordinator(config: {
     isBindingCurrent,
     syncActiveBinding,
     bindProjectWorkspace,
+    moveCanvasToWorkspace,
     runPostBindPipeline,
     flushAndReconcileReferences,
     commitDiskWriteBack,

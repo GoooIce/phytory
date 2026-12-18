@@ -29,6 +29,14 @@ interface ChromeHarness {
     overviewTierLabel: string;
     overviewTierEnLabel: string;
   };
+  renderUngroupedCanvasStates: () => Promise<{
+    ungroupedZhHtml: string;
+    ungroupedEnHtml: string;
+    assignOk: boolean;
+    assignedWorkspaceId: string | null;
+    ungroupedFlagAfterAssign: boolean;
+    restoredZhHtml: string;
+  }>;
   renderExecutionChannelTriggerStates: () => {
     hostDefaultHtml: string;
     hostDefaultHighHtml: string;
@@ -144,7 +152,10 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       );
 
       rememberCanvasWorkspace('proj-header-chip', '');
-      const unboundHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
+      const unboundHtml = withWorkbenchSsrState({
+        ungroupedReadOnly: true,
+        phytoryWorkspaceId: null,
+      }, () => renderToStaticMarkup(React.createElement(WorkbenchApp)));
       const unboundOpenPopoverEnHtml = withBrowserMock(
         [{ workspaceId: 'ws-salt', title: 'Salt Tolerance Lab', rootPath: '/tmp/ws-salt' }],
         () => withWorkbenchSsrState({
@@ -156,6 +167,8 @@ const harnessPromise = loadPortalAwareTsxHarness(`
           projectId: 'proj-header-chip',
           projectName: 'Salt Tolerance Canvas',
           readOnly: false,
+          ungroupedReadOnly: true,
+          phytoryWorkspaceId: null,
           recordPresentation: false,
           locale: 'en',
           nodes: [],
@@ -306,6 +319,105 @@ const harnessPromise = loadPortalAwareTsxHarness(`
         overviewTierFromZoom,
         overviewTierLabel: tierLabel(overviewTierFromZoom),
         overviewTierEnLabel: tierLabel(overviewTierFromZoom, 'en'),
+      };
+    });
+  }
+
+  export async function renderUngroupedCanvasStates() {
+    const { defaultWorkspaceBindingCoordinator } = await import('../store.ts');
+    const workspaces = [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] },
+      { workspaceId: 'ws-rice', title: '水稻耐盐工作区', path: '/tmp/ws-rice', sessionIds: [] },
+    ];
+    return withBrowserMock(workspaces, async () => {
+      rememberCanvasWorkspace('proj-ungrouped-ssr', '');
+      const ungroupedZhHtml = withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-ungrouped-ssr',
+        projectName: '历史未分组画布',
+        phytoryWorkspaceId: null,
+        ungroupedReadOnly: true,
+        recordPresentation: false,
+        readOnly: false,
+        switchingProject: false,
+        projectRecovery: null,
+        locale: 'zh',
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [{ id: 'n-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '旧探索', response: '结论' } }],
+        edges: [],
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(React.createElement(CanvasRoute)));
+
+      const ungroupedEnHtml = withBrowserMock(
+        [
+          { workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] },
+          { workspaceId: 'ws-lab', title: 'Genomics Lab', path: '/tmp/ws-lab', sessionIds: [] },
+        ],
+        () => withWorkbenchSsrState({
+          ready: true,
+          source: 'project',
+          projectId: 'proj-ungrouped-ssr',
+          projectName: 'Legacy Ungrouped Canvas',
+          phytoryWorkspaceId: null,
+          ungroupedReadOnly: true,
+          recordPresentation: false,
+          readOnly: false,
+          switchingProject: false,
+          projectRecovery: null,
+          locale: 'en',
+          viewport: { x: 0, y: 0, zoom: 1 },
+          nodes: [{ id: 'n-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Old Q', response: 'Old A' } }],
+          edges: [],
+          history: emptyHistory(),
+        }, () => renderToStaticMarkup(React.createElement(CanvasRoute))),
+      );
+
+      // Simulate one-click assignment via coordinator.moveCanvasToWorkspace -> restores full read-write mode
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-ungrouped-ssr',
+        projectName: '历史未分组画布',
+        phytoryWorkspaceId: null,
+        ungroupedReadOnly: true,
+        recordPresentation: false,
+        readOnly: false,
+        switchingProject: false,
+        projectRecovery: null,
+        locale: 'zh',
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [{ id: 'n-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '旧探索', response: '结论' } }],
+        edges: [],
+        history: emptyHistory(),
+      });
+      const assignRes = await defaultWorkspaceBindingCoordinator.moveCanvasToWorkspace('proj-ungrouped-ssr', 'ws-rice');
+      const liveAfterAssign = useWorkbench.getState();
+      const restoredZhHtml = withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-ungrouped-ssr',
+        projectName: '历史未分组画布',
+        phytoryWorkspaceId: liveAfterAssign.phytoryWorkspaceId,
+        ungroupedReadOnly: liveAfterAssign.ungroupedReadOnly,
+        recordPresentation: false,
+        readOnly: false,
+        switchingProject: false,
+        projectRecovery: null,
+        locale: 'zh',
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: liveAfterAssign.nodes,
+        edges: liveAfterAssign.edges,
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(React.createElement(CanvasRoute)));
+
+      return {
+        ungroupedZhHtml,
+        ungroupedEnHtml,
+        assignOk: assignRes.ok,
+        assignedWorkspaceId: liveAfterAssign.phytoryWorkspaceId,
+        ungroupedFlagAfterAssign: liveAfterAssign.ungroupedReadOnly,
+        restoredZhHtml,
       };
     });
   }
@@ -492,7 +604,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   }
 `);
 
-test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and explicit unbound states and clickable list popover', async () => {
+test('WorkbenchApp header mounts WorkspaceBindingChip with clean ownership badge, Move-to-workspace menu (no unbind), and ungrouped fallback (#296)', async () => {
   const harness = await harnessPromise;
   const { boundHtml, unboundHtml, activeAgentHtml, boundOpenPopoverZhHtml, unboundOpenPopoverEnHtml } = harness.renderAppHeaderStates();
 
@@ -507,34 +619,40 @@ test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and ex
 
   const unboundHeader = unboundHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
   assert.match(unboundHeader, /data-header-workspace-chip=""/);
-  assert.match(unboundHeader, /data-workspace-binding-state="unbound"/);
+  assert.match(unboundHeader, /data-workspace-binding-state="ungrouped"/);
   assert.match(unboundHeader, /wb-workspace-chip is-unbound/);
-  assert.match(unboundHeader, /未绑定工作区/);
+  assert.match(unboundHeader, /未分组/);
+  assert.doesNotMatch(unboundHeader, /未绑定工作区/, 'retired 未绑定工作区 label must not appear in header');
 
   const activeAgentHeader = activeAgentHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
   assert.match(activeAgentHeader, /data-agent-activity-pill=""/);
   assert.match(activeAgentHeader, /class="wb-agent-activity-label">1 项待你确认 · 1 运行中<\/span>/);
   assert.doesNotMatch(activeAgentHeader, /data-workbench-status=""|wb-status--on-canvas/);
 
-  // Open binding popover uses clickable list rows, zero <select>, zero Close button, preserves convention footer
+  // Open ownership popover exposes Move-to-another-workspace list, ZERO unbind option, ZERO <select>, ZERO Close button, preserves convention footer
   assert.match(boundOpenPopoverZhHtml, /data-workspace-binding-popover=""/);
   assert.match(boundOpenPopoverZhHtml, /role="menu"/);
   assert.doesNotMatch(boundOpenPopoverZhHtml, /<select\b/i);
   assert.doesNotMatch(boundOpenPopoverZhHtml, /data-workspace-binding-select=""/);
   assert.doesNotMatch(boundOpenPopoverZhHtml, />关闭<\/button>|>Close<\/button>/);
+  assert.doesNotMatch(boundOpenPopoverZhHtml, /data-workspace-option=""/, 'must NOT offer an unbind workspace option');
+  assert.doesNotMatch(boundOpenPopoverZhHtml, /画布工作区绑定|未绑定工作区/, 'must retire 画布工作区绑定 and 未绑定工作区 copy');
+  assert.match(boundOpenPopoverZhHtml, /所属工作区/);
+  assert.match(boundOpenPopoverZhHtml, /移动到其他工作区/);
   assert.match(boundOpenPopoverZhHtml, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option="ws-rice"/);
-  assert.match(boundOpenPopoverZhHtml, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option=""/);
-  assert.match(boundOpenPopoverZhHtml, /未绑定工作区/);
-  assert.match(boundOpenPopoverZhHtml, /data-workspace-binding-create=""[^>]*>\+ 建立或选择本地工作区<\/button>/);
+  assert.match(boundOpenPopoverZhHtml, /data-workspace-binding-create=""[^>]*>\+ 添加本地工作区<\/button>/);
   assert.match(boundOpenPopoverZhHtml, /data-workspace-open-convention=""/);
   assert.match(boundOpenPopoverZhHtml, /编辑「水稻耐盐工作区」共享约定…/);
 
-  // English locale renders fully localized unbound list popover with zero hardcoded Chinese
+  // English locale renders fully localized Ungrouped assign popover with zero unbind option and zero hardcoded Chinese
   assert.match(unboundOpenPopoverEnHtml, /data-workspace-binding-popover=""/);
-  assert.match(unboundOpenPopoverEnHtml, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option=""/);
-  assert.match(unboundOpenPopoverEnHtml, /Unbound workspace/);
-  assert.match(unboundOpenPopoverEnHtml, /data-workspace-binding-create=""[^>]*>\+ Create or select local workspace<\/button>/);
-  assert.match(unboundOpenPopoverEnHtml, /Bind a workspace to edit shared convention/);
+  assert.doesNotMatch(unboundOpenPopoverEnHtml, /data-workspace-option=""/, 'ungrouped popover must NOT offer an unbind option');
+  assert.doesNotMatch(unboundOpenPopoverEnHtml, /Unbound workspace|Canvas workspace binding/, 'must retire Unbound workspace and Canvas workspace binding');
+  assert.match(unboundOpenPopoverEnHtml, /Ungrouped/);
+  assert.match(unboundOpenPopoverEnHtml, /Assign to workspace/);
+  assert.match(unboundOpenPopoverEnHtml, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option="ws-salt"/);
+  assert.match(unboundOpenPopoverEnHtml, /data-workspace-binding-create=""[^>]*>\+ Add local workspace<\/button>/);
+  assert.match(unboundOpenPopoverEnHtml, /Assign a workspace to edit shared convention/);
   assert.doesNotMatch(unboundOpenPopoverEnHtml, /[\u4e00-\u9fff]/, 'en WorkspaceBindingChip popover must not leak Chinese');
 });
 
@@ -708,4 +826,45 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.doesNotMatch(css, /\.wb-dm-trigger\b/);
   assert.match(cq780Slice, /\.wb-qt-trigger\s*\{[^}]*min-width:\s*0;/);
   assert.match(cq780Slice, /\.wb-channel-trigger\s*\{[^}]*max-width:\s*128px;/);
+});
+
+test('CanvasRoute renders ungrouped canvas in safe read-only mode with inline one-click workspace assignment and restores read-write upon assignment (#296)', async () => {
+  const harness = await harnessPromise;
+  const {
+    ungroupedZhHtml,
+    ungroupedEnHtml,
+    assignOk,
+    assignedWorkspaceId,
+    ungroupedFlagAfterAssign,
+    restoredZhHtml,
+  } = await harness.renderUngroupedCanvasStates();
+
+  // zh ungrouped read-only state
+  assert.match(ungroupedZhHtml, /data-workbench-readonly="on"/);
+  assert.match(ungroupedZhHtml, /data-canvas-ungrouped="on"/);
+  assert.match(ungroupedZhHtml, /data-ungrouped-canvas-bar=""/);
+  assert.match(ungroupedZhHtml, /未分组/);
+  assert.match(ungroupedZhHtml, /data-ungrouped-assign-workspace="ws-default"/);
+  assert.match(ungroupedZhHtml, /默认工作区/, 'default-workspace must be localized in inline assign buttons');
+  assert.match(ungroupedZhHtml, /data-ungrouped-assign-workspace="ws-rice"/);
+  assert.match(ungroupedZhHtml, /水稻耐盐工作区/);
+  assert.doesNotMatch(ungroupedZhHtml, /data-canvas-new-question=""/, 'edit toolbar must stay hidden while ungrouped canvas is read-only');
+  assert.doesNotMatch(ungroupedZhHtml, /画布工作区绑定|未绑定工作区/);
+
+  // en ungrouped read-only state (zero CJK)
+  assert.match(ungroupedEnHtml, /data-workbench-readonly="on"/);
+  assert.match(ungroupedEnHtml, /data-ungrouped-canvas-bar=""/);
+  assert.match(ungroupedEnHtml, /Ungrouped/);
+  assert.match(ungroupedEnHtml, /Default Workspace/);
+  assert.match(ungroupedEnHtml, /Genomics Lab/);
+  assert.doesNotMatch(ungroupedEnHtml, /[\u4e00-\u9fff]/, 'en ungrouped CanvasRoute bar must not leak Chinese');
+
+  // After one-click assignment -> immediately restores full read-write mode
+  assert.equal(assignOk, true);
+  assert.equal(assignedWorkspaceId, 'ws-rice');
+  assert.equal(ungroupedFlagAfterAssign, false);
+  assert.match(restoredZhHtml, /data-workbench-readonly="off"/);
+  assert.match(restoredZhHtml, /data-canvas-ungrouped="off"/);
+  assert.doesNotMatch(restoredZhHtml, /data-ungrouped-canvas-bar=""/);
+  assert.match(restoredZhHtml, /data-canvas-new-question=""/, 'edit toolbar must be restored immediately after assignment');
 });

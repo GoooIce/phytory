@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  formatWorkspaceDisplayTitle,
   readHostWorkspacesState,
   resolveCanvasWorkspaceBinding,
   type HostWorkspaceSummary,
@@ -24,6 +25,8 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const projectId = useWorkbench((state) => state.projectId);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
@@ -40,9 +43,9 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const editableProjectId = canWriteGraph(
-    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery },
+    { source, projectId, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery },
     'graph-edit',
-    { requireProject: true },
+    { requireProject: true, allowUngrouped: true },
   ).ok
     ? projectId
     : null;
@@ -92,15 +95,16 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
     if (!editableProjectId) {
       return { workspaceId: undefined, source: 'none' as const, explicitlyUnbound: false };
     }
-    // `workspaces` & `bindingTick` trigger re-resolution when host list or canvas binding updates.
+    // `workspaces`, `phytoryWorkspaceId`, & `bindingTick` trigger re-resolution when host list or canvas ownership updates.
     void workspaces;
     void bindingTick;
+    void phytoryWorkspaceId;
     return resolveCanvasWorkspaceBinding(editableProjectId, [], []);
-  }, [editableProjectId, workspaces, bindingTick]);
+  }, [editableProjectId, workspaces, bindingTick, phytoryWorkspaceId]);
 
   const workspaceId = binding.workspaceId ?? '';
   const activeWorkspace = workspaces.find((item) => item.workspaceId === workspaceId) ?? null;
-  const activeTitle = activeWorkspace?.title?.trim() || workspaceId;
+  const activeTitle = activeWorkspace ? formatWorkspaceDisplayTitle(activeWorkspace, locale) : workspaceId;
 
   // Read convention version lazily when bound workspace changes or popover opens.
   useEffect(() => {
@@ -141,13 +145,13 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const isEn = locale === 'en';
   const chipLabel = workspaceId
     ? activeTitle
-    : (isEn ? 'Unbound workspace' : '未绑定工作区');
+    : (isEn ? 'Ungrouped' : '未分组');
   const tooltipText = workspaceId
-    ? (isEn ? `Workspace: ${activeTitle}` : `画布工作区：${activeTitle}`)
-    : (isEn ? 'Bind local workspace' : '绑定本地工作区');
+    ? (isEn ? `Workspace: ${activeTitle}` : `工作区：${activeTitle}`)
+    : (isEn ? 'Ungrouped — assign workspace' : '未分组 · 归属到工作区');
   const ariaLabel = workspaceId
-    ? (isEn ? `${activeTitle} — switch canvas workspace` : `${activeTitle}，切换画布工作区`)
-    : (isEn ? 'Unbound workspace — bind local workspace' : '未绑定工作区，绑定本地工作区');
+    ? (isEn ? `${activeTitle} — workspace (move to another workspace)` : `${activeTitle}，所属工作区（可移动到其他工作区）`)
+    : (isEn ? 'Ungrouped — assign canvas to a workspace' : '未分组，将画布归属到工作区');
 
   const openPopoverFromTrigger = () => {
     refreshWorkspaces();
@@ -164,17 +168,27 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   };
 
   const handleSelectWorkspace = (next: string): boolean => {
-    try {
-      if (next !== workspaceId) {
-        defaultWorkspaceBindingCoordinator.bindProjectWorkspace(editableProjectId, next);
-        setError('');
+    const trimmed = next.trim();
+    if (!trimmed) return false;
+    if (trimmed === workspaceId) return true;
+    setError('');
+    void defaultWorkspaceBindingCoordinator
+      .moveCanvasToWorkspace(editableProjectId, trimmed)
+      .then((res) => {
+        if (!res.ok) {
+          const msg = res.error ?? (isEn ? 'Failed to move canvas to workspace.' : '移动画布到目标工作区失败。');
+          setError(msg);
+          useWorkbench.getState().notify('error', msg);
+          return;
+        }
         setBindingTick((tick) => tick + 1);
-      }
-      return true;
-    } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-      return false;
-    }
+      })
+      .catch((caught: unknown) => {
+        const msg = caught instanceof Error ? caught.message : String(caught);
+        setError(msg);
+        useWorkbench.getState().notify('error', msg);
+      });
+    return true;
   };
 
   return (
@@ -184,7 +198,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
         type="button"
         className={`wb-workspace-chip${workspaceId ? '' : ' is-unbound'}`}
         data-header-workspace-chip=""
-        data-workspace-binding-state={workspaceId ? 'bound' : 'unbound'}
+        data-workspace-binding-state={workspaceId ? 'bound' : 'ungrouped'}
         data-tooltip={open ? undefined : tooltipText}
         aria-label={ariaLabel}
         aria-expanded={open}
@@ -210,16 +224,26 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
         id={popoverId}
         popoverDataAttr="binding"
         className="nodrag nopan nowheel"
-        title={isEn ? 'Canvas workspace binding' : '画布工作区绑定'}
-        description={isEn
-          ? 'Applies only to this canvas’s @path reference sources, work-item source of truth, and new session working directory.'
-          : '仅作用于当前画布的 @path 引用资料、工作项真源与新建会话目录。'}
-        listAriaLabel={isEn ? 'Canvas workspace options' : '绑定工作区列表'}
-        emptyOptionLabel={isEn ? 'Unbound workspace' : '未绑定工作区'}
+        title={workspaceId
+          ? (isEn ? 'Workspace' : '所属工作区')
+          : (isEn ? 'Assign to workspace' : '归属到工作区')}
+        description={workspaceId
+          ? (isEn
+              ? 'This canvas belongs to a single workspace. Choose another workspace below to move ownership without moving files on disk; relative paths are re-probed automatically.'
+              : '当前画布归属于单一工作区。选择下方其他工作区可显式迁移归属，仅重新探活相对路径引用，不会搬运磁盘文件。')
+          : (isEn
+              ? 'This canvas is currently in Ungrouped read-only mode. Assign it to any registered workspace to restore editing and reference path probing.'
+              : '此画布当前处于「未分组」只读模式。选择下方任意工作区即可恢复编辑与引用路径探活。')}
+        sectionLabel={workspaceId
+          ? (isEn ? 'Move to another workspace' : '移动到其他工作区')
+          : (isEn ? 'Choose a workspace' : '选择归属工作区')}
+        listAriaLabel={workspaceId
+          ? (isEn ? 'Move to another workspace' : '移动到其他工作区')
+          : (isEn ? 'Assign to workspace' : '选择归属工作区')}
         activeValue={workspaceId}
         workspaces={workspaces}
         fallbackActiveLabel={activeTitle}
-        createLabel={isEn ? '+ Create or select local workspace' : '+ 建立或选择本地工作区'}
+        createLabel={isEn ? '+ Add local workspace' : '+ 添加本地工作区'}
         createDataAttr="binding"
         error={error}
         onSelect={handleSelectWorkspace}
@@ -228,8 +252,8 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
             mode: 'onboarding',
             command: 'workspace-onboarding',
             reason: isEn
-              ? 'Create a local workspace directory or select an existing one, and optionally set it as your default workspace.'
-              : '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
+              ? 'Add a local folder as a workspace for your canvases and sessions.'
+              : '新建一个本地工作区目录或选择已有本地目录，用于承载画布与会话。',
           });
         }}
         onClose={handleClose}
@@ -249,7 +273,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
             <span className="wb-workspace-convention-entry-label">
               {workspaceId
                 ? (isEn ? `Edit “${activeTitle}” shared convention…` : `编辑「${activeTitle}」共享约定…`)
-                : (isEn ? 'Bind a workspace to edit shared convention' : '绑定工作区后可编辑共享约定')}
+                : (isEn ? 'Assign a workspace to edit shared convention' : '归属工作区后可编辑共享约定')}
             </span>
             {workspaceId && conventionVersion !== null ? (
               <span

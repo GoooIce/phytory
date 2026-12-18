@@ -855,3 +855,298 @@ test('coordinator transitions active canvas to ungrouped (null) when its workspa
     instance.dispose();
   }
 });
+
+test('moveCanvasToWorkspace migrates ownership, bumps bindingEpoch, re-subscribes projections, and re-probes relative references without copying disk files (#296)', async () => {
+  const { probeWorkspaceReferencePaths } = await import('./materials/workspace-reference.ts');
+  const { UNBOUND_WORKSPACE_SENTINEL } = await import('./canvas-workspace-selection.ts');
+
+  const host = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Workspace Alpha', path: '/mem/ws-a' },
+      { workspaceId: 'ws-b', title: 'Workspace Beta', path: '/mem/ws-b' },
+    ],
+    defaultWorkspaceId: 'ws-a',
+  });
+  host.seedFile('ws-a', 'data/shared.csv', 'col\n1\n');
+  host.seedFile('ws-a', 'data/only-a.csv', 'only-a\n');
+  host.seedFile('ws-b', 'data/shared.csv', 'col\n2\n');
+
+  const envPort = createInMemoryHostEnvironmentPort();
+  const bindings: Record<string, string | null> = {
+    'proj-move': 'ws-a',
+    'proj-other': 'ws-a',
+  };
+  const boundEvents: Array<{ projectId?: string; workspaceId?: string }> = [];
+  envPort.events.onWorkspaceBound((detail) => {
+    boundEvents.push(detail);
+  });
+
+  const sseSubscriptions: Array<{ workspaceId: string; closed: boolean; push: (s: PhytoryWorkspaceSnapshot) => void }> = [];
+  const fetchCalls: string[] = [];
+
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'n-ref-shared',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'file',
+          question: 'shared.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/shared.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+      {
+        id: 'n-ref-only-a',
+        position: { x: 260, y: 0 },
+        data: {
+          kind: 'file',
+          question: 'only-a.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/only-a.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const instance = createWorkbenchStore({
+    coordinator: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: (projectId) => bindings[projectId] ?? null,
+      rememberWorkspace: (projectId, workspaceId) => {
+        bindings[projectId] = workspaceId;
+        envPort.events.emitWorkspaceBound({ projectId, workspaceId });
+      },
+      fetchSnapshot: async (workspaceId) => {
+        fetchCalls.push(workspaceId);
+        return makeSnapshot(workspaceId, [
+          makeWorkItem({ id: `WI-${workspaceId}`, slug: `wi-${workspaceId}`, title: `Slice for ${workspaceId}` }),
+        ]);
+      },
+      subscribeEvents: (workspaceId, onSnap) => {
+        const sub = { workspaceId, closed: false, push: onSnap };
+        sseSubscriptions.push(sub);
+        return () => { sub.closed = true; };
+      },
+      getFlushHandlers: async () => ({
+        flushExcerpts: async () => new Map(),
+        flushImportedCopies: async () => new Map(),
+        probeReferences: (projectId, workspaceId, opts) => probeWorkspaceReferencePaths(projectId, workspaceId, {
+          ...opts,
+          nodes: instance.store.getState().nodes,
+          host,
+        }),
+      }),
+    },
+  });
+
+  try {
+    instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-move',
+      phytoryWorkspaceId: 'ws-a',
+      readOnly: false,
+      recordPresentation: false,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+
+    instance.coordinator.start();
+    await flushMicrotasks(10);
+
+    const epochBefore = instance.coordinator.getBindingEpoch();
+    assert.equal(instance.store.getState().phytoryWorkspaceId, 'ws-a');
+    assert.ok(instance.store.getState().nodes.some((n) => n.data.workItemId === 'WI-ws-a'));
+
+    // Reject unbind / empty / unregistered targets
+    const emptyRes = await instance.coordinator.moveCanvasToWorkspace('proj-move', '');
+    assert.equal(emptyRes.ok, false);
+    const sentinelRes = await instance.coordinator.moveCanvasToWorkspace('proj-move', UNBOUND_WORKSPACE_SENTINEL);
+    assert.equal(sentinelRes.ok, false);
+    const missingWsRes = await instance.coordinator.moveCanvasToWorkspace('proj-move', 'ws-nonexistent');
+    assert.equal(missingWsRes.ok, false);
+    assert.equal(bindings['proj-move'], 'ws-a');
+
+    // Explicit move to ws-b
+    const moveRes = await instance.coordinator.moveCanvasToWorkspace('proj-move', 'ws-b');
+    await flushMicrotasks(10);
+
+    assert.equal(moveRes.ok, true);
+    assert.equal(moveRes.changed, true);
+    assert.equal(moveRes.workspaceId, 'ws-b');
+    assert.equal(moveRes.probed, true);
+    assert.ok(moveRes.bindingEpoch > epochBefore, 'moveCanvasToWorkspace must bump bindingEpoch');
+    assert.equal(bindings['proj-move'], 'ws-b');
+    assert.equal(instance.store.getState().phytoryWorkspaceId, 'ws-b');
+    assert.equal(instance.coordinator.getBindingEpoch(), moveRes.bindingEpoch);
+
+    // Projections switched from ws-a to ws-b
+    assert.equal(sseSubscriptions[0]?.workspaceId, 'ws-a');
+    assert.equal(sseSubscriptions[0]?.closed, true, 'old workspace SSE must close');
+    assert.equal(sseSubscriptions.at(-1)?.workspaceId, 'ws-b');
+    assert.equal(sseSubscriptions.at(-1)?.closed, false, 'new workspace SSE must stay open');
+    assert.ok(fetchCalls.includes('ws-b'));
+    assert.ok(!instance.store.getState().nodes.some((n) => n.data.workItemId === 'WI-ws-a'), 'old work items must be replaced');
+    assert.ok(instance.store.getState().nodes.some((n) => n.data.workItemId === 'WI-ws-b'), 'new work items must project');
+
+    // Workspace References re-probed against ws-b without copying/moving disk files
+    const sharedNode = instance.store.getState().nodes.find((n) => n.id === 'n-ref-shared');
+    const onlyANode = instance.store.getState().nodes.find((n) => n.id === 'n-ref-only-a');
+    assert.equal(sharedNode?.data.workspacePathStatus, 'matched');
+    assert.equal(onlyANode?.data.workspacePathStatus, 'missing', 'unmatched path in ws-b must be marked missing for relocation');
+    assert.equal(host.calls.importExternalFile, 0, 'move must not copy files via importExternalFile');
+    assert.equal(host.calls.persistExcerpt, 0, 'move must not write excerpts on disk');
+    assert.equal(host.calls.saveStagingMaterial, 0, 'move must not write staging files');
+    assert.equal(host.getFileBytes('ws-b', 'data/only-a.csv'), undefined, 'only-a.csv must not be copied into ws-b');
+    assert.ok(host.getFileBytes('ws-a', 'data/only-a.csv'), 'only-a.csv must remain untouched in ws-a');
+
+    // Moving an inactive canvas updates persisted ownership without disturbing active canvas epoch/SSE
+    const activeEpochBeforeInactiveMove = instance.coordinator.getBindingEpoch();
+    const inactiveMoveRes = await instance.coordinator.moveCanvasToWorkspace('proj-other', 'ws-b');
+    assert.equal(inactiveMoveRes.ok, true);
+    assert.equal(inactiveMoveRes.changed, true);
+    assert.equal(bindings['proj-other'], 'ws-b');
+    assert.equal(instance.coordinator.getBindingEpoch(), activeEpochBeforeInactiveMove);
+    assert.equal(instance.store.getState().phytoryWorkspaceId, 'ws-b');
+    assert.ok(boundEvents.some((ev) => ev.projectId === 'proj-other' && ev.workspaceId === 'ws-b'));
+  } finally {
+    instance.dispose();
+  }
+});
+
+test('ungrouped canvas enters safe read-only mode and immediately restores full editing, projection sync, and path probing upon assignment (#296)', async () => {
+  const { probeWorkspaceReferencePaths } = await import('./materials/workspace-reference.ts');
+  const host = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/mem/default-workspace' },
+      { workspaceId: 'ws-removed', title: 'Removed Repo', path: '/mem/removed' },
+    ],
+    defaultWorkspaceId: 'ws-default',
+  });
+  host.seedFile('ws-default', 'notes/report.md', '# Hello');
+
+  const envPort = createInMemoryHostEnvironmentPort();
+  const bindings: Record<string, string | null> = {
+    'proj-ungrouped': 'ws-removed',
+  };
+
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'n-note',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: 'Legacy thought' },
+      },
+      {
+        id: 'n-ref',
+        position: { x: 240, y: 0 },
+        data: {
+          kind: 'file',
+          question: 'report.md',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'notes/report.md',
+          workspacePathStatus: 'missing',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const instance = createWorkbenchStore({
+    coordinator: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: (projectId) => {
+        const wsId = bindings[projectId];
+        if (!wsId) return null;
+        const state = host.getWorkspacesState();
+        if (state.phase === 'ready' && !state.items.some((item) => item.workspaceId === wsId)) {
+          return null;
+        }
+        return wsId;
+      },
+      rememberWorkspace: (projectId, workspaceId) => {
+        bindings[projectId] = workspaceId;
+        envPort.events.emitWorkspaceBound({ projectId, workspaceId });
+      },
+      fetchSnapshot: async (workspaceId) => makeSnapshot(workspaceId, [
+        makeWorkItem({ id: `WI-${workspaceId}`, slug: `wi-${workspaceId}`, title: `Item ${workspaceId}` }),
+      ]),
+      subscribeEvents: () => () => {},
+      getFlushHandlers: async () => ({
+        flushExcerpts: async () => new Map(),
+        flushImportedCopies: async () => new Map(),
+        probeReferences: (projectId, workspaceId, opts) => probeWorkspaceReferencePaths(projectId, workspaceId, {
+          ...opts,
+          nodes: instance.store.getState().nodes,
+          host,
+        }),
+      }),
+    },
+  });
+
+  try {
+    instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-ungrouped',
+      phytoryWorkspaceId: 'ws-removed',
+      readOnly: false,
+      recordPresentation: false,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+
+    instance.coordinator.start();
+    await flushMicrotasks(8);
+    assert.equal(instance.store.getState().ungroupedReadOnly, false);
+
+    // Removing ws-removed registration puts the canvas into ungrouped safe read-only mode
+    host.setWorkspaces([
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/mem/default-workspace', sessionIds: [] },
+    ]);
+    await flushMicrotasks(8);
+
+    assert.equal(instance.store.getState().phytoryWorkspaceId, null);
+    assert.equal(instance.store.getState().ungroupedReadOnly, true, 'ungrouped canvas must enter safe read-only mode');
+
+    // Graph edits are blocked while ungrouped
+    const blockedTx = instance.store.getState().transactGraph('graph-edit', undefined, (s) => ({
+      nodes: s.nodes.map((n) => (n.id === 'n-note' ? { ...n, data: { ...n.data, question: 'Should fail' } } : n)),
+    }));
+    assert.equal(blockedTx.ok, false);
+    assert.equal(blockedTx.reason, 'ungrouped-canvas');
+
+    // Assigning to ws-default immediately restores read-write, projection sync, and path probing
+    const assignRes = await instance.coordinator.moveCanvasToWorkspace('proj-ungrouped', 'ws-default');
+    await flushMicrotasks(8);
+
+    assert.equal(assignRes.ok, true);
+    assert.equal(assignRes.probed, true);
+    assert.equal(instance.store.getState().phytoryWorkspaceId, 'ws-default');
+    assert.equal(instance.store.getState().ungroupedReadOnly, false, 'assignment must immediately restore read-write mode');
+    assert.ok(instance.store.getState().nodes.some((n) => n.data.workItemId === 'WI-ws-default'));
+    assert.equal(
+      instance.store.getState().nodes.find((n) => n.id === 'n-ref')?.data.workspacePathStatus,
+      'matched',
+      'path probing must restore matched reference after assignment',
+    );
+
+    const restoredTx = instance.store.getState().transactGraph('graph-edit', undefined, (s) => ({
+      nodes: s.nodes.map((n) => (n.id === 'n-note' ? { ...n, data: { ...n.data, question: 'Editable again' } } : n)),
+    }));
+    assert.equal(restoredTx.ok, true);
+    assert.equal(instance.store.getState().nodes.find((n) => n.id === 'n-note')?.data.question, 'Editable again');
+  } finally {
+    instance.dispose();
+  }
+});

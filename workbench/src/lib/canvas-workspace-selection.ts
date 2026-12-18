@@ -52,6 +52,19 @@ export function isDefaultWorkspaceSummary(
   return false;
 }
 
+/** Localize `dsh`'s built-in `default-workspace` directory title while preserving custom titles. */
+export function formatWorkspaceDisplayTitle(
+  item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  if (!item || typeof item !== 'object') return '';
+  const trimmedTitle = typeof item.title === 'string' ? item.title.trim() : '';
+  if (trimmedTitle === DEFAULT_WORKSPACE_DIRECTORY) {
+    return locale === 'en' ? 'Default Workspace' : '默认工作区';
+  }
+  return trimmedTitle || (typeof item.workspaceId === 'string' ? item.workspaceId.trim() : '');
+}
+
 /**
  * Compatibility hydration entry point (ADR-0038): `dsh` owns the canonical
  * `defaultWorkspaceId` and custom Phytory workspace onboarding is retired, so
@@ -423,4 +436,49 @@ export function resolveCanvasWorkspaceBinding(
 
 export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {
   return resolveCanvasWorkspaceBinding(projectId, sourceIds, nodes).workspaceId;
+}
+
+/**
+ * Determine whether an open project canvas is currently in Ungrouped (`未分组`) safe read-only mode
+ * (legacy `__unbound__`, missing ownership with registered host workspaces, or removed workspace).
+ */
+export function isCanvasUngroupedReadOnly(
+  state: {
+    source?: 'project' | 'corpus' | 'share' | null;
+    projectId?: string | null;
+    phytoryWorkspaceId?: string | null;
+    readOnly?: boolean;
+    recordPresentation?: boolean;
+    switchingProject?: boolean;
+    projectRecovery?: 'missing' | 'unreadable' | null;
+    ungroupedReadOnly?: boolean;
+    nodes?: WorkbenchNode[];
+  },
+  hostState?: HostWorkspacesState | null,
+): boolean {
+  if (
+    state.source !== 'project'
+    || !state.projectId
+    || state.readOnly
+    || state.recordPresentation
+    || state.switchingProject
+    || (state.projectRecovery !== null && state.projectRecovery !== undefined)
+  ) {
+    return false;
+  }
+  const activeWsId = normalizeConcreteWorkspaceId(state.phytoryWorkspaceId);
+  if (activeWsId) {
+    if (hostState?.phase === 'ready' && !hostState.items.some((item) => item.workspaceId === activeWsId)) {
+      return true;
+    }
+    return false;
+  }
+  if (state.ungroupedReadOnly) return true;
+  const resolved = resolveCanvasWorkspaceBinding(state.projectId, [], state.nodes ?? []);
+  if (resolved.workspaceId) return false;
+  if (resolved.explicitlyUnbound) return true;
+  const effectiveHostState = hostState !== undefined
+    ? hostState
+    : (hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null);
+  return Boolean(effectiveHostState?.phase === 'ready' && effectiveHostState.items.length > 0);
 }
