@@ -10,7 +10,12 @@ export const WB_NS = 'dsh-thoughtdag-workbench'
 export const PHYTORY_THEME_KEY = 'thoughtdag.workbench.theme'
 export const PHYTORY_LOCALE_KEY = 'thoughtdag.workbench.locale'
 export const SIDEBAR_SECTIONS_KEY = 'thoughtdag.sidebar.sections.v1'
-export const CANVAS_FOLD_LIMIT = 6
+export const SIDEBAR_GROUP_EXPANSION_KEY = 'thoughtdag.sidebar.group-expansion.v1'
+export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
+export const UNGROUPED_WORKSPACE_KEY = ''
+export const TREE_WATERMARK_BASE = 5
+export const TREE_WATERMARK_AUTO_MAX = 50
+export const CANVAS_FOLD_LIMIT = 5
 export const SESSION_PAGE_SIZE = 40
 export const SIDEBAR_NOTE_DISMISS_MS = 3500
 export const WELCOME_NOTICE_SETTINGS_NS = 'ui-settings-general'
@@ -54,9 +59,27 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     manage: '工作区管理',
     manageShort: '管理',
     defaultBadge: '默认',
-    allWorkspaces: '全部工作区',
-    workspaceScope: '工作区视角',
-    workspaceFilter: '按工作区筛选',
+    defaultWorkspaceName: '默认工作区',
+    ungroupedWorkspace: '未分组',
+    addWorkspace: '添加工作区',
+    addWorkspaceAria: '添加本地工作区',
+    workspaceTreeAria: '工作区导航树',
+    workspaceQuickNewCanvasAria: '在「{title}」新建画布',
+    workspaceQuickNewSessionAria: '在「{title}」新建会话',
+    workspaceAddedOk: '已添加工作区「{title}」。',
+    workspaceAddFailed: '添加工作区失败：{error}',
+    actionRenameWorkspace: '重命名工作区',
+    actionMoveCanvasToWorkspace: '移动到其他工作区…',
+    moveCanvasMenuHeading: '移动到工作区',
+    moveCanvasBack: '返回',
+    moveCanvasCurrentBadge: '当前',
+    moveCanvasNoOtherWorkspaces: '暂无其他工作区',
+    canvasMovedOk: '已移动到「{title}」。',
+    canvasMoveFailed: '移动画布失败：{error}',
+    showMoreItemsTemplate: '显示更多（剩余 {count} 条）',
+    showLessItems: '收起',
+    noTreeMatch: '没有匹配的画布或会话。',
+    noWorkspacesEmpty: '尚未登记本地工作区。',
     createOrSelectWorkspace: '建立或选择本地工作区',
     noWorkspacesYet: '尚未登记本地工作区，点击下方按钮建立或选择。',
     closeNotice: '关闭提示',
@@ -191,7 +214,7 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     workspaceCreateFailed: '无法打开本地工作区创建窗口：{error}。请确认工作台已加载后重试。',
     workspaceRenamedOk: '工作区已重命名为「{title}」。',
     workspaceRenameFailed: '重命名工作区失败：{error}',
-    workspaceRemovedOk: '已移除工作区登记；本地目录、文件与历史会话均已保留。',
+    workspaceRemovedOk: '已移除工作区登记；本地目录、文件、画布与历史会话均已保留，原条目已移入「未分组」。',
     workspaceRemoveFailed: '移除工作区失败：{error}',
     workspaceSetDefaultOk: '已将「{title}」设为默认工作区。',
     workspaceSetDefaultFailed: '设置默认工作区失败：{error}。请确认本地服务正常后重试。',
@@ -200,13 +223,13 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     workspaceActionsAria: '{title} 的操作',
     workspaceIsDefault: '已是默认工作区',
     workspaceSetDefault: '设为默认工作区',
-    workspaceRemoveMenu: '移除工作区…',
+    workspaceRemoveMenu: '移除工作区登记…',
     confirmCancel: '取消',
     confirmArchiveSessionTitle: '归档运行中的会话？',
     confirmArchiveSessionBody: '「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。',
     confirmArchiveSessionConfirm: '停止任务并归档',
     confirmRemoveWorkspaceTitle: '移除工作区登记？',
-    confirmRemoveWorkspaceBody: '仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。',
+    confirmRemoveWorkspaceBody: '仅将「{title}」从工作区列表移除，不会删除本地目录、文件、画布或历史会话；原画布与会话将保留在底部「未分组」中。',
     confirmRemoveWorkspaceConfirm: '移除登记',
     confirmDeleteCanvasTitle: '删除画布？',
     confirmDeleteCanvasBody: '删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。',
@@ -336,9 +359,27 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     manage: 'Workspace management',
     manageShort: 'Manage',
     defaultBadge: 'Default',
-    allWorkspaces: 'All workspaces',
-    workspaceScope: 'Workspace scope',
-    workspaceFilter: 'Filter by workspace',
+    defaultWorkspaceName: 'Default Workspace',
+    ungroupedWorkspace: 'Ungrouped',
+    addWorkspace: 'Add workspace',
+    addWorkspaceAria: 'Add local workspace',
+    workspaceTreeAria: 'Workspace navigation tree',
+    workspaceQuickNewCanvasAria: 'New canvas in "{title}"',
+    workspaceQuickNewSessionAria: 'New session in "{title}"',
+    workspaceAddedOk: 'Added workspace "{title}".',
+    workspaceAddFailed: 'Failed to add workspace: {error}',
+    actionRenameWorkspace: 'Rename workspace',
+    actionMoveCanvasToWorkspace: 'Move to another workspace…',
+    moveCanvasMenuHeading: 'Move to workspace',
+    moveCanvasBack: 'Back',
+    moveCanvasCurrentBadge: 'Current',
+    moveCanvasNoOtherWorkspaces: 'No other workspaces',
+    canvasMovedOk: 'Moved to "{title}".',
+    canvasMoveFailed: 'Failed to move canvas: {error}',
+    showMoreItemsTemplate: 'Show more ({count} remaining)',
+    showLessItems: 'Show less',
+    noTreeMatch: 'No matching canvases or sessions.',
+    noWorkspacesEmpty: 'No local workspaces registered yet.',
     createOrSelectWorkspace: 'Create or select local workspace',
     noWorkspacesYet: 'No local workspaces registered yet. Use the button below to add one.',
     closeNotice: 'Dismiss notice',
@@ -473,7 +514,7 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     workspaceCreateFailed: 'Unable to open workspace creation dialog: {error}. Verify the workbench is loaded and retry.',
     workspaceRenamedOk: 'Workspace renamed to "{title}".',
     workspaceRenameFailed: 'Failed to rename workspace: {error}',
-    workspaceRemovedOk: 'Workspace removed from list. Local folders, files, and session history are preserved.',
+    workspaceRemovedOk: 'Workspace registration removed. Local folders, files, canvases, and sessions are preserved under Ungrouped.',
     workspaceRemoveFailed: 'Failed to remove workspace: {error}',
     workspaceSetDefaultOk: 'Set "{title}" as the default workspace.',
     workspaceSetDefaultFailed: 'Failed to set default workspace: {error}. Verify the local service is running and retry.',
@@ -482,13 +523,13 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     workspaceActionsAria: 'Actions for {title}',
     workspaceIsDefault: 'Default workspace',
     workspaceSetDefault: 'Set as default workspace',
-    workspaceRemoveMenu: 'Remove workspace…',
+    workspaceRemoveMenu: 'Remove workspace registration…',
     confirmCancel: 'Cancel',
     confirmArchiveSessionTitle: 'Archive active session?',
     confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
     confirmArchiveSessionConfirm: 'Stop tasks and archive',
     confirmRemoveWorkspaceTitle: 'Remove workspace?',
-    confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
+    confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, canvases, and session history are preserved under Ungrouped.',
     confirmRemoveWorkspaceConfirm: 'Remove workspace',
     confirmDeleteCanvasTitle: 'Delete canvas?',
     confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
@@ -607,6 +648,11 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
   }),
 })
 
+export function workspaceDisplayTitle(title, localizedDefault = WORKBENCH_LOCALE_DICTS.zh.defaultWorkspaceName) {
+  const raw = typeof title === 'string' ? title.trim() : ''
+  return raw === DEFAULT_WORKSPACE_DIRECTORY ? localizedDefault : raw
+}
+
 export function normalizeHostWorkbenchLocale(value) {
   if (typeof value !== 'string') return null
   const normalized = value.trim().toLowerCase()
@@ -721,7 +767,10 @@ export function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = 
       || (session.cwd && cwdMatchesWorkspace(session.cwd, ws.path))
     )
   ))
-  const workspaceTitle = typeof matchedWorkspace?.title === 'string' ? matchedWorkspace.title.trim() : ''
+  const rawWorkspaceTitle = typeof matchedWorkspace?.title === 'string' ? matchedWorkspace.title.trim() : ''
+  const workspaceTitle = rawWorkspaceTitle
+    ? workspaceDisplayTitle(rawWorkspaceTitle, WORKBENCH_LOCALE_DICTS.zh.defaultWorkspaceName)
+    : ''
   const cwdBasename = typeof session.cwd === 'string' && !isSidebarSystemPath(session.cwd)
     ? (normalizeFsPath(session.cwd).split('/').filter(Boolean).at(-1) ?? '')
     : ''

@@ -1161,9 +1161,14 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       nextWorkspaceId = normalizeOptionalId(options?.workspaceId);
     } else if (explicitSessionId !== null) {
       nextWorkspaceId = resolveWorkspaceIdForSession(explicitSessionId)
-        ?? normalizeOptionalId(state.sidebarWorkspaceFilter);
+        ?? normalizeOptionalId(state.sessionModeWorkspaceId)
+        ?? normalizeOptionalId(state.phytoryWorkspaceId);
+    } else if (state.route === 'canvas') {
+      nextWorkspaceId = normalizeOptionalId(state.phytoryWorkspaceId)
+        ?? normalizeOptionalId(state.sessionModeWorkspaceId);
     } else {
-      nextWorkspaceId = normalizeOptionalId(state.sidebarWorkspaceFilter);
+      nextWorkspaceId = normalizeOptionalId(state.sessionModeWorkspaceId)
+        ?? normalizeOptionalId(state.phytoryWorkspaceId);
     }
     const nextSidebarFilter = nextWorkspaceId ?? '';
 
@@ -2765,9 +2770,9 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         ? rawExplicitWorkspace
         : null;
       const beforeState = get();
-      const activeWorkspaceId = normalizeOptionalId(beforeState.sidebarWorkspaceFilter)
-        ?? normalizeOptionalId(beforeState.phytoryWorkspaceId)
-        ?? normalizeOptionalId(beforeState.sessionModeWorkspaceId);
+      const activeWorkspaceId = beforeState.route === 'session'
+        ? (normalizeOptionalId(beforeState.sessionModeWorkspaceId) ?? normalizeOptionalId(beforeState.phytoryWorkspaceId))
+        : (normalizeOptionalId(beforeState.phytoryWorkspaceId) ?? normalizeOptionalId(beforeState.sessionModeWorkspaceId));
 
       const hostAvailable = hasMaterialsHostBridge();
       const wsState = hostAvailable ? readHostWorkspacesState(defaultMaterialsHost) : null;
@@ -3484,9 +3489,9 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         hydrateCanvasWorkspaceBindingsFromHost(),
       ]);
       const applyResolvedStartupWorkspace = (resolvedId: string | null): void => {
-        if (!resolvedId || workspaceScopeExplicitlySet || store.getState().sidebarWorkspaceFilter !== '') return;
+        if (!resolvedId || workspaceScopeExplicitlySet || store.getState().sessionModeWorkspaceId !== null) return;
         store.setState((state) => (
-          state.sidebarWorkspaceFilter !== ''
+          state.sessionModeWorkspaceId !== null
             ? state
             : {
                 sidebarWorkspaceFilter: resolvedId,
@@ -3500,7 +3505,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         });
       };
       const applyHydratedDefaultWorkspaceScope = (readyState: HostWorkspacesState): void => {
-        if (workspaceScopeExplicitlySet || store.getState().sidebarWorkspaceFilter !== '') return;
+        if (workspaceScopeExplicitlySet || store.getState().sessionModeWorkspaceId !== null) return;
         const resolvedId = resolveCreationWorkspaceId(readyState.items, {
           defaultWorkspaceId: readyState.defaultWorkspaceId,
         });
@@ -3520,10 +3525,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
             .catch(() => {});
         }
       };
-      if (!workspaceScopeExplicitlySet && store.getState().sidebarWorkspaceFilter === '' && hasMaterialsHostBridge()) {
+      if (!workspaceScopeExplicitlySet && store.getState().sessionModeWorkspaceId === null && hasMaterialsHostBridge()) {
         hydrateWorkspaceReadyCleanup?.();
         hydrateWorkspaceReadyCleanup = whenHostWorkspacesReady({
-          isStillValid: () => !workspaceScopeExplicitlySet && store.getState().sidebarWorkspaceFilter === '',
+          isStillValid: () => !workspaceScopeExplicitlySet && store.getState().sessionModeWorkspaceId === null,
           onReady: applyHydratedDefaultWorkspaceScope,
         });
       }

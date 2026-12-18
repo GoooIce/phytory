@@ -297,6 +297,7 @@ export async function mountSidebarDirect(t, options = {}) {
   let projectRows = options.projects ?? [{ id: 'proj-1', name: '拟南芥信号通路', archived: false }]
   let activeProjectId = options.activeProjectId ?? (projectRows[0]?.id ?? null)
   let createdCanvasSeq = 0
+  let createdWorkspaceSeq = 0
   const projectSource = options.source ?? 'project'
   const sessionSnapshot = options.sessions ?? { ids: [], byId: {} }
   const sessionAssociationsList = options.associations ?? []
@@ -306,7 +307,6 @@ export async function mountSidebarDirect(t, options = {}) {
     route: options.initialMode?.route ?? 'canvas',
     sessionId: options.initialMode?.sessionId ?? null,
     workspaceId: options.initialMode?.workspaceId ?? null,
-    workspaceFilter: options.initialMode?.workspaceFilter ?? '',
     stagePresentation: options.initialMode?.stagePresentation ?? false,
     settingsCategory: options.initialMode?.settingsCategory ?? null,
     settingsSection: options.initialMode?.settingsSection ?? null,
@@ -379,13 +379,6 @@ export async function mountSidebarDirect(t, options = {}) {
       }
       notifyMode()
     },
-    setWorkspaceFilter(wsId) {
-      const normalized = typeof wsId === 'string' ? wsId.trim() : ''
-      calls.push({ kind: 'setWorkspaceFilter', workspaceId: normalized })
-      workbenchMode.workspaceFilter = normalized
-      if (workbenchMode.route === 'session') workbenchMode.workspaceId = normalized || null
-      notifyMode()
-    },
     readWorkbenchMode() { return { ...workbenchMode } },
     subscribeWorkbenchMode(fn) { modeListeners.add(fn); return () => modeListeners.delete(fn) },
     readSidebarCollapsed() { return sidebarCollapsedState },
@@ -435,14 +428,33 @@ export async function mountSidebarDirect(t, options = {}) {
       const nextId = `proj-new-${++createdCanvasSeq}`
       const nextName = (typeof name === 'string' && name.trim()) ? name.trim() : '未命名画布'
       const hasExplicitWs = createOpts && Object.prototype.hasOwnProperty.call(createOpts, 'workspaceId')
-      const boundWsId = hasExplicitWs ? (createOpts.workspaceId ?? null) : (workbenchMode.workspaceFilter || null)
+      const boundWsId = hasExplicitWs
+        ? (createOpts.workspaceId ?? null)
+        : (workbenchMode.workspaceId || defaultWorkspaceId || workspaceItems[0]?.workspaceId || null)
       calls.push({ kind: 'createProject', id: nextId, name: nextName, options: createOpts ?? null, workspaceId: boundWsId })
       projectRows = [{ id: nextId, name: nextName, archived: false, workspaceId: boundWsId }, ...projectRows]
       activeProjectId = nextId
       workbenchMode.route = 'canvas'
+      workbenchMode.workspaceId = boundWsId
       for (const fn of bridgeListeners) fn()
       notifyMode()
       return nextId
+    },
+    async moveCanvasToWorkspace(projectId, targetWorkspaceId) {
+      calls.push({ kind: 'moveCanvasToWorkspace', projectId, workspaceId: targetWorkspaceId })
+      if (typeof options.moveCanvasToWorkspace === 'function') {
+        return options.moveCanvasToWorkspace(projectId, targetWorkspaceId)
+      }
+      if (!targetWorkspaceId || !workspaceItems.some((ws) => ws.workspaceId === targetWorkspaceId)) {
+        return { ok: false, changed: false, projectId, workspaceId: targetWorkspaceId, reason: 'Workspace unavailable' }
+      }
+      projectRows = projectRows.map((p) => (p.id === projectId ? { ...p, workspaceId: targetWorkspaceId } : p))
+      if (activeProjectId === projectId) {
+        workbenchMode.workspaceId = targetWorkspaceId
+      }
+      for (const fn of bridgeListeners) fn()
+      notifyMode()
+      return { ok: true, changed: true, projectId, workspaceId: targetWorkspaceId }
     },
     ...(options.disableWorkspaceInitDialog
       ? {}
@@ -510,14 +522,51 @@ export async function mountSidebarDirect(t, options = {}) {
     },
     uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
     workspaces: {
-      list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: workspaceItems }), subscribe: () => () => {} },
-      rename: async (id, title) => { calls.push({ kind: 'renameWorkspace', id, title }) },
-      delete: async (id) => { calls.push({ kind: 'deleteWorkspace', id }) },
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          state: 'ready',
+          items: workspaceItems,
+          ...(defaultWorkspaceId ? { defaultWorkspaceId } : {}),
+        }),
+        subscribe: () => () => {},
+      },
+      create: async (input) => {
+        calls.push({ kind: 'createWorkspace', input })
+        const rawPath = typeof input === 'string' ? input : (input?.path ?? '')
+        const base = String(rawPath).replaceAll('\\', '/').replace(/\/+$/, '').split('/').pop() || `ws-${createdWorkspaceSeq + 1}`
+        const created = {
+          workspaceId: `ws-added-${++createdWorkspaceSeq}`,
+          title: base,
+          path: rawPath,
+          sessionIds: [],
+        }
+        workspaceItems = [...workspaceItems, created]
+        mounted?.rerender()
+        return created
+      },
+      rename: async (id, title) => {
+        calls.push({ kind: 'renameWorkspace', id, title })
+        workspaceItems = workspaceItems.map((ws) => (ws.workspaceId === id ? { ...ws, title } : ws))
+        mounted?.rerender()
+      },
+      delete: async (id) => {
+        calls.push({ kind: 'deleteWorkspace', id })
+        workspaceItems = workspaceItems.filter((ws) => ws.workspaceId !== id)
+        if (defaultWorkspaceId === id) defaultWorkspaceId = null
+        mounted?.rerender()
+      },
     },
     uiWorkspace: {
       openWorkspace: async (id) => { calls.push({ kind: 'openWorkspace', id }) },
       openSession: (id) => { calls.push({ kind: 'openHostSession', id }) },
-      pickDirectory: async () => { calls.push({ kind: 'pickDirectory' }); return '/tmp/picked' },
+      ...(options.disablePickDirectory
+        ? {}
+        : {
+          pickDirectory: typeof options.pickDirectory === 'function'
+            ? async () => { calls.push({ kind: 'pickDirectory' }); return options.pickDirectory() }
+            : async () => { calls.push({ kind: 'pickDirectory' }); return '/tmp/picked-lab' },
+        }),
       startSession: async () => { calls.push({ kind: 'startSession' }) },
       pinSession: async (id) => {
         calls.push({ kind: 'pinSession', id })
@@ -548,6 +597,7 @@ export async function mountSidebarDirect(t, options = {}) {
       register(entryOptions, component) {
         return addSlotEntry(entryOptions.name, { options: entryOptions, component })
       },
+      entries(name) { return [...(slotEntries.get(name) ?? [])] },
       entriesOfSlot(name) { return [...(slotEntries.get(name) ?? [])] },
       subscribe(name, fn) {
         const set = slotListeners.get(name) ?? new Set()
@@ -767,11 +817,25 @@ export async function mountSidebarDirect(t, options = {}) {
     })
   }
 
+  if (typeof options.directoryFlow === 'function') {
+    addSlotEntry('sidebar.workspaces.directoryFlow', {
+      options: { name: 'sidebar.workspaces.directoryFlow', id: 'test-directory-flow' },
+      component: options.directoryFlow,
+    })
+  }
+
   const sidebarEntry = (slotEntries.get('sidebar') ?? [])[0]
   assert.ok(sidebarEntry, 'sidebar slot must be registered')
 
   const useSessions = (selector) => selector(sessionSnapshot)
-  const useWorkspaces = (selector) => selector({ items: workspaceItems, archivedSessionIds, pinnedSessionIds })
+  const useWorkspaces = (selector) => selector({
+    phase: 'ready',
+    state: 'ready',
+    items: workspaceItems,
+    archivedSessionIds,
+    pinnedSessionIds,
+    ...(defaultWorkspaceId ? { defaultWorkspaceId } : {}),
+  })
 
   const injectedCache = new WeakMap()
   const renderSlot = (slotName, slotProps = {}, slotOpts = {}) => {
@@ -788,7 +852,7 @@ export async function mountSidebarDirect(t, options = {}) {
       injected = typeof winner.options?.inject === 'function' ? winner.options.inject() : {}
       injectedCache.set(winner, injected)
     }
-    const extra = slotName === 'sidebar.workspaces' ? { useSessions, useWorkspaces } : {}
+    const extra = slotName === 'sidebar.workspaces' ? { useSessions, useWorkspaces, renderSlot } : {}
     return React.createElement(winner.component, { ...extra, ...injected, ...slotProps })
   }
 

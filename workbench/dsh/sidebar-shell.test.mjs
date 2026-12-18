@@ -8,13 +8,15 @@ import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.m
 import {
   NARROW_DESKTOP_MAX_WIDTH,
   PHYTORY_LOCALE_KEY,
+  TREE_WATERMARK_BASE,
+  UNGROUPED_WORKSPACE_KEY,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
   computeResponsiveSidebarTransition,
   cwdMatchesWorkspace,
+  deriveWorkspaceTreeGroups,
   extractArchiveActivity,
-  filterSidebarProjectsAndSessions,
   formatActivityLabel,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
@@ -27,6 +29,7 @@ import {
   sessionRowActive,
   shouldAutoCollapseForPresentation,
   tWorkbench,
+  workspaceDisplayTitle,
 } from './client-src/sidebar-shell.mjs'
 import {
   clientCssText,
@@ -114,62 +117,95 @@ test('sidebar-shell pure helpers: 3-theme sync, Presentation Mode transitions, w
   assert.equal(upstreamDicts.get('pluginManager').get('zh').safety, '来源不明的插件可能损坏 禾络（Phytory）。')
   assert.equal(upstreamDicts.get('pluginManager').get('en').safety, 'Untrusted plugins can damage Phytory.')
 
-  const filtered = filterSidebarProjectsAndSessions({
+  assert.equal(TREE_WATERMARK_BASE, 5)
+  assert.equal(UNGROUPED_WORKSPACE_KEY, '')
+  assert.equal(workspaceDisplayTitle('default-workspace', '默认工作区'), '默认工作区')
+  assert.equal(workspaceDisplayTitle('default-workspace', 'Default Workspace'), 'Default Workspace')
+  assert.equal(workspaceDisplayTitle('水稻耐盐课题', '默认工作区'), '水稻耐盐课题')
+
+  // Pure Workspace Group Tree derivation:
+  // - localizes default-workspace
+  // - puts canvases above sessions with 5-item default watermark per subgroup
+  // - auto-raises watermark for active canvas, running/active session, or search matches
+  // - moves unbound AND orphaned (deleted-workspace) canvases + sessions into bottom Ungrouped
+  const manyCanvases = Array.from({ length: 8 }, (_, i) => ({
+    id: `c${i + 1}`,
+    name: `Canvas ${i + 1}`,
+    archived: false,
+    workspaceId: 'ws-default',
+  }))
+  const manySessionsIds = Array.from({ length: 8 }, (_, i) => `s${i + 1}`)
+  const manySessionsById = Object.fromEntries(
+    manySessionsIds.map((id, i) => [id, { id, title: `Session ${i + 1}`, updatedAt: 1000 - i * 10, cwd: '/ws/default-workspace' }]),
+  )
+  const tree = deriveWorkspaceTreeGroups({
+    workspaces: [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/ws/default-workspace', sessionIds: manySessionsIds },
+      { workspaceId: 'ws-empty', title: 'Empty Lab', path: '/ws/empty', sessionIds: [] },
+    ],
     projects: [
-      { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
-      { id: 'c2', name: 'Beta', archived: false, workspaceId: 'ws-2' },
-      { id: 'cu', name: 'Unbound', archived: false, workspaceId: null },
-      { id: 'ca1', name: 'Archived Alpha', archived: true, workspaceId: 'ws-1' },
-      { id: 'cau', name: 'Archived Unbound', archived: true, workspaceId: null },
+      ...manyCanvases,
+      { id: 'c-deleted-ws', name: 'Orphaned Canvas', archived: false, workspaceId: 'ws-removed' },
+      { id: 'c-legacy', name: 'Legacy Unbound', archived: false, workspaceId: null },
+      { id: 'c-sentinel', name: 'Sentinel Unbound', archived: false, workspaceId: '__unbound__' },
+      { id: 'c-arch', name: 'Archived Canvas', archived: true, workspaceId: 'ws-default' },
     ],
     sessions: {
-      ids: ['s1', 's2', 'sub'],
+      ids: [...manySessionsIds, 's-orphan', 's-sub'],
       byId: {
-        s1: { id: 's1', title: 'One', updatedAt: 2, cwd: '/ws/1' },
-        s2: { id: 's2', title: 'Two', updatedAt: 1, cwd: '/ws/2' },
-        sub: { id: 'sub', title: 'Sub', origin: 'subagent', updatedAt: 3, cwd: '/ws/1' },
+        ...manySessionsById,
+        's-orphan': { id: 's-orphan', title: 'Orphan Session', updatedAt: 900, cwd: '/ws/removed' },
+        's-sub': { id: 's-sub', title: 'Subagent', origin: 'subagent', updatedAt: 999, cwd: '/ws/default-workspace' },
       },
     },
-    workspaces: [{ workspaceId: 'ws-1', title: 'W1', path: '/ws/1', sessionIds: ['s1'] }],
-    defaultWorkspaceId: 'ws-1',
     associations: { status: 'ready', items: [] },
+    activeProjectId: 'c7',
+    route: 'canvas',
+    isWorkbenchActive: true,
+    sessionActivities: { s6: 'running' },
+    localizedDefaultWorkspaceTitle: '默认工作区',
+    ungroupedTitle: '未分组',
   })
-  assert.deepEqual(filtered.projectRows.map(p => p.id), ['c1'], 'concrete workspace scope must list only bound canvases in projectRows')
-  assert.deepEqual(filtered.unboundProjectRows.map(p => p.id), ['cu'], 'concrete workspace scope must separate unbound canvases into unboundProjectRows')
-  assert.deepEqual(filtered.archivedCanvasRows.map(p => p.id), ['ca1'])
-  assert.deepEqual(filtered.restRows.map(s => s.id), ['s1'])
 
-  const allScopeFiltered = filterSidebarProjectsAndSessions({
-    projects: [
-      { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
-      { id: 'c2', name: 'Beta', archived: false, workspaceId: 'ws-2' },
-      { id: 'cu', name: 'Unbound', archived: false, workspaceId: null },
-      { id: 'cau', name: 'Archived Unbound', archived: true, workspaceId: null },
-    ],
-    sessions: { ids: ['s1', 's2'], byId: { s1: { id: 's1', title: 'One', updatedAt: 2, cwd: '/ws/1' }, s2: { id: 's2', title: 'Two', updatedAt: 1, cwd: '/ws/2' } } },
-    workspaces: [{ workspaceId: 'ws-1', title: 'W1', path: '/ws/1', sessionIds: ['s1'] }],
-    defaultWorkspaceId: 'ws-1',
-    workspaceFilter: '',
-    userSelectedWorkspaceFilter: true,
-    associations: { status: 'ready', items: [] },
-  })
-  assert.deepEqual(allScopeFiltered.projectRows.map(p => p.id), ['c1', 'c2', 'cu'], '全部工作区 keeps all non-archived canvases together in projectRows')
-  assert.deepEqual(allScopeFiltered.unboundProjectRows, [])
-  assert.deepEqual(allScopeFiltered.archivedCanvasRows.map(p => p.id), ['cau'])
+  assert.deepEqual(tree.groups.map(g => g.key), ['ws-default', 'ws-empty', UNGROUPED_WORKSPACE_KEY])
+  const defGroup = tree.groups[0]
+  assert.equal(defGroup.title, '默认工作区')
+  assert.equal(defGroup.expanded, true)
+  // Active canvas c7 raises canvas watermark from 5 to 7 -> 1 hidden
+  assert.deepEqual(defGroup.visibleCanvases.map(c => c.id), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'])
+  assert.equal(defGroup.hiddenCanvasCount, 1)
+  assert.deepEqual(defGroup.archivedCanvases.map(c => c.id), ['c-arch'])
+  // Running session s6 raises session watermark from 5 to 6 -> 2 hidden
+  assert.deepEqual(defGroup.visibleSessions.map(s => s.id), ['s1', 's2', 's3', 's4', 's5', 's6'])
+  assert.equal(defGroup.hiddenSessionCount, 2)
 
-  const concreteSearchFiltered = filterSidebarProjectsAndSessions({
-    projects: [
-      { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
-      { id: 'cu', name: 'Unbound Match', archived: false, workspaceId: null },
+  const emptyGroup = tree.groups[1]
+  assert.equal(emptyGroup.canvases.length, 0)
+  assert.equal(emptyGroup.sessions.length, 0)
+
+  const ungrouped = tree.groups[2]
+  assert.equal(ungrouped.isUngrouped, true)
+  assert.equal(ungrouped.title, '未分组')
+  assert.deepEqual(ungrouped.canvases.map(c => c.id), ['c-deleted-ws', 'c-legacy', 'c-sentinel'])
+  assert.deepEqual(ungrouped.sessions.map(s => s.id), ['s-orphan'])
+
+  // Search auto-raises watermark and hides non-matching groups
+  const searched = deriveWorkspaceTreeGroups({
+    workspaces: [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/ws/default-workspace', sessionIds: manySessionsIds },
+      { workspaceId: 'ws-empty', title: 'Empty Lab', path: '/ws/empty', sessionIds: [] },
     ],
-    sessions: { ids: [], byId: {} },
-    workspaces: [{ workspaceId: 'ws-1', title: 'W1', path: '/ws/1', sessionIds: [] }],
-    defaultWorkspaceId: 'ws-1',
-    searchQuery: 'Match',
+    projects: manyCanvases,
+    sessions: { ids: manySessionsIds, byId: manySessionsById },
+    searchQuery: 'Canvas 8',
     associations: { status: 'ready', items: [] },
+    localizedDefaultWorkspaceTitle: '默认工作区',
+    ungroupedTitle: '未分组',
   })
-  assert.deepEqual(concreteSearchFiltered.projectRows, [])
-  assert.deepEqual(concreteSearchFiltered.unboundProjectRows.map(p => p.id), ['cu'])
+  assert.deepEqual(searched.groups.map(g => g.key), ['ws-default'])
+  assert.deepEqual(searched.groups[0].visibleCanvases.map(c => c.id), ['c8'])
+  assert.equal(searched.groups[0].hiddenCanvasCount, 0)
+  assert.equal(searched.groups[0].visibleSessions.length, 0)
 })
 
 test('entry wires settings.onboarding welcome-notice, rebrands hero mark/title/upstream locale, and removes .dsh-td-sidebar-home', async t => {
@@ -330,10 +366,11 @@ test('simultaneous collapsible Canvas/Session sections, host-chat escape hatch, 
   })
 
   assert.equal(findOne(s.tree(), n => 'data-td-browser-tab' in (n?.props ?? {})), null)
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(1\)/)
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions')), /会话 \(1\)/)
-  assert.match(textOf(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props)), /未绑定画布 \(1\)/)
-  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null, 'unbound canvases subgroup starts collapsed')
+  const alphaGroup = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-alpha')
+  assert.ok(alphaGroup && findOne(alphaGroup, n => n.props?.['data-td-project'] === 'proj-alpha'))
+  assert.ok(findOne(alphaGroup, n => n.props?.['data-td-session'] === 'sess-1'))
+  const ungroupedGroup = findOne(s.tree(), n => 'data-td-ungrouped-group' in n.props)
+  assert.ok(ungroupedGroup && findOne(ungroupedGroup, n => n.props?.['data-td-project'] === 'proj-unbound'))
   assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-session-canvas-linked'] === 'sess-1')), '关联画布')
 
   findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-1').props.onClick()
@@ -390,244 +427,247 @@ test('simultaneous collapsible Canvas/Session sections, host-chat escape hatch, 
   assert.equal(findOne(noPanelMode.tree(), n => n.tag === 'p' && n.props?.role === 'alert'), null)
 })
 
-test('top workspace switcher uses single FloatingPopover with top feedback banner, inline management, WorkspaceInitDialog CTA, collapsed rail, and controlled standalone WorkbenchWorkspaces', async t => {
+test('workspace group tree replaces top Workspace Scope switcher: light layering, default-workspace localization, add workspace flow, header actions, canvas move, and ungrouped fallback (#298)', async t => {
   const now = Date.now()
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
     locale: 'zh',
     workspaces: [
-      { workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: ['s-1'] },
-      { workspaceId: 'ws-2', title: '工作区二', path: '/tmp/ws-2', sessionIds: ['s-2'] },
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/Users/dev/default-workspace', sessionIds: ['s-1'] },
+      { workspaceId: 'ws-bio', title: '水稻耐盐课题', path: '/Users/dev/ws-bio', sessionIds: ['s-2'] },
+      { workspaceId: 'ws-canvas-only', title: '仅画布工作区', path: '/Users/dev/ws-canvas-only', sessionIds: [] },
+      { workspaceId: 'ws-empty', title: '空工作区', path: '/Users/dev/ws-empty', sessionIds: [] },
     ],
-    defaultWorkspaceId: 'ws-1',
+    defaultWorkspaceId: 'ws-default',
     projects: [
-      { id: 'c-1', name: '干旱画布', archived: false, workspaceId: 'ws-1' },
-      { id: 'c-2', name: '对照画布', archived: false, workspaceId: 'ws-2' },
-      { id: 'c-unbound', name: '通用草稿', archived: false, workspaceId: null },
+      { id: 'c-1', name: '干旱画布', archived: false, workspaceId: 'ws-default' },
+      { id: 'c-2', name: '对照画布', archived: false, workspaceId: 'ws-bio' },
+      { id: 'c-only', name: '独立画布', archived: false, workspaceId: 'ws-canvas-only' },
+      { id: 'c-legacy', name: '历史未绑定草稿', archived: false, workspaceId: null },
     ],
     sessions: {
       ids: ['s-1', 's-2', 's-cwd'],
       byId: {
-        's-1': { id: 's-1', title: '干旱指标分析', updatedAt: now - 1000, cwd: '/tmp/ws-1' },
-        's-2': { id: 's-2', title: '对照实验记录', updatedAt: now - 2000, cwd: '/tmp/ws-2' },
-        's-cwd': { id: 's-cwd', title: '按路径匹配会话', updatedAt: now - 3000, cwd: '/tmp/ws-2/subdir' },
+        's-1': { id: 's-1', title: '干旱指标分析', updatedAt: now - 1000, cwd: '/Users/dev/default-workspace' },
+        's-2': { id: 's-2', title: '对照实验记录', updatedAt: now - 2000, cwd: '/Users/dev/ws-bio' },
+        's-cwd': { id: 's-cwd', title: '按路径匹配会话', updatedAt: now - 3000, cwd: '/Users/dev/ws-bio/subdir' },
       },
     },
     pinnedSessionIds: ['s-1'],
     createSession: async () => ({ sessionId: 's-new-1' }),
   })
 
-  // Old 3-box bar and inline manage drawer must be gone
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-filter' in n.props), null, 'legacy <select> filter must be replaced by switcher trigger')
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-quick-add' in n.props), null, 'legacy quick-add button must be removed')
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props), null, 'legacy inline manage button must be removed')
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null, 'legacy inline manage drawer must be removed')
+  // 1. Top Workspace Switcher Popover and "All Workspaces" (全部工作区) are completely retired
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-switcher' in n.props), null, 'top Workspace Switcher must be removed')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props), null)
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-popover' in n.props), null)
+  assert.equal(textOf(s.tree()).includes('全部工作区'), false, '全部工作区 must be retired')
 
-  // Single full-width trigger displays active Workspace Scope + 默认 badge
-  const trigger = findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)
-  assert.ok(trigger, 'single Workspace Switcher trigger must render')
-  assert.equal(trigger.props['aria-expanded'], 'false')
-  assert.match(textOf(trigger), /工作区一/)
-  assert.ok(findOne(trigger, n => 'data-td-workspace-summary-default' in n.props))
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'))
-  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'), null)
-
-  // Open floating switcher popover (portaled to document.body, no inline drawer)
-  trigger.props.onClick()
-  await s.flush()
-  const popover = findOne(s.tree(), n => 'data-td-workspace-popover' in n.props)
-  assert.ok(popover, 'clicking trigger must open FloatingPopover')
-  assert.ok('data-td-floating-popover' in popover.props)
-  assert.ok(s.portalTargets.includes(s.doc.body), 'Workspace Switcher popover must portal to document.body')
-  assert.equal(popover.props['data-placement'], 'bottom-start')
-  assert.ok(findOne(popover, n => n.props?.['data-td-workspace-option'] === ''), '全部工作区 row must render in popover')
-
-  // Switch workspace to ws-2 via popover option (initial default ws-1 synced on startup first)
-  findOne(popover, n => n.props?.['data-td-workspace'] === 'ws-2').props.onClick()
-  await s.flush()
+  // 2. Tree renders registered workspaces with default-workspace localized + bottom Ungrouped group
+  const treeEl = findOne(s.tree(), n => 'data-td-workspace-tree' in n.props)
+  assert.ok(treeEl && treeEl.props.role === 'tree')
+  const groups = findAll(treeEl, n => 'data-td-workspace-group' in n.props)
   assert.deepEqual(
-    s.calls.filter(c => c.kind === 'setWorkspaceFilter'),
-    [
-      { kind: 'setWorkspaceFilter', workspaceId: 'ws-1' },
-      { kind: 'setWorkspaceFilter', workspaceId: 'ws-2' },
-    ],
+    groups.map(g => g.props['data-td-workspace-group']),
+    ['ws-default', 'ws-bio', 'ws-canvas-only', 'ws-empty', ''],
   )
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-popover' in n.props), null, 'selecting workspace must close switcher popover')
-  assert.match(textOf(findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)), /工作区二/)
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-cwd'))
+  assert.match(textOf(findOne(groups[0], n => 'data-td-workspace-toggle' in n.props)), /默认工作区/)
+  assert.equal(textOf(groups[0]).includes('default-workspace'), false)
+  assert.match(textOf(findOne(groups[4], n => 'data-td-workspace-toggle' in n.props)), /未分组/)
 
-  findOne(s.tree(), n => 'data-td-session-add' in n.props).props.onClick()
+  // English localization switches default-workspace and Ungrouped immediately
+  s.setLocale('en')
   await s.flush()
-  assert.ok(s.calls.some(c => c.kind === 'createSession'))
-  assert.ok(s.calls.some(c => c.kind === 'openSessionMode' && c.sessionId === 's-new-1'))
+  const enGroups = findAll(s.tree(), n => 'data-td-workspace-group' in n.props)
+  assert.match(textOf(findOne(enGroups[0], n => 'data-td-workspace-toggle' in n.props)), /Default Workspace/)
+  assert.match(textOf(findOne(enGroups[4], n => 'data-td-workspace-toggle' in n.props)), /Ungrouped/)
+  assert.equal(textOf(s.tree()).includes('All workspaces'), false)
+  s.setLocale('zh')
+  await s.flush()
 
-  // Reopen switcher, set default workspace, verify top status banner sits BEFORE scrollable list
-  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
-  await s.flush()
-  const wsMenu = findOne(s.tree(), n => n.props?.['data-td-workspace-menu'] === 'ws-2')
-  assert.ok(wsMenu && 'data-td-floating-popover' in wsMenu.props, 'workspace row ⋯ menu must use FloatingPopover')
-  findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
-  await s.flush()
-  assert.ok(s.calls.some(c => c.kind === 'putOnboarding' && c.body.defaultWorkspaceId === 'ws-2'))
-  assert.ok(s.calls.some(c => c.kind === 'windowEvent' && c.type === 'wb-default-workspace-changed' && c.detail?.defaultWorkspaceId === 'ws-2'))
-  const openPopAfterDefault = findOne(s.tree(), n => 'data-td-workspace-popover' in n.props)
-  const noteIdx = openPopAfterDefault.children.findIndex(c => c?.props && 'data-td-workspace-note' in c.props)
-  const listIdx = openPopAfterDefault.children.findIndex(c => c?.props && 'data-td-workspace-list' in c.props)
-  assert.ok(noteIdx >= 0 && listIdx > noteIdx, 'status/error banner must render ABOVE the scrollable workspace list')
+  // 3. Light layering: canvases above sessions; empty categories omit subgroup heading and empty rows
+  const bioGroup = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-bio')
+  const bioHeadings = findAll(bioGroup, n => 'data-td-subgroup-heading' in n.props)
+  assert.deepEqual(bioHeadings.map(n => n.props['data-td-subgroup-heading']), ['canvases', 'sessions'])
+  assert.ok(findOne(bioGroup, n => n.props?.['data-td-project'] === 'c-2'))
+  assert.ok(findOne(bioGroup, n => n.props?.['data-td-session'] === 's-2'))
+  assert.ok(findOne(bioGroup, n => n.props?.['data-td-session'] === 's-cwd'))
 
-  // Switching default workspace to null via event switches active scope back to 全部工作区
-  s.dispatchWindowEvent('wb-default-workspace-changed', { defaultWorkspaceId: null })
-  await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-workspaces' in n.props).props['data-td-workspace-filter-active'], '')
-  assert.match(textOf(findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)), /全部工作区/)
+  const canvasOnlyGroup = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-canvas-only')
+  assert.deepEqual(
+    findAll(canvasOnlyGroup, n => 'data-td-subgroup-heading' in n.props).map(n => n.props['data-td-subgroup-heading']),
+    ['canvases'],
+    'empty sessions category must omit its subgroup heading',
+  )
+  assert.equal(findOne(canvasOnlyGroup, n => 'data-td-sessions-empty' in n.props), null, 'empty sessions category must omit empty rows')
 
-  // Rename workspace inside open switcher
-  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
+  const emptyGroup = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-empty')
+  assert.deepEqual(findAll(emptyGroup, n => 'data-td-subgroup-heading' in n.props), [], 'workspace with 0 canvases and 0 sessions omits both headings')
+  assert.equal(findOne(emptyGroup, n => 'data-td-canvases-empty' in n.props), null)
+
+  // 4. Collapsing and expanding a workspace group persists to storage
+  const bioToggle = findOne(s.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-bio')
+  bioToggle.props.onClick()
   await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-rename').props.onClick()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-bio').props['aria-expanded'], 'false')
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-body'] === 'ws-bio'), null)
+  findOne(s.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-bio').props.onClick()
   await s.flush()
-  findOne(s.tree(), n => 'data-td-workspace-rename' in n.props).props.onChange({ target: { value: '工作区二修订' } })
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-workspace-body'] === 'ws-bio'))
+
+  // 5. Workspace header quick-create follows active mode (Canvas Mode -> new canvas; Session Mode -> new session)
+  s.calls.length = 0
+  findOne(s.tree(), n => n.props?.['data-td-workspace-quick-create'] === 'ws-bio').props.onClick()
+  await s.flush()
+  assert.ok(s.calls.some(c => c.kind === 'createProject' && c.options?.workspaceId === 'ws-bio'))
+
+  s.calls.length = 0
+  s.setWorkbenchMode({ route: 'session', workspaceId: 'ws-default' })
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-quick-create'] === 'ws-bio').props.onClick()
+  await s.flush()
+  assert.ok(s.calls.some(c => c.kind === 'createSession' && c.input?.workspaceId === 'ws-bio' && c.input?.cwd === '/Users/dev/ws-bio'))
+  assert.ok(s.calls.some(c => c.kind === 'openSessionMode' && c.sessionId === 's-new-1' && c.options?.workspaceId === 'ws-bio'))
+
+  // 6. Workspace header ⋯ menu provides New Canvas, New Session, Rename workspace, Remove workspace registration
+  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-bio').props.onClick()
+  await s.flush()
+  const wsMenu = findOne(s.tree(), n => n.props?.['data-td-workspace-menu'] === 'ws-bio')
+  assert.ok(wsMenu && 'data-td-floating-popover' in wsMenu.props)
+  assert.ok(findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-new-canvas'))
+  assert.ok(findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-new-session'))
+  assert.ok(findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-rename'))
+  assert.ok(findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-delete'))
+  assert.equal(findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-set-default'), null, 'retired Set Default action must be removed')
+
+  // Rename workspace via header ⋯ menu
+  findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-rename').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => 'data-td-workspace-rename' in n.props).props.onChange({ target: { value: '水稻耐盐课题（修订）' } })
   await s.flush()
   findOne(s.tree(), n => 'data-td-workspace-rename' in n.props).props.onKeyDown({ key: 'Enter', preventDefault() {} })
   await s.flush()
-  assert.deepEqual(s.calls.filter(c => c.kind === 'renameWorkspace'), [{ kind: 'renameWorkspace', id: 'ws-2', title: '工作区二修订' }])
+  assert.deepEqual(s.calls.filter(c => c.kind === 'renameWorkspace'), [{ kind: 'renameWorkspace', id: 'ws-bio', title: '水稻耐盐课题（修订）' }])
 
-  // Delete workspace confirmation
-  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
+  // 7. Canvas row ⋯ menu offers explicit "Move to another workspace" wired to sidebarBridge.moveCanvasToWorkspace
+  s.calls.length = 0
+  findOne(s.tree(), n => n.props?.['data-td-canvas-more'] === 'c-1').props.onClick()
+  await s.flush()
+  const cMenu = findOne(s.tree(), n => n.props?.['data-td-canvas-menu'] === 'c-1')
+  const moveTrigger = findOne(cMenu, n => n.props?.['data-td-action'] === 'canvas-move-workspace')
+  assert.ok(moveTrigger, 'canvas ⋯ menu must expose Move to another workspace')
+  moveTrigger.props.onClick()
+  await s.flush()
+  const moveTarget = findOne(s.tree(), n => n.props?.['data-td-move-canvas-target'] === 'ws-bio')
+  assert.ok(moveTarget, 'target workspace option must render')
+  moveTarget.props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'moveCanvasToWorkspace'),
+    [{ kind: 'moveCanvasToWorkspace', projectId: 'c-1', workspaceId: 'ws-bio' }],
+  )
+  const bioAfterMove = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-bio')
+  assert.ok(findOne(bioAfterMove, n => n.props?.['data-td-project'] === 'c-1'), 'moved canvas must appear inside target workspace group')
+
+  // 8. Removing workspace registration moves BOTH its canvases AND its sessions into bottom 未分组 without deleting them
+  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-bio').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-delete').props.onClick()
   await s.flush()
   findOne(s.tree(), n => 'data-td-workspace-delete-confirm' in n.props).props.onClick()
   await s.flush()
-  assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-2' }])
+  assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-bio' }])
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-bio'), null)
+  const ungroupedAfterDelete = findOne(s.tree(), n => 'data-td-ungrouped-group' in n.props)
+  assert.ok(ungroupedAfterDelete, 'bottom Ungrouped group must remain visible')
+  assert.ok(findOne(ungroupedAfterDelete, n => n.props?.['data-td-project'] === 'c-2'), 'deleted workspace canvas must move to Ungrouped')
+  assert.ok(findOne(ungroupedAfterDelete, n => n.props?.['data-td-project'] === 'c-1'), 'moved canvas in deleted workspace must move to Ungrouped')
+  assert.ok(findOne(ungroupedAfterDelete, n => n.props?.['data-td-project'] === 'c-legacy'), 'legacy unbound canvas stays in Ungrouped')
+  assert.ok(findOne(ungroupedAfterDelete, n => n.props?.['data-td-session'] === 's-2'), 'deleted workspace session must move to Ungrouped')
+  assert.ok(findOne(ungroupedAfterDelete, n => n.props?.['data-td-session'] === 's-cwd'), 'deleted workspace cwd session must move to Ungrouped')
 
-  // Sticky bottom CTA "+ 建立或选择本地工作区" invokes sidebarBridge.openWorkspaceInitDialog() and NEVER calls pickDirectory()
-  const createCta = findOne(s.tree(), n => 'data-td-workspace-create-cta' in n.props)
-  assert.ok(createCta && textOf(createCta).includes('建立或选择本地工作区'))
-  createCta.props.onClick()
+  // 9. Header "Add workspace" button connects directly to dsh pickDirectory -> workspaces.create
+  s.calls.length = 0
+  const addWsBtn = findOne(s.tree(), n => 'data-td-workspace-add' in n.props)
+  assert.ok(addWsBtn, 'header bar must render Add workspace trigger')
+  addWsBtn.props.onClick()
   await s.flush()
-  assert.equal(s.calls.filter(c => c.kind === 'openWorkspaceInitDialog').length, 1)
-  assert.equal(s.calls.filter(c => c.kind === 'pickDirectory').length, 0, 'Web/Desktop switcher CTA must not call pickDirectory()')
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-popover' in n.props), null, 'opening WorkspaceInitDialog must close switcher popover')
+  assert.equal(s.calls.filter(c => c.kind === 'pickDirectory').length, 1)
+  assert.ok(s.calls.some(c => c.kind === 'createWorkspace' && c.input?.path === '/tmp/picked-lab'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-workspace-group'] && textOf(n).includes('picked-lab')))
 
-  // Error path: failed set-default and unavailable openWorkspaceInitDialog show visible top banner inside popover
-  const errS = await mountSidebarDirect(t, {
+  // 10. Header "Add workspace" prefers dsh sidebar.workspaces.directoryFlow slot when occupied
+  let flowOwnerProps = null
+  const withFlow = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
-    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
-    failOnboardingPutStatus: 403,
-    disableWorkspaceInitDialog: true,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }],
+    directoryFlow: (owner) => {
+      flowOwnerProps = owner
+      return null
+    },
   })
-  findOne(errS.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await errS.flush()
-  findOne(errS.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
-  await errS.flush()
-  findOne(errS.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
-  await errS.flush()
-  const errBanner = findOne(errS.tree(), n => 'data-td-workspace-note' in n.props)
-  assert.ok(errBanner && errBanner.props.role === 'alert' && /403/.test(textOf(errBanner)))
-  const errPop = findOne(errS.tree(), n => 'data-td-workspace-popover' in n.props)
-  assert.ok(
-    errPop.children.findIndex(c => c?.props && 'data-td-workspace-note' in c.props)
-      < errPop.children.findIndex(c => c?.props && 'data-td-workspace-list' in c.props),
-    'error banner must stay pinned above the scrollable list',
-  )
-  findOne(errS.tree(), n => 'data-td-workspace-create-cta' in n.props).props.onClick()
-  await errS.flush()
-  assert.equal(errS.calls.filter(c => c.kind === 'pickDirectory').length, 0)
-  const unavailableBanner = findOne(errS.tree(), n => 'data-td-workspace-note' in n.props)
-  assert.ok(unavailableBanner && unavailableBanner.props.role === 'alert' && /创建窗口/.test(textOf(unavailableBanner)))
+  findOne(withFlow.tree(), n => 'data-td-workspace-add' in n.props).props.onClick()
+  await withFlow.flush()
+  assert.equal(flowOwnerProps?.open, true, 'occupied directoryFlow slot must open on Add workspace click')
+  assert.equal(withFlow.calls.filter(c => c.kind === 'pickDirectory').length, 0)
+  flowOwnerProps.onPicked('/Users/dev/adopted-repo')
+  await withFlow.flush()
+  assert.ok(withFlow.calls.some(c => c.kind === 'createWorkspace' && c.input?.path === '/Users/dev/adopted-repo'))
+  assert.equal(flowOwnerProps?.open, false)
 
-  // Collapsed 56px rail removes old folder button and renders the 6 settled slots
+  // 11. Header "Add workspace" falls back to openWorkspaceInitDialog when host lacks directoryFlow and pickDirectory
+  const fallbackAdd = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    disablePickDirectory: true,
+    workspaces: [{ workspaceId: 'ws-1', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }],
+  })
+  findOne(fallbackAdd.tree(), n => 'data-td-workspace-add' in n.props).props.onClick()
+  await fallbackAdd.flush()
+  assert.equal(fallbackAdd.calls.filter(c => c.kind === 'openWorkspaceInitDialog').length, 1)
+
+  // 12. Collapsed 56px rail keeps the 6 settled slots and mode-aware quick new
   const rail = await mountSidebarDirect(t, {
     activePanel: 'host-chat',
     collapsed: true,
     includeSettingsSlot: true,
     workspaces: [{ workspaceId: 'ws-1', title: '主工作区', path: '/tmp/ws-1', sessionIds: ['s-1'] }],
     defaultWorkspaceId: 'ws-1',
-    initialMode: { route: 'canvas', workspaceFilter: 'ws-1', workspaceId: 'ws-1' },
+    initialMode: { route: 'canvas', workspaceId: 'ws-1' },
     createSession: async () => ({ sessionId: 's-rail-new-1' }),
   })
-  assert.equal(findOne(rail.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props), null, 'old collapsed folder button must be removed')
+  assert.equal(findOne(rail.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props), null)
   const visibleButtons = findAll(rail.tree(), n => n.tag === 'button' && !isHiddenInTree(n))
   assert.equal(visibleButtons.length, 6, 'collapsed 56px rail must render exactly 6 slots')
-  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props, 'slot 1: brand mark')
-  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props, 'slot 2: expand sidebar')
-  assert.ok('data-td-sidebar-rail-search' in visibleButtons[2].props, 'slot 3: search (⌘K)')
-  assert.ok('data-td-sidebar-quick-new' in visibleButtons[3].props, 'slot 4: mode-aware quick new')
-  assert.ok('data-td-sidebar-rail-tools' in visibleButtons[4].props, 'slot 5: tools & management')
-  assert.ok('data-phytory-mc-trigger' in visibleButtons[5].props, 'slot 6: model connection')
+  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props)
+  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props)
+  assert.ok('data-td-sidebar-rail-search' in visibleButtons[2].props)
+  assert.ok('data-td-sidebar-quick-new' in visibleButtons[3].props)
+  assert.ok('data-td-sidebar-rail-tools' in visibleButtons[4].props)
+  assert.ok('data-phytory-mc-trigger' in visibleButtons[5].props)
 
-  // Slot 2 expand toggle shows right-pointing arrow when collapsed and left-pointing arrow when expanded
-  const collapsedTogglePath = findOne(visibleButtons[1], n => n.tag === 'path')
-  assert.equal(collapsedTogglePath.props.d, 'M9 4v16M4 4h16v16H4zM13 9l3 3-3 3')
-
-  // Slot 4 quick new in Canvas Mode creates a canvas
-  assert.equal(visibleButtons[3].props['data-td-quick-new-mode'], 'canvas')
-  assert.equal(visibleButtons[3].props['aria-label'], '新建画布')
   visibleButtons[3].props.onClick()
   await rail.flush()
-  assert.ok(rail.calls.some(c => c.kind === 'createProject'), 'quick new in Canvas Mode must create canvas')
+  assert.ok(rail.calls.some(c => c.kind === 'createProject' && c.options?.workspaceId === 'ws-1'))
   assert.equal(rail.activePanel, WORKBENCH_PANEL_ID)
 
-  // Slot 4 quick new in Session Mode creates a session scoped to active workspace
   rail.calls.length = 0
-  rail.setWorkbenchMode({ route: 'session', workspaceFilter: 'ws-1', workspaceId: 'ws-1' })
+  rail.setWorkbenchMode({ route: 'session', workspaceId: 'ws-1' })
   await rail.flush()
-  const quickNewSession = findOne(rail.tree(), n => 'data-td-sidebar-quick-new' in n.props)
-  assert.equal(quickNewSession.props['data-td-quick-new-mode'], 'session')
-  assert.equal(quickNewSession.props['aria-label'], '新会话')
-  quickNewSession.props.onClick()
+  findOne(rail.tree(), n => 'data-td-sidebar-quick-new' in n.props).props.onClick()
   await rail.flush()
   assert.ok(rail.calls.some(c => c.kind === 'createSession' && c.input?.workspaceId === 'ws-1' && c.input?.cwd === '/tmp/ws-1'))
   assert.ok(rail.calls.some(c => c.kind === 'openSessionMode' && c.sessionId === 's-rail-new-1' && c.options?.workspaceId === 'ws-1'))
 
-  // Slot 3 search expands sidebar and focuses #td-sidebar-search
   rail.focusLog.length = 0
   findOne(rail.tree(), n => 'data-td-sidebar-rail-search' in n.props).props.onClick()
   await rail.flush()
   assert.equal(rail.collapsed, false)
-  assert.ok(rail.focusLog.some(el => el.props?.id === 'td-sidebar-search'), 'rail search must expand sidebar and focus #td-sidebar-search')
-
-  // Expanded toggle flips back to left-pointing collapse arrow
-  const expandedTogglePath = findOne(findOne(rail.tree(), n => 'data-td-sidebar-toggle' in n.props), n => n.tag === 'path')
-  assert.equal(expandedTogglePath.props.d, 'M9 4v16M4 4h16v16H4zM16 9l-3 3 3 3')
-
-  // Slot 5 tools expands sidebar and opens 工具与管理
-  rail.setCollapsed(true)
-  await rail.flush()
-  findOne(rail.tree(), n => 'data-td-sidebar-rail-tools' in n.props).props.onClick()
-  await rail.flush()
-  assert.equal(rail.collapsed, false)
-  assert.equal(findOne(rail.tree(), n => 'data-td-tools' in n.props).props.open, true)
-
-  // Brand mark renders dark-theme SVG companion switched via precision-dark / command-dark CSS
-  const darkMarkSvg = findOne(rail.tree(), n => n.tag === 'svg' && 'data-phytory-mark-dark' in n.props)
-  assert.ok(darkMarkSvg, 'BrandMark must provide dark-theme SVG mark for precision-dark and command-dark')
-  assert.match(clientCssText, /\[data-phytory-theme="precision-dark"\] \.dsh-td-brand-mark-dark/)
-  assert.match(clientCssText, /\[data-phytory-theme="command-dark"\] \.dsh-td-brand-mark-dark/)
-  assert.match(clientCssText, /\[data-phytory-theme="precision-dark"\] \.dsh-td-brand-mark-light/)
-  assert.match(clientCssText, /\[data-phytory-theme="command-dark"\] \.dsh-td-brand-mark-light/)
-
-  // Controlled standalone WorkbenchWorkspaces
-  const observed = []
-  const controlled = await mountSidebarDirect(t, {
-    mount: 'workspaces',
-    workspaces: [{ workspaceId: 'ws-ctrl', title: '受控工作区', sessionIds: [] }],
-    defaultWorkspaceId: 'ws-ctrl',
-    workspacesProps: {
-      workspaceManagementOpen: false,
-      onWorkspaceManagementOpenChange: (next) => observed.push(next),
-    },
-  })
-  const treeBefore = controlled.tree()
-  findOne(treeBefore, n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await controlled.flush()
-  assert.deepEqual(observed, [true])
-  assert.equal(controlled.tree(), treeBefore)
+  assert.ok(rail.focusLog.some(el => el.props?.id === 'td-sidebar-search'))
 })
 
 test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F7), handles canvas rename (#F8), and sidebar search (#F12/#F13)', async t => {
@@ -672,32 +712,42 @@ test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F
   await preCollapsed.flush()
   assert.equal(preCollapsed.calls.filter(c => c.kind === 'toggleSidebar').length, togglesBefore)
 
-  // #F8: + 新建画布 lands directly without opening rename form; manual rename closes on Escape / outside pointerdown / nav
-  findOne(expanded.tree(), n => 'data-td-canvas-add' in n.props).props.onClick()
-  await expanded.flush()
-  assert.equal(findOne(expanded.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
+  // #F8: workspace header quick-create lands directly without opening rename form; manual rename closes on Escape / outside pointerdown / nav
+  const expandedWithWs = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    initialMode: { route: 'canvas', workspaceId: 'ws-1', stagePresentation: false },
+    workspaces: [{ workspaceId: 'ws-1', title: '实验工作区', path: '/tmp/ws-1', sessionIds: [] }],
+    projects: [
+      { id: 'proj-1', name: '初始画布', archived: false, workspaceId: 'ws-1' },
+      { id: 'proj-2', name: '对照画布', archived: false, workspaceId: 'ws-1' },
+    ],
+  })
+  findOne(expandedWithWs.tree(), n => n.props?.['data-td-workspace-quick-create'] === 'ws-1').props.onClick()
+  await expandedWithWs.flush()
+  assert.equal(findOne(expandedWithWs.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
 
   const openManualRename = async (canvasId) => {
-    findOne(expanded.tree(), n => n.props?.['data-td-canvas-more'] === canvasId).props.onClick()
-    await expanded.flush()
-    findOne(expanded.tree(), n => n.props?.['data-td-action'] === 'canvas-rename').props.onClick()
-    await expanded.flush()
-    assert.ok(findOne(expanded.tree(), n => n.props?.['data-td-canvas-rename-form'] === canvasId))
+    findOne(expandedWithWs.tree(), n => n.props?.['data-td-canvas-more'] === canvasId).props.onClick()
+    await expandedWithWs.flush()
+    findOne(expandedWithWs.tree(), n => n.props?.['data-td-action'] === 'canvas-rename').props.onClick()
+    await expandedWithWs.flush()
+    assert.ok(findOne(expandedWithWs.tree(), n => n.props?.['data-td-canvas-rename-form'] === canvasId))
   }
   await openManualRename('proj-1')
-  expanded.dispatchDocumentEvent('keydown', { key: 'Escape', isComposing: false, preventDefault() {} })
-  await expanded.flush()
-  assert.equal(findOne(expanded.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
+  expandedWithWs.dispatchDocumentEvent('keydown', { key: 'Escape', isComposing: false, preventDefault() {} })
+  await expandedWithWs.flush()
+  assert.equal(findOne(expandedWithWs.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
 
   await openManualRename('proj-1')
-  expanded.dispatchDocumentEvent('pointerdown', { target: { closest: () => null } })
-  await expanded.flush()
-  assert.equal(findOne(expanded.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
+  expandedWithWs.dispatchDocumentEvent('pointerdown', { target: { closest: () => null } })
+  await expandedWithWs.flush()
+  assert.equal(findOne(expandedWithWs.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
 
   await openManualRename('proj-1')
-  expanded.setActiveProject('proj-2')
-  await expanded.flush()
-  assert.equal(findOne(expanded.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
+  expandedWithWs.setActiveProject('proj-2')
+  await expandedWithWs.flush()
+  assert.equal(findOne(expandedWithWs.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
 
   // #F12/#F13: #td-sidebar-search, wb-focus-sidebar-search, and zero synthetic data-td-corpus row
   const searchInput = findOne(preCollapsed.tree(), n => 'data-td-workspaces-search' in (n?.props ?? {}))
@@ -708,8 +758,7 @@ test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F
   assert.equal(preCollapsed.collapsed, false)
 })
 
-test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 inherits workspace, and 0-canvas empty state removes synthetic 默认画布 row', async t => {
-  // 1. Concrete Workspace Scope separates unbound canvases into default-collapsed disclosure & inherits workspace on create
+test('legacy unbound canvases land in bottom 未分组 group, workspace header creates owned canvas, and 0-canvas empty state removes synthetic 默认画布 row (#298)', async t => {
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
@@ -726,70 +775,43 @@ test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 i
     ],
   })
 
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(1\)/)
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-bound'))
-  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-other'), null)
-  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-draft'), null, 'unbound canvas must stay hidden while disclosure is collapsed')
+  // Both registered workspaces and bottom Ungrouped render directly in the tree
+  const ws1Group = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-1')
+  const ws2Group = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-2')
+  const ungrouped = findOne(s.tree(), n => 'data-td-ungrouped-group' in n.props)
+  assert.ok(findOne(ws1Group, n => n.props?.['data-td-project'] === 'c-bound'))
+  assert.ok(findOne(ws2Group, n => n.props?.['data-td-project'] === 'c-other'))
+  assert.ok(ungrouped && findOne(ungrouped, n => n.props?.['data-td-project'] === 'c-draft'))
 
-  const unboundToggle = findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props)
-  assert.ok(unboundToggle)
-  assert.equal(unboundToggle.props['aria-expanded'], 'false')
-  assert.match(textOf(unboundToggle), /未绑定画布 \(1\)/)
-  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null)
-
-  // Expanding disclosure reveals unbound canvases
-  unboundToggle.props.onClick()
+  // Collapse Ungrouped, then search matching c-draft -> auto-expands without false empty state
+  findOne(ungrouped, n => n.props?.['data-td-workspace-toggle'] === '').props.onClick()
   await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props).props['aria-expanded'], 'true')
-  const unboundBody = findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props)
-  assert.ok(unboundBody && findOne(unboundBody, n => n.props?.['data-td-project'] === 'c-draft'))
-
-  // Collapse again, then search matching the unbound canvas -> auto-expands without false empty state
-  findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props).props.onClick()
-  await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-body'] === ''), null)
   findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '草稿探索' } })
   await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-canvases-empty' in n.props), null, 'matching unbound canvas must not trigger no-match empty state')
-  const autoExpanded = findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props)
-  assert.ok(autoExpanded && findOne(autoExpanded, n => n.props?.['data-td-project'] === 'c-draft'))
+  assert.equal(findOne(s.tree(), n => 'data-td-no-match' in n.props), null)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-draft'))
 
-  // Clear search and click + 新建画布 under ws-1 -> passes { workspaceId: 'ws-1' } and lands in bound list
+  // Clear search and click workspace header quick-create on ws-1 -> passes { workspaceId: 'ws-1' } and lands inside ws-1
   findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
   await s.flush()
-  findOne(s.tree(), n => 'data-td-canvas-add' in n.props).props.onClick()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-quick-create'] === 'ws-1').props.onClick()
   await s.flush()
   const createCall = s.calls.find(c => c.kind === 'createProject')
-  assert.ok(createCall && createCall.options?.workspaceId === 'ws-1', '+ 新建画布 under concrete scope must pass active workspaceId')
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(2\)/)
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === createCall.id))
+  assert.ok(createCall && createCall.options?.workspaceId === 'ws-1', 'workspace quick-create must pass concrete workspaceId')
+  assert.ok(findOne(findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-1'), n => n.props?.['data-td-project'] === createCall.id))
 
-  // Switching to 全部工作区 flattens all canvases with subtle 未绑定 tag and hides subgroup
-  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-workspace-option'] === '').props.onClick()
-  await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props), null)
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(4\)/)
-  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'c-draft')), '未绑定')
-
-  // 2. 0-canvas empty state (corpus): zero synthetic data-td-corpus row + clear clickable CTA
+  // 0-canvas empty state (corpus): zero synthetic data-td-corpus row
   const emptyS = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
     locale: 'zh',
     source: 'corpus',
+    workspaces: [{ workspaceId: 'ws-1', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }],
     projects: [],
   })
   assert.equal(findOne(emptyS.tree(), n => 'data-td-corpus' in n.props), null, 'data-td-corpus must not render on 0-canvas empty state')
-  assert.match(textOf(findOne(emptyS.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(0\)/)
-  const emptyCta = findOne(emptyS.tree(), n => 'data-td-canvases-empty-add' in n.props)
-  assert.ok(emptyCta, '0-canvas empty state must render interactive CTA button')
-  assert.equal(hasClass(emptyCta, 'dsh-td-ws-empty-cta'), true, 'empty-state CTA must use dedicated outlined/tinted button class')
-  assert.match(textOf(emptyCta), /新建.*画布/)
-  emptyCta.props.onClick()
-  await emptyS.flush()
-  assert.equal(emptyS.calls.filter(c => c.kind === 'createProject').length, 1)
+  assert.equal(findOne(emptyS.tree(), n => 'data-td-subgroup-heading' in n.props), null, 'empty workspace must omit subgroup headings and empty rows')
 })
 
 test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary confirmations use native <dialog>.showModal() with glossary-clean copy', async t => {
@@ -920,8 +942,6 @@ test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary
   assert.equal(/本地证据投影|\bdsh\b|registry/i.test(canvasNoteText), false, 'post-delete canvas note must eliminate legacy jargon')
 
   // 4. Remove workspace confirmation uses native <dialog>.showModal(), glossary copy, and outside backdrop press+release cancels
-  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-delete').props.onClick()
@@ -930,7 +950,7 @@ test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary
   assert.ok(wsDialog && wsDialog.tag === 'dialog', 'remove workspace confirmation must be a native <dialog>')
   assert.equal(wsDialog.open, true)
   const wsDialogText = textOf(wsDialog)
-  assert.match(wsDialogText, /不会删除本地目录、文件或历史会话/)
+  assert.match(wsDialogText, /不会删除本地目录、文件、画布或历史会话/)
   assert.equal(/本地证据投影|\bdsh\b|registry/i.test(wsDialogText), false)
   assert.equal(findOne(wsDialog, n => 'data-td-workspace-delete-cancel' in n.props).props.autoFocus, true)
 
@@ -939,7 +959,7 @@ test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary
   const wsDialogEn = findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1')
   const wsDialogTextEn = textOf(wsDialogEn)
   assert.match(wsDialogTextEn, /Remove workspace\?/)
-  assert.match(wsDialogTextEn, /Local folders, files, and session history are preserved/)
+  assert.match(wsDialogTextEn, /Local folders, files, canvases, and session history are preserved under Ungrouped/)
   assert.equal(textOf(findOne(wsDialogEn, n => 'data-td-workspace-delete-cancel' in n.props)), 'Cancel')
   assert.equal(textOf(findOne(wsDialogEn, n => 'data-td-workspace-delete-confirm' in n.props)), 'Remove workspace')
   assert.equal(/本地证据投影|\bdsh\b|registry/i.test(wsDialogTextEn), false)
@@ -1088,15 +1108,15 @@ test('row density, 2-line untitled sessions, non-wrapping filter chip, and grace
   assert.match(clientCssText, /\.dsh-td-ws-filter-chip\s+button\s*\{[^}]*white-space:\s*nowrap[\s\S]*?flex-shrink:\s*0/)
 })
 
-test('persisted section collapse, 6-canvas fold, 40-session incremental pagination, and 3.5s auto-dismissing feedback toasts (T4 F8)', async t => {
+test('per-subgroup 5-item watermarks, Show more / Show less, auto-raise for active/running/search items, persisted group expansion, and 3.5s auto-dismiss toasts (#298)', async t => {
   const now = Date.now()
-  const manyProjects = Array.from({ length: 9 }, (_, i) => ({
+  const manyProjects = Array.from({ length: 12 }, (_, i) => ({
     id: `cv-${i + 1}`,
     name: `实验画布-${i + 1}`,
     archived: false,
     workspaceId: 'ws-1',
   }))
-  const sessionIds = Array.from({ length: 95 }, (_, i) => `sess-${i + 1}`)
+  const sessionIds = Array.from({ length: 12 }, (_, i) => `sess-${i + 1}`)
   const sessionsById = Object.fromEntries(
     sessionIds.map((id, i) => [id, { id, title: `分析会话 ${i + 1}`, updatedAt: now - i * 1000, cwd: '/tmp/ws-1' }]),
   )
@@ -1115,59 +1135,56 @@ test('persisted section collapse, 6-canvas fold, 40-session incremental paginati
     sessions: { ids: sessionIds, byId: sessionsById },
   })
 
-  // 1. Canvas 6-item fold shows first 6, expands to all 9, folds back, keeps active canvas beyond index 5 visible
-  const initialCanvases = findAll(s.tree(), n => 'data-td-project' in n.props)
-  assert.equal(initialCanvases.length, 6, 'more than 6 canvases must fold to first 6 by default')
-  const foldToggle = findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props)
-  assert.ok(foldToggle && foldToggle.props['aria-expanded'] === 'false')
-  assert.match(textOf(foldToggle), /展开全部 \(9\)/)
-
-  foldToggle.props.onClick()
+  // 1. Canvas subgroup defaults to 5-item watermark, expands incrementally by +5, then collapses cleanly
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 5, 'canvases must enforce 5-item default watermark')
+  const cvMore1 = findOne(s.tree(), n => n.props?.['data-td-canvases-show-more'] === 'ws-1')
+  assert.ok(cvMore1 && textOf(cvMore1) === '显示更多（剩余 7 条）')
+  cvMore1.props.onClick()
   await s.flush()
-  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 9)
-  assert.equal(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props).props['aria-expanded'], 'true')
-  assert.equal(textOf(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props)), '收起')
-
-  // Collapse fold again, then activate cv-8 (index 7) -> cv-8 must stay visible even while folded
-  findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props).props.onClick()
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 10)
+  const cvMore2 = findOne(s.tree(), n => n.props?.['data-td-canvases-show-more'] === 'ws-1')
+  assert.ok(cvMore2 && textOf(cvMore2) === '显示更多（剩余 2 条）')
+  cvMore2.props.onClick()
   await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 12)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-canvases-show-more'] === 'ws-1'), null)
+  const cvLess = findOne(s.tree(), n => n.props?.['data-td-canvases-show-less'] === 'ws-1')
+  assert.ok(cvLess && textOf(cvLess) === '收起')
+  cvLess.props.onClick()
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 5)
+
+  // Active canvas beyond index 4 auto-raises canvas watermark to keep it visible
   s.setActiveProject('cv-8')
   await s.flush()
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-8'), 'active canvas beyond index 5 must remain visible when folded')
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 8)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-8'))
 
-  // Search reveals cv-9 directly without fold toggle
-  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '实验画布-9' } })
+  // Search reveals cv-12 directly without Show more button
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '实验画布-12' } })
   await s.flush()
-  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-9'))
-  assert.equal(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props), null)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-12'))
+  assert.equal(findOne(s.tree(), n => 'data-td-canvases-show-more' in n.props), null)
   findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
   await s.flush()
 
-  // 2. Session incremental pagination loads batches of 40 and resets on filter change
-  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 40)
-  assert.equal(textOf(s.tree()).includes('用搜索缩小范围'), false, 'static dead-end truncation note must be replaced')
-  const loadMore1 = findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props)
-  assert.ok(loadMore1 && textOf(loadMore1) === '显示更多（剩余 55 条）')
+  // 2. Session subgroup defaults to 5-item watermark, auto-raises for running session, and expands via Show more
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 5, 'sessions must enforce 5-item default watermark')
+  const snMore1 = findOne(s.tree(), n => n.props?.['data-td-sessions-show-more'] === 'ws-1')
+  assert.ok(snMore1 && textOf(snMore1) === '显示更多（剩余 7 条）')
 
-  loadMore1.props.onClick()
+  // Running session at index 8 (sess-9) auto-raises watermark to 9
+  s.setWorkbenchMode({ sessionActivities: { 'sess-9': 'running' } })
   await s.flush()
-  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 80)
-  const loadMore2 = findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props)
-  assert.ok(loadMore2 && textOf(loadMore2) === '显示更多（剩余 15 条）')
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 9)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-9'))
+  const snMoreAfterRun = findOne(s.tree(), n => n.props?.['data-td-sessions-show-more'] === 'ws-1')
+  assert.ok(snMoreAfterRun && textOf(snMoreAfterRun) === '显示更多（剩余 3 条）')
+  snMoreAfterRun.props.onClick()
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 12)
 
-  loadMore2.props.onClick()
-  await s.flush()
-  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 95)
-  assert.equal(findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props), null)
-
-  // Filter change resets batch count back to 40
-  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '分析会话' } })
-  await s.flush()
-  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 40)
-  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
-  await s.flush()
-
-  // 3. Auto-dismissing 3.5s toasts for rowNote (pin), canvasNote, and wsNote ok; errors remain persistent
+  // 3. Auto-dismissing 3.5s toasts for rowNote (pin) and wsNote ok; errors remain persistent
   findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-1').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'pin').props.onClick()
@@ -1179,12 +1196,14 @@ test('persisted section collapse, 6-canvas fold, 40-session incremental paginati
   await s.advanceTimers(600)
   assert.equal(findOne(s.tree(), n => n.props?.['data-td-session-note'] === 'sess-1'), null, 'rowNote success feedback must auto-dismiss at 3.5s')
 
-  // wsNote success auto-dismisses at 3.5s
-  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await s.flush()
+  // wsNote success auto-dismisses at 3.5s (rename workspace)
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
   await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-rename').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => 'data-td-workspace-rename' in n.props).props.onChange({ target: { value: '工作区二新名' } })
+  await s.flush()
+  findOne(s.tree(), n => 'data-td-workspace-rename' in n.props).props.onKeyDown({ key: 'Enter', preventDefault() {} })
   await s.flush()
   assert.ok(findOne(s.tree(), n => 'data-td-workspace-note' in n.props))
   await s.advanceTimers(3600)
@@ -1194,41 +1213,38 @@ test('persisted section collapse, 6-canvas fold, 40-session incremental paginati
   const errWs = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
+    disablePickDirectory: true,
+    disableWorkspaceInitDialog: true,
     workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
-    failOnboardingPutStatus: 403,
   })
-  findOne(errWs.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await errWs.flush()
-  findOne(errWs.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
-  await errWs.flush()
-  findOne(errWs.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  findOne(errWs.tree(), n => 'data-td-workspace-add' in n.props).props.onClick()
   await errWs.flush()
   await errWs.advanceTimers(10000)
   assert.ok(findOne(errWs.tree(), n => 'data-td-workspace-note' in n.props && n.props.role === 'alert'), 'error banners must remain persistent')
 
-  // 4. Persisted section collapse state survives remount & handles corrupt storage gracefully
-  findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props.onClick()
+  // 4. Persisted workspace group collapse state survives remount & handles corrupt storage gracefully
+  findOne(s.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-1').props.onClick()
   await s.flush()
-  const rawStored = s.storage.get('thoughtdag.sidebar.sections.v1')
-  assert.ok(rawStored, 'section toggle must persist to thoughtdag.sidebar.sections.v1')
-  assert.deepEqual(JSON.parse(rawStored), { canvasesOpen: false, sessionsOpen: true })
+  const rawStored = s.storage.get('thoughtdag.sidebar.group-expansion.v1')
+  assert.ok(rawStored, 'workspace group toggle must persist to thoughtdag.sidebar.group-expansion.v1')
+  assert.deepEqual(JSON.parse(rawStored), { 'ws-1': false })
 
   const remounted = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
-    initialStorage: { 'thoughtdag.sidebar.sections.v1': rawStored },
+    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
+    initialStorage: { 'thoughtdag.sidebar.group-expansion.v1': rawStored },
   })
-  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props['aria-expanded'], 'false')
-  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-body'] === 'canvases').props.hidden, true)
-  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions').props['aria-expanded'], 'true')
+  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-1').props['aria-expanded'], 'false')
+  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-workspace-body'] === 'ws-1'), null)
 
   const corrupt = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
-    initialStorage: { 'thoughtdag.sidebar.sections.v1': '{invalid-json' },
+    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
+    initialStorage: { 'thoughtdag.sidebar.group-expansion.v1': '{invalid-json' },
   })
-  assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props['aria-expanded'], 'true')
-  assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions').props['aria-expanded'], 'true')
+  assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-workspace-toggle'] === 'ws-1').props['aria-expanded'], 'true')
 })
 
 test('bottom Tools & Management native host panel entries and mutually exclusive active highlight (T4 F9 / ADR-0034)', async t => {
@@ -1309,12 +1325,11 @@ test('WCAG >=28px section toggles, unified SVG chevrons, themed search clear + �
     archivedSessionIds: ['s-arch'],
   })
 
-  // 1. All 5 section/subgroup/archived toggles use unified SVG chevron inside .dsh-td-ws-section-chevron with zero raw ▸/▾ glyphs
+  // 1. Workspace group, ungrouped, and archived toggles use unified SVG chevron inside .dsh-td-ws-section-chevron with zero raw ▸/▾ glyphs
   const togglePredicates = [
-    ['canvases', n => n.props?.['data-td-section-toggle'] === 'canvases'],
-    ['unbound', n => 'data-td-unbound-canvases-toggle' in n.props],
+    ['workspace-ws-1', n => n.props?.['data-td-workspace-toggle'] === 'ws-1'],
+    ['ungrouped', n => n.props?.['data-td-workspace-toggle'] === ''],
     ['archived-canvases', n => 'data-td-canvas-archived-toggle' in n.props],
-    ['sessions', n => n.props?.['data-td-section-toggle'] === 'sessions'],
     ['archived-sessions', n => 'data-td-archived-toggle' in n.props],
   ]
   for (const [name, pred] of togglePredicates) {
@@ -1367,59 +1382,45 @@ test('WCAG >=28px section toggles, unified SVG chevrons, themed search clear + �
   assert.match(clientCssText, /input\.dsh-td-ws-search:focus-visible[\s\S]*?input\.dsh-td-ws-rename:focus-visible[\s\S]*?outline-offset:\s*-1px/)
 })
 
-test('startup default-workspace sync eliminates split-brain and + 新会话 always assigns a concrete workspace (#295)', async t => {
+test('collapsed rail Quick New and workspace header actions always assign a concrete workspace (#295/#298)', async t => {
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: true,
     locale: 'zh',
     workspaces: [
-      { workspaceId: 'ws-default', title: '默认研究区', path: '/Users/dev/ws-default', sessionIds: [] },
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/Users/dev/default-workspace', sessionIds: [] },
       { workspaceId: 'ws-alt', title: '备选研究区', path: '/Users/dev/ws-alt', sessionIds: [] },
     ],
     defaultWorkspaceId: 'ws-default',
-    initialMode: { route: 'canvas', workspaceFilter: '', workspaceId: null },
+    initialMode: { route: 'canvas', workspaceId: null },
     createSession: async () => ({ sessionId: 's-bound-1' }),
   })
 
-  // 1. On startup with defaultWorkspaceId='ws-default', sidebar syncs 'ws-default' to workbench bridge
-  assert.ok(
-    s.calls.some(c => c.kind === 'setWorkspaceFilter' && c.workspaceId === 'ws-default'),
-    'initial default workspace must sync to workbench bridge on startup',
-  )
-  // Collapsed rail Quick New in Canvas Mode immediately respects active default workspace on startup
+  // 1. Collapsed rail Quick New in Canvas Mode resolves host default workspace when active mode has none
   s.calls.length = 0
   findOne(s.tree(), n => 'data-td-sidebar-quick-new' in n.props).props.onClick()
   await s.flush()
   assert.ok(
     s.calls.some(c => c.kind === 'createProject' && c.options?.workspaceId === 'ws-default'),
-    'collapsed Quick New must inherit synced default workspace immediately on startup',
+    'collapsed Quick New must inherit host default workspace when no active workspace is set',
   )
 
-  // Because initial sync does not mark userSelectedWorkspaceFilter, default-change events still follow
-  s.calls.length = 0
-  s.dispatchWindowEvent('wb-default-workspace-changed', { defaultWorkspaceId: 'ws-alt' })
-  await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-workspaces' in n.props).props['data-td-workspace-filter-active'], 'ws-alt')
-  assert.ok(s.calls.some(c => c.kind === 'setWorkspaceFilter' && c.workspaceId === 'ws-alt'))
-
-  // 2. Clicking + 新会话 without an explicit filter assigns a concrete workspace (ADR-0038: no unbound new sessions)
+  // 2. Clicking workspace ⋯ -> New Session assigns that exact concrete workspace
   s.setCollapsed(false)
   await s.flush()
-  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
-  await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-workspace-option'] === '').props.onClick()
-  await s.flush()
   s.calls.length = 0
-  findOne(s.tree(), n => 'data-td-session-add' in n.props).props.onClick()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-alt').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-new-session').props.onClick()
   await s.flush()
   const createCall = s.calls.find(c => c.kind === 'createSession')
-  assert.ok(createCall, '+ 新会话 must invoke sessions.create')
-  assert.equal(createCall.input?.workspaceId, 'ws-default', '+ 新会话 must assign a concrete workspaceId')
-  assert.equal(createCall.input?.cwd, '/Users/dev/ws-default', '+ 新会话 must pass concrete workspace cwd')
+  assert.ok(createCall, 'workspace New Session must invoke sessions.create')
+  assert.equal(createCall.input?.workspaceId, 'ws-alt')
+  assert.equal(createCall.input?.cwd, '/Users/dev/ws-alt')
   const openCall = s.calls.find(c => c.kind === 'openSessionMode')
-  assert.ok(openCall && openCall.options?.workspaceId === 'ws-default', '+ 新会话 must open Session Mode bound to concrete workspace')
+  assert.ok(openCall && openCall.options?.workspaceId === 'ws-alt')
 
-  // 3. Collapsed rail Quick New in Session Mode also assigns a concrete workspace
+  // 3. Collapsed rail Quick New in Session Mode inherits active workspaceId
   s.setCollapsed(true)
   await s.flush()
   s.calls.length = 0
@@ -1427,9 +1428,9 @@ test('startup default-workspace sync eliminates split-brain and + 新会话 alwa
   await s.flush()
   const railCreateCall = s.calls.find(c => c.kind === 'createSession')
   assert.ok(railCreateCall)
-  assert.equal(railCreateCall.input?.workspaceId, 'ws-default')
+  assert.equal(railCreateCall.input?.workspaceId, 'ws-alt')
   const railOpenCall = s.calls.find(c => c.kind === 'openSessionMode')
-  assert.ok(railOpenCall && railOpenCall.options?.workspaceId === 'ws-default')
+  assert.ok(railOpenCall && railOpenCall.options?.workspaceId === 'ws-alt')
 })
 
 test('i18n parity: WORKBENCH_LOCALE_DICTS zh/en share identical key sets, non-empty values, matching placeholders, and helper localization', () => {
@@ -2074,14 +2075,13 @@ test('host bridge locale sync switches outer sidebar chrome immediately between 
   const navEn = findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)
   assert.equal(navEn?.props['aria-label'], 'Research navigation')
   const enText = textOf(s.tree())
-  assert.match(enText, /All workspaces/)
+  assert.doesNotMatch(enText, /All workspaces/)
+  assert.match(enText, /Add workspace/)
   assert.match(enText, /Canvases/)
   assert.match(enText, /Sessions/)
   assert.match(enText, /Sign in \/ Connect model/)
-  const newCanvasBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New canvas' || textOf(n).includes('New canvas')))
-  const newSessionBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New session' || textOf(n).includes('New session')))
-  assert.ok(newCanvasBtnEn, 'expected English New canvas control')
-  assert.ok(newSessionBtnEn, 'expected English New session control')
+  const quickCreateEn = findOne(s.tree(), n => n.props?.['data-td-workspace-quick-create'] === 'ws-1')
+  assert.ok(quickCreateEn && /New canvas/.test(quickCreateEn.props['aria-label'] ?? ''), 'expected English New canvas quick-create control')
 
   // Reloading with persisted storage restores English immediately even if host provisionally starts in zh
   const reloaded = await mountSidebarDirect(t, {

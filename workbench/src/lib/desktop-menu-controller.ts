@@ -236,9 +236,11 @@ export function createDesktopMenuController(
         return createdId !== null;
       }
       case 'new-session': {
-        const resolvedWorkspaceId = state.sidebarWorkspaceFilter.trim()
-          || state.sessionModeWorkspaceId?.trim()
-          || null;
+        const resolvedWorkspaceId = (
+          state.route === 'canvas'
+            ? (state.phytoryWorkspaceId?.trim() || state.sessionModeWorkspaceId?.trim())
+            : (state.sessionModeWorkspaceId?.trim() || state.phytoryWorkspaceId?.trim())
+        ) || null;
         openWorkbench();
         if (typeof hostAdapter.createSessionInScope === 'function') {
           await hostAdapter.createSessionInScope({ workspaceId: resolvedWorkspaceId });

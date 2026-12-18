@@ -322,18 +322,18 @@ test('controller enforces readOnly blocking and workspace scope inheritance on n
     projectId: 'proj-existing',
     readOnly: false,
     route: 'canvas',
-    sidebarWorkspaceFilter: 'ws-bio',
+    phytoryWorkspaceId: 'ws-bio',
   });
   assert.equal(await controller.handleCommand('new-canvas'), true);
   assert.equal(useWorkbench.getState().projectId, 'proj-fresh');
   assert.deepEqual(createdCanvases, [{ switchingDuringCreate: false }]);
 
-  // 3. Writable new-session preserves workspace scope
+  // 3. Writable new-session preserves active workspace context
   resetWorkbenchForMenuTest({
     projectId: null,
     readOnly: false,
     route: 'aux',
-    sidebarWorkspaceFilter: 'ws-lab',
+    sessionModeWorkspaceId: 'ws-lab',
   });
   assert.equal(await controller.handleCommand('new-session'), true);
   assert.equal(useWorkbench.getState().route, 'session');

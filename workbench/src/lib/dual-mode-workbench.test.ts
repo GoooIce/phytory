@@ -40,25 +40,22 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
-      modeAfterFilterInSession: {
+      modeAfterSessionSwitch: {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
-      modeAfterFilterInCanvas: {
+      modeAfterReturnToCanvas: {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
@@ -67,7 +64,6 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
@@ -76,7 +72,6 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
@@ -85,7 +80,6 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
@@ -94,7 +88,6 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        workspaceFilter: string;
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
@@ -232,8 +225,7 @@ const harnessPromise = (async () => {
           rememberCanvasWorkspace('proj-unbound', '');
           referenceCanvasSession('proj-bound', '延迟突增排查｜根因定位', 'sess-associated-1');
 
-          // 1. Canvas -> Session respects active concrete Workspace Scope (ADR-0025) and latest associated session without resetting viewport/selection
-          sidebarBridge.setWorkspaceFilter('ws-perf');
+          // 1. Canvas -> Session derives active workspace directly from opened canvas (ADR-0038) and latest associated session without resetting viewport/selection
           useWorkbench.getState().enterSessionMode();
           const s1 = useWorkbench.getState();
           const afterEnterBound = {
@@ -258,15 +250,14 @@ const harnessPromise = (async () => {
             viewport: { ...s2.viewport },
           };
 
-          // 3. Switching Workspace Scope to 全部工作区 ('') and entering Session Mode stays unbound (null) even when defaultWorkspaceId exists
-          sidebarBridge.setWorkspaceFilter('');
+          // 3. Explicit unbound session entry (e.g. legacy ungrouped session) opens Session Mode with workspaceId=null
           useWorkbench.setState({
             projectId: 'proj-unbound',
             projectName: '本地吞吐基线｜未绑定',
             phytoryWorkspaceId: null,
             reading: { session: { id: 'sess-fallback-reading' } },
           });
-          useWorkbench.getState().enterSessionMode();
+          useWorkbench.getState().enterSessionMode({ explicitUnbound: true });
           const s3 = useWorkbench.getState();
           const afterEnterUnbound = {
             route: s3.route,
@@ -288,12 +279,12 @@ const harnessPromise = (async () => {
           sidebarBridge.openSessionMode('sess-from-sidebar', { workspaceId: 'ws-cache' });
           const modeAfterOpenSession = sidebarBridge.readWorkbenchMode();
 
-          sidebarBridge.setWorkspaceFilter('ws-perf');
-          const modeAfterFilterInSession = sidebarBridge.readWorkbenchMode();
+          useWorkbench.getState().setSessionModeWorkspace('ws-perf');
+          const modeAfterSessionSwitch = sidebarBridge.readWorkbenchMode();
 
+          useWorkbench.setState({ projectId: 'proj-bound', phytoryWorkspaceId: 'ws-perf' });
           sidebarBridge.openCanvas();
-          sidebarBridge.setWorkspaceFilter('ws-cache');
-          const modeAfterFilterInCanvas = sidebarBridge.readWorkbenchMode();
+          const modeAfterReturnToCanvas = sidebarBridge.readWorkbenchMode();
 
           sidebarBridge.createSessionInMode('ws-cache');
           const modeAfterCreateNew = sidebarBridge.readWorkbenchMode();
@@ -362,8 +353,8 @@ const harnessPromise = (async () => {
               projectWorkspaces,
               modeNotifications,
               modeAfterOpenSession,
-              modeAfterFilterInSession,
-              modeAfterFilterInCanvas,
+              modeAfterSessionSwitch,
+              modeAfterReturnToCanvas,
               modeAfterCreateNew,
               modeDuringEmptyStageAttempt,
               modeDuringPresentation,
@@ -558,25 +549,22 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-cache',
-    workspaceFilter: 'ws-cache',
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
   });
-  assert.deepEqual(result.bridgeChecks.modeAfterFilterInSession, {
+  assert.deepEqual(result.bridgeChecks.modeAfterSessionSwitch, {
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-perf',
-    workspaceFilter: 'ws-perf',
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
   });
-  assert.deepEqual(result.bridgeChecks.modeAfterFilterInCanvas, {
+  assert.deepEqual(result.bridgeChecks.modeAfterReturnToCanvas, {
     route: 'canvas',
     sessionId: 'sess-from-sidebar',
-    workspaceId: 'ws-cache',
-    workspaceFilter: 'ws-cache',
+    workspaceId: 'ws-perf',
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
@@ -585,7 +573,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: null,
     workspaceId: 'ws-cache',
-    workspaceFilter: 'ws-cache',
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
@@ -596,7 +583,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: null,
     workspaceId: 'ws-cache',
-    workspaceFilter: 'ws-cache',
     stagePresentation: true,
     settingsCategory: null,
     settingsSection: null,
@@ -685,18 +671,18 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.match(sessionCollapsedBoundHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="bound"/);
   assert.match(sessionCollapsedBoundHeader, /aria-haspopup="menu"/);
   assert.match(sessionCollapsedBoundHeader, /<span class="wb-workspace-chip-label">实验性能分析<\/span>/);
-  assert.match(sessionCollapsedBoundHeader, /aria-label="工作区：实验性能分析，切换工作区视角"/);
+  assert.match(sessionCollapsedBoundHeader, /aria-label="工作区：实验性能分析，切换工作区"/);
   assert.doesNotMatch(sessionCollapsedBoundHeader, /data-session-header-pack-pill=""/);
 
   const sessionCollapsedAllHeader = headerOf(sessionCollapsedAllHtml);
-  assert.match(sessionCollapsedAllHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="all"/);
-  assert.match(sessionCollapsedAllHeader, /全部工作区/);
-  assert.doesNotMatch(sessionCollapsedAllHeader, /未绑定工作区|is-unbound/, 'Session Mode All workspaces scope must never use 未绑定工作区 or is-unbound');
+  assert.match(sessionCollapsedAllHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="ungrouped"/);
+  assert.match(sessionCollapsedAllHeader, /未分组/);
+  assert.doesNotMatch(sessionCollapsedAllHeader, /全部工作区|未绑定工作区|is-unbound/, 'SessionHeaderIdentity must use 未分组 instead of 全部工作区 or 未绑定工作区');
 
   const sessionCollapsedAllEnHeader = headerOf(sessionCollapsedAllEnHtml);
-  assert.match(sessionCollapsedAllEnHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="all"/);
-  assert.match(sessionCollapsedAllEnHeader, /All workspaces/);
-  assert.doesNotMatch(sessionCollapsedAllEnHeader, /Unbound workspace|is-unbound/);
+  assert.match(sessionCollapsedAllEnHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="ungrouped"/);
+  assert.match(sessionCollapsedAllEnHeader, /Ungrouped/);
+  assert.doesNotMatch(sessionCollapsedAllEnHeader, /All workspaces|Unbound workspace|is-unbound/);
   assert.match(sessionCollapsedAllEnHtml, /Viewing all workspaces/);
   assert.doesNotMatch(sessionCollapsedAllEnHtml, /No workspace bound for Session Mode/);
 

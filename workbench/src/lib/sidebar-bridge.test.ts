@@ -16,55 +16,40 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 interface SidebarScopeHarness {
-  runBidirectionalScopeScenario: () => Promise<{
+  runDerivedWorkspaceContextScenario: () => Promise<{
+    bridgeRetiredWorkspaceFilter: boolean;
+    modeHasWorkspaceFilter: boolean;
     afterHeaderSelectCache: {
       sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
+      modeWorkspaceId: string | null;
       notifications: number;
     };
-    afterHeaderSelectUnbound: {
-      sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
-    };
-    afterSidebarSelectCacheInCanvas: {
+    afterEnterSessionFromBoundCanvas: {
       route: string;
       sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
+      modeWorkspaceId: string | null;
       canvasBoundBefore: string | undefined;
       canvasBoundAfter: string | undefined;
       livePhytoryWorkspaceId: string | null;
     };
-    afterEnterSessionFromUnboundCanvasWithConcreteScope: {
+    afterEnterSessionFromUnboundCanvasWithLastSessionWs: {
       route: string;
       sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
-    };
-    afterSidebarAllInSession: {
-      route: string;
-      sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
-    };
-    afterEnterSessionFromBoundCanvasWithAllScope: {
-      route: string;
-      sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
     };
     afterClickWorkspaceSession: {
       route: string;
       sessionId: string | null;
       sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
+      modeWorkspaceId: string | null;
     };
     afterSelectOwnedSessionInPane: {
       sessionId: string | null;
       sessionModeWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
     };
-    afterOpenBoundCanvasUnderAllScope: {
+    afterSwitchToBoundCanvas: {
       route: string;
       projectId: string | null;
-      sidebarWorkspaceFilter: string;
-      sessionModeWorkspaceId: string | null;
+      modeWorkspaceId: string | null;
       boundProjectWorkspace: string | undefined;
     };
   }>;
@@ -74,11 +59,11 @@ interface SidebarScopeHarness {
     newCanvasLiveWorkspace: string | null;
     newCanvasSnapshotWorkspace: string | null | undefined;
     existingCanvasBindingAfterCreate: string | undefined;
-    newCanvasBindingAfterScopeChange: string | undefined;
+    newCanvasBindingAfterSessionSwitch: string | undefined;
     unmountedCanvasId: string | null;
     unmountedCanvasBinding: string | undefined;
-    allScopeCanvasId: string | null;
-    allScopeCanvasBinding: string | undefined;
+    defaultFallbackCanvasId: string | null;
+    defaultFallbackCanvasBinding: string | undefined;
     createdSessionWorkspaceId: string | null;
   }>;
   runMoveCanvasToWorkspaceScenario: () => Promise<{
@@ -254,7 +239,7 @@ const harnessPromise = (async () => {
         };
       }
 
-      export async function runBidirectionalScopeScenario() {
+      export async function runDerivedWorkspaceContextScenario() {
         const workspaces = [
           { workspaceId: 'ws-perf', title: '实验性能分析', path: '/tmp/ws-perf', sessionIds: ['sess-perf-1'] },
           { workspaceId: 'ws-cache', title: '缓存预热对照', path: '/tmp/ws-cache', sessionIds: ['sess-cache-2'] },
@@ -270,7 +255,6 @@ const harnessPromise = (async () => {
             phytoryWorkspaceId: 'ws-perf',
             route: 'session',
             sessionModeWorkspaceId: null,
-            sidebarWorkspaceFilter: '',
             projects: [
               { id: 'proj-bound', name: '延迟排查｜根因定位', archived: false, updatedAt: 200 },
               { id: 'proj-unbound', name: '临时草稿｜未绑定', archived: false, updatedAt: 100 },
@@ -281,102 +265,75 @@ const harnessPromise = (async () => {
           rememberCanvasWorkspace('proj-bound', 'ws-perf');
           rememberCanvasWorkspace('proj-unbound', '');
 
+          const bridgeRetiredWorkspaceFilter = !('setWorkspaceFilter' in sidebarBridge);
+          const modeHasWorkspaceFilter = 'workspaceFilter' in sidebarBridge.readWorkbenchMode();
+
           let notifications = 0;
           const off = sidebarBridge.subscribeWorkbenchMode(() => { notifications += 1; });
 
-          // 1. Session Mode top header selects ws-cache -> syncs sidebarWorkspaceFilter
+          // 1. Session Mode header selects ws-cache -> updates sessionModeWorkspaceId and notifies sidebar
           useWorkbench.getState().setSessionModeWorkspace('ws-cache');
           const afterHeaderSelectCache = {
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            modeWorkspaceId: sidebarBridge.readWorkbenchMode().workspaceId,
             notifications,
           };
 
-          // 2. Session Mode top header selects unbound (null) -> syncs sidebarWorkspaceFilter to ''
-          useWorkbench.getState().setSessionModeWorkspace(null);
-          const afterHeaderSelectUnbound = {
-            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
-          };
-
-          // 3. In Canvas Mode, sidebar selects ws-cache -> updates both scope fields without mutating proj-bound binding
+          // 2. Entering Session Mode from a canvas owned by ws-perf derives ws-perf directly from the canvas without mutating bindings
           sidebarBridge.openCanvas();
           const canvasBoundBefore = resolveCanvasWorkspaceBinding('proj-bound', [], []).workspaceId;
-          sidebarBridge.setWorkspaceFilter('ws-cache');
+          useWorkbench.getState().enterSessionMode();
           const canvasBoundAfter = resolveCanvasWorkspaceBinding('proj-bound', [], []).workspaceId;
-          const afterSidebarSelectCacheInCanvas = {
+          const afterEnterSessionFromBoundCanvas = {
             route: useWorkbench.getState().route,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            modeWorkspaceId: sidebarBridge.readWorkbenchMode().workspaceId,
             canvasBoundBefore,
             canvasBoundAfter,
             livePhytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
           };
 
-          // 4. Entering Session Mode from an unbound canvas while sidebar scope is ws-cache respects ws-cache
-          useWorkbench.setState({
-            projectId: 'proj-unbound',
-            phytoryWorkspaceId: null,
-          });
-          useWorkbench.getState().enterSessionMode();
-          const afterEnterSessionFromUnboundCanvasWithConcreteScope = {
-            route: useWorkbench.getState().route,
-            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
-          };
-
-          // 5. Switching sidebar to 全部工作区 ('') while in Session Mode transitions to unbound overview (null)
-          sidebarBridge.setWorkspaceFilter('');
-          const afterSidebarAllInSession = {
-            route: useWorkbench.getState().route,
-            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
-          };
-
-          // 6. Entering Session Mode from a bound canvas while sidebar scope is 全部工作区 ('') stays unbound (null)
+          // 3. Entering Session Mode from an ungrouped canvas falls back to last active session workspace
           useWorkbench.setState({
             route: 'canvas',
-            projectId: 'proj-bound',
-            phytoryWorkspaceId: 'ws-perf',
+            projectId: 'proj-unbound',
+            phytoryWorkspaceId: null,
+            sessionModeWorkspaceId: 'ws-cache',
           });
           useWorkbench.getState().enterSessionMode();
-          const afterEnterSessionFromBoundCanvasWithAllScope = {
+          const afterEnterSessionFromUnboundCanvasWithLastSessionWs = {
             route: useWorkbench.getState().route,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
           };
 
-          // 7. Clicking a session belonging to ws-cache aligns sidebar Workspace Scope to ws-cache
+          // 4. Clicking a session belonging to ws-cache sets active session workspace to ws-cache
           sidebarBridge.openSessionMode('sess-cache-2', { workspaceId: 'ws-cache' });
           const afterClickWorkspaceSession = {
             route: useWorkbench.getState().route,
             sessionId: useWorkbench.getState().sessionModeSessionId,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            modeWorkspaceId: sidebarBridge.readWorkbenchMode().workspaceId,
           };
 
-          // 8. Selecting a session owned by ws-perf inside SessionChatPane aligns both to ws-perf
+          // 5. Selecting a session owned by ws-perf inside SessionChatPane derives ws-perf
           useWorkbench.getState().setSessionModeSession('sess-perf-1');
           const afterSelectOwnedSessionInPane = {
             sessionId: useWorkbench.getState().sessionModeSessionId,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
           };
 
-          // 9. Opening a bound canvas while browsing 全部工作区 keeps sidebar on 全部工作区 ('')
-          sidebarBridge.openCanvas();
-          sidebarBridge.setWorkspaceFilter('');
+          // 6. Opening a bound canvas exposes that canvas's owning workspace via readWorkbenchMode().workspaceId
           useWorkbench.setState({
             source: 'project',
             projectId: 'proj-bound',
             phytoryWorkspaceId: 'ws-perf',
+            sessionModeWorkspaceId: 'ws-cache',
           });
           await sidebarBridge.switchProject('proj-bound');
-          const afterOpenBoundCanvasUnderAllScope = {
+          const afterSwitchToBoundCanvas = {
             route: useWorkbench.getState().route,
             projectId: useWorkbench.getState().projectId,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
-            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
+            modeWorkspaceId: sidebarBridge.readWorkbenchMode().workspaceId,
             boundProjectWorkspace: resolveCanvasWorkspaceBinding('proj-bound', [], []).workspaceId,
           };
 
@@ -384,15 +341,14 @@ const harnessPromise = (async () => {
           resetWorkbenchStore();
 
           return {
+            bridgeRetiredWorkspaceFilter,
+            modeHasWorkspaceFilter,
             afterHeaderSelectCache,
-            afterHeaderSelectUnbound,
-            afterSidebarSelectCacheInCanvas,
-            afterEnterSessionFromUnboundCanvasWithConcreteScope,
-            afterSidebarAllInSession,
-            afterEnterSessionFromBoundCanvasWithAllScope,
+            afterEnterSessionFromBoundCanvas,
+            afterEnterSessionFromUnboundCanvasWithLastSessionWs,
             afterClickWorkspaceSession,
             afterSelectOwnedSessionInPane,
-            afterOpenBoundCanvasUnderAllScope,
+            afterSwitchToBoundCanvas,
           };
         } finally {
           mock.restore();
@@ -420,9 +376,7 @@ const harnessPromise = (async () => {
           },
         });
         try {
-          const { setDefaultWorkspaceId } = await import('./canvas-workspace-selection.ts');
           const { createWorkbenchProject } = await import('./graph-storage.ts');
-          await setDefaultWorkspaceId('ws-perf');
 
           const existingId = await createWorkbenchProject('已有性能画布');
           rememberCanvasWorkspace(existingId, 'ws-perf');
@@ -435,17 +389,15 @@ const harnessPromise = (async () => {
             projectName: '已有性能画布',
             phytoryWorkspaceId: 'ws-perf',
             route: 'canvas',
-            sidebarWorkspaceFilter: '',
-            sessionModeWorkspaceId: null,
+            sessionModeWorkspaceId: 'ws-cache',
             projects: [
               { id: existingId, name: '已有性能画布', archived: false, updatedAt: 100 },
             ],
             history: emptyHistory(),
           });
 
-          // 1. Select concrete Workspace Scope ws-cache (different from default ws-perf) and create canvas via sidebarBridge
-          sidebarBridge.setWorkspaceFilter('ws-cache');
-          const newCanvasId = await sidebarBridge.createProject('缓存对比画布');
+          // 1. Explicit workspaceId (e.g. from workspace group header) creates canvas owned by ws-cache without mutating existing canvas
+          const newCanvasId = await sidebarBridge.createProject('缓存对比画布', { workspaceId: 'ws-cache' });
           const newCanvasBinding = newCanvasId
             ? resolveCanvasWorkspaceBinding(newCanvasId, [], []).workspaceId
             : undefined;
@@ -454,24 +406,24 @@ const harnessPromise = (async () => {
           const newCanvasSnapshotWorkspace = snap.projects.find((p) => p.id === newCanvasId)?.workspaceId;
           const existingCanvasBindingAfterCreate = resolveCanvasWorkspaceBinding(existingId, [], []).workspaceId;
 
-          // 2. Switching Workspace Scope later never alters the created canvas's binding
-          sidebarBridge.setWorkspaceFilter('');
-          const newCanvasBindingAfterScopeChange = newCanvasId
+          // 2. Switching Session Mode workspace later never alters the created canvas's ownership
+          useWorkbench.getState().setSessionModeWorkspace('ws-perf');
+          const newCanvasBindingAfterSessionSwitch = newCanvasId
             ? resolveCanvasWorkspaceBinding(newCanvasId, [], []).workspaceId
             : undefined;
 
-          // 3. Unmounted workbench path (!state.ready) also inherits active Workspace Scope
-          useWorkbench.setState({ ready: false, sidebarWorkspaceFilter: 'ws-cache', sessionModeWorkspaceId: 'ws-cache' });
+          // 3. Unmounted workbench path (!state.ready) derives active workspace from sessionModeWorkspaceId / phytoryWorkspaceId
+          useWorkbench.setState({ ready: false, phytoryWorkspaceId: 'ws-cache', sessionModeWorkspaceId: 'ws-cache' });
           const unmountedCanvasId = await sidebarBridge.createProject('未挂载新建画布');
           const unmountedCanvasBinding = unmountedCanvasId
             ? resolveCanvasWorkspaceBinding(unmountedCanvasId, [], []).workspaceId
             : undefined;
 
-          // 4. Even when sidebarWorkspaceFilter is '', creating a canvas assigns a concrete workspace (ADR-0038: no newly created unbound canvas)
-          useWorkbench.setState({ ready: true, sidebarWorkspaceFilter: '', sessionModeWorkspaceId: null, phytoryWorkspaceId: null });
-          const allScopeCanvasId = await sidebarBridge.createProject('兜底具体工作区新建画布');
-          const allScopeCanvasBinding = allScopeCanvasId
-            ? resolveCanvasWorkspaceBinding(allScopeCanvasId, [], []).workspaceId
+          // 4. Even when active canvas & session workspaces are null, creating a canvas resolves a concrete host workspace (ADR-0038)
+          useWorkbench.setState({ ready: true, sessionModeWorkspaceId: null, phytoryWorkspaceId: null });
+          const defaultFallbackCanvasId = await sidebarBridge.createProject('兜底具体工作区新建画布');
+          const defaultFallbackCanvasBinding = defaultFallbackCanvasId
+            ? resolveCanvasWorkspaceBinding(defaultFallbackCanvasId, [], []).workspaceId
             : undefined;
 
           // 5. Creating a new session without explicit workspaceId assigns a concrete workspace
@@ -485,11 +437,11 @@ const harnessPromise = (async () => {
             newCanvasLiveWorkspace,
             newCanvasSnapshotWorkspace,
             existingCanvasBindingAfterCreate,
-            newCanvasBindingAfterScopeChange,
+            newCanvasBindingAfterSessionSwitch,
             unmountedCanvasId,
             unmountedCanvasBinding,
-            allScopeCanvasId,
-            allScopeCanvasBinding,
+            defaultFallbackCanvasId,
+            defaultFallbackCanvasBinding,
             createdSessionWorkspaceId,
           };
         } finally {
@@ -869,69 +821,52 @@ const harnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('Workspace Scope stays bidirectionally synced between sidebar and Session Mode without mutating per-canvas bindings (ADR-0025)', async () => {
+test('sidebarBridge retires global workspaceFilter and derives active workspace directly from active canvas, active session, or default workspace (#298)', async () => {
   const harness = await harnessPromise;
-  const res = await harness.runBidirectionalScopeScenario();
+  const res = await harness.runDerivedWorkspaceContextScenario();
+
+  assert.equal(res.bridgeRetiredWorkspaceFilter, true, 'sidebarBridge must retire setWorkspaceFilter');
+  assert.equal(res.modeHasWorkspaceFilter, false, 'readWorkbenchMode() must not expose workspaceFilter');
 
   assert.equal(res.afterHeaderSelectCache.sessionModeWorkspaceId, 'ws-cache');
-  assert.equal(res.afterHeaderSelectCache.sidebarWorkspaceFilter, 'ws-cache');
+  assert.equal(res.afterHeaderSelectCache.modeWorkspaceId, 'ws-cache');
   assert.equal(res.afterHeaderSelectCache.notifications, 1);
 
-  assert.deepEqual(res.afterHeaderSelectUnbound, {
-    sessionModeWorkspaceId: null,
-    sidebarWorkspaceFilter: '',
-  });
-
-  assert.deepEqual(res.afterSidebarSelectCacheInCanvas, {
-    route: 'canvas',
-    sessionModeWorkspaceId: 'ws-cache',
-    sidebarWorkspaceFilter: 'ws-cache',
+  assert.deepEqual(res.afterEnterSessionFromBoundCanvas, {
+    route: 'session',
+    sessionModeWorkspaceId: 'ws-perf',
+    modeWorkspaceId: 'ws-perf',
     canvasBoundBefore: 'ws-perf',
     canvasBoundAfter: 'ws-perf',
     livePhytoryWorkspaceId: 'ws-perf',
   });
 
-  assert.deepEqual(res.afterEnterSessionFromUnboundCanvasWithConcreteScope, {
+  assert.deepEqual(res.afterEnterSessionFromUnboundCanvasWithLastSessionWs, {
     route: 'session',
     sessionModeWorkspaceId: 'ws-cache',
-    sidebarWorkspaceFilter: 'ws-cache',
-  });
-
-  assert.deepEqual(res.afterSidebarAllInSession, {
-    route: 'session',
-    sessionModeWorkspaceId: null,
-    sidebarWorkspaceFilter: '',
-  });
-
-  assert.deepEqual(res.afterEnterSessionFromBoundCanvasWithAllScope, {
-    route: 'session',
-    sessionModeWorkspaceId: null,
-    sidebarWorkspaceFilter: '',
   });
 
   assert.deepEqual(res.afterClickWorkspaceSession, {
     route: 'session',
     sessionId: 'sess-cache-2',
     sessionModeWorkspaceId: 'ws-cache',
-    sidebarWorkspaceFilter: 'ws-cache',
+    modeWorkspaceId: 'ws-cache',
   });
 
   assert.deepEqual(res.afterSelectOwnedSessionInPane, {
     sessionId: 'sess-perf-1',
     sessionModeWorkspaceId: 'ws-perf',
-    sidebarWorkspaceFilter: 'ws-perf',
   });
 
-  assert.deepEqual(res.afterOpenBoundCanvasUnderAllScope, {
+  assert.deepEqual(res.afterSwitchToBoundCanvas, {
     route: 'canvas',
     projectId: 'proj-bound',
-    sidebarWorkspaceFilter: '',
-    sessionModeWorkspaceId: null,
+    modeWorkspaceId: 'ws-perf',
     boundProjectWorkspace: 'ws-perf',
   });
 });
 
-test('creating a canvas via sidebarBridge under a concrete Workspace Scope inherits that workspace without mutating existing canvas bindings', async () => {
+test('creating a canvas via sidebarBridge assigns explicit or derived active workspace without mutating existing canvas ownership (#298)', async () => {
   const harness = await harnessPromise;
   const res = await harness.runCanvasInheritanceScenario();
 
@@ -940,13 +875,13 @@ test('creating a canvas via sidebarBridge under a concrete Workspace Scope inher
   assert.equal(res.newCanvasLiveWorkspace, 'ws-cache');
   assert.equal(res.newCanvasSnapshotWorkspace, 'ws-cache');
   assert.equal(res.existingCanvasBindingAfterCreate, 'ws-perf');
-  assert.equal(res.newCanvasBindingAfterScopeChange, 'ws-cache');
+  assert.equal(res.newCanvasBindingAfterSessionSwitch, 'ws-cache');
 
   assert.ok(res.unmountedCanvasId);
   assert.equal(res.unmountedCanvasBinding, 'ws-cache');
 
-  assert.ok(res.allScopeCanvasId);
-  assert.equal(res.allScopeCanvasBinding, 'ws-perf');
+  assert.ok(res.defaultFallbackCanvasId);
+  assert.equal(res.defaultFallbackCanvasBinding, 'ws-perf');
   assert.equal(res.createdSessionWorkspaceId, 'ws-perf');
 });
 

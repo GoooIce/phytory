@@ -479,6 +479,9 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
           name: 'sidebar.workspaces',
           priority: -100,
           locale: WB_NS,
+          children: {
+            'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
+          },
           inject: () => ({
             projects: { ready: () => bridgeReady },
             openSession: hostBridge.openSession,

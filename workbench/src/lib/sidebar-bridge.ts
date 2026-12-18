@@ -73,7 +73,6 @@ export interface WorkbenchModeSnapshot {
   route: WorkbenchRoute;
   sessionId: string | null;
   workspaceId: string | null;
-  workspaceFilter: string;
   stagePresentation: boolean;
   settingsCategory: SettingsCategory | null;
   settingsSection: string | null;
@@ -178,11 +177,14 @@ export function openSidebarSessionMode(
 export function createSessionInMode(workspaceId?: string | null): void {
   const state = useWorkbench.getState();
   const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+  const activeWorkspaceId = state.route === 'canvas'
+    ? (state.phytoryWorkspaceId || state.sessionModeWorkspaceId || null)
+    : (state.sessionModeWorkspaceId || state.phytoryWorkspaceId || null);
   const resolvedWorkspace = resolveCreationWorkspaceId(
     wsState?.phase === 'ready' ? wsState.items : null,
     {
       explicitWorkspaceId: workspaceId,
-      activeWorkspaceId: state.sessionModeWorkspaceId || state.phytoryWorkspaceId || state.sidebarWorkspaceFilter || null,
+      activeWorkspaceId,
       defaultWorkspaceId: wsState?.defaultWorkspaceId ?? null,
     },
   );
@@ -190,12 +192,6 @@ export function createSessionInMode(workspaceId?: string | null): void {
     ...(resolvedWorkspace ? { workspaceId: resolvedWorkspace } : {}),
     createNew: true,
   });
-}
-
-/** Synchronize the shared sidebar Workspace Scope and live Session Mode workspace. */
-export function setSidebarWorkspaceFilter(workspaceId: string): void {
-  const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-  useWorkbench.getState().setSidebarWorkspaceFilter(normalized);
 }
 
 function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
@@ -254,11 +250,15 @@ export async function notifySidebarSessionRenamed(sessionId: string, title?: str
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
   const state = useWorkbench.getState();
   const onSettings = state.route === 'aux';
+  const derivedWorkspaceId = state.route === 'canvas'
+    ? (state.phytoryWorkspaceId ?? state.sessionModeWorkspaceId)
+    : state.route === 'session'
+      ? state.sessionModeWorkspaceId
+      : (state.sessionModeWorkspaceId ?? state.phytoryWorkspaceId);
   return {
     route: state.route,
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
-    workspaceId: state.sessionModeWorkspaceId,
-    workspaceFilter: state.sidebarWorkspaceFilter,
+    workspaceId: derivedWorkspaceId,
     stagePresentation: readStagePresentationActive(state),
     settingsCategory: onSettings ? state.settingsCategory : null,
     settingsSection: onSettings ? (state.settingsActiveSection ?? state.settingsFocusSection ?? null) : null,
@@ -279,7 +279,7 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       state.route !== previous.route
       || state.sessionModeSessionId !== previous.sessionModeSessionId
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
-      || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
+      || state.phytoryWorkspaceId !== previous.phytoryWorkspaceId
       || state.reading.session?.id !== previous.reading.session?.id
       || settingsChanged
       || nextStagePresentation !== lastStagePresentation
@@ -314,10 +314,9 @@ export async function createSidebarCanvas(
     ? options.workspaceId.trim()
     : null;
   const explicitWorkspaceId = rawExplicit && rawExplicit !== UNBOUND_WORKSPACE_SENTINEL ? rawExplicit : null;
-  const activeWorkspaceId = state.sidebarWorkspaceFilter.trim()
-    || state.phytoryWorkspaceId?.trim()
-    || state.sessionModeWorkspaceId?.trim()
-    || null;
+  const activeWorkspaceId = state.route === 'session'
+    ? (state.sessionModeWorkspaceId?.trim() || state.phytoryWorkspaceId?.trim() || null)
+    : (state.phytoryWorkspaceId?.trim() || state.sessionModeWorkspaceId?.trim() || null);
   const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
   let resolvedWorkspaceId = resolveCreationWorkspaceId(
     wsState?.phase === 'ready' ? wsState.items : null,
@@ -581,7 +580,6 @@ export const sidebarBridge = {
   openCanvas: openSidebarCanvas,
   openSessionMode: openSidebarSessionMode,
   createSessionInMode,
-  setWorkspaceFilter: setSidebarWorkspaceFilter,
   openWorkspaceInitDialog,
   openSettingsSection,
   focusSidebarSearch,

@@ -17,11 +17,16 @@ import { describeError } from './model-connection.mjs'
 import {
   BRAND_DOC_TITLE,
   CANVAS_FOLD_LIMIT,
+  DEFAULT_WORKSPACE_DIRECTORY,
   PHYTORY_LOCALE_KEY,
   PHYTORY_THEME_KEY,
   SESSION_PAGE_SIZE,
+  SIDEBAR_GROUP_EXPANSION_KEY,
   SIDEBAR_NOTE_DISMISS_MS,
   SIDEBAR_SECTIONS_KEY,
+  TREE_WATERMARK_AUTO_MAX,
+  TREE_WATERMARK_BASE,
+  UNGROUPED_WORKSPACE_KEY,
   WB_NS,
   WELCOME_NOTICE_ACK_FIELD,
   WELCOME_NOTICE_SETTINGS_NS,
@@ -36,6 +41,7 @@ import {
   normalizeHostWorkbenchLocale,
   rebrandUpstreamLocaleDicts,
   tWorkbench as defaultTWorkbench,
+  workspaceDisplayTitle,
 } from './sidebar-locale.mjs'
 import { createSidebarPrimitives } from './sidebar-primitives.mjs'
 import {
@@ -44,30 +50,38 @@ import {
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
   computeResponsiveSidebarTransition,
+  deriveWorkspaceTreeGroups,
   extractArchiveActivity,
   filterSidebarProjectsAndSessions,
   formatActivityLabel,
   isNarrowDesktopViewport,
   isSessionContentSearchDisabledError,
   normalizePhytoryTheme,
+  readSidebarGroupExpansion,
   readSidebarSectionsState,
   resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
   shouldAutoCollapseForPresentation,
+  writeSidebarGroupExpansion,
   writeSidebarSectionsState,
 } from './sidebar-pure.mjs'
 
 export {
   BRAND_DOC_TITLE,
   CANVAS_FOLD_LIMIT,
+  DEFAULT_WORKSPACE_DIRECTORY,
   NARROW_DESKTOP_MAX_WIDTH,
   NARROW_DESKTOP_MEDIA_QUERY,
   PHYTORY_LOCALE_KEY,
   PHYTORY_THEME_KEY,
   SESSION_PAGE_SIZE,
+  SIDEBAR_GROUP_EXPANSION_KEY,
   SIDEBAR_NOTE_DISMISS_MS,
   SIDEBAR_SECTIONS_KEY,
+  TREE_WATERMARK_AUTO_MAX,
+  TREE_WATERMARK_BASE,
+  UNGROUPED_WORKSPACE_KEY,
   WB_NS,
   WELCOME_NOTICE_ACK_FIELD,
   WELCOME_NOTICE_SETTINGS_NS,
@@ -78,6 +92,7 @@ export {
   computeResponsiveSidebarTransition,
   createSidebarPrimitives,
   cwdMatchesWorkspace,
+  deriveWorkspaceTreeGroups,
   extractArchiveActivity,
   filterSidebarProjectsAndSessions,
   formatActivityLabel,
@@ -90,6 +105,7 @@ export {
   normalizeFsPath,
   normalizeHostWorkbenchLocale,
   normalizePhytoryTheme,
+  readSidebarGroupExpansion,
   readSidebarSectionsState,
   rebrandUpstreamLocaleDicts,
   resolveActiveSessionModeId,
@@ -97,6 +113,8 @@ export {
   sessionRowActive,
   shouldAutoCollapseForPresentation,
   defaultTWorkbench as tWorkbench,
+  workspaceDisplayTitle,
+  writeSidebarGroupExpansion,
   writeSidebarSectionsState,
 }
 
@@ -118,7 +136,6 @@ export function createSidebarShellComponents({
     doc = null,
     storage = null,
     ReactDOM = null,
-    fetchImpl = typeof fetch === 'function' ? fetch : null,
     CustomEventCtor = typeof CustomEvent === 'function' ? CustomEvent : null,
     AbortControllerCtor = typeof AbortController === 'function' ? AbortController : null,
     requestAnimationFrameFn = typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : null,
@@ -281,18 +298,6 @@ export function createSidebarShellComponents({
     })
   }
 
-  const syncWorkspaceFilterToWorkbench = (workspaceId, bridge = null) => {
-    if (typeof bridge?.setWorkspaceFilter === 'function') {
-      try { bridge.setWorkspaceFilter(workspaceId) } catch { /* ignore */ }
-      return
-    }
-    void loadWorkbench().then(({ sidebarBridge }) => {
-      if (typeof sidebarBridge?.setWorkspaceFilter === 'function') {
-        sidebarBridge.setWorkspaceFilter(workspaceId)
-      }
-    }).catch(() => {})
-  }
-
   const createNewSessionInScope = async ({
     workspace = null,
     workspaceId = null,
@@ -370,7 +375,6 @@ export function createSidebarShellComponents({
     const [railMode, setRailMode] = React.useState({
       route: 'canvas',
       workspaceId: null,
-      workspaceFilter: '',
       settingsCategory: null,
       settingsSection: null,
     })
@@ -482,7 +486,6 @@ export function createSidebarShellComponents({
               setRailMode({
                 route: typeof mode.route === 'string' && mode.route ? mode.route : 'canvas',
                 workspaceId: typeof mode.workspaceId === 'string' ? mode.workspaceId : null,
-                workspaceFilter: typeof mode.workspaceFilter === 'string' ? mode.workspaceFilter : '',
                 settingsCategory: typeof mode.settingsCategory === 'string' ? mode.settingsCategory : null,
                 settingsSection: typeof mode.settingsSection === 'string' ? mode.settingsSection : null,
               })
@@ -652,12 +655,17 @@ export function createSidebarShellComponents({
       try {
         const bridge = await bridgeReady
         const liveMode = typeof bridge?.readWorkbenchMode === 'function' ? bridge.readWorkbenchMode() : railMode
+        const wsSnapshot = ctx.workspaces?.list?.getSnapshot?.()
+        const wsItems = Array.isArray(wsSnapshot?.items) ? wsSnapshot.items : []
+        const fallbackWsId = (typeof hostBridge?.researchMaterials?.getDefaultWorkspaceId === 'function'
+          ? hostBridge.researchMaterials.getDefaultWorkspaceId()
+          : null) ?? wsItems[0]?.workspaceId ?? null
+        const activeWsId = (typeof liveMode?.workspaceId === 'string' && liveMode.workspaceId.trim())
+          || fallbackWsId
+          || null
         if (liveMode?.route === 'session') {
-          const rawWsId = (typeof liveMode.workspaceFilter === 'string' && liveMode.workspaceFilter.trim())
-            || (typeof liveMode.workspaceId === 'string' && liveMode.workspaceId.trim())
-            || null
           await createNewSessionInScope({
-            workspaceId: rawWsId,
+            workspaceId: activeWsId,
             bridge,
             onError: setHomeError,
           })
@@ -665,9 +673,8 @@ export function createSidebarShellComponents({
           if (typeof bridge?.createProject !== 'function') {
             throw new Error('Workbench canvas bridge unavailable')
           }
-          const rawWsId = (typeof liveMode?.workspaceFilter === 'string' && liveMode.workspaceFilter.trim()) || ''
           const createdId = await Promise.resolve(
-            rawWsId ? bridge.createProject(undefined, { workspaceId: rawWsId }) : bridge.createProject(),
+            activeWsId ? bridge.createProject(undefined, { workspaceId: activeWsId }) : bridge.createProject(),
           )
           if (typeof createdId === 'string' && createdId !== '') {
             selectWorkbenchPanel()
@@ -853,59 +860,66 @@ export function createSidebarShellComponents({
 
   // --- 4. WorkbenchWorkspaces ------------------------------------------------
 
+  const handleMenuKeyDown = (event) => {
+    const key = event?.key
+    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
+    const container = event?.currentTarget
+    if (!container || typeof container.querySelectorAll !== 'function') return
+    const items = [...container.querySelectorAll('button[role^="menuitem"]')]
+      .filter((item) => !item.disabled && item.getAttribute?.('aria-disabled') !== 'true')
+    if (items.length === 0) return
+    const active = doc?.activeElement
+    const current = items.indexOf(active)
+    const nextIndex = key === 'Home'
+      ? 0
+      : key === 'End'
+        ? items.length - 1
+        : current < 0
+          ? (key === 'ArrowUp' ? items.length - 1 : 0)
+          : (current + (key === 'ArrowUp' ? -1 : 1) + items.length) % items.length
+    event.preventDefault?.()
+    items[nextIndex]?.focus?.()
+  }
+
   const WorkbenchWorkspaces = (props) => {
     const {
       wide,
       expandSidebar,
       useSessions,
       useWorkspaces,
+      renderSlot,
       projects: projectBridge,
       openSession: openHostSession,
       currentSession: readCurrentSession,
       isWorkbenchActive = true,
-      workspaceManagementOpen,
-      onWorkspaceManagementOpenChange,
     } = props
 
     const sessionState = useSessions((state) => state)
     const workspaceState = useWorkspaces((state) => state)
     const [searchQuery, setSearchQuery] = React.useState('')
-    const initialSectionsRef = React.useRef(null)
-    if (initialSectionsRef.current === null) {
-      initialSectionsRef.current = readSidebarSectionsState(storage)
+    const initialExpansionRef = React.useRef(null)
+    if (initialExpansionRef.current === null) {
+      initialExpansionRef.current = readSidebarGroupExpansion(storage)
     }
-    const [canvasesOpen, setCanvasesOpen] = React.useState(initialSectionsRef.current.canvasesOpen)
-    const [sessionsOpen, setSessionsOpen] = React.useState(initialSectionsRef.current.sessionsOpen)
-    const canvasesOpenRef = React.useRef(canvasesOpen)
-    canvasesOpenRef.current = canvasesOpen
-    const sessionsOpenRef = React.useRef(sessionsOpen)
-    sessionsOpenRef.current = sessionsOpen
-    const updateCanvasesOpen = (updater) => {
-      setCanvasesOpen((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : Boolean(updater)
-        canvasesOpenRef.current = next
-        writeSidebarSectionsState(storage, { canvasesOpen: next, sessionsOpen: sessionsOpenRef.current })
+    const [groupExpansion, setGroupExpansion] = React.useState(initialExpansionRef.current)
+    const groupExpansionRef = React.useRef(groupExpansion)
+    groupExpansionRef.current = groupExpansion
+    const setGroupExpanded = (key, expanded) => {
+      setGroupExpansion((prev) => {
+        const next = { ...prev, [key]: Boolean(expanded) }
+        groupExpansionRef.current = next
+        writeSidebarGroupExpansion(storage, next)
         return next
       })
     }
-    const updateSessionsOpen = (updater) => {
-      setSessionsOpen((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : Boolean(updater)
-        sessionsOpenRef.current = next
-        writeSidebarSectionsState(storage, { canvasesOpen: canvasesOpenRef.current, sessionsOpen: next })
-        return next
-      })
-    }
-    const [canvasesExpanded, setCanvasesExpanded] = React.useState(false)
-    const [sessionLimit, setSessionLimit] = React.useState(SESSION_PAGE_SIZE)
-    const [workspaceFilter, setWorkspaceFilter] = React.useState('')
-    const userSelectedWorkspaceFilterRef = React.useRef(false)
-    const lastBridgeFilterRef = React.useRef('')
+    const [canvasWatermarks, setCanvasWatermarks] = React.useState({})
+    const [sessionWatermarks, setSessionWatermarks] = React.useState({})
+    const [showArchivedCanvasesByGroup, setShowArchivedCanvasesByGroup] = React.useState({})
+    const [showArchivedSessionsByGroup, setShowArchivedSessionsByGroup] = React.useState({})
     const [workbenchMode, setWorkbenchMode] = React.useState({
       route: 'canvas',
       sessionId: null,
       workspaceId: null,
-      workspaceFilter: '',
     })
     const [sessionActivities, setSessionActivities] = React.useState({})
     const [sessionError, setSessionError] = React.useState(null)
@@ -922,21 +936,18 @@ export function createSidebarShellComponents({
     const canvasRenameLock = React.useRef(false)
     const [canvasAskDelete, setCanvasAskDelete] = React.useState(null)
     const [canvasNote, setCanvasNote] = React.useState(null)
-    const [unboundCanvasesOpen, setUnboundCanvasesOpen] = React.useState(false)
-    const [showArchivedCanvases, setShowArchivedCanvases] = React.useState(false)
     const [menuId, setMenuId] = React.useState(null)
+    const [moveCanvasMenuId, setMoveCanvasMenuId] = React.useState(null)
     const [renaming, setRenaming] = React.useState(null)
     const [busyId, setBusyId] = React.useState(null)
     const [rowNote, setRowNote] = React.useState(null)
     const [archiveAsk, setArchiveAsk] = React.useState(null)
-    const [showArchived, setShowArchived] = React.useState(false)
     const [content, setContent] = React.useState({ status: 'idle', items: [], hasMore: false, error: null })
     const [wsRenaming, setWsRenaming] = React.useState(null)
     const [wsAskDelete, setWsAskDelete] = React.useState(null)
     const [wsNote, setWsNote] = React.useState(null)
-    const [wsManageOpen, setWsManageOpen] = React.useState(false)
-    const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
-    const wsSwitcherTriggerRef = React.useRef(null)
+    const [dirFlowOpen, setDirFlowOpen] = React.useState(false)
+    const [dirFlowBusy, setDirFlowBusy] = React.useState(false)
     const searchInputRef = React.useRef(null)
     const menuAnchorRefs = React.useRef(new Map())
     const getMenuAnchorRef = (key) => {
@@ -948,42 +959,10 @@ export function createSidebarShellComponents({
       return refObj
     }
 
-    React.useEffect(() => {
-      let alive = true
-      const loadDefault = () => {
-        if (typeof fetchImpl !== 'function') return
-        void fetchImpl('/thoughtdag/api/workbench/state/workspace-onboarding', { credentials: 'same-origin', cache: 'no-store' })
-          .then(res => (res.ok ? res.json() : null))
-          .then(data => {
-            if (!alive || !data || typeof data !== 'object') return
-            setDefaultWorkspaceId(typeof data.defaultWorkspaceId === 'string' && data.defaultWorkspaceId ? data.defaultWorkspaceId : null)
-          })
-          .catch(() => {})
-      }
-      loadDefault()
-      const onChanged = (event) => {
-        const nextId = event?.detail?.defaultWorkspaceId
-        const normalized = typeof nextId === 'string' && nextId ? nextId : null
-        setDefaultWorkspaceId(normalized)
-        if (!userSelectedWorkspaceFilterRef.current) {
-          const nextFilter = normalized ?? ''
-          lastBridgeFilterRef.current = nextFilter
-          setWorkspaceFilter(nextFilter)
-          if (bridgeApiRef.current) {
-            syncWorkspaceFilterToWorkbench(nextFilter, bridgeApiRef.current)
-          }
-        }
-      }
-      if (typeof win?.addEventListener === 'function') {
-        win.addEventListener('wb-default-workspace-changed', onChanged)
-      }
-      return () => {
-        alive = false
-        if (typeof win?.removeEventListener === 'function') {
-          win.removeEventListener('wb-default-workspace-changed', onChanged)
-        }
-      }
-    }, [])
+    const closeAllMenus = () => {
+      setMenuId(null)
+      setMoveCanvasMenuId(null)
+    }
 
     React.useEffect(() => {
       if (canvasNote?.kind !== 'ok') return undefined
@@ -1037,12 +1016,6 @@ export function createSidebarShellComponents({
           const next = bridgeApi.readWorkbenchMode()
           if (!next || typeof next !== 'object') return
           setWorkbenchMode(next)
-          const nextFilter = typeof next.workspaceFilter === 'string' ? next.workspaceFilter : ''
-          if (nextFilter !== lastBridgeFilterRef.current) {
-            lastBridgeFilterRef.current = nextFilter
-            userSelectedWorkspaceFilterRef.current = true
-            setWorkspaceFilter(nextFilter)
-          }
         } catch { /* ignore */ }
       }
       syncMode()
@@ -1065,20 +1038,6 @@ export function createSidebarShellComponents({
         offSessionActivities?.()
       }
     }, [bridgeApi])
-
-    const workspaceItemsForDefault = Array.isArray(workspaceState?.items) ? workspaceState.items : []
-    const resolvedDefaultWorkspaceId = defaultWorkspaceId
-      && workspaceItemsForDefault.some((ws) => ws?.workspaceId === defaultWorkspaceId)
-      ? defaultWorkspaceId
-      : ''
-
-    React.useEffect(() => {
-      if (!bridgeApi || userSelectedWorkspaceFilterRef.current) return
-      if (!resolvedDefaultWorkspaceId) return
-      if (lastBridgeFilterRef.current === resolvedDefaultWorkspaceId) return
-      lastBridgeFilterRef.current = resolvedDefaultWorkspaceId
-      syncWorkspaceFilterToWorkbench(resolvedDefaultWorkspaceId, bridgeApi)
-    }, [bridgeApi, resolvedDefaultWorkspaceId])
 
     React.useEffect(() => {
       if (!bridgeApi) return undefined
@@ -1190,14 +1149,6 @@ export function createSidebarShellComponents({
       }
     }, [searchQuery])
 
-    React.useEffect(() => {
-      setSessionLimit(SESSION_PAGE_SIZE)
-    }, [workspaceFilter, defaultWorkspaceId, searchQuery, sessionFilter])
-
-    React.useEffect(() => {
-      setCanvasesExpanded(false)
-    }, [workspaceFilter, defaultWorkspaceId])
-
     if (wide === false) {
       return h(
         'button',
@@ -1221,44 +1172,46 @@ export function createSidebarShellComponents({
       route: workbenchMode.route,
       workbenchSessionId: workbenchMode.sessionId,
     })
+    const activeStatusMap = (workbenchMode.sessionActivities && typeof workbenchMode.sessionActivities === 'object')
+      ? workbenchMode.sessionActivities
+      : sessionActivities
 
-    const filtered = filterSidebarProjectsAndSessions({
+    const defaultWorkspaceTitle = tWorkbench('defaultWorkspaceName')
+    const ungroupedTitle = tWorkbench('ungroupedWorkspace')
+
+    const tree = deriveWorkspaceTreeGroups({
+      workspaces: workspaceState?.items ?? [],
       projects: projectState.projects ?? [],
       sessions: sessionState,
-      workspaces: workspaceState?.items ?? [],
-      defaultWorkspaceId,
-      workspaceFilter,
-      userSelectedWorkspaceFilter: userSelectedWorkspaceFilterRef.current,
       searchQuery,
       sessionFilter,
       associations,
       pinnedSessionIds: workspaceState?.pinnedSessionIds ?? [],
       archivedSessionIds: workspaceState?.archivedSessionIds ?? [],
       currentSessionId: currentId,
+      activeProjectId: projectState.activeId,
       activeSessionModeId,
-      sessionLimit,
+      isWorkbenchActive,
+      route: workbenchMode.route,
+      sessionActivities: activeStatusMap,
+      groupExpansion,
+      canvasWatermarks,
+      sessionWatermarks,
       sessionLabel,
+      localizedDefaultWorkspaceTitle: defaultWorkspaceTitle,
+      ungroupedTitle,
     })
 
     const {
       workspaceItems,
-      effectiveWorkspaceFilter,
-      selectedWorkspace,
       needle,
-      projectRows,
-      unboundProjectRows,
-      archivedCanvasRows,
+      groups,
+      pinned,
       allAssociatedIds,
       scopedAssociations,
-      pinned,
-      pinnedRows,
-      restRows,
-      visibleRest,
-      archivedRows,
-      visibleArchived,
       unavailableAssociations,
       inScope,
-    } = filtered
+    } = tree
 
     const filterProjects = new Map((projectState.projects ?? []).map(project => [project.id, { ...project, lifecycle: project.archived ? 'archived' : 'active' }]))
     for (const association of associations.items) {
@@ -1289,9 +1242,7 @@ export function createSidebarShellComponents({
         (ws.sessionIds ?? []).includes(sessionId)
         || (row && cwdMatchesWorkspace(row.cwd, ws.path))
       ))
-      if (matched) return matched.workspaceId
-      if (selectedWorkspace) return selectedWorkspace.workspaceId
-      return undefined
+      return matched ? matched.workspaceId : undefined
     }
     const openSessionInMode = (sessionId) => {
       setSessionError(null)
@@ -1303,23 +1254,13 @@ export function createSidebarShellComponents({
         { bridge: bridgeApi, onError: setSessionError },
       )
     }
-    const selectWorkspaceFilter = (nextId, { openHost = false } = {}) => {
-      const normalized = typeof nextId === 'string' ? nextId.trim() : ''
-      userSelectedWorkspaceFilterRef.current = true
-      lastBridgeFilterRef.current = normalized
-      setWorkspaceFilter(normalized)
-      syncWorkspaceFilterToWorkbench(normalized, bridgeApi)
-      if (openHost && normalized) {
-        void hostBridge.openWorkspacePreservingPanel(normalized)
-          .catch((error) => setWsNote({ kind: 'error', text: formatText('workspaceOpenFailed', { error: describeError(error) }) }))
-      }
-    }
-    const createSessionAndOpenInMode = async () => {
+    const createSessionInWorkspace = async (workspace) => {
       setSessionError(null)
       setSessionFilter('')
+      if (workspace?.workspaceId) setGroupExpanded(workspace.workspaceId, true)
       try {
         await createNewSessionInScope({
-          workspace: selectedWorkspace,
+          workspace,
           bridge: bridgeApi,
           onError: setSessionError,
         })
@@ -1476,9 +1417,9 @@ export function createSidebarShellComponents({
       if (typeof fn !== 'function') return Promise.reject(new Error(formatText('hostMissingMethod', { name })))
       return Promise.resolve(fn.apply(service, args))
     }
-    const openWorkspaceCreateDialog = async () => {
+    const openWorkspaceCreateDialogFallback = async () => {
       setWsNote(null)
-      setMenuId(null)
+      closeAllMenus()
       selectWorkbenchPanel()
       try {
         const bridge = typeof bridgeApi?.openWorkspaceInitDialog === 'function'
@@ -1494,12 +1435,70 @@ export function createSidebarShellComponents({
         }))
         if (opened === false) {
           setWsNote({ kind: 'error', text: tWorkbench('workspaceCreateReadOnly') })
-          return
         }
-        setWsSwitcherOpen(false)
       } catch (error) {
         setWsNote({ kind: 'error', text: formatText('workspaceCreateFailed', { error: describeError(error) }) })
       }
+    }
+    const adoptWorkspacePath = async (rawPath) => {
+      const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
+      if (!trimmed) return null
+      setDirFlowBusy(true)
+      setWsNote(null)
+      try {
+        let adopted = null
+        if (typeof hostBridge?.researchMaterials?.createWorkspace === 'function') {
+          adopted = await hostBridge.researchMaterials.createWorkspace({ path: trimmed })
+        } else {
+          adopted = await callWorkspaces('create', { path: trimmed })
+        }
+        setDirFlowOpen(false)
+        if (adopted?.workspaceId) {
+          setGroupExpanded(adopted.workspaceId, true)
+        }
+        const displayTitle = workspaceDisplayTitle(
+          adopted?.title || trimmed.replaceAll('\\', '/').replace(/\/+$/, '').split('/').pop() || trimmed,
+          defaultWorkspaceTitle,
+        )
+        setWsNote({ kind: 'ok', text: formatText('workspaceAddedOk', { title: displayTitle }) })
+        return adopted
+      } catch (error) {
+        setDirFlowOpen(false)
+        setWsNote({ kind: 'error', text: formatText('workspaceAddFailed', { error: describeError(error) }) })
+        return null
+      } finally {
+        setDirFlowBusy(false)
+      }
+    }
+    const hasDirectoryFlowSlot = () => {
+      if (typeof renderSlot !== 'function') return false
+      const entries = typeof ctx.slots?.entries === 'function'
+        ? ctx.slots.entries('sidebar.workspaces.directoryFlow')
+        : (typeof ctx.slots?.entriesOfSlot === 'function' ? ctx.slots.entriesOfSlot('sidebar.workspaces.directoryFlow') : [])
+      return Array.isArray(entries) && entries.length > 0
+    }
+    const handleAddWorkspace = async () => {
+      if (dirFlowBusy) return
+      setWsNote(null)
+      closeAllMenus()
+      if (hasDirectoryFlowSlot()) {
+        setDirFlowOpen(true)
+        return
+      }
+      if (typeof ctx.uiWorkspace?.pickDirectory === 'function') {
+        try {
+          const picked = typeof hostBridge?.researchMaterials?.pickDirectory === 'function'
+            ? await hostBridge.researchMaterials.pickDirectory()
+            : await ctx.uiWorkspace.pickDirectory()
+          if (typeof picked === 'string' && picked.trim() !== '') {
+            await adoptWorkspacePath(picked)
+          }
+          return
+        } catch {
+          // Host picker unavailable on this surface; fall back to WorkspaceInitDialog.
+        }
+      }
+      await openWorkspaceCreateDialogFallback()
     }
     const commitWorkspaceRename = async () => {
       const draft = wsRenaming
@@ -1519,12 +1518,7 @@ export function createSidebarShellComponents({
       if (target === null) return
       try {
         await callWorkspaces('delete', target.workspaceId)
-        if (target.workspaceId === defaultWorkspaceId) {
-          setDefaultWorkspaceId(null)
-        }
-        if (target.workspaceId === effectiveWorkspaceFilter) {
-          selectWorkspaceFilter('')
-        }
+        setGroupExpanded(UNGROUPED_WORKSPACE_KEY, true)
         setWsNote({ kind: 'ok', text: tWorkbench('workspaceRemovedOk') })
       } catch (error) {
         setWsNote({ kind: 'error', text: formatText('workspaceRemoveFailed', { error: describeError(error) }) })
@@ -1536,9 +1530,11 @@ export function createSidebarShellComponents({
       {
         key,
         type: 'button',
-        role: 'menuitem',
-        className: options.danger ? 'is-danger' : undefined,
-        'data-td-action': key,
+        role: options.role ?? 'menuitem',
+        ...(options.checked !== undefined ? { 'aria-checked': options.checked ? 'true' : 'false' } : {}),
+        className: options.danger ? 'is-danger' : (options.className || undefined),
+        'data-td-action': options.dataAction !== undefined ? options.dataAction : key,
+        ...(options.extraProps ?? {}),
         disabled: disabled === true,
         onClick,
       },
@@ -1560,22 +1556,23 @@ export function createSidebarShellComponents({
         role: 'menu',
         className: 'dsh-td-ws-menu',
         ariaLabel: formatText('sessionActionsAria', { label: sessionLabel(session) }),
+        onKeyDown: handleMenuKeyDown,
         'data-td-menu-root': '',
         'data-td-session-menu': session.id,
       },
       isArchived
-        ? menuItem('unarchive', tWorkbench('actionUnarchive'), () => { setMenuId(null); void unarchiveSession(session) }, busyId === session.id)
+        ? menuItem('unarchive', tWorkbench('actionUnarchive'), () => { closeAllMenus(); void unarchiveSession(session) }, busyId === session.id)
         : menuItem(
           pinned.has(session.id) ? 'unpin' : 'pin',
           tWorkbench(pinned.has(session.id) ? 'actionUnpin' : 'actionPin'),
-          () => { setMenuId(null); void togglePin(session) },
+          () => { closeAllMenus(); void togglePin(session) },
           busyId === session.id,
         ),
       isArchived ? null : menuItem('rename', tWorkbench('actionRename'), () => {
-        setMenuId(null)
+        closeAllMenus()
         setRenaming({ id: session.id, draft: session.title ?? '' })
       }, busyId === session.id),
-      menuItem('fork', tWorkbench('actionFork'), () => { setMenuId(null); void forkSession(session) }, busyId === session.id),
+      menuItem('fork', tWorkbench('actionFork'), () => { closeAllMenus(); void forkSession(session) }, busyId === session.id),
       menuItem(
         'session-associate',
         canReference
@@ -1583,34 +1580,54 @@ export function createSidebarShellComponents({
           : tWorkbench('actionOpenEditableCanvasToLink'),
         () => {
           const projectId = projectState.activeId
-          setMenuId(null)
+          closeAllMenus()
           void referenceSession(session, projectId)
         },
         !canReference || associations.status !== 'ready' || busyId === session.id,
       ),
       menuItem('open-in-host', tWorkbench('openInHostSession'), () => {
-        setMenuId(null)
+        closeAllMenus()
         try { openHostSession?.(session.id) } catch (error) { setSessionError(describeError(error)) }
       }, busyId === session.id),
       isArchived ? null : h('hr', { key: 'sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-      isArchived ? null : menuItem('archive', tWorkbench('actionArchive'), () => { setMenuId(null); void archiveSession(session) }, busyId === session.id),
-      menuItem('copy', tWorkbench('actionCopySessionId'), () => { setMenuId(null); void copySessionId(session) }, false),
+      isArchived ? null : menuItem('archive', tWorkbench('actionArchive'), () => { closeAllMenus(); void archiveSession(session) }, busyId === session.id),
+      menuItem('copy', tWorkbench('actionCopySessionId'), () => { closeAllMenus(); void copySessionId(session) }, false),
     )
 
-    const addCanvas = async () => {
+    const addCanvas = async (targetWorkspaceId = null) => {
       setCanvasNote(null)
       setCanvasRenaming(null)
+      const explicitWsId = typeof targetWorkspaceId === 'string' && targetWorkspaceId.trim()
+        ? targetWorkspaceId.trim()
+        : null
+      if (explicitWsId) setGroupExpanded(explicitWsId, true)
       try {
-        const createArgs = selectedWorkspace
-          ? [undefined, { workspaceId: selectedWorkspace.workspaceId }]
+        const createArgs = explicitWsId
+          ? [undefined, { workspaceId: explicitWsId }]
           : []
         const id = await callBridge('createProject', ...createArgs)
         if (typeof id === 'string' && id !== '') {
           selectWorkbenchPanel()
-          setMenuId(null)
+          closeAllMenus()
         }
       } catch (error) {
         setCanvasNote({ kind: 'error', text: formatText('canvasCreateFailed', { error: describeError(error) }) })
+      }
+    }
+    const moveCanvasToWorkspace = async (canvas, targetWorkspace) => {
+      if (!canvas?.id || !targetWorkspace?.workspaceId) return
+      closeAllMenus()
+      setCanvasNote(null)
+      try {
+        const result = await callBridge('moveCanvasToWorkspace', canvas.id, targetWorkspace.workspaceId)
+        if (result && typeof result === 'object' && result.ok === false) {
+          throw new Error(result.reason || tWorkbench('operationIncomplete'))
+        }
+        setGroupExpanded(targetWorkspace.workspaceId, true)
+        const targetLabel = workspaceDisplayTitle(targetWorkspace.title || targetWorkspace.workspaceId, defaultWorkspaceTitle)
+        setCanvasNote({ kind: 'ok', text: formatText('canvasMovedOk', { title: targetLabel }) })
+      } catch (error) {
+        setCanvasNote({ kind: 'error', text: formatText('canvasMoveFailed', { error: describeError(error) }) })
       }
     }
     const closeCanvasRename = (id) => {
@@ -1693,7 +1710,7 @@ export function createSidebarShellComponents({
       }
     }
 
-    const renderCanvas = (canvas, isArchived, { hideUnboundTag = false } = {}) => {
+    const renderCanvas = (canvas, isArchived) => {
       const menuKey = `cv:${canvas.id}`
       const canvasAnchorRef = getMenuAnchorRef(menuKey)
       const isRenaming = canvasRenaming !== null && canvasRenaming.id === canvas.id
@@ -1709,7 +1726,7 @@ export function createSidebarShellComponents({
         && workbenchMode.route === 'canvas'
         && !isArchived
         && canvas.id === projectState.activeId
-      const isUnbound = canvas.workspaceId === null || (workspaceItems.length > 0 && !canvas.workspaceId)
+      const isMoveView = moveCanvasMenuId === canvas.id
       return h(
         'div',
         {
@@ -1773,16 +1790,13 @@ export function createSidebarShellComponents({
                 ? undefined
                 : (event) => {
                   event.stopPropagation()
-                  setMenuId(null)
+                  closeAllMenus()
                   setCanvasNote(null)
                   setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
                 },
             },
             h(SidebarIcon, { name: 'canvas', size: 15 }),
             h('span', { className: 'dsh-td-ws-label' }, canvas.name),
-            !isArchived && isUnbound && !hideUnboundTag
-              ? h('span', { className: 'dsh-td-ws-unbound-tag', 'data-td-canvas-unbound': canvas.id }, tWorkbench('unboundBadge'))
-              : null,
             isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-canvas-archived-badge': '' }, tWorkbench('archivedBadge')) : null,
           ),
         h(
@@ -1797,7 +1811,10 @@ export function createSidebarShellComponents({
             'aria-expanded': menuId === menuKey ? 'true' : 'false',
             'aria-label': formatText('canvasMoreActionsAria', { name: canvas.name }),
             'data-td-canvas-more': canvas.id,
-            onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
+            onClick: () => {
+              setMoveCanvasMenuId(null)
+              setMenuId(menuId === menuKey ? null : menuKey)
+            },
           },
           '⋯',
         ),
@@ -1807,206 +1824,106 @@ export function createSidebarShellComponents({
             {
               open: true,
               anchorRef: canvasAnchorRef,
-              onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
+              onClose: () => {
+                setMoveCanvasMenuId((cur) => (cur === canvas.id ? null : cur))
+                setMenuId((cur) => (cur === menuKey ? null : cur))
+              },
               placement: 'bottom-end',
               offset: 4,
-              minWidth: 184,
-              estimatedWidth: 196,
-              estimatedHeight: 220,
+              minWidth: 196,
+              estimatedWidth: 210,
+              estimatedHeight: 248,
               scrollBehavior: 'close',
               role: 'menu',
               className: 'dsh-td-ws-menu',
               ariaLabel: formatText('canvasActionsAria', { name: canvas.name }),
+              onKeyDown: handleMenuKeyDown,
               'data-td-menu-root': '',
               'data-td-canvas-menu': canvas.id,
             },
-            !isArchived && isTitleLocked
-              ? h(
-                'div',
-                { className: 'dsh-td-ws-menu-status', 'data-td-canvas-lock-status': canvas.id },
-                h(SidebarIcon, { name: 'lock', size: 12 }),
-                tWorkbench('canvasTitleLockedStatus'),
-              )
-              : null,
-            menuItem('canvas-sessions', tWorkbench('actionCanvasSessions'), () => {
-              setMenuId(null)
-              setSessionFilter(canvas.id)
-              updateSessionsOpen(true)
-              setShowArchived(true)
-            }),
-            isArchived ? null : menuItem('canvas-rename', tWorkbench('actionRenameCanvas'), () => {
-              setMenuId(null)
-              setCanvasNote(null)
-              setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
-            }),
-            isArchived ? null : menuItem('canvas-regenerate-title', tWorkbench('actionRegenerateTitle'), () => {
-              setMenuId(null)
-              void regenerateCanvasTitle(canvas)
-            }),
-            !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', tWorkbench('actionUnlockTitle'), () => {
-              setMenuId(null)
-              void unlockCanvasTitle(canvas)
-            }) : null,
-            isArchived
-              ? menuItem('canvas-unarchive', tWorkbench('actionUnarchive'), () => { setMenuId(null); void archiveCanvas(canvas, false) })
-              : menuItem('canvas-archive', tWorkbench('actionArchive'), () => { setMenuId(null); void archiveCanvas(canvas, true) }),
-            h('hr', { key: 'canvas-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-            menuItem('canvas-delete', tWorkbench('actionDeleteEllipsis'), () => {
-              setMenuId(null)
-              setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id })
-            }, false, { danger: true }),
-          )
-          : null,
-      )
-    }
-
-    const setAsDefaultWorkspace = async (workspace) => {
-      if (!workspace?.workspaceId) return
-      try {
-        const response = await fetchImpl('/thoughtdag/api/workbench/state/workspace-onboarding', {
-          method: 'PUT',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            schemaVersion: 1,
-            defaultWorkspaceId: workspace.workspaceId,
-            onboardingDismissed: true,
-          }),
-        })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        setDefaultWorkspaceId(workspace.workspaceId)
-        userSelectedWorkspaceFilterRef.current = false
-        lastBridgeFilterRef.current = workspace.workspaceId
-        setWorkspaceFilter(workspace.workspaceId)
-        syncWorkspaceFilterToWorkbench(workspace.workspaceId, bridgeApi)
-        try { storage?.setItem?.('phytory.default-workspace.v1', workspace.workspaceId) } catch { /* ignore */ }
-        if (typeof win?.dispatchEvent === 'function' && typeof CustomEventCtor === 'function') {
-          win.dispatchEvent(new CustomEventCtor('wb-default-workspace-changed', {
-            detail: { defaultWorkspaceId: workspace.workspaceId },
-          }))
-        }
-        await hostBridge.openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {})
-        setWsNote({ kind: 'ok', text: formatText('workspaceSetDefaultOk', { title: workspace.title || workspace.workspaceId }) })
-      } catch (error) {
-        setWsNote({ kind: 'error', text: formatText('workspaceSetDefaultFailed', { error: describeError(error) }) })
-      }
-    }
-
-    const effectiveWsSwitcherOpen = typeof workspaceManagementOpen === 'boolean' ? workspaceManagementOpen : wsManageOpen
-    const setWsSwitcherOpen = (nextOpen) => {
-      if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
-      onWorkspaceManagementOpenChange?.(nextOpen)
-    }
-    const toggleWsSwitcher = () => {
-      const nextOpen = !effectiveWsSwitcherOpen
-      if (!nextOpen) {
-        setMenuId((cur) => (typeof cur === 'string' && cur.startsWith('ws:') ? null : cur))
-        setWsRenaming(null)
-      }
-      setWsSwitcherOpen(nextOpen)
-    }
-
-    const renderWorkspace = (workspace) => {
-      const menuKey = `ws:${workspace.workspaceId}`
-      const isRenaming = wsRenaming !== null && wsRenaming.workspaceId === workspace.workspaceId
-      const isDefault = defaultWorkspaceId === workspace.workspaceId
-      const isSelectedWs = effectiveWorkspaceFilter === workspace.workspaceId
-      const wsAnchorRef = getMenuAnchorRef(menuKey)
-      return h(
-        'div',
-        { key: menuKey, className: 'dsh-td-ws-item', 'data-td-workspace-item': workspace.workspaceId },
-        isRenaming
-          ? h('input', {
-            className: 'dsh-td-ws-rename',
-            value: wsRenaming.draft,
-            autoFocus: true,
-            'aria-label': tWorkbench('renameWorkspaceAria'),
-            'data-td-workspace-rename': '',
-            onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
-            onKeyDown: (event) => {
-              const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229)
-              if (isIme) return
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                void commitWorkspaceRename()
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation?.()
-                setWsRenaming(null)
-              }
-            },
-          })
-          : h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-td-ws-row' + (isSelectedWs ? ' is-active' : ''),
-              title: workspace.path ? `${workspace.title} (${workspace.path})` : workspace.title,
-              'aria-current': isSelectedWs ? 'true' : undefined,
-              'data-td-workspace': workspace.workspaceId,
-              'data-td-workspace-option': workspace.workspaceId,
-              onClick: () => {
-                selectWorkspaceFilter(workspace.workspaceId, { openHost: true })
-                setWsSwitcherOpen(false)
-              },
-            },
-            h(SidebarIcon, { name: 'folder', size: 15 }),
-            h('span', { className: 'dsh-td-ws-label' }, workspace.title),
-            isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, tWorkbench('defaultBadge')) : null,
-            h('span', { className: 'dsh-td-ws-badge', 'data-td-workspace-count': '' }, String((workspace.sessionIds ?? []).length)),
-          ),
-        h(
-          'button',
-          {
-            ref: wsAnchorRef,
-            type: 'button',
-            className: 'dsh-td-ws-more',
-            hidden: isRenaming,
-            'aria-haspopup': 'menu',
-            'aria-expanded': menuId === menuKey ? 'true' : 'false',
-            'aria-label': formatText('workspaceMoreActionsAria', { title: workspace.title }),
-            'data-td-workspace-more': workspace.workspaceId,
-            onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
-          },
-          '⋯',
-        ),
-        menuId === menuKey
-          ? h(
-            FloatingPopover,
-            {
-              open: true,
-              anchorRef: wsAnchorRef,
-              onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
-              placement: 'bottom-end',
-              offset: 4,
-              minWidth: 176,
-              estimatedWidth: 184,
-              estimatedHeight: 132,
-              scrollBehavior: 'close',
-              role: 'menu',
-              className: 'dsh-td-ws-menu',
-              ariaLabel: formatText('workspaceActionsAria', { title: workspace.title }),
-              'data-td-menu-root': '',
-              'data-td-workspace-menu': workspace.workspaceId,
-            },
-            menuItem(
-              'ws-set-default',
-              tWorkbench(isDefault ? 'workspaceIsDefault' : 'workspaceSetDefault'),
-              () => {
-                setMenuId(null)
-                void setAsDefaultWorkspace(workspace)
-              },
-              isDefault,
-            ),
-            menuItem('ws-rename', tWorkbench('actionRename'), () => {
-              setMenuId(null)
-              setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title })
-            }),
-            h('hr', { key: 'ws-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-            menuItem('ws-delete', tWorkbench('workspaceRemoveMenu'), () => {
-              setMenuId(null)
-              setWsAskDelete({ workspaceId: workspace.workspaceId, title: workspace.title })
-            }, false, { danger: true }),
+            isMoveView
+              ? [
+                h(
+                  'div',
+                  { key: 'move-head', className: 'dsh-td-ws-menu-header' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-td-ws-menu-back',
+                      'data-td-move-canvas-back': '',
+                      'aria-label': tWorkbench('moveCanvasBack'),
+                      onClick: () => setMoveCanvasMenuId(null),
+                    },
+                    h(SidebarIcon, { name: 'arrowLeft', size: 13 }),
+                  ),
+                  h('span', { className: 'dsh-td-ws-menu-title' }, tWorkbench('moveCanvasMenuHeading')),
+                ),
+                h('hr', { key: 'move-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
+                workspaceItems.length === 0
+                  ? h('div', { key: 'move-empty', className: 'dsh-td-ws-menu-status' }, tWorkbench('moveCanvasNoOtherWorkspaces'))
+                  : workspaceItems.map((ws) => {
+                    const isCurrent = canvas.workspaceId === ws.workspaceId
+                    const wsLabel = workspaceDisplayTitle(ws.title || ws.workspaceId, defaultWorkspaceTitle)
+                    return h(
+                      'button',
+                      {
+                        key: `move-ws:${ws.workspaceId}`,
+                        type: 'button',
+                        role: 'menuitemradio',
+                        'aria-checked': isCurrent ? 'true' : 'false',
+                        disabled: isCurrent,
+                        className: 'dsh-td-ws-move-option' + (isCurrent ? ' is-current' : ''),
+                        'data-td-move-canvas-target': ws.workspaceId,
+                        onClick: () => { void moveCanvasToWorkspace(canvas, ws) },
+                      },
+                      h(SidebarIcon, { name: 'folder', size: 14 }),
+                      h('span', { className: 'dsh-td-ws-move-label' }, wsLabel),
+                      isCurrent ? h('span', { className: 'dsh-td-ws-badge' }, tWorkbench('moveCanvasCurrentBadge')) : null,
+                    )
+                  }),
+              ]
+              : [
+                !isArchived && isTitleLocked
+                  ? h(
+                    'div',
+                    { key: 'lock-status', className: 'dsh-td-ws-menu-status', 'data-td-canvas-lock-status': canvas.id },
+                    h(SidebarIcon, { name: 'lock', size: 12 }),
+                    tWorkbench('canvasTitleLockedStatus'),
+                  )
+                  : null,
+                menuItem('canvas-sessions', tWorkbench('actionCanvasSessions'), () => {
+                  closeAllMenus()
+                  setSessionFilter(canvas.id)
+                }),
+                isArchived ? null : menuItem('canvas-rename', tWorkbench('actionRenameCanvas'), () => {
+                  closeAllMenus()
+                  setCanvasNote(null)
+                  setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
+                }),
+                isArchived ? null : menuItem(
+                  'canvas-move-workspace',
+                  tWorkbench('actionMoveCanvasToWorkspace'),
+                  () => setMoveCanvasMenuId(canvas.id),
+                  workspaceItems.length === 0,
+                ),
+                isArchived ? null : menuItem('canvas-regenerate-title', tWorkbench('actionRegenerateTitle'), () => {
+                  closeAllMenus()
+                  void regenerateCanvasTitle(canvas)
+                }),
+                !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', tWorkbench('actionUnlockTitle'), () => {
+                  closeAllMenus()
+                  void unlockCanvasTitle(canvas)
+                }) : null,
+                isArchived
+                  ? menuItem('canvas-unarchive', tWorkbench('actionUnarchive'), () => { closeAllMenus(); void archiveCanvas(canvas, false) })
+                  : menuItem('canvas-archive', tWorkbench('actionArchive'), () => { closeAllMenus(); void archiveCanvas(canvas, true) }),
+                h('hr', { key: 'canvas-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
+                menuItem('canvas-delete', tWorkbench('actionDeleteEllipsis'), () => {
+                  closeAllMenus()
+                  setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id })
+                }, false, { danger: true }),
+              ],
           )
           : null,
       )
@@ -2084,9 +2001,6 @@ export function createSidebarShellComponents({
         sessionId: session.id,
       })
       const isCanvasLinked = allAssociatedIds.has(session.id)
-      const activeStatusMap = (workbenchMode.sessionActivities && typeof workbenchMode.sessionActivities === 'object')
-        ? workbenchMode.sessionActivities
-        : sessionActivities
       const rawActivity = !isArchived && activeStatusMap && typeof activeStatusMap === 'object'
         ? activeStatusMap[session.id]
         : null
@@ -2169,7 +2083,10 @@ export function createSidebarShellComponents({
             'aria-label': formatText('sessionMoreActionsAria', { label }),
             disabled: busyId === session.id,
             'data-td-session-more': session.id,
-            onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
+            onClick: () => {
+              setMoveCanvasMenuId(null)
+              setMenuId(menuId === menuKey ? null : menuKey)
+            },
           },
           '⋯',
         ),
@@ -2191,132 +2108,378 @@ export function createSidebarShellComponents({
       )
     }
 
-    const selectedWorkspaceIsDefault = selectedWorkspace !== null && defaultWorkspaceId === selectedWorkspace.workspaceId
-    const selectedWorkspaceDisplay = selectedWorkspace
-      ? (selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId)
-      : tWorkbench('allWorkspaces')
+    const renderWorkspaceGroup = (group) => {
+      const wsId = group.workspaceId
+      const menuKey = wsId ? `ws:${wsId}` : null
+      const wsAnchorRef = menuKey ? getMenuAnchorRef(menuKey) : null
+      const isRenaming = wsId !== null && wsRenaming !== null && wsRenaming.workspaceId === wsId
+      const quickMode = workbenchMode.route === 'session' ? 'session' : 'canvas'
+      const quickCreateLabel = formatText(
+        quickMode === 'session' ? 'workspaceQuickNewSessionAria' : 'workspaceQuickNewCanvasAria',
+        { title: group.title },
+      )
+      const showArchivedCanvases = Boolean(showArchivedCanvasesByGroup[group.key])
+      const showArchivedSessions = Boolean(showArchivedSessionsByGroup[group.key])
+      const toggleGroup = () => {
+        if (group.expanded) {
+          setCanvasWatermarks((prev) => {
+            if (!Object.prototype.hasOwnProperty.call(prev, group.key)) return prev
+            const next = { ...prev }
+            delete next[group.key]
+            return next
+          })
+          setSessionWatermarks((prev) => {
+            if (!Object.prototype.hasOwnProperty.call(prev, group.key)) return prev
+            const next = { ...prev }
+            delete next[group.key]
+            return next
+          })
+        }
+        setGroupExpanded(group.key, !group.expanded)
+      }
+
+      const hasCanvasSubgroup = group.canvases.length > 0 || group.archivedCanvases.length > 0
+      const hasSessionSubgroup = group.sessions.length > 0 || group.archivedSessions.length > 0
+
+      return h(
+        'div',
+        {
+          key: group.isUngrouped ? '__ungrouped__' : group.key,
+          className: 'dsh-td-ws-group' + (group.isUngrouped ? ' is-ungrouped' : ''),
+          role: 'treeitem',
+          'aria-expanded': group.expanded ? 'true' : 'false',
+          'data-td-workspace-group': group.key,
+          ...(group.isUngrouped ? { 'data-td-ungrouped-group': '' } : {}),
+        },
+        h(
+          'div',
+          {
+            className: 'dsh-td-ws-group-head' + (group.containsCurrent ? ' is-current' : ''),
+            'data-td-workspace-header': group.key,
+          },
+          isRenaming
+            ? h('input', {
+              className: 'dsh-td-ws-rename',
+              value: wsRenaming.draft,
+              autoFocus: true,
+              'aria-label': tWorkbench('renameWorkspaceAria'),
+              'data-td-workspace-rename': '',
+              onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
+              onKeyDown: (event) => {
+                const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229)
+                if (isIme) return
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void commitWorkspaceRename()
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation?.()
+                  setWsRenaming(null)
+                }
+              },
+            })
+            : h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-td-ws-group-toggle',
+                'aria-expanded': group.expanded ? 'true' : 'false',
+                'data-td-workspace-toggle': group.key,
+                title: group.path ? `${group.title} (${group.path})` : group.title,
+                onClick: toggleGroup,
+              },
+              h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+              group.isUngrouped ? null : h(SidebarIcon, { name: 'folder', size: 14 }),
+              h('span', { className: 'dsh-td-ws-group-title' }, group.title),
+            ),
+          !group.isUngrouped && !isRenaming
+            ? h(
+              'div',
+              { className: 'dsh-td-ws-group-actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-td-ws-group-action',
+                  'data-td-workspace-quick-create': wsId,
+                  'data-td-quick-create-mode': quickMode,
+                  'aria-label': quickCreateLabel,
+                  title: quickCreateLabel,
+                  onClick: () => {
+                    if (quickMode === 'session') {
+                      void createSessionInWorkspace(group.workspace)
+                    } else {
+                      void addCanvas(wsId)
+                    }
+                  },
+                },
+                h(SidebarIcon, { name: 'plus', size: 14 }),
+              ),
+              h(
+                'button',
+                {
+                  ref: wsAnchorRef,
+                  type: 'button',
+                  className: 'dsh-td-ws-more dsh-td-ws-group-action',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': menuId === menuKey ? 'true' : 'false',
+                  'aria-label': formatText('workspaceMoreActionsAria', { title: group.title }),
+                  'data-td-workspace-more': wsId,
+                  onClick: () => {
+                    setMoveCanvasMenuId(null)
+                    setMenuId(menuId === menuKey ? null : menuKey)
+                  },
+                },
+                '⋯',
+              ),
+            )
+            : null,
+          menuKey && menuId === menuKey
+            ? h(
+              FloatingPopover,
+              {
+                open: true,
+                anchorRef: wsAnchorRef,
+                onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
+                placement: 'bottom-end',
+                offset: 4,
+                minWidth: 188,
+                estimatedWidth: 200,
+                estimatedHeight: 168,
+                scrollBehavior: 'close',
+                role: 'menu',
+                className: 'dsh-td-ws-menu',
+                ariaLabel: formatText('workspaceActionsAria', { title: group.title }),
+                onKeyDown: handleMenuKeyDown,
+                'data-td-menu-root': '',
+                'data-td-workspace-menu': wsId,
+              },
+              menuItem('ws-new-canvas', tWorkbench('newCanvas'), () => {
+                closeAllMenus()
+                void addCanvas(wsId)
+              }),
+              menuItem('ws-new-session', tWorkbench('newSession'), () => {
+                closeAllMenus()
+                void createSessionInWorkspace(group.workspace)
+              }),
+              menuItem('ws-rename', tWorkbench('actionRenameWorkspace'), () => {
+                closeAllMenus()
+                setWsRenaming({ workspaceId: wsId, title: group.workspace?.title ?? group.title, draft: group.title })
+              }),
+              h('hr', { key: 'ws-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
+              menuItem('ws-delete', tWorkbench('workspaceRemoveMenu'), () => {
+                closeAllMenus()
+                setWsAskDelete({ workspaceId: wsId, title: group.title })
+              }, false, { danger: true }),
+            )
+            : null,
+        ),
+        group.expanded && (hasCanvasSubgroup || hasSessionSubgroup)
+          ? h(
+            'div',
+            {
+              className: 'dsh-td-ws-group-body',
+              role: 'group',
+              'data-td-workspace-body': group.key,
+            },
+            hasCanvasSubgroup
+              ? h(
+                'div',
+                { className: 'dsh-td-ws-subgroup', 'data-td-subgroup': 'canvases' },
+                group.canvases.length > 0
+                  ? [
+                    h(
+                      'div',
+                      {
+                        key: 'cv-heading',
+                        className: 'dsh-td-ws-subgroup-label',
+                        'data-td-subgroup-heading': 'canvases',
+                      },
+                      tWorkbench('canvases'),
+                    ),
+                    ...group.visibleCanvases.map((project) => renderCanvas(project, false)),
+                    group.hiddenCanvasCount > 0
+                      ? h(
+                        'button',
+                        {
+                          key: 'cv-more',
+                          type: 'button',
+                          className: 'dsh-td-ws-load-more',
+                          'aria-expanded': 'false',
+                          'data-td-canvases-show-more': group.key,
+                          onClick: () => setCanvasWatermarks((prev) => ({
+                            ...prev,
+                            [group.key]: group.hiddenCanvasCount <= TREE_WATERMARK_BASE
+                              ? Infinity
+                              : group.canvasWatermark + TREE_WATERMARK_BASE,
+                          })),
+                        },
+                        formatText('showMoreItemsTemplate', { count: group.hiddenCanvasCount }),
+                      )
+                      : (group.canvasesCanCollapse
+                        ? h(
+                          'button',
+                          {
+                            key: 'cv-less',
+                            type: 'button',
+                            className: 'dsh-td-ws-load-more',
+                            'aria-expanded': 'true',
+                            'data-td-canvases-show-less': group.key,
+                            onClick: () => setCanvasWatermarks((prev) => {
+                              const next = { ...prev }
+                              delete next[group.key]
+                              return next
+                            }),
+                          },
+                          tWorkbench('showLessItems'),
+                        )
+                        : null),
+                  ]
+                  : null,
+                group.archivedCanvases.length > 0
+                  ? h(
+                    'div',
+                    { className: 'dsh-td-ws-section' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-td-ws-section-toggle',
+                        'aria-expanded': showArchivedCanvases ? 'true' : 'false',
+                        'data-td-canvas-archived-toggle': group.key,
+                        onClick: () => setShowArchivedCanvasesByGroup((prev) => ({
+                          ...prev,
+                          [group.key]: !prev[group.key],
+                        })),
+                      },
+                      h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+                      formatText('archivedCanvasesCount', { count: group.archivedCanvases.length }),
+                    ),
+                  )
+                  : null,
+                showArchivedCanvases ? group.archivedCanvases.map((canvas) => renderCanvas(canvas, true)) : null,
+              )
+              : null,
+            hasSessionSubgroup
+              ? h(
+                'div',
+                { className: 'dsh-td-ws-subgroup', 'data-td-subgroup': 'sessions' },
+                group.sessions.length > 0
+                  ? [
+                    h(
+                      'div',
+                      {
+                        key: 'sn-heading',
+                        className: 'dsh-td-ws-subgroup-label',
+                        'data-td-subgroup-heading': 'sessions',
+                      },
+                      tWorkbench('sessions'),
+                    ),
+                    ...group.visibleSessions.map((session) => renderSession(session, false)),
+                    group.hiddenSessionCount > 0
+                      ? h(
+                        'button',
+                        {
+                          key: 'sn-more',
+                          type: 'button',
+                          className: 'dsh-td-ws-load-more',
+                          'aria-expanded': 'false',
+                          'data-td-sessions-show-more': group.key,
+                          onClick: () => setSessionWatermarks((prev) => ({
+                            ...prev,
+                            [group.key]: group.hiddenSessionCount <= TREE_WATERMARK_BASE
+                              ? Infinity
+                              : group.sessionWatermark + TREE_WATERMARK_BASE,
+                          })),
+                        },
+                        formatText('showMoreItemsTemplate', { count: group.hiddenSessionCount }),
+                      )
+                      : (group.sessionsCanCollapse
+                        ? h(
+                          'button',
+                          {
+                            key: 'sn-less',
+                            type: 'button',
+                            className: 'dsh-td-ws-load-more',
+                            'aria-expanded': 'true',
+                            'data-td-sessions-show-less': group.key,
+                            onClick: () => setSessionWatermarks((prev) => {
+                              const next = { ...prev }
+                              delete next[group.key]
+                              return next
+                            }),
+                          },
+                          tWorkbench('showLessItems'),
+                        )
+                        : null),
+                  ]
+                  : null,
+                group.archivedSessions.length > 0
+                  ? h(
+                    'div',
+                    { className: 'dsh-td-ws-section' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-td-ws-section-toggle',
+                        'aria-expanded': showArchivedSessions ? 'true' : 'false',
+                        'data-td-archived-toggle': group.key,
+                        onClick: () => setShowArchivedSessionsByGroup((prev) => ({
+                          ...prev,
+                          [group.key]: !prev[group.key],
+                        })),
+                      },
+                      h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+                      formatText('archivedSectionCount', { count: group.archivedSessions.length }),
+                    ),
+                  )
+                  : null,
+                showArchivedSessions ? group.archivedSessions.map((session) => renderSession(session, true)) : null,
+              )
+              : null,
+          )
+          : null,
+      )
+    }
+
+    const directoryFlowNode = hasDirectoryFlowSlot()
+      ? renderSlot('sidebar.workspaces.directoryFlow', {
+        open: dirFlowOpen,
+        busy: dirFlowBusy,
+        onPicked: (path) => { void adoptWorkspacePath(path) },
+        onCancel: () => setDirFlowOpen(false),
+        onError: (message) => {
+          setDirFlowOpen(false)
+          setWsNote({ kind: 'error', text: String(message || tWorkbench('workspaceAddFailed').replace('{error}', '')) })
+        },
+      })
+      : null
 
     return h(
       'section',
       {
         className: 'dsh-td-ws',
         'data-td-workspaces': '',
-        'data-td-workspace-filter-active': effectiveWorkspaceFilter,
         'data-td-workbench-route': workbenchMode.route,
       },
       h(
         'div',
-        {
-          className: 'dsh-td-ws-switcher',
-          'data-td-workspace-switcher': '',
-          'data-has-default': selectedWorkspaceIsDefault ? 'true' : 'false',
-        },
+        { className: 'dsh-td-ws-head', 'data-td-workspaces-header': '' },
+        h('span', { className: 'dsh-td-ws-title' }, tWorkbench('workspaces')),
         h(
           'button',
           {
-            ref: wsSwitcherTriggerRef,
             type: 'button',
-            className: 'dsh-td-ws-trigger',
-            'data-td-workspace-switcher-trigger': '',
-            'aria-haspopup': 'dialog',
-            'aria-expanded': effectiveWsSwitcherOpen ? 'true' : 'false',
-            'aria-controls': 'td-ws-switcher-popover',
-            title: selectedWorkspaceDisplay,
-            onClick: toggleWsSwitcher,
+            className: 'dsh-td-ws-add-btn',
+            'data-td-workspace-add': '',
+            'aria-label': tWorkbench('addWorkspaceAria'),
+            title: tWorkbench('addWorkspace'),
+            disabled: dirFlowBusy,
+            onClick: () => { void handleAddWorkspace() },
           },
-          h(SidebarIcon, { name: 'folder', size: 15 }),
-          h('span', { className: 'dsh-td-ws-trigger-label' }, selectedWorkspaceDisplay),
-          selectedWorkspaceIsDefault
-            ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
-            : null,
-          h('span', { className: 'dsh-td-ws-trigger-chevron', 'aria-hidden': 'true' }, h(SidebarIcon, { name: 'chevron', size: 13 })),
-        ),
-        h(
-          FloatingPopover,
-          {
-            open: effectiveWsSwitcherOpen,
-            anchorRef: wsSwitcherTriggerRef,
-            onClose: () => {
-              setMenuId((cur) => (typeof cur === 'string' && cur.startsWith('ws:') ? null : cur))
-              setWsRenaming(null)
-              setWsSwitcherOpen(false)
-            },
-            placement: 'bottom-start',
-            offset: 6,
-            matchAnchorWidth: true,
-            minWidth: 256,
-            estimatedWidth: 256,
-            estimatedHeight: 280,
-            scrollBehavior: 'reposition',
-            role: 'dialog',
-            ariaLabel: tWorkbench('workspaceScope'),
-            id: 'td-ws-switcher-popover',
-            className: 'dsh-td-ws-popover',
-            'data-td-workspace-popover': '',
-          },
-          wsNote === null
-            ? null
-            : h(
-              'div',
-              {
-                className: 'dsh-td-ws-popover-banner' + (wsNote.kind === 'error' ? ' is-error' : ' is-ok'),
-                role: wsNote.kind === 'error' ? 'alert' : 'status',
-                'data-td-workspace-note': '',
-              },
-              h('span', { className: 'dsh-td-ws-popover-banner-text' }, wsNote.text),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-td-ws-popover-banner-close',
-                  'aria-label': tWorkbench('closeNotice'),
-                  onClick: () => setWsNote(null),
-                },
-                '×',
-              ),
-            ),
-          h(
-            'div',
-            { className: 'dsh-td-ws-popover-list', 'data-td-workspace-list': '' },
-            h(
-              'div',
-              { className: 'dsh-td-ws-item is-single', 'data-td-workspace-item': '' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-td-ws-row' + (effectiveWorkspaceFilter === '' ? ' is-active' : ''),
-                  'aria-current': effectiveWorkspaceFilter === '' ? 'true' : undefined,
-                  'data-td-workspace-option': '',
-                  onClick: () => {
-                    selectWorkspaceFilter('')
-                    setWsSwitcherOpen(false)
-                  },
-                },
-                h(SidebarIcon, { name: 'folder', size: 15 }),
-                h('span', { className: 'dsh-td-ws-label' }, tWorkbench('allWorkspaces')),
-              ),
-            ),
-            workspaceItems.length > 0 ? h('hr', { className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }) : null,
-            workspaceItems.length === 0
-              ? h('div', { className: 'dsh-td-ws-empty' }, tWorkbench('noWorkspacesYet'))
-              : workspaceItems.map((workspace) => renderWorkspace(workspace)),
-          ),
-          h(
-            'div',
-            { className: 'dsh-td-ws-popover-foot' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-create-cta',
-                'data-td-workspace-create-cta': '',
-                onClick: () => { void openWorkspaceCreateDialog() },
-              },
-              h(SidebarIcon, { name: 'plus', size: 14 }),
-              tWorkbench('createOrSelectWorkspace'),
-            ),
-          ),
+          h(SidebarIcon, { name: 'plus', size: 13 }),
+          h('span', null, tWorkbench('addWorkspace')),
         ),
       ),
       h(
@@ -2358,320 +2521,122 @@ export function createSidebarShellComponents({
           )
           : h('kbd', { className: 'dsh-td-ws-search-kbd', 'aria-hidden': 'true' }, '⌘K'),
       ),
+      wsNote === null
+        ? null
+        : h(
+          'div',
+          {
+            className: 'dsh-td-ws-banner' + (wsNote.kind === 'error' ? ' is-error' : ' is-ok'),
+            role: wsNote.kind === 'error' ? 'alert' : 'status',
+            'data-td-workspace-note': '',
+          },
+          h('span', { className: 'dsh-td-ws-banner-text' }, wsNote.text),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-td-ws-banner-close',
+              'aria-label': tWorkbench('closeNotice'),
+              onClick: () => setWsNote(null),
+            },
+            '×',
+          ),
+        ),
       h(
         'div',
         { className: 'dsh-td-ws-scroll' },
-        h(
-          'div',
-          { className: 'dsh-td-ws-group', id: 'td-browser-canvas', 'data-td-section': 'canvases' },
-          h(
-            'div',
-            { className: 'dsh-td-ws-section' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-section-toggle',
-                'aria-expanded': canvasesOpen ? 'true' : 'false',
-                'data-td-section-toggle': 'canvases',
-                onClick: () => updateCanvasesOpen((open) => !open),
-              },
-              h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-              `${tWorkbench('canvases')} (${projectRows.length})`,
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-section-add',
-                'data-td-canvas-add': '',
-                title: tWorkbench('newCanvas'),
-                onClick: () => { void addCanvas() },
-              },
-              h(SidebarIcon, { name: 'plus', size: 13 }),
-              tWorkbench('newCanvas'),
-            ),
-          ),
-          h(
-            'div',
-            { hidden: !canvasesOpen, 'data-td-section-body': 'canvases' },
-            projectRows.length === 0
-              ? (needle !== ''
-                ? (unboundProjectRows.length === 0
-                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' }, tWorkbench('noCanvasMatch'))
-                  : null)
-                : h(
-                  'div',
-                  { className: 'dsh-td-ws-empty-card', 'data-td-canvases-empty': '' },
-                  h(
-                    'div',
-                    { className: 'dsh-td-ws-empty-text' },
-                    tWorkbench(selectedWorkspace ? 'noWorkspaceCanvases' : 'noCanvases'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-td-ws-empty-cta',
-                      'data-td-canvases-empty-add': '',
-                      onClick: () => { void addCanvas() },
-                    },
-                    h(SidebarIcon, { name: 'plus', size: 14 }),
-                    tWorkbench(!selectedWorkspace && unboundProjectRows.length === 0 ? 'createFirstCanvas' : 'newCanvas'),
-                  ),
-                ))
-              : (() => {
-                const shouldFoldCanvases = needle === '' && projectRows.length > CANVAS_FOLD_LIMIT
-                const visibleCanvases = !shouldFoldCanvases || canvasesExpanded
-                  ? projectRows
-                  : (() => {
-                    const sliced = projectRows.slice(0, CANVAS_FOLD_LIMIT)
-                    const activeIdx = projectState.activeId
-                      ? projectRows.findIndex((project) => project.id === projectState.activeId)
-                      : -1
-                    return activeIdx >= CANVAS_FOLD_LIMIT
-                      ? [...sliced, projectRows[activeIdx]]
-                      : sliced
-                  })()
-                return [
-                  ...visibleCanvases.map((project) => renderCanvas(project, false)),
-                  shouldFoldCanvases
-                    ? h(
-                      'button',
-                      {
-                        key: 'canvases-expand-toggle',
-                        type: 'button',
-                        className: 'dsh-td-ws-load-more',
-                        'aria-expanded': canvasesExpanded ? 'true' : 'false',
-                        'data-td-canvases-expand-toggle': '',
-                        onClick: () => setCanvasesExpanded((value) => !value),
-                      },
-                      canvasesExpanded ? tWorkbench('collapseList') : `${tWorkbench('expandAll')} (${projectRows.length})`,
-                    )
-                    : null,
-                ]
-              })(),
-            selectedWorkspace !== null && unboundProjectRows.length > 0
-              ? (() => {
-                const isUnboundExpanded = unboundCanvasesOpen || needle !== ''
-                return h(
-                  'div',
-                  { className: 'dsh-td-ws-subgroup', 'data-td-unbound-canvases': '' },
-                  h(
-                    'div',
-                    { className: 'dsh-td-ws-section' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dsh-td-ws-section-toggle dsh-td-ws-subgroup-toggle',
-                        'aria-expanded': isUnboundExpanded ? 'true' : 'false',
-                        'aria-controls': 'td-unbound-canvases-body',
-                        'data-td-unbound-canvases-toggle': '',
-                        onClick: () => setUnboundCanvasesOpen((value) => !value),
-                      },
-                      h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-                      `${tWorkbench('unboundCanvases')} (${unboundProjectRows.length})`,
-                    ),
-                  ),
-                  isUnboundExpanded
-                    ? h(
-                      'div',
-                      {
-                        id: 'td-unbound-canvases-body',
-                        className: 'dsh-td-ws-subgroup-body',
-                        'data-td-unbound-canvases-body': '',
-                      },
-                      unboundProjectRows.map((canvas) => renderCanvas(canvas, false, { hideUnboundTag: true })),
-                    )
-                    : null,
-                )
-              })()
-              : null,
-            archivedCanvasRows.length === 0
-              ? null
-              : h(
-                'div',
-                { className: 'dsh-td-ws-section' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dsh-td-ws-section-toggle',
-                    'aria-expanded': showArchivedCanvases ? 'true' : 'false',
-                    'data-td-canvas-archived-toggle': '',
-                    onClick: () => setShowArchivedCanvases((value) => !value),
-                  },
-                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-                  formatText('archivedCanvasesCount', { count: archivedCanvasRows.length }),
-                ),
-              ),
-            showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
-            canvasNote === null
-              ? null
-              : h(
-                'div',
-                {
-                  className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ' is-toast'),
-                  role: canvasNote.kind === 'error' ? 'alert' : 'status',
-                  'data-td-canvas-note': '',
-                },
-                canvasNote.text,
-              ),
-            bridgeError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert' }, bridgeError),
-          ),
-        ),
-        h(
-          'div',
-          { className: 'dsh-td-ws-group', id: 'td-browser-sessions', 'data-td-section': 'sessions' },
-          h(
-            'div',
-            { className: 'dsh-td-ws-section' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-section-toggle',
-                'aria-expanded': sessionsOpen ? 'true' : 'false',
-                'data-td-section-toggle': 'sessions',
-                onClick: () => updateSessionsOpen((open) => !open),
-              },
-              h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-              `${tWorkbench('sessions')} (${restRows.length + pinnedRows.length})`,
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-section-add',
-                'data-td-session-add': '',
-                'aria-label': tWorkbench('newSessionAria'),
-                onClick: () => { void createSessionAndOpenInMode() },
-              },
-              h(SidebarIcon, { name: 'plus', size: 13 }),
-              tWorkbench('newSession'),
-            ),
-          ),
-          h(
-            'div',
-            { hidden: !sessionsOpen, 'data-td-section-body': 'sessions' },
-            sessionFilter !== ''
-              ? (() => {
-                const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`
-                const chipText = formatText('filterChipCanvasOnly', { label: chipLabel })
-                return h(
-                  'div',
-                  { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
-                  h('span', { title: chipText }, chipText),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      'data-td-session-filter-clear': '',
-                      onClick: () => setSessionFilter(''),
-                    },
-                    tWorkbench('clearAction'),
-                  ),
-                )
-              })()
-              : null,
-            associations.status === 'error'
-              ? h(
-                'div',
-                { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-association-error': '' },
-                formatText('associationsLoadFailed', { error: associations.error ?? tWorkbench('canvasBridgeNotReady') }),
-                h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, tWorkbench('reloadAction')),
-              )
-              : null,
-            sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, tWorkbench('associationsLoading')) : null,
-            sessionFilter && associations.status === 'ready' && scopedAssociations.length === 0
-              ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, tWorkbench('associationsEmpty'))
-              : null,
-            sessionFilter && filterProject?.lifecycle === 'deleted'
-              ? h('div', { className: 'dsh-td-ws-note' }, tWorkbench('deletedCanvasSessionsRetained'))
-              : null,
-            unavailableAssociations.map(item => h(
+        sessionFilter !== ''
+          ? (() => {
+            const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`
+            const chipText = formatText('filterChipCanvasOnly', { label: chipLabel })
+            return h(
               'div',
-              {
-                key: item.sessionId,
-                className: 'dsh-td-ws-note',
-                'data-td-association-unavailable': item.sessionId,
-              },
-              renderAssociationSource(item),
-              formatText('sessionUnavailableInHost', { id: item.sessionId }),
+              { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
+              h('span', { title: chipText }, chipText),
               h(
                 'button',
                 {
                   type: 'button',
-                  onClick: () => {
-                    try { openHostSession?.(item.sessionId) } catch (error) { setSessionError(describeError(error)) }
-                  },
+                  'data-td-session-filter-clear': '',
+                  onClick: () => setSessionFilter(''),
                 },
-                tWorkbench('openInHostSession'),
+                tWorkbench('clearAction'),
               ),
-            )),
-            sessionError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-session-error': '' }, sessionError),
-            pinnedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-watermark', 'data-td-pinned-section': '' }, tWorkbench('pinnedSectionHeading')),
-            pinnedRows.map((session) => renderSession(session, false)),
-            sessionFilter === '' && visibleRest.length === 0 && pinnedRows.length === 0
-              ? (searchQuery.trim() === '' ? h('div', { className: 'dsh-td-ws-empty', 'data-td-sessions-empty': '' }, tWorkbench('noSessions')) : null)
-              : (() => {
-                const nodes = []
-                let bucket = null
-                for (const session of visibleRest) {
-                  const next = resolveSessionTimeBucket(session.updatedAt, undefined, { t: tWorkbench })
-                  if (next !== bucket) {
-                    nodes.push(h('div', { key: `wm-${next}`, className: 'dsh-td-ws-watermark', 'data-td-watermark': next }, next))
-                    bucket = next
-                  }
-                  nodes.push(renderSession(session, false))
-                }
-                return nodes
-              })(),
-            searchQuery.trim() === '' || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0
-              ? null
-              : (sessionFilter === '' || associations.status === 'ready')
-                ? (content.status === 'disabled'
-                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleMatch'))
-                  : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore
-                    ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleOrContentMatch'))
-                    : null))
-                : null,
-            renderContentHits(),
-            visibleRest.length > 0 && restRows.length > visibleRest.length
-              ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-td-ws-load-more',
-                  'data-td-sessions-load-more': '',
-                  onClick: () => setSessionLimit((count) => count + SESSION_PAGE_SIZE),
-                },
-                formatText('loadMoreSessionsTemplate', { count: restRows.length - visibleRest.length }),
-              )
-              : null,
-            archivedRows.length === 0
-              ? null
-              : h(
-                'div',
-                { className: 'dsh-td-ws-section' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dsh-td-ws-section-toggle',
-                    'aria-expanded': showArchived ? 'true' : 'false',
-                    'data-td-archived-toggle': '',
-                    onClick: () => setShowArchived((value) => !value),
-                  },
-                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-                  formatText('archivedSectionCount', { count: archivedRows.length }),
-                ),
-              ),
-            showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
+            )
+          })()
+          : null,
+        associations.status === 'error'
+          ? h(
+            'div',
+            { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-association-error': '' },
+            formatText('associationsLoadFailed', { error: associations.error ?? tWorkbench('canvasBridgeNotReady') }),
+            h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, tWorkbench('reloadAction')),
+          )
+          : null,
+        sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, tWorkbench('associationsLoading')) : null,
+        sessionFilter && associations.status === 'ready' && scopedAssociations.length === 0
+          ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, tWorkbench('associationsEmpty'))
+          : null,
+        sessionFilter && filterProject?.lifecycle === 'deleted'
+          ? h('div', { className: 'dsh-td-ws-note' }, tWorkbench('deletedCanvasSessionsRetained'))
+          : null,
+        unavailableAssociations.map(item => h(
+          'div',
+          {
+            key: item.sessionId,
+            className: 'dsh-td-ws-note',
+            'data-td-association-unavailable': item.sessionId,
+          },
+          renderAssociationSource(item),
+          formatText('sessionUnavailableInHost', { id: item.sessionId }),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => {
+                try { openHostSession?.(item.sessionId) } catch (error) { setSessionError(describeError(error)) }
+              },
+            },
+            tWorkbench('openInHostSession'),
           ),
+        )),
+        canvasNote === null
+          ? null
+          : h(
+            'div',
+            {
+              className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ' is-toast'),
+              role: canvasNote.kind === 'error' ? 'alert' : 'status',
+              'data-td-canvas-note': '',
+            },
+            canvasNote.text,
+          ),
+        bridgeError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert' }, bridgeError),
+        sessionError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-session-error': '' }, sessionError),
+        h(
+          'div',
+          {
+            className: 'dsh-td-ws-tree',
+            role: 'tree',
+            'aria-label': tWorkbench('workspaceTreeAria'),
+            'data-td-workspace-tree': '',
+          },
+          groups.length === 0 && needle === '' && sessionFilter === ''
+            ? h('div', { className: 'dsh-td-ws-empty', 'data-td-workspaces-empty': '' }, tWorkbench('noWorkspacesEmpty'))
+            : groups.map((group) => renderWorkspaceGroup(group)),
         ),
+        needle !== '' && groups.length === 0
+          ? (sessionFilter === '' || associations.status === 'ready')
+            ? (content.status === 'disabled'
+              ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleMatch'))
+              : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore
+                ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleOrContentMatch'))
+                : null))
+            : null
+          : null,
+        renderContentHits(),
       ),
+      directoryFlowNode,
       archiveAsk === null
         ? null
         : h(BoundaryConfirmDialog, {
@@ -2886,6 +2851,5 @@ export function createSidebarShellComponents({
     openCanvasWorkbench,
     openSessionWorkbench,
     createNewSessionInScope,
-    syncWorkspaceFilterToWorkbench,
   }
 }
