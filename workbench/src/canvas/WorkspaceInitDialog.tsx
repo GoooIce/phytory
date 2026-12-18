@@ -2,8 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ensureWorkspaceDirectory,
   fetchDefaultWorkspaceDirectory,
-  setDefaultWorkspaceId,
-  setWorkspaceOnboardingDismissed,
 } from '../lib/canvas-workspace-selection.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { initPhytoryWorkspaceApi } from '../lib/phytory-work-client.ts';
@@ -59,9 +57,6 @@ export async function executeWorkspaceInitCreateOrAdopt(
   const title = input.setupKind === 'create' ? input.folderName.trim() || dirResult.name : dirResult.name;
   const created = await defaultMaterialsHost.createWorkspace({ path: dirResult.path, title });
   const workspaceId = created.workspaceId;
-
-  await setDefaultWorkspaceId(workspaceId);
-  await setWorkspaceOnboardingDismissed(true);
 
   if (preserveCanvasBinding) {
     live.setSidebarWorkspaceFilter(workspaceId);
@@ -211,9 +206,6 @@ export function WorkspaceInitDialog() {
 
   const handleDismiss = () => {
     if (busy) return;
-    if (isOnboarding || workspaces.length === 0) {
-      void setWorkspaceOnboardingDismissed(true);
-    }
     closeWorkspaceInitPrompt();
   };
 

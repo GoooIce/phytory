@@ -129,7 +129,6 @@ export {
   confirmedExampleVersion,
   editResearchCanvasDraft,
   executeDraftSubmitWithGates,
-  gateDraftSubmissionForWorkspace,
   replayEvidenceNode,
   researchCanvasSubmitMode,
   resolveInlinePresetForNode,

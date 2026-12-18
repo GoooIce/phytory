@@ -33,7 +33,8 @@ type AskCanvasUiHarness = Record<string, unknown> & {
     workspaceId: string | null;
     initialized: boolean;
     followUp?: boolean;
-  }) => {
+  }) => Promise<{
+    status: string;
     gated: boolean;
     workspaceInitPrompt: {
       mode?: 'onboarding' | 'bind';
@@ -43,7 +44,7 @@ type AskCanvasUiHarness = Record<string, unknown> & {
       sourceNodeId?: string;
     } | null;
     draftTextPreserved: string | undefined;
-  };
+  }>;
   runComposerSaveGate: (input: {
     text: string;
     mode: 'save-only' | 'save-and-execute';
@@ -120,7 +121,8 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import { commitComposerWithWorkspaceGate } from '../canvas/CanvasQuestionComposer.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
     import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd } from '../canvas/ResearchCanvasDraftInput.tsx';
-    import { gateDraftSubmissionForWorkspace } from './canvas-turn/index.ts';
+    import { executeDraftSubmitWithGates, stopCanvasTurnForDeletion } from './canvas-turn/index.ts';
+    import { createTestCanvasTurnEnv } from './test-adapters.ts';
     import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
     import { useWorkbench } from '../store.ts';
     import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-draft-store.ts';
@@ -299,7 +301,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
       }
     }
 
-    export function runDraftSubmitGate({ text, workspaceId, initialized, followUp = false }) {
+    export async function runDraftSubmitGate({ text, workspaceId, initialized, followUp = false }) {
       const snapshot = workspaceId
         ? {
             schemaVersion: 1,
@@ -321,38 +323,64 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
             parseErrors: [],
           }
         : null;
-      useWorkbench.setState({
-        ready: true,
-        source: 'project',
-        projectId: 'proj-draft-gate',
-        projectName: '门禁测试画布',
-        readOnly: false,
-        recordPresentation: false,
-        switchingProject: false,
-        phytoryWorkspaceId: workspaceId,
+      const env = createTestCanvasTurnEnv({
+        graph: {
+          projectId: 'proj-draft-gate',
+          projectName: '门禁测试画布',
+          phytoryWorkspaceId: workspaceId,
+          nodes: followUp ? [makeSourceNode('parent-thought')] : [],
+          edges: [],
+        },
+        host: {
+          autoSettleOnSubmit: true,
+        },
+      });
+      env.store.store.setState({
         phytorySnapshot: snapshot,
         workspaceInitPrompt: null,
-        nodes: followUp ? [makeSourceNode('parent-thought')] : [],
-        edges: [],
-        selectedId: null,
-        selectedIds: [],
-        focusRequest: null,
-        history: emptyHistory(),
       });
-      const nodeId = followUp ? openBranchDraft('parent-thought') : openThoughtDraft();
-      saveBranchQuestionText(nodeId, text);
-      const gated = gateDraftSubmissionForWorkspace({
-        text,
-        nodeId,
-        effectiveWorkspaceId: workspaceId ?? undefined,
-      });
-      const after = useWorkbench.getState();
-      const draftNode = after.nodes.find((n) => n.id === nodeId);
-      return {
-        gated,
-        workspaceInitPrompt: after.workspaceInitPrompt,
-        draftTextPreserved: draftNode?.data.questionDraft?.branchDraftText ?? draftNode?.data.questionDraft?.question,
+      const nodeId = followUp
+        ? openBranchDraft('parent-thought', { store: env.store })
+        : openThoughtDraft({ store: env.store });
+      saveBranchQuestionText(nodeId, text, { store: env.store });
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/wait-what')) {
+          return new Response(JSON.stringify({ ok: true, result: { summary: '白话解释', bullets: [], zeroDiskWrite: true } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       };
+      let result;
+      try {
+        result = await executeDraftSubmitWithGates({
+          nodeId,
+          text,
+          effectiveWorkspaceId: workspaceId ?? undefined,
+          store: env.store,
+          host: env.host,
+          materials: env.materials,
+          executionJournal: env.executionJournal,
+        });
+        const after = env.store.store.getState();
+        const draftNode = after.nodes.find((n) => n.id === nodeId);
+        return {
+          status: result.status,
+          gated: result.status === 'blocked-workspace',
+          workspaceInitPrompt: after.workspaceInitPrompt,
+          draftTextPreserved: draftNode?.data.questionDraft?.branchDraftText ?? draftNode?.data.questionDraft?.question,
+        };
+      } finally {
+        await stopCanvasTurnForDeletion({ track: 'dsh', nodeId, projectId: 'proj-draft-gate', store: env.store, host: env.host }).catch(() => {});
+        globalThis.fetch = origFetch;
+        env.dispose();
+      }
     }
 
     export async function runComposerSaveGate({ text, mode, workspaceId, initialized }) {
@@ -803,114 +831,86 @@ test('ResearchCanvasDraftInput prefilled slash command focuses caret at end and 
   assert.equal(focusResult.slashQueryAtReturnedPos, null);
 });
 
-test('ResearchCanvasDraftInput submit gate blocks all submissions when unbound (including free-form) and preserves draft', async () => {
+test('executeDraftSubmitWithGates never blocks ordinary draft sends with workspaceInitPrompt while preserving explicit /handoff gate (#295)', async () => {
   const harness = await harnessPromise;
 
-  // Unbound canvas: free-form, /ask-phytory, /lit-review, and /wayfinder all open workspaceInitPrompt and preserve draft text
-  for (const [text, expectedCommand] of [
-    ['请帮我对比这两组实验结果', 'thought-send'],
-    ['/ask-phytory 不确定用哪个技能', 'ask-phytory'],
-    ['/lit-review 总结近期相关文献', 'lit-review'],
-    ['/wayfinder 开启新课题', 'wayfinder'],
-  ] as const) {
-    const res = harness.runDraftSubmitGate({
+  // Ordinary sends on unbound or uninitialized workspace never open workspaceInitPrompt
+  for (const text of [
+    '请帮我对比这两组实验结果',
+    '/ask-phytory 不确定用哪个技能',
+    '/lit-review 总结近期相关文献',
+  ]) {
+    const unboundRes = await harness.runDraftSubmitGate({
       text,
       workspaceId: null,
       initialized: false,
     });
-    assert.equal(res.gated, true, `expected unbound submission "${text}" to be gated`);
-    assert.equal(res.workspaceInitPrompt?.command, expectedCommand);
-    assert.equal(res.workspaceInitPrompt?.pendingText, text);
-    assert.match(res.workspaceInitPrompt?.reason ?? '', /绑定/);
-    assert.equal(res.draftTextPreserved, text);
-  }
+    assert.equal(unboundRes.gated, false, `ordinary send "${text}" on unbound canvas must not open workspaceInitPrompt`);
+    assert.equal(unboundRes.workspaceInitPrompt, null);
+    assert.equal(unboundRes.status, 'dispatched');
 
-  // Bound-uninitialized canvas: free-form, /ask-phytory, /lit-review pass; /wayfinder still gates on .phytory/
-  for (const text of [
-    '请帮我对比这两组实验结果',
-    '/ask-phytory 不确定用哪个技能',
-    '/lit-review 总结近期相关文献',
-  ]) {
-    const res = harness.runDraftSubmitGate({
+    const uninitRes = await harness.runDraftSubmitGate({
       text,
       workspaceId: 'ws-1',
       initialized: false,
     });
-    assert.equal(res.gated, false, `expected bound-uninitialized "${text}" to pass`);
-    assert.equal(res.workspaceInitPrompt, null);
+    assert.equal(uninitRes.gated, false, `ordinary send "${text}" on uninitialized workspace must not open workspaceInitPrompt`);
+    assert.equal(uninitRes.workspaceInitPrompt, null);
+    assert.equal(uninitRes.status, 'dispatched');
   }
 
-  const boundTruth = harness.runDraftSubmitGate({
-    text: '/wayfinder 开启新课题',
-    workspaceId: 'ws-1',
-    initialized: false,
-  });
-  assert.equal(boundTruth.gated, true);
-  assert.equal(boundTruth.workspaceInitPrompt?.command, 'wayfinder');
-  assert.match(boundTruth.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
-
-  // Bound & initialized canvas: all pass
-  for (const text of [
-    '请帮我对比这两组实验结果',
-    '/ask-phytory 不确定用哪个技能',
-    '/lit-review 总结近期相关文献',
-    '/wayfinder 开启新课题',
-  ]) {
-    const res = harness.runDraftSubmitGate({
-      text,
-      workspaceId: 'ws-1',
-      initialized: true,
-    });
-    assert.equal(res.gated, false, `expected initialized "${text}" to pass`);
-    assert.equal(res.workspaceInitPrompt, null);
-  }
-
-  // Unbound follow-up branch draft (parentId present) is also gated
-  const followUpRes = harness.runDraftSubmitGate({
+  // Follow-up branch draft on unbound canvas also never triggers workspaceInitPrompt
+  const followUpRes = await harness.runDraftSubmitGate({
     text: '基于上一轮继续深入分析',
     workspaceId: null,
     initialized: false,
     followUp: true,
   });
-  assert.equal(followUpRes.gated, true);
-  assert.equal(followUpRes.workspaceInitPrompt?.command, 'thought-send');
-  assert.equal(followUpRes.workspaceInitPrompt?.pendingText, '基于上一轮继续深入分析');
-  assert.equal(followUpRes.draftTextPreserved, '基于上一轮继续深入分析');
+  assert.equal(followUpRes.gated, false);
+  assert.equal(followUpRes.workspaceInitPrompt, null);
 
-  // Unbound /wait-what and /handoff are gated (and ResearchCanvasDraftInput.submit gates BEFORE directCmd dispatch)
-  for (const [text, expectedCommand] of [
-    ['/wait-what 什么是验证接缝', 'wait-what'],
-    ['/handoff 准备进入规格冻结', 'handoff'],
-  ] as const) {
-    const unboundRes = harness.runDraftSubmitGate({
-      text,
-      workspaceId: null,
-      initialized: false,
-    });
-    assert.equal(unboundRes.gated, true, `expected unbound "${text}" to be gated`);
-    assert.equal(unboundRes.workspaceInitPrompt?.command, expectedCommand);
-    assert.equal(unboundRes.workspaceInitPrompt?.pendingText, text);
-    assert.match(unboundRes.workspaceInitPrompt?.reason ?? '', /绑定/);
-    assert.equal(unboundRes.draftTextPreserved, text);
-  }
+  // Zero-disk `/wait-what` passes on both unbound and bound-uninitialized canvases without workspaceInitPrompt
+  const unboundWaitWhat = await harness.runDraftSubmitGate({
+    text: '/wait-what 什么是验证接缝',
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundWaitWhat.gated, false);
+  assert.equal(unboundWaitWhat.status, 'direct-wait-what');
+  assert.equal(unboundWaitWhat.workspaceInitPrompt, null);
 
-  // Bound-uninitialized: /wait-what passes (zero-disk), /handoff gates on `.phytory/`
-  const boundWaitWhat = harness.runDraftSubmitGate({
+  const boundWaitWhat = await harness.runDraftSubmitGate({
     text: '/wait-what 什么是验证接缝',
     workspaceId: 'ws-1',
     initialized: false,
   });
   assert.equal(boundWaitWhat.gated, false);
+  assert.equal(boundWaitWhat.status, 'direct-wait-what');
   assert.equal(boundWaitWhat.workspaceInitPrompt, null);
 
-  const boundHandoff = harness.runDraftSubmitGate({
+  // Explicit `/handoff` still gates on unbound or uninitialized workspace and preserves draft text
+  const unboundHandoff = await harness.runDraftSubmitGate({
+    text: '/handoff 准备进入规格冻结',
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundHandoff.gated, true);
+  assert.equal(unboundHandoff.status, 'blocked-workspace');
+  assert.equal(unboundHandoff.workspaceInitPrompt?.command, 'handoff');
+  assert.equal(unboundHandoff.workspaceInitPrompt?.pendingText, '/handoff 准备进入规格冻结');
+  assert.match(unboundHandoff.workspaceInitPrompt?.reason ?? '', /绑定/);
+  assert.equal(unboundHandoff.draftTextPreserved, '/handoff 准备进入规格冻结');
+
+  const boundHandoff = await harness.runDraftSubmitGate({
     text: '/handoff 准备进入规格冻结',
     workspaceId: 'ws-1',
     initialized: false,
   });
   assert.equal(boundHandoff.gated, true);
+  assert.equal(boundHandoff.status, 'blocked-workspace');
   assert.equal(boundHandoff.workspaceInitPrompt?.command, 'handoff');
   assert.match(boundHandoff.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+  assert.equal(boundHandoff.draftTextPreserved, '/handoff 准备进入规格冻结');
 });
 
 test('CanvasQuestionComposer save-and-execute gates unbound canvas by downgrading to save-only and opening workspaceInitPrompt', async () => {

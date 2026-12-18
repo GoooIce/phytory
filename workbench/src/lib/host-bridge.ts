@@ -304,6 +304,8 @@ export interface ThoughtDagHost {
   researchMaterials?: {
     listWorkspaces(): HostWorkspaceSummary[];
     getWorkspacesState?(): HostWorkspacesState;
+    getDefaultWorkspaceId?(): string | null;
+    initializeDefault?(signal?: AbortSignal): Promise<HostWorkspaceSummary | null>;
     subscribeWorkspaces?(listener: () => void): () => void;
     pickDirectory?(): Promise<string | null>;
     createWorkspace?(input: string | { path: string; title?: string }): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean }>;
@@ -698,18 +700,51 @@ export function createHttpMaterialsHost(deps: HttpMaterialsHostDeps = {}): Mater
 
     getWorkspacesState(): HostWorkspacesState {
       const bridge = getHostBridge();
-      if (!bridge) return { phase: 'unavailable', items: [] };
+      if (!bridge) return { phase: 'unavailable', items: [], defaultWorkspaceId: null };
       if (typeof bridge.getWorkspacesState === 'function') {
-        return bridge.getWorkspacesState();
+        const state = bridge.getWorkspacesState();
+        const explicitDefault = typeof state.defaultWorkspaceId === 'string' && state.defaultWorkspaceId.trim()
+          ? state.defaultWorkspaceId.trim()
+          : (typeof bridge.getDefaultWorkspaceId === 'function' ? (bridge.getDefaultWorkspaceId() ?? null) : null);
+        return {
+          ...state,
+          defaultWorkspaceId: state.phase === 'ready' ? explicitDefault : null,
+        };
       }
       if (typeof bridge.listWorkspaces === 'function') {
         try {
-          return { phase: 'ready', items: bridge.listWorkspaces() };
+          const items = bridge.listWorkspaces();
+          const defaultWorkspaceId = typeof bridge.getDefaultWorkspaceId === 'function'
+            ? (bridge.getDefaultWorkspaceId() ?? null)
+            : null;
+          return { phase: 'ready', items, defaultWorkspaceId };
         } catch {
-          return { phase: 'loading', items: [] };
+          return { phase: 'loading', items: [], defaultWorkspaceId: null };
         }
       }
-      return { phase: 'unavailable', items: [] };
+      return { phase: 'unavailable', items: [], defaultWorkspaceId: null };
+    },
+
+    getDefaultWorkspaceId(): string | null {
+      const bridge = getHostBridge();
+      if (!bridge) return null;
+      if (typeof bridge.getDefaultWorkspaceId === 'function') {
+        const id = bridge.getDefaultWorkspaceId();
+        return typeof id === 'string' && id.trim() ? id.trim() : null;
+      }
+      const state = host.getWorkspacesState();
+      return state.phase === 'ready' && typeof state.defaultWorkspaceId === 'string' && state.defaultWorkspaceId.trim()
+        ? state.defaultWorkspaceId.trim()
+        : null;
+    },
+
+    async initializeDefault(signal?: AbortSignal): Promise<HostWorkspaceSummary | null> {
+      const init = getHostBridge()?.initializeDefault;
+      if (typeof init !== 'function') return null;
+      const result = await init(signal);
+      return result && typeof result.workspaceId === 'string' && result.workspaceId.trim()
+        ? result
+        : null;
     },
 
     subscribeWorkspaces(listener: () => void): () => void {

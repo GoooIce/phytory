@@ -1331,3 +1331,96 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   }
   assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.dshTurnState, 'completed');
 });
+
+test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInitPrompt while preserving referenceGate, activeCarryBlock, and explicit /handoff (#295)', async t => {
+  let createCalls = 0;
+  installOfflineHostEnv(t, {
+    onCreate: async () => { createCalls += 1; return `sess-noblock-${createCalls}`; },
+  });
+
+  const projectId = await createWorkbenchProject('Zero-Block Ordinary Draft Send');
+  const graph = decodeGraph({
+    nodes: [
+      { id: 'p-node', data: { kind: 'thought', question: '父节点', response: '父结论', dshSessionId: 'sess-p', dshPreset: 'standard', dshTurnSeq: 4 } },
+    ],
+    edges: [],
+  })!;
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Zero-Block Ordinary Draft Send', ...graph }, graph);
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Zero-Block Ordinary Draft Send',
+    readOnly: false,
+    recordPresentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    phytoryWorkspaceId: null,
+    phytorySnapshot: null,
+    workspaceInitPrompt: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+
+  // 1) Ordinary send on an unbound canvas (e.g. legacy ungrouped) must NOT open workspaceInitPrompt
+  const ordinaryDraftId = openThoughtDraft();
+  const latest1 = useWorkbench.getState();
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Zero-Block Ordinary Draft Send', nodes: latest1.nodes, edges: latest1.edges }, graph);
+
+  const ordinaryRes = await executeDraftSubmitWithGates({
+    nodeId: ordinaryDraftId,
+    text: '请帮我头脑风暴这个实验设计',
+    preset: 'standard',
+  });
+  t.after(async () => {
+    await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: ordinaryDraftId, projectId }).catch(() => {});
+  });
+  assert.equal(ordinaryRes.status, 'dispatched');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null, 'ordinary send must never open workspaceInitPrompt');
+  assert.equal(createCalls, 1);
+
+  for (let i = 0; i < 100 && useWorkbench.getState().nodes.find(n => n.id === ordinaryDraftId)?.data.dshTurnState !== 'completed'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+
+  // 2) Ordinary send on an uninitialized external workspace must NOT open workspaceInitPrompt
+  useWorkbench.setState({
+    phytoryWorkspaceId: 'ws-external-uninit',
+    phytorySnapshot: null,
+    workspaceInitPrompt: null,
+  });
+  const uninitDraftId = openThoughtDraft();
+  const latest2 = useWorkbench.getState();
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Zero-Block Ordinary Draft Send', nodes: latest2.nodes, edges: latest2.edges }, graph);
+
+  const uninitRes = await executeDraftSubmitWithGates({
+    nodeId: uninitDraftId,
+    text: '/ask-phytory 下一步应该怎么做？',
+    preset: 'standard',
+    effectiveWorkspaceId: 'ws-external-uninit',
+  });
+  t.after(async () => {
+    await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: uninitDraftId, projectId }).catch(() => {});
+  });
+  assert.equal(uninitRes.status, 'dispatched');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(createCalls, 2);
+
+  for (let i = 0; i < 100 && useWorkbench.getState().nodes.find(n => n.id === uninitDraftId)?.data.dshTurnState !== 'completed'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+
+  // 3) Explicit /handoff on uninitialized workspace MUST still gate on .phytory/
+  const handoffDraftId = openThoughtDraft();
+  const handoffRes = await executeDraftSubmitWithGates({
+    nodeId: handoffDraftId,
+    text: '/handoff 整理阶段交接',
+    preset: 'standard',
+    effectiveWorkspaceId: 'ws-external-uninit',
+  });
+  assert.equal(handoffRes.status, 'blocked-workspace');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'handoff');
+  assert.equal(createCalls, 2);
+});

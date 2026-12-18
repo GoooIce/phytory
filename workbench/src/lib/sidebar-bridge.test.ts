@@ -79,6 +79,7 @@ interface SidebarScopeHarness {
     unmountedCanvasBinding: string | undefined;
     allScopeCanvasId: string | null;
     allScopeCanvasBinding: string | undefined;
+    createdSessionWorkspaceId: string | null;
   }>;
   runBridgeExtensionsAndSettingsScenario: () => Promise<{
     openedInCanvas: boolean;
@@ -453,13 +454,16 @@ const harnessPromise = (async () => {
             ? resolveCanvasWorkspaceBinding(unmountedCanvasId, [], []).workspaceId
             : undefined;
 
-          // 4. Under 全部工作区 ('') with no default workspace, new canvas stays unbound
-          await setDefaultWorkspaceId(null);
-          useWorkbench.setState({ ready: true, sidebarWorkspaceFilter: '', sessionModeWorkspaceId: null });
-          const allScopeCanvasId = await sidebarBridge.createProject('全部视角新建画布');
+          // 4. Even when sidebarWorkspaceFilter is '', creating a canvas assigns a concrete workspace (ADR-0038: no newly created unbound canvas)
+          useWorkbench.setState({ ready: true, sidebarWorkspaceFilter: '', sessionModeWorkspaceId: null, phytoryWorkspaceId: null });
+          const allScopeCanvasId = await sidebarBridge.createProject('兜底具体工作区新建画布');
           const allScopeCanvasBinding = allScopeCanvasId
             ? resolveCanvasWorkspaceBinding(allScopeCanvasId, [], []).workspaceId
             : undefined;
+
+          // 5. Creating a new session without explicit workspaceId assigns a concrete workspace
+          sidebarBridge.createSessionInMode();
+          const createdSessionWorkspaceId = useWorkbench.getState().sessionModeWorkspaceId;
 
           resetWorkbenchStore();
           return {
@@ -473,6 +477,7 @@ const harnessPromise = (async () => {
             unmountedCanvasBinding,
             allScopeCanvasId,
             allScopeCanvasBinding,
+            createdSessionWorkspaceId,
           };
         } finally {
           Object.defineProperty(globalThis, 'fetch', { configurable: true, value: origFetch });
@@ -865,7 +870,8 @@ test('creating a canvas via sidebarBridge under a concrete Workspace Scope inher
   assert.equal(res.unmountedCanvasBinding, 'ws-cache');
 
   assert.ok(res.allScopeCanvasId);
-  assert.equal(res.allScopeCanvasBinding, undefined);
+  assert.equal(res.allScopeCanvasBinding, 'ws-perf');
+  assert.equal(res.createdSessionWorkspaceId, 'ws-perf');
 });
 
 test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active settings section, and retires Domain Pack health summary', async () => {

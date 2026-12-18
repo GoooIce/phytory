@@ -26,7 +26,14 @@ import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
-import { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import {
+  UNBOUND_WORKSPACE_SENTINEL,
+  readHostWorkspacesState,
+  rememberCanvasWorkspace,
+  resolveCanvasWorkspaceBinding,
+  resolveCreationWorkspaceId,
+} from './canvas-workspace-selection.ts';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { SettingsCategory, WorkbenchRoute } from './ui-slice.ts';
@@ -168,8 +175,18 @@ export function openSidebarSessionMode(
 
 /** Convenience entry point to start a fresh session directly in Session Mode. */
 export function createSessionInMode(workspaceId?: string | null): void {
+  const state = useWorkbench.getState();
+  const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+  const resolvedWorkspace = resolveCreationWorkspaceId(
+    wsState?.phase === 'ready' ? wsState.items : null,
+    {
+      explicitWorkspaceId: workspaceId,
+      activeWorkspaceId: state.sessionModeWorkspaceId || state.phytoryWorkspaceId || state.sidebarWorkspaceFilter || null,
+      defaultWorkspaceId: wsState?.defaultWorkspaceId ?? null,
+    },
+  );
   openSidebarSessionMode(null, {
-    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(resolvedWorkspace ? { workspaceId: resolvedWorkspace } : {}),
     createNew: true,
   });
 }
@@ -292,15 +309,36 @@ export async function createSidebarCanvas(
   const trimmed = typeof name === 'string' ? name.trim() : '';
   const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
   const state = useWorkbench.getState();
-  const hasExplicitWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
-  const resolvedWorkspaceId = hasExplicitWorkspace
-    ? (typeof options?.workspaceId === 'string' && options.workspaceId.trim() ? options.workspaceId.trim() : null)
-    : (state.sidebarWorkspaceFilter.trim() || null);
+  const rawExplicit = typeof options?.workspaceId === 'string' && options.workspaceId.trim()
+    ? options.workspaceId.trim()
+    : null;
+  const explicitWorkspaceId = rawExplicit && rawExplicit !== UNBOUND_WORKSPACE_SENTINEL ? rawExplicit : null;
+  const activeWorkspaceId = state.sidebarWorkspaceFilter.trim()
+    || state.phytoryWorkspaceId?.trim()
+    || state.sessionModeWorkspaceId?.trim()
+    || null;
+  const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+  let resolvedWorkspaceId = resolveCreationWorkspaceId(
+    wsState?.phase === 'ready' ? wsState.items : null,
+    {
+      explicitWorkspaceId,
+      activeWorkspaceId,
+      defaultWorkspaceId: wsState?.defaultWorkspaceId ?? null,
+    },
+  );
+  if (
+    !resolvedWorkspaceId
+    && wsState?.phase === 'ready'
+    && wsState.items.length === 0
+    && !state.recordPresentation
+    && typeof defaultMaterialsHost.initializeDefault === 'function'
+  ) {
+    const initialized = await defaultMaterialsHost.initializeDefault().catch(() => null);
+    resolvedWorkspaceId = initialized?.workspaceId ?? null;
+  }
   const createOptions = {
     ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
-    ...(hasExplicitWorkspace
-      ? { workspaceId: resolvedWorkspaceId }
-      : (resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})),
+    ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
   };
   if (state.ready) {
     const id = await state.createCanvas(name, createOptions);

@@ -147,6 +147,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     let remotePresetsSvc = null
     let remoteSkillsSvc = null
     let remoteFileRefsSvc = null
+    let remoteWorkspaceSvc = hasCordisInject ? null : (ctx.remote?.workspace ?? null)
     let remoteSettingsSvc = hasCordisInject ? null : (ctx.remote?.settings ?? null)
     let remoteCredentialsSvc = hasCordisInject ? null : (ctx.remote?.credentials ?? null)
     let remoteLlmSvc = hasCordisInject ? null : (ctx.remote?.llm ?? null)
@@ -210,6 +211,11 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
         })
       } catch { /* optional */ }
       try {
+        ctx.inject(['remote', 'remote.workspace'], (rCtx) => {
+          remoteWorkspaceSvc = rCtx.remote?.workspace ?? null
+        })
+      } catch { /* optional */ }
+      try {
         ctx.inject(['remote', 'remote.settings'], (rCtx) => {
           remoteSettingsSvc = rCtx.remote?.settings ?? null
           onRemoteConnectionServicesChanged?.()
@@ -254,6 +260,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemotePresets: () => remotePresetsSvc,
       getRemoteSkills: () => remoteSkillsSvc,
       getRemoteFileRefs: () => remoteFileRefsSvc,
+      getRemoteWorkspace: () => remoteWorkspaceSvc,
       fetchImpl,
       tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,

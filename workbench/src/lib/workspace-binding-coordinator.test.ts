@@ -4,6 +4,8 @@ import type { PhytoryWorkspaceSnapshot, WorkItemRecord } from '../../../packages
 import { HostApiError } from './host-json-transport.ts';
 import { decodeGraph, type DecodedGraph, type WorkbenchGraph } from './model.ts';
 import type { FlushPipelineHandlers, WorkspaceBindingCoordinatorDeps } from './workspace-binding-coordinator.ts';
+import { createInMemoryMaterialsHost } from './materials/host.ts';
+import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
 import { createWorkbenchStore } from '../store.ts';
 
 function makeWorkItem(overrides: Partial<WorkItemRecord> = {}): WorkItemRecord {
@@ -720,5 +722,136 @@ test('flushAndReconcileReferences awaits an in-flight post-bind pipeline and ado
     );
   } finally {
     env.instance.dispose();
+  }
+});
+
+test('coordinator startup invokes dsh initializeDefault on empty workspace list without custom workspace-onboarding modal or legacy storage writes (#295)', async () => {
+  const host = createInMemoryMaterialsHost({ workspaces: [] });
+  const envPort = createInMemoryHostEnvironmentPort();
+  const defaultEvents: Array<string | null> = [];
+  envPort.events.onDefaultWorkspaceChanged((detail) => {
+    defaultEvents.push(detail.defaultWorkspaceId);
+  });
+
+  const bindings: Record<string, string | null> = {};
+  const instance = createWorkbenchStore({
+    coordinator: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: (projectId) => bindings[projectId] ?? null,
+      rememberWorkspace: (projectId, workspaceId) => {
+        bindings[projectId] = workspaceId;
+      },
+      fetchSnapshot: async (workspaceId) => makeSnapshot(workspaceId),
+      subscribeEvents: () => () => {},
+      getFlushHandlers: async () => ({
+        flushExcerpts: async () => new Map(),
+        flushImportedCopies: async () => new Map(),
+        probeReferences: async () => undefined,
+      }),
+    },
+  });
+
+  try {
+    instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-startup',
+      phytoryWorkspaceId: null,
+      readOnly: false,
+      recordPresentation: false,
+      workspaceInitPrompt: null,
+      nodes: [],
+      edges: [],
+    });
+
+    instance.coordinator.start();
+    await flushMicrotasks(10);
+
+    assert.equal(host.calls.initializeDefault, 1, 'must invoke dsh native initializeDefault on empty registry');
+    assert.equal(host.getDefaultWorkspaceId(), 'ws-default');
+    assert.equal(instance.store.getState().workspaceInitPrompt, null, 'must never open custom workspace-onboarding modal');
+    assert.equal(envPort.storageMap.has('phytory.default-workspace.v1'), false);
+    assert.equal(envPort.storageMap.has('phytory.workspace-onboarding-dismissed.v1'), false);
+    assert.deepEqual(defaultEvents, ['ws-default']);
+    // Legacy canvas with no binding stays ungrouped (null) rather than silently rebound to ws-default
+    assert.equal(instance.store.getState().phytoryWorkspaceId, null);
+  } finally {
+    instance.dispose();
+  }
+});
+
+test('coordinator transitions active canvas to ungrouped (null) when its workspace registration is removed without silently rebinding to default (#295)', async () => {
+  const host = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/mem/default-workspace' },
+      { workspaceId: 'ws-project', title: 'Project Repo', path: '/mem/project' },
+    ],
+    defaultWorkspaceId: 'ws-default',
+  });
+  const envPort = createInMemoryHostEnvironmentPort();
+  const bindings: Record<string, string | null> = {
+    'proj-owned': 'ws-project',
+  };
+
+  const instance = createWorkbenchStore({
+    coordinator: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: (projectId) => {
+        const wsId = bindings[projectId];
+        if (!wsId) return null;
+        const state = host.getWorkspacesState();
+        if (state.phase === 'ready' && !state.items.some((item) => item.workspaceId === wsId)) {
+          return null;
+        }
+        return wsId;
+      },
+      rememberWorkspace: (projectId, workspaceId) => {
+        bindings[projectId] = workspaceId;
+      },
+      fetchSnapshot: async (workspaceId) => makeSnapshot(workspaceId),
+      subscribeEvents: () => () => {},
+      getFlushHandlers: async () => ({
+        flushExcerpts: async () => new Map(),
+        flushImportedCopies: async () => new Map(),
+        probeReferences: async () => undefined,
+      }),
+    },
+  });
+
+  try {
+    instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-owned',
+      phytoryWorkspaceId: 'ws-project',
+      readOnly: false,
+      nodes: [],
+      edges: [],
+    });
+
+    instance.coordinator.start();
+    await flushMicrotasks(6);
+    assert.equal(instance.store.getState().phytoryWorkspaceId, 'ws-project');
+
+    // Remove ws-project registration from dsh while ws-default remains
+    host.setWorkspaces([
+      { workspaceId: 'ws-default', title: 'default-workspace', path: '/mem/default-workspace', sessionIds: [] },
+    ]);
+    await flushMicrotasks(6);
+
+    assert.equal(
+      instance.store.getState().phytoryWorkspaceId,
+      null,
+      'canvas whose workspace registration was removed must become ungrouped (null), not silently rebound to ws-default',
+    );
+    assert.equal(instance.store.getState().workspaceInitPrompt, null);
+  } finally {
+    instance.dispose();
   }
 });

@@ -32,12 +32,10 @@ import {
   type GraphTransactionStateSlice,
 } from './canvas-graph-transaction.ts';
 import {
-  getDefaultWorkspaceId,
   inheritedCanvasWorkspace,
-  isWorkspaceOnboardingDismissed,
+  readHostDefaultWorkspaceId,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
-  syncDefaultWorkspaceFromItems,
 } from './canvas-workspace-selection.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import {
@@ -374,7 +372,7 @@ export function createWorkspaceBindingCoordinator(config: {
   let disposers: Array<() => void> = [];
 
   // Instance-scoped state (replaces module globals from CanvasRoute.tsx:351 & local refs)
-  let onboardingChecked = false;
+  let defaultInitAttempted = false;
   let lastActivatedDefaultWorkspaceId: string | null = null;
   const attemptedAutoFlushKeys = new Set<string>();
   const inFlightPipelines = new Map<string, Promise<PostBindFlushResult>>();
@@ -866,7 +864,7 @@ export function createWorkspaceBindingCoordinator(config: {
     };
   }
 
-  function syncOnboardingAndDefaultWorkspace(): void {
+  function syncNativeDefaultWorkspace(): void {
     if (disposed) return;
     const state = store.getState();
     if (!canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return;
@@ -876,32 +874,39 @@ export function createWorkspaceBindingCoordinator(config: {
     const wsState = readHostWorkspacesState(deps.host);
     if (!wsState || wsState.phase !== 'ready') return;
 
-    const items = wsState.items;
-    const resolution = syncDefaultWorkspaceFromItems(items);
-    const wb = store.getState();
-
-    if (resolution.notice) {
-      wb.notify('info', resolution.notice);
-    }
-
-    if (items.length === 0) {
-      if (!onboardingChecked && !wb.recordPresentation && !isWorkspaceOnboardingDismissed() && wb.workspaceInitPrompt === null) {
-        onboardingChecked = true;
-        wb.openWorkspaceInitPrompt({
-          mode: 'onboarding',
-          command: 'workspace-onboarding',
-          reason: '初次使用建议建立一个本地工作区作为默认研究目录，画布、工作项与对话将自动关联到此处。',
-        });
+    const nativeDefaultId = readHostDefaultWorkspaceId(deps.host);
+    if (nativeDefaultId) {
+      defaultInitAttempted = true;
+      if (lastActivatedDefaultWorkspaceId !== nativeDefaultId) {
+        lastActivatedDefaultWorkspaceId = nativeDefaultId;
+        void deps.host.openWorkspace(nativeDefaultId).catch(() => {});
       }
+      syncActiveBinding();
       return;
     }
 
-    onboardingChecked = true;
-    const activeDefaultId = resolution.workspaceId ?? getDefaultWorkspaceId();
-    if (activeDefaultId && lastActivatedDefaultWorkspaceId !== activeDefaultId) {
-      lastActivatedDefaultWorkspaceId = activeDefaultId;
-      void deps.host.openWorkspace(activeDefaultId).catch(() => {});
+    if (
+      !defaultInitAttempted
+      && !state.recordPresentation
+      && typeof deps.host.initializeDefault === 'function'
+    ) {
+      defaultInitAttempted = true;
+      void Promise.resolve(deps.host.initializeDefault())
+        .then((created) => {
+          if (disposed || !created?.workspaceId) return;
+          if (lastActivatedDefaultWorkspaceId !== created.workspaceId) {
+            lastActivatedDefaultWorkspaceId = created.workspaceId;
+            void deps.host.openWorkspace(created.workspaceId).catch(() => {});
+          }
+          deps.env.events.emitDefaultWorkspaceChanged({ defaultWorkspaceId: created.workspaceId });
+          syncActiveBinding();
+        })
+        .catch(() => {
+          // Ineligible or offline host: keep workbench usable without opening a custom onboarding modal.
+        });
+      return;
     }
+
     syncActiveBinding();
   }
 
@@ -1060,7 +1065,7 @@ export function createWorkspaceBindingCoordinator(config: {
       if (bindingChanged || lockOrRouteChanged) {
         syncActiveBinding();
         syncProjectionSubscription();
-        syncOnboardingAndDefaultWorkspace();
+        syncNativeDefaultWorkspace();
       }
       if (bindingChanged || lockOrRouteChanged || state.nodes !== prev.nodes) {
         syncAutoFlushAndProbe();
@@ -1101,7 +1106,7 @@ export function createWorkspaceBindingCoordinator(config: {
     });
 
     const offDefaultChanged = deps.env.events.onDefaultWorkspaceChanged(() => {
-      syncOnboardingAndDefaultWorkspace();
+      syncNativeDefaultWorkspace();
       syncActiveBinding();
       syncProjectionSubscription();
       syncAutoFlushAndProbe();
@@ -1110,7 +1115,8 @@ export function createWorkspaceBindingCoordinator(config: {
     let unsubWorkspaces: (() => void) | undefined;
     if (deps.hasHostBridge() && typeof deps.host.subscribeWorkspaces === 'function') {
       const raw = deps.host.subscribeWorkspaces(() => {
-        syncOnboardingAndDefaultWorkspace();
+        syncNativeDefaultWorkspace();
+        syncActiveBinding();
       });
       if (typeof raw === 'function') unsubWorkspaces = raw;
     }
@@ -1122,7 +1128,7 @@ export function createWorkspaceBindingCoordinator(config: {
       ...(unsubWorkspaces ? [unsubWorkspaces] : []),
     );
 
-    syncOnboardingAndDefaultWorkspace();
+    syncNativeDefaultWorkspace();
     reconcileAll();
   }
 
@@ -1144,7 +1150,7 @@ export function createWorkspaceBindingCoordinator(config: {
   function reset(): void {
     stop();
     disposed = false;
-    onboardingChecked = false;
+    defaultInitAttempted = false;
     lastActivatedDefaultWorkspaceId = null;
     attemptedAutoFlushKeys.clear();
     inFlightPipelines.clear();

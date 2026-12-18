@@ -1086,6 +1086,17 @@
 
   // dsh/client-src/host-bridge.mjs
   var WORKBENCH_PANEL_ID = "native-workbench";
+  var DEFAULT_WORKSPACE_DIRECTORY = "default-workspace";
+  function isDefaultWorkspaceEntry(item) {
+    if (!item || typeof item !== "object") return false;
+    if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true;
+    if (typeof item.path === "string" && item.path.trim()) {
+      const normalized = item.path.replaceAll("\\", "/").replace(/\/+$/, "");
+      const leaf = normalized.split("/").pop();
+      if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true;
+    }
+    return false;
+  }
   var FALLBACK_PRESETS = Object.freeze([
     Object.freeze({
       id: "standard",
@@ -1348,6 +1359,7 @@
       getRemotePresets = () => null,
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
+      getRemoteWorkspace = () => null,
       fetchImpl = typeof fetch === "function" ? fetch : null,
       tWorkbench: tWorkbench2 = null,
       workbenchPanelId = WORKBENCH_PANEL_ID
@@ -1848,37 +1860,103 @@
         }
       }
     };
+    let nativeDefaultWorkspaceId = null;
+    let inFlightInitializeDefault = null;
+    const localWorkspaceListeners = /* @__PURE__ */ new Set();
+    const notifyLocalWorkspaceListeners = () => {
+      for (const listener of [...localWorkspaceListeners]) {
+        try {
+          listener();
+        } catch {
+        }
+      }
+    };
+    const normalizeWorkspaceSummary = (item) => ({
+      workspaceId: item.workspaceId,
+      title: item.title,
+      ...typeof item.path === "string" ? { path: item.path } : {},
+      sessionIds: [...item.sessionIds ?? []]
+    });
+    const resolveDefaultWorkspaceIdFromSnapshot = (snapshot) => {
+      if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") return null;
+      const items = Array.isArray(snapshot.items) ? snapshot.items : [];
+      const hasWorkspace = (id) => typeof id === "string" && id.trim() !== "" && items.some((item) => item?.workspaceId === id.trim());
+      if (typeof snapshot.defaultWorkspaceId === "string" && hasWorkspace(snapshot.defaultWorkspaceId)) {
+        return snapshot.defaultWorkspaceId.trim();
+      }
+      if (nativeDefaultWorkspaceId && hasWorkspace(nativeDefaultWorkspaceId)) {
+        return nativeDefaultWorkspaceId;
+      }
+      const byDefaultDir = items.find(isDefaultWorkspaceEntry);
+      if (byDefaultDir && typeof byDefaultDir.workspaceId === "string" && byDefaultDir.workspaceId.trim()) {
+        return byDefaultDir.workspaceId.trim();
+      }
+      return null;
+    };
     const researchMaterials = {
       listWorkspaces: () => {
         const snapshot = workspaces?.list?.getSnapshot?.();
         if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") throw new Error(translate("hbErrWorkspacesUnavailable"));
-        return snapshot.items.map((item) => ({
-          workspaceId: item.workspaceId,
-          title: item.title,
-          ...typeof item.path === "string" ? { path: item.path } : {},
-          sessionIds: [...item.sessionIds]
-        }));
+        return snapshot.items.map(normalizeWorkspaceSummary);
       },
       getWorkspacesState: () => {
         const snapshot = workspaces?.list?.getSnapshot?.();
-        if (!snapshot) return { phase: "unavailable", items: [] };
-        if (snapshot.state === "error") return { phase: "error", items: [] };
-        if (snapshot.phase !== "ready") return { phase: "loading", items: [] };
+        if (!snapshot) return { phase: "unavailable", items: [], defaultWorkspaceId: null };
+        if (snapshot.state === "error") return { phase: "error", items: [], defaultWorkspaceId: null };
+        if (snapshot.phase !== "ready") return { phase: "loading", items: [], defaultWorkspaceId: null };
         return {
           phase: "ready",
-          items: (snapshot.items ?? []).map((item) => ({
-            workspaceId: item.workspaceId,
-            title: item.title,
-            ...typeof item.path === "string" ? { path: item.path } : {},
-            sessionIds: [...item.sessionIds ?? []]
-          }))
+          items: (snapshot.items ?? []).map(normalizeWorkspaceSummary),
+          defaultWorkspaceId: resolveDefaultWorkspaceIdFromSnapshot(snapshot)
         };
+      },
+      getDefaultWorkspaceId: () => researchMaterials.getWorkspacesState().defaultWorkspaceId ?? null,
+      initializeDefault: async (signal) => {
+        if (inFlightInitializeDefault) {
+          return inFlightInitializeDefault;
+        }
+        const invoke = async () => {
+          let raw = null;
+          if (typeof workspaces?.initializeDefault === "function") {
+            raw = await Promise.resolve(workspaces.initializeDefault(signal));
+          } else {
+            const remoteWorkspace = getRemoteWorkspace();
+            if (remoteWorkspace && typeof remoteWorkspace.initializeDefault === "function") {
+              const res = await Promise.resolve(remoteWorkspace.initializeDefault(signal));
+              if (res && typeof res === "object" && "ok" in res) {
+                if (!res.ok) return null;
+                raw = res.value ?? null;
+              } else {
+                raw = res ?? null;
+              }
+            }
+          }
+          const ws = raw && typeof raw === "object" && "workspace" in raw ? raw.workspace : raw;
+          if (!ws || typeof ws.workspaceId !== "string" || !ws.workspaceId.trim()) {
+            return null;
+          }
+          const normalized = normalizeWorkspaceSummary(ws);
+          const changed = nativeDefaultWorkspaceId !== normalized.workspaceId;
+          nativeDefaultWorkspaceId = normalized.workspaceId;
+          if (changed) notifyLocalWorkspaceListeners();
+          return normalized;
+        };
+        const task = invoke().finally(() => {
+          if (inFlightInitializeDefault === task) inFlightInitializeDefault = null;
+        });
+        inFlightInitializeDefault = task;
+        return task;
       },
       subscribeWorkspaces: (listener) => {
         if (typeof listener !== "function") return () => {
         };
+        localWorkspaceListeners.add(listener);
         const sub = workspaces?.list?.subscribe;
-        return typeof sub === "function" ? sub.call(workspaces.list, listener) : () => {
+        const unsubHost = typeof sub === "function" ? sub.call(workspaces.list, listener) : () => {
+        };
+        return () => {
+          localWorkspaceListeners.delete(listener);
+          if (typeof unsubHost === "function") unsubHost();
         };
       },
       pickDirectory: async () => {
@@ -4520,8 +4598,14 @@
       onError = null
     } = {}) => {
       const explicitWsId = typeof workspace?.workspaceId === "string" && workspace.workspaceId.trim() ? workspace.workspaceId.trim() : typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
-      const resolvedWorkspace = workspace ?? (explicitWsId ? (ctx.workspaces?.list?.getSnapshot?.()?.items ?? []).find((ws) => ws?.workspaceId === explicitWsId) ?? null : null);
-      const resolvedWsId = typeof resolvedWorkspace?.workspaceId === "string" && resolvedWorkspace.workspaceId.trim() ? resolvedWorkspace.workspaceId.trim() : explicitWsId;
+      const wsSnapshot = ctx.workspaces?.list?.getSnapshot?.();
+      const wsItems = Array.isArray(wsSnapshot?.items) ? wsSnapshot.items : [];
+      const fallbackDefaultId = typeof hostBridge?.researchMaterials?.getDefaultWorkspaceId === "function" ? hostBridge.researchMaterials.getDefaultWorkspaceId() : null;
+      let resolvedWorkspace = workspace ?? (explicitWsId ? wsItems.find((ws) => ws?.workspaceId === explicitWsId) ?? null : fallbackDefaultId ? wsItems.find((ws) => ws?.workspaceId === fallbackDefaultId) ?? null : wsItems[0] ?? null);
+      if (!resolvedWorkspace && !explicitWsId && wsSnapshot?.phase === "ready" && wsItems.length === 0 && typeof hostBridge?.researchMaterials?.initializeDefault === "function") {
+        resolvedWorkspace = await hostBridge.researchMaterials.initializeDefault().catch(() => null);
+      }
+      const resolvedWsId = typeof resolvedWorkspace?.workspaceId === "string" && resolvedWorkspace.workspaceId.trim() ? resolvedWorkspace.workspaceId.trim() : explicitWsId ?? fallbackDefaultId;
       const resolvedCwd = typeof resolvedWorkspace?.path === "string" && resolvedWorkspace.path.trim() ? resolvedWorkspace.path : null;
       let newSessionId = null;
       if (typeof ctx.sessions?.create === "function") {
@@ -7080,6 +7164,7 @@
       let remotePresetsSvc = null;
       let remoteSkillsSvc = null;
       let remoteFileRefsSvc = null;
+      let remoteWorkspaceSvc = hasCordisInject ? null : ctx.remote?.workspace ?? null;
       let remoteSettingsSvc = hasCordisInject ? null : ctx.remote?.settings ?? null;
       let remoteCredentialsSvc = hasCordisInject ? null : ctx.remote?.credentials ?? null;
       let remoteLlmSvc = hasCordisInject ? null : ctx.remote?.llm ?? null;
@@ -7163,6 +7248,12 @@
         } catch {
         }
         try {
+          ctx.inject(["remote", "remote.workspace"], (rCtx) => {
+            remoteWorkspaceSvc = rCtx.remote?.workspace ?? null;
+          });
+        } catch {
+        }
+        try {
           ctx.inject(["remote", "remote.settings"], (rCtx) => {
             remoteSettingsSvc = rCtx.remote?.settings ?? null;
             onRemoteConnectionServicesChanged?.();
@@ -7207,6 +7298,7 @@
         getRemotePresets: () => remotePresetsSvc,
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
+        getRemoteWorkspace: () => remoteWorkspaceSvc,
         fetchImpl,
         tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID

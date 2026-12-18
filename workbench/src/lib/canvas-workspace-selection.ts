@@ -8,11 +8,9 @@ import {
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 
 const WORKSPACE_PREFIX = 'phytory.canvas-workspace.v1:';
-const DEFAULT_WORKSPACE_KEY = 'phytory.default-workspace.v1';
-const ONBOARDING_DISMISSED_KEY = 'phytory.workspace-onboarding-dismissed.v1';
+export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace';
 export const UNBOUND_WORKSPACE_SENTINEL = '__unbound__';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.workspaceBindings;
-const ONBOARDING_API_PATH = WORKBENCH_STATE_PATHS.workspaceOnboarding;
 const DIRECTORY_API_PATH = WORKBENCH_STATE_PATHS.workspaceDirectory;
 
 export interface WorkspaceOnboardingState {
@@ -34,133 +32,111 @@ export interface EnsureWorkspaceDirectoryResult {
   name: string;
 }
 
-let cachedOnboardingState: WorkspaceOnboardingState | null = null;
-
-function readCachedOnboarding(): WorkspaceOnboardingState {
-  if (cachedOnboardingState !== null) return cachedOnboardingState;
-  let defaultWorkspaceId: string | null = null;
-  let onboardingDismissed = false;
-  try {
-    const storage = getDefaultHostEnvironmentPort().runtime.storage;
-    const rawDefault = storage?.getItem(DEFAULT_WORKSPACE_KEY);
-    if (typeof rawDefault === 'string' && rawDefault.trim()) defaultWorkspaceId = rawDefault.trim();
-    onboardingDismissed = storage?.getItem(ONBOARDING_DISMISSED_KEY) === '1';
-  } catch { /* ignore storage errors */ }
-  return { defaultWorkspaceId, onboardingDismissed };
+function normalizeConcreteWorkspaceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === UNBOUND_WORKSPACE_SENTINEL) return null;
+  return trimmed;
 }
 
-function writeLocalOnboarding(next: WorkspaceOnboardingState): void {
-  cachedOnboardingState = next;
-  try {
-    const storage = getDefaultHostEnvironmentPort().runtime.storage;
-    if (next.defaultWorkspaceId) storage?.setItem(DEFAULT_WORKSPACE_KEY, next.defaultWorkspaceId);
-    else storage?.removeItem(DEFAULT_WORKSPACE_KEY);
-    if (next.onboardingDismissed) storage?.setItem(ONBOARDING_DISMISSED_KEY, '1');
-    else storage?.removeItem(ONBOARDING_DISMISSED_KEY);
-  } catch { /* ignore */ }
+export function isDefaultWorkspaceSummary(
+  item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
+): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  if (typeof item.path === 'string' && item.path.trim()) {
+    const normalized = item.path.replaceAll('\\', '/').replace(/\/+$/, '');
+    const leaf = normalized.split('/').pop();
+    if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  }
+  return false;
 }
 
-async function syncOnboardingToHost(next: WorkspaceOnboardingState): Promise<void> {
-  const env = getDefaultHostEnvironmentPort();
-  if (!canSyncHostState() || !env.runtime.fetch) return;
-  try {
-    await env.runtime.fetch(ONBOARDING_API_PATH, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        schemaVersion: WORKBENCH_STATE_SCHEMA_VERSION,
-        defaultWorkspaceId: next.defaultWorkspaceId,
-        onboardingDismissed: next.onboardingDismissed,
-      }),
-    });
-  } catch { /* best-effort host sync */ }
-}
-
+/**
+ * Compatibility hydration entry point (ADR-0038): `dsh` owns the canonical
+ * `defaultWorkspaceId` and custom Phytory workspace onboarding is retired, so
+ * this reads live host default state without touching legacy onboarding keys.
+ */
 export async function hydrateWorkspaceOnboardingFromHost(): Promise<WorkspaceOnboardingState> {
-  const local = readCachedOnboarding();
-  const fetchFn = getDefaultHostEnvironmentPort().runtime.fetch;
-  if (typeof fetchFn !== 'function') {
-    cachedOnboardingState = local;
-    return local;
-  }
-  try {
-    const response = await fetchFn(ONBOARDING_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
-    if (!response.ok) {
-      cachedOnboardingState = local;
-      return local;
-    }
-    const payload = await response.json() as unknown;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      cachedOnboardingState = local;
-      return local;
-    }
-    const record = payload as Record<string, unknown>;
-    const hostDefault = typeof record.defaultWorkspaceId === 'string' && record.defaultWorkspaceId.trim()
-      ? record.defaultWorkspaceId.trim()
-      : null;
-    const hostDismissed = record.onboardingDismissed === true;
-    const merged: WorkspaceOnboardingState = {
-      defaultWorkspaceId: hostDefault ?? local.defaultWorkspaceId,
-      onboardingDismissed: hostDismissed || local.onboardingDismissed,
-    };
-    writeLocalOnboarding(merged);
-    return merged;
-  } catch {
-    cachedOnboardingState = local;
-    return local;
-  }
+  return {
+    defaultWorkspaceId: getDefaultWorkspaceId(),
+    onboardingDismissed: true,
+  };
 }
 
 export function getDefaultWorkspaceId(): string | null {
-  return readCachedOnboarding().defaultWorkspaceId;
+  if (!hasMaterialsHostBridge()) return null;
+  return readHostDefaultWorkspaceId(defaultMaterialsHost);
 }
 
 export function isWorkspaceOnboardingDismissed(): boolean {
-  return readCachedOnboarding().onboardingDismissed;
+  return true;
 }
 
-export async function setDefaultWorkspaceId(workspaceId: string | null): Promise<void> {
-  const normalized = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
-  const prev = readCachedOnboarding();
-  const next: WorkspaceOnboardingState = {
-    defaultWorkspaceId: normalized,
-    onboardingDismissed: normalized ? true : prev.onboardingDismissed,
-  };
-  writeLocalOnboarding(next);
-  await syncOnboardingToHost(next);
-  getDefaultHostEnvironmentPort().events.emitDefaultWorkspaceChanged({
-    defaultWorkspaceId: normalized,
-  });
+/** Retired no-op (ADR-0038): default workspace ownership belongs solely to `dsh`. */
+export async function setDefaultWorkspaceId(_workspaceId: string | null): Promise<void> {
+  // Intentionally do not write `phytory.default-workspace.v1` or PUT `/workspace-onboarding`.
 }
 
-export async function setWorkspaceOnboardingDismissed(dismissed: boolean): Promise<void> {
-  const prev = readCachedOnboarding();
-  const next: WorkspaceOnboardingState = {
-    defaultWorkspaceId: prev.defaultWorkspaceId,
-    onboardingDismissed: dismissed,
-  };
-  writeLocalOnboarding(next);
-  await syncOnboardingToHost(next);
+/** Retired no-op (ADR-0038): custom workspace onboarding modal is retired. */
+export async function setWorkspaceOnboardingDismissed(_dismissed: boolean): Promise<void> {
+  // Intentionally do not write `phytory.workspace-onboarding-dismissed.v1` or PUT `/workspace-onboarding`.
 }
 
 /** Reset module cache (used in tests). */
 export function resetWorkspaceOnboardingCache(): void {
-  cachedOnboardingState = null;
+  // No module-level onboarding cache retained after ADR-0038.
 }
 
 export function resolveAvailableDefaultWorkspaceId(
-  workspaces: ReadonlyArray<{ workspaceId: string }>,
+  workspaces: ReadonlyArray<{ workspaceId: string; title?: string; path?: string }>,
+  explicitHostDefaultWorkspaceId?: string | null,
 ): { workspaceId: string | null; fellBack: boolean; clearedStale: boolean } {
-  const saved = getDefaultWorkspaceId();
-  if (!saved) return { workspaceId: null, fellBack: false, clearedStale: false };
-  if (workspaces.some(item => item.workspaceId === saved)) {
-    return { workspaceId: saved, fellBack: false, clearedStale: false };
+  const candidate = explicitHostDefaultWorkspaceId !== undefined
+    ? normalizeConcreteWorkspaceId(explicitHostDefaultWorkspaceId)
+    : getDefaultWorkspaceId();
+  if (candidate && workspaces.some(item => item.workspaceId === candidate)) {
+    return { workspaceId: candidate, fellBack: false, clearedStale: false };
   }
-  if (workspaces.length > 0) {
-    return { workspaceId: workspaces[0].workspaceId, fellBack: true, clearedStale: false };
+  const byDefaultDir = workspaces.find(isDefaultWorkspaceSummary);
+  if (byDefaultDir) {
+    return { workspaceId: byDefaultDir.workspaceId, fellBack: false, clearedStale: false };
   }
-  return { workspaceId: null, fellBack: false, clearedStale: true };
+  return { workspaceId: null, fellBack: false, clearedStale: false };
+}
+
+/**
+ * Resolve a concrete owning `workspaceId` for a newly created canvas or session (ADR-0038):
+ * explicit target -> active workspace -> dsh `defaultWorkspaceId` -> first registered workspace.
+ */
+export function resolveCreationWorkspaceId(
+  workspaces: ReadonlyArray<{ workspaceId: string; title?: string; path?: string }> | null | undefined,
+  options: {
+    explicitWorkspaceId?: string | null;
+    activeWorkspaceId?: string | null;
+    defaultWorkspaceId?: string | null;
+  } = {},
+): string | null {
+  const items = Array.isArray(workspaces) ? workspaces : null;
+  const isAvailable = (id: string | null): id is string => {
+    if (!id) return false;
+    if (!items || items.length === 0) return true;
+    return items.some(item => item.workspaceId === id);
+  };
+
+  const explicit = normalizeConcreteWorkspaceId(options.explicitWorkspaceId);
+  if (isAvailable(explicit)) return explicit;
+
+  const active = normalizeConcreteWorkspaceId(options.activeWorkspaceId);
+  if (isAvailable(active)) return active;
+
+  if (items && items.length > 0) {
+    const resolvedDefault = resolveAvailableDefaultWorkspaceId(items, options.defaultWorkspaceId).workspaceId;
+    if (resolvedDefault) return resolvedDefault;
+    return normalizeConcreteWorkspaceId(items[0]?.workspaceId);
+  }
+
+  return normalizeConcreteWorkspaceId(options.defaultWorkspaceId ?? getDefaultWorkspaceId());
 }
 
 export type { HostWorkspaceSummary, HostWorkspacesState };
@@ -168,6 +144,8 @@ export type { HostWorkspaceSummary, HostWorkspacesState };
 export interface HostResearchMaterialsReader {
   listWorkspaces?: () => HostWorkspaceSummary[];
   getWorkspacesState?: () => HostWorkspacesState;
+  getDefaultWorkspaceId?: () => string | null;
+  initializeDefault?: (signal?: AbortSignal) => Promise<HostWorkspaceSummary | null>;
   subscribeWorkspaces?: (listener: () => void) => () => void;
 }
 
@@ -186,43 +164,63 @@ export function readHostWorkspacesState(
     return null;
   }
   if (typeof hostMaterials.getWorkspacesState === 'function') {
-    return hostMaterials.getWorkspacesState();
+    const state = hostMaterials.getWorkspacesState();
+    const explicitDefault = normalizeConcreteWorkspaceId(state.defaultWorkspaceId)
+      ?? (typeof hostMaterials.getDefaultWorkspaceId === 'function'
+        ? normalizeConcreteWorkspaceId(hostMaterials.getDefaultWorkspaceId())
+        : null);
+    const resolvedDefault = state.phase === 'ready'
+      ? resolveAvailableDefaultWorkspaceId(state.items, explicitDefault).workspaceId
+      : null;
+    return {
+      ...state,
+      defaultWorkspaceId: resolvedDefault,
+    };
   }
   try {
-    return { phase: 'ready', items: hostMaterials.listWorkspaces?.() ?? [] };
+    const items = hostMaterials.listWorkspaces?.() ?? [];
+    const explicitDefault = typeof hostMaterials.getDefaultWorkspaceId === 'function'
+      ? normalizeConcreteWorkspaceId(hostMaterials.getDefaultWorkspaceId())
+      : null;
+    return {
+      phase: 'ready',
+      items,
+      defaultWorkspaceId: resolveAvailableDefaultWorkspaceId(items, explicitDefault).workspaceId,
+    };
   } catch {
-    return { phase: 'loading', items: [] };
+    return { phase: 'loading', items: [], defaultWorkspaceId: null };
   }
 }
 
+/** Read the canonical `dsh` default workspace ID from the host workspace bridge. */
+export function readHostDefaultWorkspaceId(
+  hostMaterials?: HostResearchMaterialsReader | null,
+): string | null {
+  const state = readHostWorkspacesState(hostMaterials);
+  if (!state) return null;
+  if (state.phase === 'ready') {
+    return normalizeConcreteWorkspaceId(state.defaultWorkspaceId)
+      ?? resolveAvailableDefaultWorkspaceId(state.items, null).workspaceId;
+  }
+  return typeof hostMaterials?.getDefaultWorkspaceId === 'function'
+    ? normalizeConcreteWorkspaceId(hostMaterials.getDefaultWorkspaceId())
+    : null;
+}
+
 /**
- * Reconcile the saved default workspace against available host workspaces,
- * persisting stale-clear or fallback updates and returning an optional notice.
+ * Resolve `dsh`'s active default workspace against available host workspaces
+ * without writing any legacy Phytory default/onboarding state.
  */
 export function syncDefaultWorkspaceFromItems(
-  items: ReadonlyArray<{ workspaceId: string; title?: string }>,
+  items: ReadonlyArray<{ workspaceId: string; title?: string; path?: string }>,
+  explicitHostDefaultWorkspaceId?: string | null,
 ): {
   workspaceId: string | null;
   fellBack: boolean;
   clearedStale: boolean;
   notice: string | null;
 } {
-  const resolution = resolveAvailableDefaultWorkspaceId(items);
-  if (resolution.clearedStale) {
-    void setDefaultWorkspaceId(null);
-    return {
-      ...resolution,
-      notice: '原默认工作区已移除，请重新建立或选择本地工作区。',
-    };
-  }
-  if (resolution.fellBack && resolution.workspaceId) {
-    const nextWs = items.find(item => item.workspaceId === resolution.workspaceId);
-    void setDefaultWorkspaceId(resolution.workspaceId);
-    return {
-      ...resolution,
-      notice: `原默认工作区已移除，已自动回退到「${nextWs?.title || resolution.workspaceId}」。`,
-    };
-  }
+  const resolution = resolveAvailableDefaultWorkspaceId(items, explicitHostDefaultWorkspaceId);
   return { ...resolution, notice: null };
 }
 
@@ -378,10 +376,16 @@ export function resolveCanvasWorkspaceBinding(
   sourceIds: string[] = [],
   nodes: WorkbenchNode[] = [],
 ): ResolvedCanvasWorkspaceBinding {
+  const hostState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+  const readyItems = hostState?.phase === 'ready' ? hostState.items : null;
+  const isRegistered = (workspaceId: string): boolean => (
+    readyItems === null ? true : readyItems.some(item => item.workspaceId === workspaceId)
+  );
+
   const source = nodes.find(node => node.id === sourceIds[0]);
   const owner = source?.data.canvasAnswer ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
   const explicit = owner?.data.questionDraft?.workspaceId;
-  if (typeof explicit === 'string' && explicit && explicit !== UNBOUND_WORKSPACE_SENTINEL) {
+  if (typeof explicit === 'string' && explicit && explicit !== UNBOUND_WORKSPACE_SENTINEL && isRegistered(explicit)) {
     return { workspaceId: explicit, source: 'node', explicitlyUnbound: false };
   }
   const snapshot = owner?.data.researchSendSnapshot as { convention?: { workspaceId?: unknown } } | undefined;
@@ -389,6 +393,7 @@ export function resolveCanvasWorkspaceBinding(
     typeof snapshot?.convention?.workspaceId === 'string'
     && snapshot.convention.workspaceId
     && snapshot.convention.workspaceId !== UNBOUND_WORKSPACE_SENTINEL
+    && isRegistered(snapshot.convention.workspaceId)
   ) {
     return { workspaceId: snapshot.convention.workspaceId, source: 'node', explicitlyUnbound: false };
   }
@@ -406,31 +411,14 @@ export function resolveCanvasWorkspaceBinding(
     return { workspaceId: undefined, source: 'explicit-unbound', explicitlyUnbound: true };
   }
   if (remembered) {
+    if (!isRegistered(remembered)) {
+      return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
+    }
     return { workspaceId: remembered, source: 'canvas', explicitlyUnbound: false };
   }
-  const fallbackDefault = getDefaultWorkspaceId();
-  if (!fallbackDefault) {
-    return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
-  }
-  if (hasMaterialsHostBridge()) {
-    try {
-      const state = defaultMaterialsHost.getWorkspacesState();
-      if (state?.phase === 'ready') {
-        const available = state.items.some(item => item.workspaceId === fallbackDefault);
-        return available
-          ? { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false }
-          : { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
-      }
-      const listed = defaultMaterialsHost.listWorkspaces();
-      if (Array.isArray(listed)) {
-        const available = listed.some(item => item.workspaceId === fallbackDefault);
-        return available
-          ? { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false }
-          : { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
-      }
-    } catch { /* host list not ready yet; still allow default id */ }
-  }
-  return { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false };
+  // Legacy canvases lacking a persisted workspace ownership remain ungrouped (`undefined`)
+  // instead of being silently rebound to the default workspace (ADR-0038).
+  return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
 }
 
 export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {

@@ -302,13 +302,29 @@ export function createSidebarShellComponents({
     const explicitWsId = typeof workspace?.workspaceId === 'string' && workspace.workspaceId.trim()
       ? workspace.workspaceId.trim()
       : (typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null)
-    const resolvedWorkspace = workspace
+    const wsSnapshot = ctx.workspaces?.list?.getSnapshot?.()
+    const wsItems = Array.isArray(wsSnapshot?.items) ? wsSnapshot.items : []
+    const fallbackDefaultId = typeof hostBridge?.researchMaterials?.getDefaultWorkspaceId === 'function'
+      ? hostBridge.researchMaterials.getDefaultWorkspaceId()
+      : null
+    let resolvedWorkspace = workspace
       ?? (explicitWsId
-        ? ((ctx.workspaces?.list?.getSnapshot?.()?.items ?? []).find((ws) => ws?.workspaceId === explicitWsId) ?? null)
-        : null)
+        ? (wsItems.find((ws) => ws?.workspaceId === explicitWsId) ?? null)
+        : (fallbackDefaultId
+          ? (wsItems.find((ws) => ws?.workspaceId === fallbackDefaultId) ?? null)
+          : (wsItems[0] ?? null)))
+    if (
+      !resolvedWorkspace
+      && !explicitWsId
+      && wsSnapshot?.phase === 'ready'
+      && wsItems.length === 0
+      && typeof hostBridge?.researchMaterials?.initializeDefault === 'function'
+    ) {
+      resolvedWorkspace = await hostBridge.researchMaterials.initializeDefault().catch(() => null)
+    }
     const resolvedWsId = typeof resolvedWorkspace?.workspaceId === 'string' && resolvedWorkspace.workspaceId.trim()
       ? resolvedWorkspace.workspaceId.trim()
-      : explicitWsId
+      : (explicitWsId ?? fallbackDefaultId)
     const resolvedCwd = typeof resolvedWorkspace?.path === 'string' && resolvedWorkspace.path.trim()
       ? resolvedWorkspace.path
       : null

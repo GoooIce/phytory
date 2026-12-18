@@ -1367,7 +1367,7 @@ test('WCAG >=28px section toggles, unified SVG chevrons, themed search clear + �
   assert.match(clientCssText, /input\.dsh-td-ws-search:focus-visible[\s\S]*?input\.dsh-td-ws-rename:focus-visible[\s\S]*?outline-offset:\s*-1px/)
 })
 
-test('startup default-workspace sync eliminates split-brain and + 新会话 under explicit 全部工作区 stays unbound', async t => {
+test('startup default-workspace sync eliminates split-brain and + 新会话 always assigns a concrete workspace (#295)', async t => {
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: true,
@@ -1378,7 +1378,7 @@ test('startup default-workspace sync eliminates split-brain and + 新会话 unde
     ],
     defaultWorkspaceId: 'ws-default',
     initialMode: { route: 'canvas', workspaceFilter: '', workspaceId: null },
-    createSession: async () => ({ sessionId: 's-unbound-1' }),
+    createSession: async () => ({ sessionId: 's-bound-1' }),
   })
 
   // 1. On startup with defaultWorkspaceId='ws-default', sidebar syncs 'ws-default' to workbench bridge
@@ -1402,7 +1402,7 @@ test('startup default-workspace sync eliminates split-brain and + 新会话 unde
   assert.equal(findOne(s.tree(), n => 'data-td-workspaces' in n.props).props['data-td-workspace-filter-active'], 'ws-alt')
   assert.ok(s.calls.some(c => c.kind === 'setWorkspaceFilter' && c.workspaceId === 'ws-alt'))
 
-  // 2. Explicitly selecting 全部工作区 and clicking + 新会话 must NOT fall back to defaultWorkspace
+  // 2. Clicking + 新会话 without an explicit filter assigns a concrete workspace (ADR-0038: no unbound new sessions)
   s.setCollapsed(false)
   await s.flush()
   findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
@@ -1414,12 +1414,12 @@ test('startup default-workspace sync eliminates split-brain and + 新会话 unde
   await s.flush()
   const createCall = s.calls.find(c => c.kind === 'createSession')
   assert.ok(createCall, '+ 新会话 must invoke sessions.create')
-  assert.equal(createCall.input?.workspaceId, undefined, '+ 新会话 under 全部工作区 must not inject defaultWorkspaceId')
-  assert.equal(createCall.input?.cwd, undefined, '+ 新会话 under 全部工作区 must not inject defaultWorkspace cwd')
+  assert.equal(createCall.input?.workspaceId, 'ws-default', '+ 新会话 must assign a concrete workspaceId')
+  assert.equal(createCall.input?.cwd, '/Users/dev/ws-default', '+ 新会话 must pass concrete workspace cwd')
   const openCall = s.calls.find(c => c.kind === 'openSessionMode')
-  assert.ok(openCall && openCall.options?.workspaceId === null, '+ 新会话 under 全部工作区 must open Session Mode explicitly unbound')
+  assert.ok(openCall && openCall.options?.workspaceId === 'ws-default', '+ 新会话 must open Session Mode bound to concrete workspace')
 
-  // 3. Collapsed rail Quick New in Session Mode under 全部工作区 also stays unbound
+  // 3. Collapsed rail Quick New in Session Mode also assigns a concrete workspace
   s.setCollapsed(true)
   await s.flush()
   s.calls.length = 0
@@ -1427,9 +1427,9 @@ test('startup default-workspace sync eliminates split-brain and + 新会话 unde
   await s.flush()
   const railCreateCall = s.calls.find(c => c.kind === 'createSession')
   assert.ok(railCreateCall)
-  assert.equal(railCreateCall.input?.workspaceId, undefined)
+  assert.equal(railCreateCall.input?.workspaceId, 'ws-default')
   const railOpenCall = s.calls.find(c => c.kind === 'openSessionMode')
-  assert.ok(railOpenCall && railOpenCall.options?.workspaceId === null)
+  assert.ok(railOpenCall && railOpenCall.options?.workspaceId === 'ws-default')
 })
 
 test('i18n parity: WORKBENCH_LOCALE_DICTS zh/en share identical key sets, non-empty values, matching placeholders, and helper localization', () => {

@@ -17,6 +17,18 @@ import {
 export { BUILTIN_PRESET_ZH }
 
 export const WORKBENCH_PANEL_ID = 'native-workbench'
+export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
+
+function isDefaultWorkspaceEntry(item) {
+  if (!item || typeof item !== 'object') return false
+  if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true
+  if (typeof item.path === 'string' && item.path.trim()) {
+    const normalized = item.path.replaceAll('\\', '/').replace(/\/+$/, '')
+    const leaf = normalized.split('/').pop()
+    if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true
+  }
+  return false
+}
 
 export const FALLBACK_PRESETS = Object.freeze([
   Object.freeze({
@@ -336,6 +348,7 @@ export function createHostBridge(adapter = {}) {
     getRemotePresets = () => null,
     getRemoteSkills = () => null,
     getRemoteFileRefs = () => null,
+    getRemoteWorkspace = () => null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
     tWorkbench = null,
     workbenchPanelId = WORKBENCH_PANEL_ID,
@@ -868,36 +881,103 @@ export function createHostBridge(adapter = {}) {
     }
   }
 
+  let nativeDefaultWorkspaceId = null
+  let inFlightInitializeDefault = null
+  const localWorkspaceListeners = new Set()
+
+  const notifyLocalWorkspaceListeners = () => {
+    for (const listener of [...localWorkspaceListeners]) {
+      try { listener() } catch { /* isolate subscriber errors */ }
+    }
+  }
+
+  const normalizeWorkspaceSummary = (item) => ({
+    workspaceId: item.workspaceId,
+    title: item.title,
+    ...(typeof item.path === 'string' ? { path: item.path } : {}),
+    sessionIds: [...(item.sessionIds ?? [])],
+  })
+
+  const resolveDefaultWorkspaceIdFromSnapshot = (snapshot) => {
+    if (!snapshot || snapshot.phase !== 'ready' || snapshot.state === 'error') return null
+    const items = Array.isArray(snapshot.items) ? snapshot.items : []
+    const hasWorkspace = (id) => typeof id === 'string' && id.trim() !== '' && items.some(item => item?.workspaceId === id.trim())
+    if (typeof snapshot.defaultWorkspaceId === 'string' && hasWorkspace(snapshot.defaultWorkspaceId)) {
+      return snapshot.defaultWorkspaceId.trim()
+    }
+    if (nativeDefaultWorkspaceId && hasWorkspace(nativeDefaultWorkspaceId)) {
+      return nativeDefaultWorkspaceId
+    }
+    const byDefaultDir = items.find(isDefaultWorkspaceEntry)
+    if (byDefaultDir && typeof byDefaultDir.workspaceId === 'string' && byDefaultDir.workspaceId.trim()) {
+      return byDefaultDir.workspaceId.trim()
+    }
+    return null
+  }
+
   const researchMaterials = {
     listWorkspaces: () => {
       const snapshot = workspaces?.list?.getSnapshot?.()
       if (!snapshot || snapshot.phase !== 'ready' || snapshot.state === 'error') throw new Error(translate('hbErrWorkspacesUnavailable'))
-      return snapshot.items.map(item => ({
-        workspaceId: item.workspaceId,
-        title: item.title,
-        ...(typeof item.path === 'string' ? { path: item.path } : {}),
-        sessionIds: [...item.sessionIds],
-      }))
+      return snapshot.items.map(normalizeWorkspaceSummary)
     },
     getWorkspacesState: () => {
       const snapshot = workspaces?.list?.getSnapshot?.()
-      if (!snapshot) return { phase: 'unavailable', items: [] }
-      if (snapshot.state === 'error') return { phase: 'error', items: [] }
-      if (snapshot.phase !== 'ready') return { phase: 'loading', items: [] }
+      if (!snapshot) return { phase: 'unavailable', items: [], defaultWorkspaceId: null }
+      if (snapshot.state === 'error') return { phase: 'error', items: [], defaultWorkspaceId: null }
+      if (snapshot.phase !== 'ready') return { phase: 'loading', items: [], defaultWorkspaceId: null }
       return {
         phase: 'ready',
-        items: (snapshot.items ?? []).map(item => ({
-          workspaceId: item.workspaceId,
-          title: item.title,
-          ...(typeof item.path === 'string' ? { path: item.path } : {}),
-          sessionIds: [...(item.sessionIds ?? [])],
-        })),
+        items: (snapshot.items ?? []).map(normalizeWorkspaceSummary),
+        defaultWorkspaceId: resolveDefaultWorkspaceIdFromSnapshot(snapshot),
       }
+    },
+    getDefaultWorkspaceId: () => researchMaterials.getWorkspacesState().defaultWorkspaceId ?? null,
+    initializeDefault: async (signal) => {
+      if (inFlightInitializeDefault) {
+        return inFlightInitializeDefault
+      }
+      const invoke = async () => {
+        let raw = null
+        if (typeof workspaces?.initializeDefault === 'function') {
+          raw = await Promise.resolve(workspaces.initializeDefault(signal))
+        } else {
+          const remoteWorkspace = getRemoteWorkspace()
+          if (remoteWorkspace && typeof remoteWorkspace.initializeDefault === 'function') {
+            const res = await Promise.resolve(remoteWorkspace.initializeDefault(signal))
+            if (res && typeof res === 'object' && 'ok' in res) {
+              if (!res.ok) return null
+              raw = res.value ?? null
+            } else {
+              raw = res ?? null
+            }
+          }
+        }
+        const ws = raw && typeof raw === 'object' && 'workspace' in raw ? raw.workspace : raw
+        if (!ws || typeof ws.workspaceId !== 'string' || !ws.workspaceId.trim()) {
+          return null
+        }
+        const normalized = normalizeWorkspaceSummary(ws)
+        const changed = nativeDefaultWorkspaceId !== normalized.workspaceId
+        nativeDefaultWorkspaceId = normalized.workspaceId
+        if (changed) notifyLocalWorkspaceListeners()
+        return normalized
+      }
+      const task = invoke().finally(() => {
+        if (inFlightInitializeDefault === task) inFlightInitializeDefault = null
+      })
+      inFlightInitializeDefault = task
+      return task
     },
     subscribeWorkspaces: (listener) => {
       if (typeof listener !== 'function') return () => {}
+      localWorkspaceListeners.add(listener)
       const sub = workspaces?.list?.subscribe
-      return typeof sub === 'function' ? sub.call(workspaces.list, listener) : () => {}
+      const unsubHost = typeof sub === 'function' ? sub.call(workspaces.list, listener) : () => {}
+      return () => {
+        localWorkspaceListeners.delete(listener)
+        if (typeof unsubHost === 'function') unsubHost()
+      }
     },
     pickDirectory: async () => {
       const picker = uiWorkspace?.pickDirectory

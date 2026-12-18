@@ -63,39 +63,10 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * Pre-submit workspace gate for canvas drafts.
- * Returns `true` when submission is blocked and the workspace binding/init dialog was opened.
- */
-export function gateDraftSubmissionForWorkspace(input: {
-  text: string;
-  nodeId: string;
-  effectiveWorkspaceId?: string;
-  store?: WorkbenchStoreInstance;
-}): boolean {
-  const wb = input.store ?? defaultWorkbench;
-  const wbState = wb.store.getState();
-  const effectiveWsId = input.effectiveWorkspaceId || wbState.phytoryWorkspaceId || undefined;
-  const initGate = detectWorkspaceInitGateTrigger(
-    input.text,
-    effectiveWsId,
-    wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-  );
-  if (initGate.required && initGate.reason) {
-    wbState.openWorkspaceInitPrompt({
-      command: initGate.command ?? 'thought-send',
-      reason: initGate.reason,
-      pendingText: input.text,
-      sourceNodeId: input.nodeId,
-    });
-    return true;
-  }
-  return false;
-}
-
-/**
  * Unified pre-submit gate and dispatch handler shared by both standard Send and blocked-carry
  * Output Citation fallback (`forceOutputCitation: true`), enforcing identical slash-skill,
- * workspace binding/init, reference source, `/wait-what`, and `/handoff` gates (ADR-0011 × ADR-0012).
+ * reference source, `/wait-what`, and explicit `/handoff` gates (ADR-0011 × ADR-0012 × ADR-0038).
+ * Ordinary draft submissions never open a workspace-binding/init blocking prompt.
  */
 export async function executeDraftSubmitWithGates(
   input: ExecuteDraftSubmitWithGatesInput,
@@ -125,15 +96,6 @@ export async function executeDraftSubmitWithGates(
     ?? draft?.workspaceId
     ?? (draft ? inheritedCanvasWorkspace(projectId, draft.sourceNodeIds, wbState.nodes) : undefined)
     ?? (wbState.phytoryWorkspaceId || undefined);
-
-  if (gateDraftSubmissionForWorkspace({
-    text,
-    nodeId,
-    effectiveWorkspaceId: effectiveWsId,
-    store: deps.store,
-  })) {
-    return { status: 'blocked-workspace' };
-  }
 
   const referenceGate = input.referenceGate
     ?? (draft
@@ -193,6 +155,20 @@ export async function executeDraftSubmitWithGates(
 
   // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
   if (directCmd?.command === 'handoff') {
+    const handoffInitGate = detectWorkspaceInitGateTrigger(
+      text,
+      effectiveWsId,
+      wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+    );
+    if (handoffInitGate.required && handoffInitGate.reason) {
+      wbState.openWorkspaceInitPrompt({
+        command: handoffInitGate.command ?? 'handoff',
+        reason: handoffInitGate.reason,
+        pendingText: text,
+        sourceNodeId: nodeId,
+      });
+      return { status: 'blocked-workspace' };
+    }
     const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
     const targetNode = (parentId ? wbState.nodes.find(n => n.id === parentId) : null)
       ?? wbState.nodes.find(n => n.id === nodeId);
