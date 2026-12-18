@@ -112,7 +112,6 @@ interface SidebarScopeHarness {
     promptPreserveFlag: boolean | undefined;
     afterSidebarCreate: {
       createdWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
       sessionModeWorkspaceId: string | null;
       canvasBinding: string | undefined;
       phytoryWorkspaceId: string | null;
@@ -120,12 +119,11 @@ interface SidebarScopeHarness {
     };
     afterSidebarCreateOnEmptyCorpus: {
       createdWorkspaceId: string | null;
-      sidebarWorkspaceFilter: string;
+      sessionModeWorkspaceId: string | null;
       projectCount: number;
       source: string | null;
     };
     afterSidebarBindExisting: {
-      sidebarWorkspaceFilter: string;
       sessionModeWorkspaceId: string | null;
       canvasBinding: string | undefined;
       phytoryWorkspaceId: string | null;
@@ -664,7 +662,6 @@ const harnessPromise = (async () => {
             projectName: '正在研究的画布',
             phytoryWorkspaceId: 'ws-existing',
             route: 'canvas',
-            sidebarWorkspaceFilter: 'ws-existing',
             sessionModeWorkspaceId: 'ws-existing',
             projects: [
               { id: 'proj-open', name: '正在研究的画布', archived: false, updatedAt: 100 },
@@ -689,21 +686,19 @@ const harnessPromise = (async () => {
           });
           const afterSidebarCreate = {
             createdWorkspaceId: wsCreated1,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
             canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
             phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
             projectCount: useWorkbench.getState().projects.length,
           };
 
-          // 2. Sidebar bind-existing must update Workspace Scope without rebinding the open canvas
+          // 2. Sidebar bind-existing must update active session workspace without rebinding the open canvas
           await executeWorkspaceInitBindExisting({
             selectedWorkspaceId: 'ws-other',
             initPhytory: false,
             preserveActiveCanvasBinding: true,
           });
           const afterSidebarBindExisting = {
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
             canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
             phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
@@ -727,7 +722,7 @@ const harnessPromise = (async () => {
           });
           const afterSidebarCreateOnEmptyCorpus = {
             createdWorkspaceId: wsCreated2,
-            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
             projectCount: useWorkbench.getState().projects.length,
             source: useWorkbench.getState().source,
           };
@@ -928,21 +923,19 @@ test('sidebar WorkspaceInitDialog preserves existing open canvas binding and doe
   assert.equal(res.promptPreserveFlag, true);
   assert.deepEqual(res.afterSidebarCreate, {
     createdWorkspaceId: 'ws-created-1',
-    sidebarWorkspaceFilter: 'ws-created-1',
     sessionModeWorkspaceId: 'ws-created-1',
     canvasBinding: 'ws-existing',
     phytoryWorkspaceId: 'ws-existing',
     projectCount: 1,
   });
   assert.deepEqual(res.afterSidebarBindExisting, {
-    sidebarWorkspaceFilter: 'ws-other',
     sessionModeWorkspaceId: 'ws-other',
     canvasBinding: 'ws-existing',
     phytoryWorkspaceId: 'ws-existing',
   });
   assert.deepEqual(res.afterSidebarCreateOnEmptyCorpus, {
     createdWorkspaceId: 'ws-created-2',
-    sidebarWorkspaceFilter: 'ws-created-2',
+    sessionModeWorkspaceId: 'ws-created-2',
     projectCount: 0,
     source: 'corpus',
   });

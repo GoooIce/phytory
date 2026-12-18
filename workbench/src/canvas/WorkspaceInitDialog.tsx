@@ -59,7 +59,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
   const workspaceId = created.workspaceId;
 
   if (preserveCanvasBinding) {
-    live.setSidebarWorkspaceFilter(workspaceId);
+    live.setSessionModeWorkspace(workspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(workspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(workspaceId, snapshot);
@@ -77,7 +77,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
     if (targetProjectId) {
       defaultWorkspaceBindingCoordinator.bindProjectWorkspace(targetProjectId, workspaceId);
     }
-    live.setSidebarWorkspaceFilter(workspaceId);
+    live.setSessionModeWorkspace(workspaceId);
     if ((live.route !== 'session' || !useWorkbench.getState().phytoryWorkspaceId) && useWorkbench.getState().phytoryWorkspaceId !== workspaceId) {
       live.setPhytoryWorkspaceId(workspaceId);
     }
@@ -106,7 +106,7 @@ export async function executeWorkspaceInitBindExisting(
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
 
   if (preserveCanvasBinding) {
-    live.setSidebarWorkspaceFilter(input.selectedWorkspaceId);
+    live.setSessionModeWorkspace(input.selectedWorkspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);

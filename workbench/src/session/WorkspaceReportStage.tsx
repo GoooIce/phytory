@@ -22,6 +22,11 @@ import {
 } from '../lib/isolated-panel-coordinator.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import {
+  formatWorkspaceDisplayTitle,
+  readHostWorkspacesState,
+} from '../lib/canvas-workspace-selection.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
@@ -722,6 +727,28 @@ export function WorkspaceReportStage({
   const handleRefreshStaleOrList = () => {
     void loadWorkspaceStage(workspaceId, { forceRefresh: true });
   };
+
+  const [workspaceCatalogRevision, setWorkspaceCatalogRevision] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      return defaultMaterialsHost.subscribeWorkspaces(() => {
+        setWorkspaceCatalogRevision((rev) => rev + 1);
+      });
+    } catch {
+      return undefined;
+    }
+  }, []);
+  const workspaceDisplayLabel = useMemo(() => {
+    void workspaceCatalogRevision;
+    if (!workspaceId) return null;
+    try {
+      const items = readHostWorkspacesState(defaultMaterialsHost)?.items ?? [];
+      const matched = items.find((item) => item.workspaceId === workspaceId);
+      if (matched) return formatWorkspaceDisplayTitle(matched, locale);
+    } catch { /* fall back to workspaceId */ }
+    return workspaceId;
+  }, [workspaceId, locale, workspaceCatalogRevision]);
 
   const presentationTitle = focusedCard?.title
     ?? activeStageView?.title
@@ -1504,8 +1531,8 @@ export function WorkspaceReportStage({
                   <span className="wb-report-stage-chip">
                     {isEn ? 'Exploration Stage' : '探索舞台'}
                   </span>
-                  {workspaceId ? (
-                    <span className="wb-report-pin-pill">{workspaceId}</span>
+                  {workspaceDisplayLabel ? (
+                    <span className="wb-report-pin-pill">{workspaceDisplayLabel}</span>
                   ) : null}
                 </div>
               </div>

@@ -111,7 +111,6 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
     useWorkbench.setState({
       workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
-      sidebarWorkspaceFilter: '',
       sessionModeWorkspaceId: null,
       recordPresentation: false,
       readOnly: false,
@@ -124,7 +123,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostWorkspaces = [{ workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
   hostDefaultWorkspaceId = 'ws-default';
   hostPhase = 'ready';
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '', recordPresentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const inheritedCanvasId = await useWorkbench.getState().createCanvas('继承默认画布');
   assert.ok(inheritedCanvasId);
@@ -136,7 +135,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   // 2. No dsh defaultWorkspaceId but a workspace exists -> assigns concrete first registered workspace (never __unbound__)
   hostWorkspaces = [{ workspaceId: 'ws-remaining', title: '剩余工作区', sessionIds: [] }];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '' });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const fallbackCanvasId = await useWorkbench.getState().createCanvas('回退具体工作区画布');
   assert.ok(fallbackCanvasId);
@@ -164,7 +163,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
     path: '/Users/demo/Documents/deepseek-harness/default-workspace',
     sessionIds: [],
   };
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '' });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const initializedCanvasId = await useWorkbench.getState().createCanvas('首启自动默认工作区画布');
   assert.ok(initializedCanvasId);
@@ -182,7 +181,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   hasResearchMaterials = false;
-  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '' });
+  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
@@ -192,7 +191,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostPhase = 'loading';
   hostWorkspaces = [];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '', recordPresentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
   assert.ok(lateInheritCanvasId);
@@ -213,7 +212,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostPhase = 'loading';
   hostWorkspaces = [];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sidebarWorkspaceFilter: '' });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const abandonedCanvasId = await useWorkbench.getState().createCanvas('切走前新建画布');
   assert.ok(abandonedCanvasId);
@@ -333,7 +332,6 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-startup');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
   assert.deepEqual(onboardingRequests, []);
   useWorkbench.getState().enterSessionMode();
@@ -351,7 +349,6 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   await hydrateWorkbench();
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(initCalls, 1);
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-created-default');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-created-default');
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
@@ -366,12 +363,11 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
   hostWorkspaces = [{ workspaceId: 'ws-late', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
   hostDefaultWorkspaceId = 'ws-late';
   hostPhase = 'ready';
   emitWorkspaceChange();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-late');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-late');
   assert.deepEqual(onboardingRequests, []);
 });

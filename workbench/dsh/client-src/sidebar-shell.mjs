@@ -52,7 +52,6 @@ import {
   computeResponsiveSidebarTransition,
   deriveWorkspaceTreeGroups,
   extractArchiveActivity,
-  filterSidebarProjectsAndSessions,
   formatActivityLabel,
   isNarrowDesktopViewport,
   isSessionContentSearchDisabledError,
@@ -94,7 +93,6 @@ export {
   cwdMatchesWorkspace,
   deriveWorkspaceTreeGroups,
   extractArchiveActivity,
-  filterSidebarProjectsAndSessions,
   formatActivityLabel,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
@@ -799,6 +797,10 @@ export function createSidebarShellComponents({
           wide: true,
           expandSidebar: toggle,
           isWorkbenchActive,
+        }, {
+          hookContext: {
+            useSectionScroller: () => ({ ref: () => {}, scrollToTop: () => {} }),
+          },
         }),
       ),
       h(
@@ -888,6 +890,7 @@ export function createSidebarShellComponents({
       useSessions,
       useWorkspaces,
       renderSlot,
+      renderFactorySlot,
       projects: projectBridge,
       openSession: openHostSession,
       currentSession: readCurrentSession,
@@ -1471,7 +1474,7 @@ export function createSidebarShellComponents({
       }
     }
     const hasDirectoryFlowSlot = () => {
-      if (typeof renderSlot !== 'function') return false
+      if (typeof renderFactorySlot !== 'function' && typeof renderSlot !== 'function') return false
       const entries = typeof ctx.slots?.entries === 'function'
         ? ctx.slots.entries('sidebar.workspaces.directoryFlow')
         : (typeof ctx.slots?.entriesOfSlot === 'function' ? ctx.slots.entriesOfSlot('sidebar.workspaces.directoryFlow') : [])
@@ -2443,17 +2446,20 @@ export function createSidebarShellComponents({
       )
     }
 
+    const directoryFlowProps = {
+      open: dirFlowOpen,
+      busy: dirFlowBusy,
+      onPicked: (path) => { void adoptWorkspacePath(path) },
+      onCancel: () => setDirFlowOpen(false),
+      onError: (message) => {
+        setDirFlowOpen(false)
+        setWsNote({ kind: 'error', text: String(message || tWorkbench('workspaceAddFailed').replace('{error}', '')) })
+      },
+    }
     const directoryFlowNode = hasDirectoryFlowSlot()
-      ? renderSlot('sidebar.workspaces.directoryFlow', {
-        open: dirFlowOpen,
-        busy: dirFlowBusy,
-        onPicked: (path) => { void adoptWorkspacePath(path) },
-        onCancel: () => setDirFlowOpen(false),
-        onError: (message) => {
-          setDirFlowOpen(false)
-          setWsNote({ kind: 'error', text: String(message || tWorkbench('workspaceAddFailed').replace('{error}', '')) })
-        },
-      })
+      ? (typeof renderFactorySlot === 'function'
+        ? renderFactorySlot('directory.browser', directoryFlowProps, { fallback: null })
+        : renderSlot('sidebar.workspaces.directoryFlow', directoryFlowProps))
       : null
 
     return h(

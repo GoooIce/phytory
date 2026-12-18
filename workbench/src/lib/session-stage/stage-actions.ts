@@ -737,7 +737,7 @@ export function evaluateStageAction(
     const isBaseCategory = (BASE_STAGE_VIEWS as readonly string[]).includes(validated.stageViewId);
     const matchedView = slice.stageViews.find((v) => v.id === validated.stageViewId);
     if (slice.loadedOnce && slice.stageViews.length > 0 && !isBaseCategory && !matchedView) {
-      const fallbackNotice = `未找到声明的工作区视角「${validated.stageViewId}」，已忽略视角切换。`;
+      const fallbackNotice = `未找到声明的工作区视图「${validated.stageViewId}」，已忽略视图切换。`;
       const logEntry: StageActionLogEntry = {
         id: options.eventId ?? nextStageId('stage-view-miss'),
         action: validated.action,

@@ -479,9 +479,6 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
           name: 'sidebar.workspaces',
           priority: -100,
           locale: WB_NS,
-          children: {
-            'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
-          },
           inject: () => ({
             projects: { ready: () => bridgeReady },
             openSession: hostBridge.openSession,
@@ -494,6 +491,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       }
     })
 
+    const noopSectionScroller = () => ({ ref: () => {}, scrollToTop: () => {} })
     ctx.slots.inject('sidebar', () => ctx.slots.register({
       name: 'sidebar',
       locale: WB_NS,
@@ -502,7 +500,15 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
         'sidebar.brand.name': { kind: 'single', scope: 'root' },
         'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
         'sidebar.panellist': { kind: 'list', scope: 'root' },
-        'sidebar.workspaces': { kind: 'single', scope: 'root' },
+        'sidebar.workspaces': {
+          kind: 'single',
+          scope: 'root',
+          inject: {
+            hooks: {
+              sectionScroller: (_standard, hookContext) => hookContext?.useSectionScroller ?? noopSectionScroller,
+            },
+          },
+        },
         'sidebar.settings': { kind: 'single', scope: 'root' },
         'sidebar.footer.action': { kind: 'list', scope: 'root' },
       },

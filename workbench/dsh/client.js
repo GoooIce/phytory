@@ -5253,6 +5253,12 @@
             wide: true,
             expandSidebar: toggle,
             isWorkbenchActive
+          }, {
+            hookContext: {
+              useSectionScroller: () => ({ ref: () => {
+              }, scrollToTop: () => {
+              } })
+            }
           })
         ),
         h(
@@ -5334,6 +5340,7 @@
         useSessions,
         useWorkspaces,
         renderSlot,
+        renderFactorySlot,
         projects: projectBridge,
         openSession: openHostSession,
         currentSession: readCurrentSession,
@@ -5901,7 +5908,7 @@
         }
       };
       const hasDirectoryFlowSlot = () => {
-        if (typeof renderSlot !== "function") return false;
+        if (typeof renderFactorySlot !== "function" && typeof renderSlot !== "function") return false;
         const entries = typeof ctx.slots?.entries === "function" ? ctx.slots.entries("sidebar.workspaces.directoryFlow") : typeof ctx.slots?.entriesOfSlot === "function" ? ctx.slots.entriesOfSlot("sidebar.workspaces.directoryFlow") : [];
         return Array.isArray(entries) && entries.length > 0;
       };
@@ -6807,7 +6814,7 @@
           ) : null
         );
       };
-      const directoryFlowNode = hasDirectoryFlowSlot() ? renderSlot("sidebar.workspaces.directoryFlow", {
+      const directoryFlowProps = {
         open: dirFlowOpen,
         busy: dirFlowBusy,
         onPicked: (path) => {
@@ -6818,7 +6825,8 @@
           setDirFlowOpen(false);
           setWsNote({ kind: "error", text: String(message || tWorkbench2("workspaceAddFailed").replace("{error}", "")) });
         }
-      }) : null;
+      };
+      const directoryFlowNode = hasDirectoryFlowSlot() ? typeof renderFactorySlot === "function" ? renderFactorySlot("directory.browser", directoryFlowProps, { fallback: null }) : renderSlot("sidebar.workspaces.directoryFlow", directoryFlowProps) : null;
       return h(
         "section",
         {
@@ -7663,9 +7671,6 @@
             name: "sidebar.workspaces",
             priority: -100,
             locale: WB_NS,
-            children: {
-              "sidebar.workspaces.directoryFlow": { kind: "single", scope: "root" }
-            },
             inject: () => ({
               projects: { ready: () => bridgeReady },
               openSession: hostBridge.openSession,
@@ -7678,6 +7683,9 @@
           };
         }
       });
+      const noopSectionScroller = () => ({ ref: () => {
+      }, scrollToTop: () => {
+      } });
       ctx.slots.inject("sidebar", () => ctx.slots.register({
         name: "sidebar",
         locale: WB_NS,
@@ -7686,7 +7694,15 @@
           "sidebar.brand.name": { kind: "single", scope: "root" },
           "sidebar.toggle.badge": { kind: "single", scope: "root" },
           "sidebar.panellist": { kind: "list", scope: "root" },
-          "sidebar.workspaces": { kind: "single", scope: "root" },
+          "sidebar.workspaces": {
+            kind: "single",
+            scope: "root",
+            inject: {
+              hooks: {
+                sectionScroller: (_standard, hookContext) => hookContext?.useSectionScroller ?? noopSectionScroller
+              }
+            }
+          },
           "sidebar.settings": { kind: "single", scope: "root" },
           "sidebar.footer.action": { kind: "list", scope: "root" }
         }

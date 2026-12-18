@@ -37,7 +37,6 @@ function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
     route: 'canvas',
     locale: 'zh',
     sidebarCollapsed: false,
-    sidebarWorkspaceFilter: '',
     sessionModeWorkspaceId: null,
     sessionModeSessionId: null,
     projects: [{ id: 'proj-1', name: 'Test Canvas', archived: false, updatedAt: 1, titleLocked: false }],

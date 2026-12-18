@@ -987,7 +987,13 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
     uiWorkspace: {},
     slots: {
       inject(_name, fn) { cleanups.push(fn()) },
-      register(opts) { registeredSlots.push(opts.name); return () => {} },
+      register(opts) {
+        if (opts.name === 'sidebar.workspaces' && opts.children?.['sidebar.workspaces.directoryFlow']) {
+          throw new Error('slot "sidebar.workspaces.directoryFlow" is already declared by upstream client-ui-workspace')
+        }
+        registeredSlots.push(opts.name)
+        return () => {}
+      },
     },
     layout: {},
     locale: { register: () => () => {}, bind: () => k => k },

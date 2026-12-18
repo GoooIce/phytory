@@ -88,9 +88,9 @@ export function getWorkspaceDialogCopy(locale: WorkbenchLocale = 'zh') {
         en ? `Created and loaded default workspace "${title}"` : `已建立并加载默认工作区「${title}」`
       ),
       notifySwitchedWithInit: en
-        ? 'Switched workspace view and initialized .phytory/ and .gitignore'
-        : '已切换工作区视角并初始化 .phytory/ 目录与 .gitignore',
-      notifySwitchedOnly: en ? 'Switched workspace view' : '已切换工作区视角',
+        ? 'Switched active workspace and initialized .phytory/ and .gitignore'
+        : '已切换当前工作区并初始化 .phytory/ 目录与 .gitignore',
+      notifySwitchedOnly: en ? 'Switched active workspace' : '已切换当前工作区',
       notifyBoundWithInit: en
         ? 'Bound local workspace and initialized .phytory/ and .gitignore'
         : '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore',

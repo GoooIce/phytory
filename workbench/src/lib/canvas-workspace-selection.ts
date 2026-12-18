@@ -389,11 +389,16 @@ export function resolveCanvasWorkspaceBinding(
   sourceIds: string[] = [],
   nodes: WorkbenchNode[] = [],
 ): ResolvedCanvasWorkspaceBinding {
-  const hostState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
-  const readyItems = hostState?.phase === 'ready' ? hostState.items : null;
-  const isRegistered = (workspaceId: string): boolean => (
-    readyItems === null ? true : readyItems.some(item => item.workspaceId === workspaceId)
-  );
+  let hostStateLoaded = false;
+  let readyItems: HostWorkspaceSummary[] | null = null;
+  const isRegistered = (workspaceId: string): boolean => {
+    if (!hostStateLoaded) {
+      hostStateLoaded = true;
+      const hostState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+      readyItems = hostState?.phase === 'ready' ? hostState.items : null;
+    }
+    return readyItems === null ? true : readyItems.some(item => item.workspaceId === workspaceId);
+  };
 
   const source = nodes.find(node => node.id === sourceIds[0]);
   const owner = source?.data.canvasAnswer ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
