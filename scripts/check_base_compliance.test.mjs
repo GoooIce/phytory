@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -42,7 +42,6 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
     'pipeline/workbench_overlay.py',
     'pipeline/workbench_launcher.py',
     '.dsh/skills',
-    'workbench/package-lock.json',
   ]) {
     assert.equal(serialized.includes(expected), true, `BASE_TARGET_PATHS missing ${expected}`);
   }
@@ -75,7 +74,6 @@ test('scans arbitrary directories under .dsh/skills/ automatically for all compl
       assert.equal(res.ok, false);
       const rules = res.violations.map((v) => `${v.file}:${v.rule}`).sort();
       assert.deepEqual(rules, [
-        '.dsh/skills/new-phytory-skill/SKILL.md:license-forbidden',
         '.dsh/skills/new-phytory-skill/SKILL.md:network-private-host',
       ]);
     },
@@ -167,199 +165,78 @@ test('skips missing target directories/files cleanly and excludes test files', (
   );
 });
 
-test('license-forbidden: checks prod npm packages, SPDX OR expressions, and node_modules fallback', () => {
-  const lockfile = {
+test('license rules removed: non-permissive/unexempted licenses and missing or modified THIRD_PARTY_NOTICES.md produce zero violations', () => {
+  const workbenchLockfile = {
     name: 'workbench',
     lockfileVersion: 3,
     packages: {
       '': { name: 'workbench', license: 'MIT' },
-      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
-      'node_modules/good-unlicense': { version: '1.0.0', license: 'Unlicense' },
-      'node_modules/good-or': { version: '1.0.0', license: '(MPL-2.0 OR Apache-2.0)' },
-      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
-      'node_modules/khroma': { version: '2.1.0' },
-      'node_modules/bad-gpl': { version: '1.0.0', license: 'GPL-3.0-or-later' },
-      'node_modules/bad-gplv3': { version: '1.0.0', license: 'GPLv3' },
-      'node_modules/bad-mpl': { version: '1.0.0', license: 'MPL-2.0' },
-      'node_modules/bad-see': { version: '1.0.0', license: 'SEE LICENSE IN LICENSE.txt' },
-      'node_modules/bad-or': { version: '1.0.0', license: '(GPL-3.0 OR LGPL-3.0)' },
-      'node_modules/bad-unlicensed': { version: '1.0.0', license: 'UNLICENSED' },
-      'node_modules/bad-fallback': { version: '1.0.0' },
+      'node_modules/gpl-pkg': { version: '1.0.0', license: 'GPL-3.0-or-later' },
+      'node_modules/mpl-pkg': { version: '1.0.0', license: 'MPL-2.0' },
+      'node_modules/lgpl-pkg': { version: '1.0.0', license: 'LGPL-3.0-or-later' },
+      'node_modules/agpl-pkg': { version: '1.0.0', license: 'AGPL-3.0-only' },
+      'node_modules/unlicensed-pkg': { version: '1.0.0', license: 'UNLICENSED' },
     },
   };
-
-  withFixture(
-    {
-      'workbench/package-lock.json': JSON.stringify(lockfile, null, 2),
-      'workbench/node_modules/khroma/package.json': JSON.stringify({ name: 'khroma', version: '2.1.0' }),
-      'workbench/node_modules/khroma/license': 'The MIT License (MIT)\nPermission is hereby granted, free of charge...',
-      'workbench/node_modules/bad-fallback/package.json': JSON.stringify({ name: 'bad-fallback', license: 'SSPL-1.0' }),
+  const dshRuntimeLockfile = {
+    lockfileVersion: 3,
+    packages: {
+      'node_modules/@deepseek-ai/dsh': { license: 'GPL-3.0-only' },
+      'node_modules/@deepseek-ai/libreoffice-kit': { license: 'GPL-3.0-only' },
+      'node_modules/unexpected-lgpl': { license: 'LGPL-3.0-or-later' },
+      'node_modules/unexpected-mpl': { license: 'MPL-2.0' },
     },
-    (root) => {
-      const res = scanBaseCompliance({ root });
-      assert.equal(res.ok, false);
-      const licViolations = res.violations.filter((v) => v.rule === 'license-forbidden');
-      const snippets = licViolations.map((v) => `${v.snippet} ${v.message}`).join('\n');
-
-      assert.equal(licViolations.length, 7, `expected 7 npm license violations, got: ${JSON.stringify(licViolations)}`);
-      assert.match(snippets, /bad-gpl/);
-      assert.match(snippets, /bad-gplv3/);
-      assert.match(snippets, /bad-mpl/);
-      assert.match(snippets, /bad-see/);
-      assert.match(snippets, /bad-or/);
-      assert.match(snippets, /bad-unlicensed/);
-      assert.match(snippets, /bad-fallback/);
-      assert.doesNotMatch(snippets, /good-mit|good-unlicense|good-or|dev-gpl|khroma/);
-    },
-  );
-});
-
-test('license-forbidden: rejects a non-MIT or missing dsh license declaration without installed packages', () => {
-  for (const entry of [{ license: 'GPL-3.0-only' }, {}, undefined]) {
-    withFixture(
-      {
-        'THIRD_PARTY_NOTICES.md': readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8'),
-        'packaging/dsh-runtime/package-lock.json': JSON.stringify({
-          lockfileVersion: 3,
-          packages: {
-            'node_modules/@deepseek-ai/dsh': entry,
-          },
-        }),
-      },
-      (root) => {
-        const report = scanBaseCompliance({ root });
-        const violations = report.violations.filter(v => v.rule === 'license-forbidden');
-        assert.equal(violations.length, 1);
-        assert.ok(violations.every(v => v.file === 'packaging/dsh-runtime/package-lock.json'));
-        assert.match(violations[0].snippet, /@deepseek-ai\/dsh/);
-      },
-    );
-  }
-});
-
-test('dsh attribution: requires upstream identity, copyright and MIT terms in the notices without installed packages', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  const runtime = {
-    'packaging/dsh-runtime/package-lock.json': JSON.stringify({
-      lockfileVersion: 3,
-      packages: { 'node_modules/@deepseek-ai/dsh': { license: 'MIT' } },
-    }),
   };
-  withFixture({ ...runtime, 'THIRD_PARTY_NOTICES.md': notices }, root => {
-    assert.equal(scanBaseCompliance({ root }).ok, true);
+  const baseFiles = {
+    'workbench/package-lock.json': JSON.stringify(workbenchLockfile, null, 2),
+    'apps/desktop/package-lock.json': JSON.stringify(workbenchLockfile, null, 2),
+    'packaging/dsh-runtime/package-lock.json': JSON.stringify(dshRuntimeLockfile, null, 2),
+    'packaging/forma-runtime/forma-standalone.json': JSON.stringify(
+      { version: '9.9.9', license: 'GPL-3.0-only', targets: {} },
+      null,
+      2,
+    ),
+    'vendor/thoughtdag/LICENSE': 'GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n',
+    '.venv/lib/python3.13/site-packages/lxml-5.3.0.dist-info/METADATA': [
+      'Metadata-Version: 2.1',
+      'Name: lxml',
+      'License: GPL-3.0',
+      '',
+      'lxml',
+    ].join('\n'),
+    'workbench/src/licensed.ts': '// Licensed under GPL-3.0-or-later and MPL-2.0\nexport const ok = true;\n',
+    '.dsh/skills/example/SKILL.md': 'References CC BY-NC 4.0 and GNU General Public License v3.\n',
+  };
+
+  // Missing THIRD_PARTY_NOTICES.md produces zero violations
+  withFixture(baseFiles, (root) => {
+    const res = scanBaseCompliance({ root });
+    assert.equal(res.ok, true, `expected zero violations without THIRD_PARTY_NOTICES.md, got: ${JSON.stringify(res.violations)}`);
+    assert.deepEqual(res.violations, []);
   });
-});
 
-test('license-forbidden: scans dsh-runtime transitive deps with explicit allowlist and rejects unexempted copyleft', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  // Modified / stripped THIRD_PARTY_NOTICES.md produces zero violations
+  withFixture({ ...baseFiles, 'THIRD_PARTY_NOTICES.md': '# Modified notices\n' }, (root) => {
+    const res = scanBaseCompliance({ root });
+    assert.equal(res.ok, true, `expected zero violations with modified THIRD_PARTY_NOTICES.md, got: ${JSON.stringify(res.violations)}`);
+    assert.deepEqual(res.violations, []);
+  });
+
+  // Non-license guardrails (e.g. network-private-host) still run on packaging/forma-runtime/
   withFixture(
     {
-      'THIRD_PARTY_NOTICES.md': notices,
-      'packaging/dsh-runtime/package-lock.json': JSON.stringify({
-        lockfileVersion: 3,
-        packages: {
-          'node_modules/@deepseek-ai/dsh': { license: 'MIT' },
-          'node_modules/@deepseek-ai/libreoffice-kit': { license: 'MPL-2.0' },
-          'node_modules/@img/sharp-libvips-darwin-arm64': { license: 'LGPL-3.0-or-later' },
-          'node_modules/dev-gpl': { license: 'GPL-3.0-only', dev: true },
-        },
+      'packaging/forma-runtime/forma-standalone.json': JSON.stringify({
+        license: 'GPL-3.0-or-later',
+        url: 'http://192.168.1.99:8000/forma.tar.gz',
       }),
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, true, JSON.stringify(report.violations));
-    },
-  );
-
-  // Unexempted package or relicensed exempted package fails closed
-  withFixture(
-    {
-      'THIRD_PARTY_NOTICES.md': notices,
-      'packaging/dsh-runtime/package-lock.json': JSON.stringify({
-        lockfileVersion: 3,
-        packages: {
-          'node_modules/@deepseek-ai/dsh': { license: 'MIT' },
-          'node_modules/@deepseek-ai/libreoffice-kit': { license: 'GPL-3.0-only' },
-          'node_modules/unexpected-lgpl': { license: 'LGPL-3.0-or-later' },
-        },
-      }),
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      const violations = report.violations.filter(v => v.rule === 'license-forbidden');
-      assert.equal(violations.length, 2, JSON.stringify(violations));
-      assert.match(violations.map(v => v.snippet).join('\n'), /libreoffice-kit.*GPL-3\.0-only/);
-      assert.match(violations.map(v => v.snippet).join('\n'), /unexpected-lgpl.*LGPL-3\.0-or-later/);
-    },
-  );
-});
-
-test('dsh attribution: requires upstream identity, copyright and MIT terms in the notices without installed packages (negative cases)', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  const runtime = {
-    'packaging/dsh-runtime/package-lock.json': JSON.stringify({
-      lockfileVersion: 3,
-      packages: { 'node_modules/@deepseek-ai/dsh': { license: 'MIT' } },
-    }),
-  };
-  const brokenNotices = [
-    undefined,
-    '',
-    ...[
-      /@deepseek-ai\/dsh/g,
-      /https:\/\/github.com\/deepseek-ai\/deepseek-harness/g,
-      /Copyright \(c\) 2026 DeepSeek/g,
-      /License: MIT/g,
-      /Permission is hereby granted, free of charge/g,
-      /The above copyright notice and this permission notice/g,
-      /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY/g,
-      /AUTHORS OR COPYRIGHT HOLDERS BE LIABLE/g,
-    ].map(pattern => notices.replace(pattern, 'REMOVED')),
-  ];
-  for (const broken of brokenNotices) {
-    withFixture({ ...runtime, ...(broken === undefined ? {} : { 'THIRD_PARTY_NOTICES.md': broken }) }, root => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, false);
-      assert.deepEqual(report.violations.map(v => [v.rule, v.file]), [
-        ['license-attribution', 'THIRD_PARTY_NOTICES.md'],
-      ]);
-    });
-  }
-});
-
-test('license-forbidden: checks base Python METADATA headers only and source CC-BY-NC / ARS', () => {
-  withFixture(
-    {
-      '.venv/lib/python3.13/site-packages/numpy-2.5.5.dist-info/METADATA': [
-        'Metadata-Version: 2.1',
-        'Name: numpy',
-        'License-Expression: BSD-3-Clause AND MIT',
-        '',
-        'This README body mentions GPL in a historical note and must not trigger.',
-      ].join('\n'),
-      '.venv/lib/python3.13/site-packages/lxml-5.3.0.dist-info/METADATA': [
-        'Metadata-Version: 2.1',
-        'Name: lxml',
-        'License: GPL-3.0',
-        '',
-        'lxml',
-      ].join('\n'),
-      '.venv/lib/python3.13/site-packages/unrelated_pkg-1.0.0.dist-info/METADATA': [
-        'Metadata-Version: 2.1',
-        'Name: unrelated-pkg',
-        'License: GPL-3.0',
-        '',
-        'not a base runtime dep',
-      ].join('\n'),
-      '.dsh/skills/paper-draft/SKILL.md': 'Do not use CC BY-NC 4.0 or academic-research-suite here.\n',
     },
     (root) => {
       const res = scanBaseCompliance({ root });
       assert.equal(res.ok, false);
-      const lic = res.violations.filter((v) => v.rule === 'license-forbidden');
-      assert.equal(lic.length, 2, `expected 2 violations (lxml + SKILL.md), got: ${JSON.stringify(lic)}`);
-      assert.equal(lic.some((v) => v.file.includes('lxml-5.3.0.dist-info/METADATA')), true);
-      assert.equal(lic.some((v) => v.file === '.dsh/skills/paper-draft/SKILL.md'), true);
+      assert.deepEqual(
+        res.violations.map((v) => `${v.file}:${v.rule}`),
+        ['packaging/forma-runtime/forma-standalone.json:network-private-host'],
+      );
     },
   );
 });
@@ -485,23 +362,11 @@ test('domain-neutral-base: permits generic evidence metadata, figures and histor
   });
 });
 
-test('CLI supports --root, --scope, --json, and --report-only vs strict exit code with clean package-lock.json', () => {
-  const cleanLockfile = {
-    name: 'workbench',
-    lockfileVersion: 3,
-    packages: {
-      '': { name: 'workbench', license: 'MIT' },
-      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
-      'node_modules/good-apache': { version: '2.0.0', license: 'Apache-2.0' },
-      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
-    },
-  };
-
+test('CLI supports --root, --scope, --json, and --report-only vs strict exit code', () => {
   withFixture(
     {
       'workbench/src/violating.ts': "export const id = 'ZmHSP40';\n",
       'workbench/src/clean.ts': 'export const id = 1;\n',
-      'workbench/package-lock.json': JSON.stringify(cleanLockfile, null, 2),
     },
     (root) => {
       // Strict mode exits 1
@@ -517,11 +382,10 @@ test('CLI supports --root, --scope, --json, and --report-only vs strict exit cod
       const strictReport = JSON.parse(strictStdout);
       assert.equal(strictReport.ok, false);
       assert.equal(strictReport.scannedFiles, 2);
-      assert.equal(strictReport.scannedDependencies.npm, 2);
       assert.equal(strictReport.violations.length, 1);
       assert.equal(strictReport.violations[0].rule, 'maize-domain-hardcode');
 
-      // --report-only exits 0 and confirms zero license-forbidden violations on clean lockfile
+      // --report-only exits 0 while preserving violation details
       const reportOut = execFileSync(
         process.execPath,
         [SCRIPT_PATH, '--root', root, '--report-only', '--json'],
@@ -532,16 +396,9 @@ test('CLI supports --root, --scope, --json, and --report-only vs strict exit cod
       assert.equal(reportJson.ok, false);
       assert.equal(Array.isArray(reportJson.violations), true);
       assert.equal(reportJson.scannedFiles, 2);
-      assert.equal(reportJson.scannedDependencies.npm, 2);
       assert.equal(reportJson.violations.length, 1);
-      assert.deepEqual(
-        reportJson.violations.filter(
-          (v) => v.rule === 'license-forbidden' && v.file === 'workbench/package-lock.json',
-        ),
-        [],
-      );
 
-      // --scope targeting clean file exits 0 even in strict mode when lockfile is clean
+      // --scope targeting clean file exits 0 even in strict mode
       const scopedOut = execFileSync(
         process.execPath,
         [SCRIPT_PATH, '--root', root, '--scope', 'workbench/src/clean.ts', '--json'],
@@ -550,68 +407,7 @@ test('CLI supports --root, --scope, --json, and --report-only vs strict exit cod
       const scopedJson = JSON.parse(scopedOut);
       assert.equal(scopedJson.ok, true);
       assert.equal(scopedJson.scannedFiles, 1);
-      assert.equal(scopedJson.scannedDependencies.npm, 2);
       assert.equal(scopedJson.violations.length, 0);
-    },
-  );
-});
-
-test('CLI smoke test (--root, --scope, --report-only, --json) reports license-forbidden violations from synthetic package-lock.json', () => {
-  const violatingLockfile = {
-    name: 'workbench',
-    lockfileVersion: 3,
-    packages: {
-      '': { name: 'workbench', license: 'MIT' },
-      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
-      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
-      'node_modules/bad-gpl': { version: '1.0.0', license: 'GPL-3.0-only' },
-    },
-  };
-
-  withFixture(
-    {
-      'workbench/src/clean.ts': 'export const ok = true;\n',
-      'workbench/package-lock.json': JSON.stringify(violatingLockfile, null, 2),
-    },
-    (root) => {
-      // Strict CLI exits 1 on forbidden production npm license even when --scope targets a clean source file
-      let strictExit = 0;
-      let strictStdout = '';
-      try {
-        execFileSync(
-          process.execPath,
-          [SCRIPT_PATH, '--root', root, '--scope', 'workbench/src/clean.ts', '--json'],
-          { encoding: 'utf8' },
-        );
-      } catch (err) {
-        strictExit = err.status;
-        strictStdout = err.stdout;
-      }
-      assert.equal(strictExit, 1);
-      const strictReport = JSON.parse(strictStdout);
-      assert.equal(strictReport.ok, false);
-      assert.equal(strictReport.scannedFiles, 1);
-      assert.equal(strictReport.scannedDependencies.npm, 2);
-      assert.deepEqual(
-        strictReport.violations.map((v) => `${v.file}:${v.rule}`),
-        ['workbench/package-lock.json:license-forbidden'],
-      );
-      assert.match(strictReport.violations[0].snippet, /bad-gpl/);
-
-      // --report-only --json exits 0 while preserving the lockfile license violation
-      const reportStdout = execFileSync(
-        process.execPath,
-        [SCRIPT_PATH, '--root', root, '--report-only', '--json'],
-        { encoding: 'utf8' },
-      );
-      const report = JSON.parse(reportStdout);
-      assert.equal(report.ok, false);
-      assert.equal(report.scannedFiles, 1);
-      assert.equal(report.scannedDependencies.npm, 2);
-      assert.equal(report.violations.length, 1);
-      assert.equal(report.violations[0].rule, 'license-forbidden');
-      assert.equal(report.violations[0].file, 'workbench/package-lock.json');
-      assert.match(report.violations[0].snippet, /bad-gpl/);
     },
   );
 });
@@ -814,253 +610,6 @@ test('duplicate-adr-prefix: flags colliding 4-digit ADR prefixes deterministical
       );
       assert.match(dupes[0].message, /0017/);
       assert.match(dupes[1].message, /0018/);
-    },
-  );
-});
-
-const VALID_FORMA_MANIFEST = {
-  schemaVersion: 1,
-  upstreamRepo: 'wrong-nebula/forma',
-  distributionRepo: 'GoooIce/forma',
-  version: '0.4.6',
-  tag: 'v0.4.6',
-  commit: '8d9642ae39773206580db5689ce049fe3597339b',
-  license: 'GPL-3.0-or-later',
-  distributionBoundary: 'aggregate-standalone-binary',
-  source: {
-    url: 'https://github.com/GoooIce/forma/archive/8d9642ae39773206580db5689ce049fe3597339b.tar.gz',
-    sha256: '30a4965a023214efc23f0b95497d6bcf5dcf02f41d74efc0b64fe62e69bf39ad',
-    filename: 'forma-v0.4.6-source.tar.gz',
-    licenseEntry: 'LICENSE',
-  },
-  targets: {
-    'darwin-arm64': {
-      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-macos-arm64.tar.gz',
-      sha256: 'e0d304d4601eae3ce17e19274fa3f19cf72788a3aae3ff6c37576dab7e6737c0',
-      archiveFormat: 'tar.gz',
-      extractOnly: ['forma'],
-      executable: 'forma',
-      coreIntegrityFiles: ['forma', 'LICENSE'],
-    },
-    'win32-x64': {
-      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-windows-x86_64.zip',
-      sha256: 'ce534dac92dc9df3cc2b4bd629e0807f55abdecd44de162d87c325776ed00709',
-      archiveFormat: 'zip',
-      extractOnly: ['forma.exe'],
-      executable: 'forma.exe',
-      coreIntegrityFiles: ['forma.exe', 'LICENSE'],
-    },
-  },
-};
-
-test('forma-runtime allowlist: accepts exact pinned manifest with complete THIRD_PARTY_NOTICES disclosure', () => {
-  assert.equal(BASE_TARGET_PATHS.packagingFormaRuntimeDir, 'packaging/forma-runtime');
-  assert.equal(BASE_TARGET_PATHS.formaStandaloneManifest, 'packaging/forma-runtime/forma-standalone.json');
-
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, true, JSON.stringify(report.violations));
-      assert.equal(report.scannedDependencies.forma, 1);
-    },
-  );
-});
-
-test('forma-runtime allowlist: fails closed on any tampered manifest field, forma-mcp entry, or extra directory file', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  const clone = () => JSON.parse(JSON.stringify(VALID_FORMA_MANIFEST));
-
-  const tamperedManifests = [
-    ['wrong license', () => { const m = clone(); m.license = 'GPL-3.0-only'; return m; }],
-    ['wrong distributionRepo', () => { const m = clone(); m.distributionRepo = 'evil/forma'; return m; }],
-    ['wrong upstreamRepo', () => { const m = clone(); m.upstreamRepo = 'other/forma'; return m; }],
-    ['wrong version', () => { const m = clone(); m.version = '0.4.7'; return m; }],
-    ['wrong commit', () => { const m = clone(); m.commit = '0'.repeat(40); return m; }],
-    ['wrong boundary', () => { const m = clone(); m.distributionBoundary = 'linked-library'; return m; }],
-    ['unexpected top-level field', () => { const m = clone(); m.extra = true; return m; }],
-    ['forma-mcp in extractOnly', () => { const m = clone(); m.targets['darwin-arm64'].extractOnly = ['forma', 'forma-mcp']; return m; }],
-    ['missing LICENSE in coreIntegrityFiles', () => { const m = clone(); m.targets['win32-x64'].coreIntegrityFiles = ['forma.exe']; return m; }],
-    ['tampered target sha256', () => { const m = clone(); m.targets['darwin-arm64'].sha256 = 'a'.repeat(64); return m; }],
-    ['tampered source sha256', () => { const m = clone(); m.source.sha256 = 'not-a-sha256'; return m; }],
-    ['unexpected target platform', () => {
-      const m = clone();
-      m.targets['linux-x64'] = { ...m.targets['darwin-arm64'] };
-      return m;
-    }],
-  ];
-
-  for (const [label, makeManifest] of tamperedManifests) {
-    withFixture(
-      {
-        'packaging/forma-runtime/forma-standalone.json': JSON.stringify(makeManifest(), null, 2),
-        'THIRD_PARTY_NOTICES.md': notices,
-      },
-      (root) => {
-        const report = scanBaseCompliance({ root });
-        assert.equal(report.ok, false, `expected failure for tampered manifest: ${label}`);
-        const lic = report.violations.filter((v) => v.rule === 'license-forbidden');
-        assert.ok(lic.length >= 1, `expected license-forbidden violation for ${label}: ${JSON.stringify(report.violations)}`);
-        assert.ok(lic.every((v) => v.file === 'packaging/forma-runtime/forma-standalone.json'));
-      },
-    );
-  }
-
-  // Malformed JSON fails closed
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': '{not-valid-json',
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, false);
-      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/forma-standalone.json'));
-    },
-  );
-
-  // Any extra or source file inside packaging/forma-runtime/ fails closed
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': JSON.stringify(VALID_FORMA_MANIFEST, null, 2),
-      'packaging/forma-runtime/unexpected-helper.mjs': 'export const x = 1;\n',
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, false);
-      assert.ok(
-        report.violations.some(
-          (v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/unexpected-helper.mjs',
-        ),
-        JSON.stringify(report.violations),
-      );
-    },
-  );
-});
-
-test('forma-runtime attribution: requires complete Forma GPL-3.0-or-later disclosure and full text in THIRD_PARTY_NOTICES.md', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  const baseFiles = {
-    'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
-  };
-
-  const brokenNotices = [
-    undefined,
-    '',
-    ...[
-      /https:\/\/github\.com\/wrong-nebula\/forma/g,
-      /https:\/\/github\.com\/GoooIce\/forma/g,
-      /8d9642ae39773206580db5689ce049fe3597339b/g,
-      /GPL-3\.0-or-later/g,
-      /forma-v0\.4\.6-source\.tar\.gz/g,
-      /GNU GENERAL PUBLIC LICENSE/g,
-      /Version 3, 29 June 2007/g,
-      /END OF TERMS AND CONDITIONS/g,
-    ].map((pattern) => notices.replace(pattern, 'REMOVED')),
-  ];
-
-  for (const broken of brokenNotices) {
-    withFixture(
-      { ...baseFiles, ...(broken === undefined ? {} : { 'THIRD_PARTY_NOTICES.md': broken }) },
-      (root) => {
-        const report = scanBaseCompliance({ root });
-        assert.equal(report.ok, false);
-        assert.deepEqual(
-          report.violations.map((v) => [v.rule, v.file]),
-          [['license-attribution', 'THIRD_PARTY_NOTICES.md']],
-        );
-      },
-    );
-  }
-});
-
-test('forma-runtime exemption never relaxes MIT source, skill, or npm copyleft bans', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
-      'THIRD_PARTY_NOTICES.md': notices,
-      'apps/desktop/src/forma-leak.mjs': '// Licensed under GPL-3.0-or-later\nexport const x = 1;\n',
-      'workbench/dsh/forma-leak.mjs': '// GNU General Public License v3\nexport const y = 2;\n',
-      '.dsh/skills/forma/SKILL.md': 'Copied from upstream GPL-3.0-or-later skill.\n',
-      'workbench/package-lock.json': JSON.stringify({
-        name: 'workbench',
-        lockfileVersion: 3,
-        packages: {
-          '': { name: 'workbench', license: 'MIT' },
-          'node_modules/forma-gpl-dep': { version: '1.0.0', license: 'GPL-3.0-or-later' },
-        },
-      }),
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root });
-      assert.equal(report.ok, false);
-      const licFiles = report.violations
-        .filter((v) => v.rule === 'license-forbidden')
-        .map((v) => v.file)
-        .sort();
-      assert.deepEqual(licFiles, [
-        '.dsh/skills/forma/SKILL.md',
-        'apps/desktop/src/forma-leak.mjs',
-        'workbench/dsh/forma-leak.mjs',
-        'workbench/package-lock.json',
-      ]);
-    },
-  );
-});
-
-test('scoped compliance check on packaging/forma-runtime routes manifest through scanFormaRuntimeCompliance without false positives while still scanning unexpected files', () => {
-  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
-
-  // 1. Clean scoped check on directory and exact manifest path exits with zero violations
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const dirReport = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
-      assert.equal(dirReport.ok, true, JSON.stringify(dirReport.violations));
-      assert.deepEqual(dirReport.violations, []);
-      assert.equal(dirReport.scannedDependencies.forma, 1);
-
-      const fileReport = scanBaseCompliance({ root, scope: ['packaging/forma-runtime/forma-standalone.json'] });
-      assert.equal(fileReport.ok, true, JSON.stringify(fileReport.violations));
-      assert.deepEqual(fileReport.violations, []);
-      assert.equal(fileReport.scannedDependencies.forma, 1);
-    },
-  );
-
-  // 2. Tampered manifest under scoped check still fails closed via scanFormaRuntimeCompliance
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': JSON.stringify({ ...VALID_FORMA_MANIFEST, license: 'GPL-3.0-only' }, null, 2),
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
-      assert.equal(report.ok, false);
-      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/forma-standalone.json'));
-    },
-  );
-
-  // 3. Unexpected non-manifest file inside packaging/forma-runtime/ still gets scanned by BOTH scanSourceFile and scanFormaRuntimeCompliance
-  withFixture(
-    {
-      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
-      'packaging/forma-runtime/unexpected.mjs': "const leaked = 'http://192.168.1.99:8000';\n",
-      'THIRD_PARTY_NOTICES.md': notices,
-    },
-    (root) => {
-      const report = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
-      assert.equal(report.ok, false);
-      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/unexpected.mjs'));
-      assert.ok(report.violations.some((v) => v.rule === 'network-private-host' && v.file === 'packaging/forma-runtime/unexpected.mjs'));
     },
   );
 });
