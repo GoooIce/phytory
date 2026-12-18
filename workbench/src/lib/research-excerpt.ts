@@ -14,6 +14,7 @@ import {
   queuePendingExcerpt,
   type PendingExcerptRecord,
 } from './pending-excerpts.ts';
+import { ensureWorkspacePhytoryInitialized } from './phytory-init-gate.ts';
 
 export const SOURCE_TEXT_EXCERPT_KINDS = new Set<SourceTextExcerptKind>([
   'source-text',
@@ -173,6 +174,52 @@ export function buildSourceHighlightFromExcerpt(
   };
 }
 
+export async function persistSourceExcerptWithPhytoryGate(
+  projectId: string,
+  workspaceId: string,
+  record: PendingExcerptRecord,
+  options?: {
+    ensurePhytoryInitialized?: (wsId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
+    persistExcerpt?: typeof persistExcerptToHost;
+  },
+): Promise<{ status: 'persisted' | 'cancelled' | 'pending' | 'rejected'; relativePath?: string }> {
+  const gate = options?.ensurePhytoryInitialized
+    ? await options.ensurePhytoryInitialized(workspaceId)
+    : await ensureWorkspacePhytoryInitialized({
+        workspaceId,
+        action: 'source-excerpt',
+      });
+  if (!gate.ok) {
+    if (gate.status === 'error' && gate.error) {
+      useWorkbench.getState().notify('error', gate.error);
+    }
+    patchExcerptNodePersistence(record.excerptId, { persistenceStatus: 'unbound' }, { projectId });
+    return { status: 'cancelled' };
+  }
+  const persistFn = options?.persistExcerpt ?? persistExcerptToHost;
+  try {
+    const result = await persistFn(workspaceId, record);
+    if (result.ok) {
+      patchExcerptNodePersistence(record.excerptId, {
+        persistedPath: result.relativePath,
+        workspaceId,
+        persistenceStatus: 'persisted',
+      }, { projectId });
+      return { status: 'persisted', relativePath: result.relativePath };
+    }
+    if (!result.rejected) {
+      await queuePendingExcerpt(record).catch(() => {});
+      patchExcerptNodePersistence(record.excerptId, { workspaceId, persistenceStatus: 'pending' }, { projectId });
+      return { status: 'pending' };
+    }
+    return { status: 'rejected' };
+  } catch {
+    await queuePendingExcerpt(record).catch(() => {});
+    patchExcerptNodePersistence(record.excerptId, { workspaceId, persistenceStatus: 'pending' }, { projectId });
+    return { status: 'pending' };
+  }
+}
+
 function scheduleExcerptPersistence(
   projectId: string,
   sourceNodeId: string,
@@ -184,6 +231,10 @@ function scheduleExcerptPersistence(
     void queuePendingExcerpt(record).then(() => {
       patchExcerptNodePersistence(record.excerptId, { persistenceStatus: 'unbound' }, { projectId });
     }).catch(() => {});
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    void persistSourceExcerptWithPhytoryGate(projectId, workspaceId, record);
     return;
   }
   void persistExcerptToHost(workspaceId, record).then(result => {

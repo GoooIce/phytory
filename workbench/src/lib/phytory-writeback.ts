@@ -47,6 +47,10 @@ import {
   updatePhytoryWorkItem,
   type UpdateWorkItemInput,
 } from './phytory-work-client.ts';
+import {
+  ensureWorkspacePhytoryInitialized,
+  type PhytoryInitActionKind,
+} from './phytory-init-gate.ts';
 import type { WorkspaceBindingCoordinator } from './workspace-binding-coordinator.ts';
 
 const WORK_KIND_LABELS: Record<WorkItemKind, string> = {
@@ -873,6 +877,10 @@ export interface WorkItemWritebackControllerDeps<
   nextFocusNonce: (state: { focusRequest: { id: string; nonce: number } | null; focusHandledNonce: number }) => number;
   writeHiddenWorkItemIds?: (projectId: string | null, ids: string[]) => void;
   client?: Partial<WorkItemWritebackClient>;
+  ensurePhytoryInitialized?: (input: {
+    workspaceId: string;
+    action: PhytoryInitActionKind;
+  }) => Promise<{ ok: boolean; status?: string; error?: string }>;
 }
 
 export interface WorkItemCanvasWritebackController {
@@ -1300,12 +1308,24 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     deps.getState().notify('info', '已永久删除所选工作项的磁盘 .md 真源文件');
   };
 
+  const ensurePhytory = deps.ensurePhytoryInitialized
+    ?? ((input: { workspaceId: string; action: PhytoryInitActionKind }) =>
+      ensureWorkspacePhytoryInitialized({
+        workspaceId: input.workspaceId,
+        action: input.action,
+        getCachedSnapshot: () => deps.getState().phytorySnapshot,
+        fetchSnapshot: (targetWsId) => client.fetchPhytorySnapshot(targetWsId),
+        adoptSnapshot: (targetWsId, snap) => {
+          deps.getCoordinator().adoptWorkItemSnapshot(targetWsId, snap);
+        },
+      }));
+
   const openPromotionPrompt = (sourceNodeId: string): void => {
     const state = deps.getState();
     if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
     const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
     if (!sourceNode || sourceNode.data.archived || isWorkItemProjectionNode(sourceNode)) return;
-    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+    if (!state.phytoryWorkspaceId) {
       state.openWorkspaceInitPrompt({
         command: 'init-workspace',
         reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
@@ -1313,7 +1333,27 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
       });
       return;
     }
-    deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+    if (state.phytorySnapshot?.initialized === true && state.phytorySnapshot.workspaceId === state.phytoryWorkspaceId) {
+      deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+      return;
+    }
+    const capturedProjectId = state.projectId;
+    const capturedWsId = state.phytoryWorkspaceId;
+    const capturedEpoch = state.bindingEpoch;
+    void ensurePhytory({ workspaceId: capturedWsId, action: 'promote' }).then((gate) => {
+      if (!gate.ok) {
+        if (gate.status === 'error' && gate.error) {
+          deps.getState().notify('error', gate.error);
+        }
+        return;
+      }
+      const latest = deps.getState();
+      if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, capturedWsId, capturedEpoch)) return;
+      if (!canWriteGraph(latest, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
+      const latestSource = latest.nodes.find((node) => node.id === sourceNodeId);
+      if (!latestSource || latestSource.data.archived || isWorkItemProjectionNode(latestSource)) return;
+      deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+    });
   };
 
   const closePromotionPrompt = (): void => {
@@ -1323,14 +1363,32 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
   const openTriageCreatePrompt = (): void => {
     const state = deps.getState();
     if (!canWriteGraph(state, 'graph-edit').ok) return;
-    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+    if (!state.phytoryWorkspaceId) {
       state.openWorkspaceInitPrompt({
         command: 'triage',
         reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先绑定本地工作区目录并完成初始化。',
       });
       return;
     }
-    deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+    if (state.phytorySnapshot?.initialized === true && state.phytorySnapshot.workspaceId === state.phytoryWorkspaceId) {
+      deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+      return;
+    }
+    const capturedProjectId = state.projectId;
+    const capturedWsId = state.phytoryWorkspaceId;
+    const capturedEpoch = state.bindingEpoch;
+    void ensurePhytory({ workspaceId: capturedWsId, action: 'triage' }).then((gate) => {
+      if (!gate.ok) {
+        if (gate.status === 'error' && gate.error) {
+          deps.getState().notify('error', gate.error);
+        }
+        return;
+      }
+      const latest = deps.getState();
+      if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, capturedWsId, capturedEpoch)) return;
+      if (!canWriteGraph(latest, 'graph-edit').ok) return;
+      deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+    });
   };
 
   const closeTriageCreatePrompt = (): void => {
@@ -1455,6 +1513,15 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
       targetNodeIds: [input.sourceNodeId],
     };
     const coordinator = deps.getCoordinator();
+    if (state.phytorySnapshot?.initialized !== true || state.phytorySnapshot.workspaceId !== wsId) {
+      const gate = await ensurePhytory({ workspaceId: wsId, action: 'promote' });
+      if (!gate.ok) {
+        return { ok: false, ...(gate.error ? { error: gate.error } : {}) };
+      }
+      if (!coordinator.isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) {
+        return { ok: false, error: '当前画布或工作区已切换，已取消写入' };
+      }
+    }
 
     try {
       if (input.targetKind === 'triage') {

@@ -1184,6 +1184,7 @@ export function ReportStageCard({
                 className={`wb-stage-overflow-item${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
                 data-report-save-view={card.viewId ?? card.id}
                 disabled={!workspaceId || viewVersionMeta?.saving === true}
+                title={!workspaceId ? (isEn ? 'Assign a workspace to save this view' : '先归属工作区后即可保存为工作区视图') : undefined}
                 onClick={() => onSaveToWorkspaceViews(card)}
               >
                 {actionLabels.saveView({

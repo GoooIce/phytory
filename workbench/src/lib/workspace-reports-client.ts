@@ -145,6 +145,8 @@ export interface WorkspaceReportSaveViewRequest {
   viewId: string;
   view: Record<string, unknown>;
   confirmed: boolean;
+  /** Optional confined session sandbox scope (`__session__:<sessionId>`) to migrate micro-app files from. */
+  sourceScopeId?: string;
 }
 
 export interface WorkspaceReportSaveViewResult {
@@ -733,6 +735,9 @@ export function createHttpWorkspaceReportsTransport(
             viewId,
             view: request.view,
             confirmed: true,
+            ...(typeof request.sourceScopeId === 'string' && request.sourceScopeId.trim()
+              ? { sourceScopeId: request.sourceScopeId.trim() }
+              : {}),
           }),
           ...(saveOptions.signal ? { signal: saveOptions.signal } : {}),
         });

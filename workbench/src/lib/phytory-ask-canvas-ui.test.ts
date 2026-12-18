@@ -43,6 +43,13 @@ type AskCanvasUiHarness = Record<string, unknown> & {
       pendingText?: string;
       sourceNodeId?: string;
     } | null;
+    phytoryInitConfirm?: {
+      workspaceId: string;
+      workspacePath: string;
+      action: string;
+      actionLabel: string;
+      reason: string;
+    } | null;
     draftTextPreserved: string | undefined;
   }>;
   runComposerSaveGate: (input: {
@@ -75,6 +82,13 @@ type AskCanvasUiHarness = Record<string, unknown> & {
       reason: string;
       pendingText?: string;
       sourceNodeId?: string;
+    } | null;
+    phytoryInitConfirm?: {
+      workspaceId: string;
+      workspacePath: string;
+      action: string;
+      actionLabel: string;
+      reason: string;
     } | null;
     nodeCount: number;
     edgeCount: number;
@@ -120,6 +134,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import { CanvasEmptyOverlay, EmptyCanvasTipsCarousel } from '../canvas/EmptyCanvasTipsCarousel.tsx';
     import { commitComposerWithWorkspaceGate } from '../canvas/CanvasQuestionComposer.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
+    import { usePhytoryInitConfirmStore } from './phytory-init-gate.ts';
     import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { executeDraftSubmitWithGates, stopCanvasTurnForDeletion } from './canvas-turn/index.ts';
     import { createTestCanvasTurnEnv } from './test-adapters.ts';
@@ -358,8 +373,9 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         });
       };
       let result;
+      let phytoryInitConfirm = null;
       try {
-        result = await executeDraftSubmitWithGates({
+        const submitPromise = executeDraftSubmitWithGates({
           nodeId,
           text,
           effectiveWorkspaceId: workspaceId ?? undefined,
@@ -368,15 +384,34 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
           materials: env.materials,
           executionJournal: env.executionJournal,
         });
+        if (workspaceId && !initialized && /^\\/(handoff|to-spec|triage|wayfinder|init-workspace)\\b/i.test(text.trim())) {
+          for (let i = 0; i < 20 && !usePhytoryInitConfirmStore.getState().pending; i += 1) {
+            await new Promise((r) => setTimeout(r, 5));
+          }
+          const pending = usePhytoryInitConfirmStore.getState().pending;
+          if (pending) {
+            phytoryInitConfirm = {
+              workspaceId: pending.workspaceId,
+              workspacePath: pending.workspacePath,
+              action: pending.action,
+              actionLabel: pending.actionLabel,
+              reason: pending.reason,
+            };
+            usePhytoryInitConfirmStore.getState().cancelPending();
+          }
+        }
+        result = await submitPromise;
         const after = env.store.store.getState();
         const draftNode = after.nodes.find((n) => n.id === nodeId);
         return {
           status: result.status,
           gated: result.status === 'blocked-workspace',
           workspaceInitPrompt: after.workspaceInitPrompt,
+          phytoryInitConfirm,
           draftTextPreserved: draftNode?.data.questionDraft?.branchDraftText ?? draftNode?.data.questionDraft?.question,
         };
       } finally {
+        usePhytoryInitConfirmStore.getState().reset();
         await stopCanvasTurnForDeletion({ track: 'dsh', nodeId, projectId: 'proj-draft-gate', store: env.store, host: env.host }).catch(() => {});
         globalThis.fetch = origFetch;
         env.dispose();
@@ -560,7 +595,29 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
       const beforeNodeIds = new Set(useWorkbench.getState().nodes.map((n) => n.id));
       const beforeEdgeIds = new Set(useWorkbench.getState().edges.map((e) => e.id));
 
-      await activatePhytoryRouteEntry(nodeId, entry);
+      let phytoryInitConfirm = null;
+      try {
+        const clickPromise = activatePhytoryRouteEntry(nodeId, entry);
+        if (workspaceId && !initialized && entry.actionKind === 'work-item') {
+          for (let i = 0; i < 20 && !usePhytoryInitConfirmStore.getState().pending; i += 1) {
+            await new Promise((r) => setTimeout(r, 5));
+          }
+          const pending = usePhytoryInitConfirmStore.getState().pending;
+          if (pending) {
+            phytoryInitConfirm = {
+              workspaceId: pending.workspaceId,
+              workspacePath: pending.workspacePath,
+              action: pending.action,
+              actionLabel: pending.actionLabel,
+              reason: pending.reason,
+            };
+            usePhytoryInitConfirmStore.getState().cancelPending();
+          }
+        }
+        await clickPromise;
+      } finally {
+        usePhytoryInitConfirmStore.getState().reset();
+      }
 
       const after = useWorkbench.getState();
       const spawned = after.nodes.find((n) => !beforeNodeIds.has(n.id)) ?? null;
@@ -572,6 +629,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
 
       return {
         workspaceInitPrompt: after.workspaceInitPrompt,
+        phytoryInitConfirm,
         nodeCount: after.nodes.length,
         edgeCount: after.edges.length,
         spawnedNode: spawned
@@ -731,15 +789,17 @@ test('PhytoryRouterCard Push Right gates work-item on unbound/uninitialized canv
     draftInput: true,
   });
 
-  // 3. Bound-uninitialized workspace + work-item entry -> opens workspaceInitPrompt for `.phytory/` init
+  // 3. Bound-uninitialized workspace + work-item entry -> opens lightweight `.phytory/` confirmation (ADR-0038 Clause 4)
   const uninitWork = await harness.runRouterEntryClick({
     nodeId: 'thought-root',
     entry: triageEntry,
     workspaceId: 'ws-1',
     initialized: false,
   });
-  assert.equal(uninitWork.workspaceInitPrompt?.command, '/triage');
-  assert.match(uninitWork.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+  assert.equal(uninitWork.workspaceInitPrompt, null);
+  assert.equal(uninitWork.phytoryInitConfirm?.workspaceId, 'ws-1');
+  assert.equal(uninitWork.phytoryInitConfirm?.actionLabel, '/triage');
+  assert.match(uninitWork.phytoryInitConfirm?.reason ?? '', /\.phytory\//);
   assert.equal(uninitWork.nodeCount, 1);
 
   // 4. Bound-uninitialized workspace + methodology-thought entry -> spawns right Thought Node without gating
@@ -908,8 +968,10 @@ test('executeDraftSubmitWithGates never blocks ordinary draft sends with workspa
   });
   assert.equal(boundHandoff.gated, true);
   assert.equal(boundHandoff.status, 'blocked-workspace');
-  assert.equal(boundHandoff.workspaceInitPrompt?.command, 'handoff');
-  assert.match(boundHandoff.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+  assert.equal(boundHandoff.workspaceInitPrompt, null);
+  assert.equal(boundHandoff.phytoryInitConfirm?.workspaceId, 'ws-1');
+  assert.equal(boundHandoff.phytoryInitConfirm?.action, 'handoff');
+  assert.match(boundHandoff.phytoryInitConfirm?.reason ?? '', /\.phytory\//);
   assert.equal(boundHandoff.draftTextPreserved, '/handoff 准备进入规格冻结');
 });
 

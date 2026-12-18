@@ -30,6 +30,7 @@ import {
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import type { StageEntityCitePayload } from './stage-blocks.tsx';
@@ -202,8 +203,7 @@ export function ReportFocusedView({
       && !presentationMode
       && artifactBusyAction === null
       && !isSavingArtifactView
-      && effectiveSaveWorkspaceId
-      && !isArtifactSessionSandbox,
+      && effectiveSaveWorkspaceId,
   );
 
   const handleArtifactRollback = useCallback(async () => {
@@ -242,6 +242,16 @@ export function ReportFocusedView({
     }
     setArtifactBusyAction('save');
     try {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: effectiveSaveWorkspaceId,
+        action: 'save-view',
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          useWorkbench.getState().notify('error', initGate.error);
+        }
+        return;
+      }
       const res = await activeStageStore.getState().saveStageViewToWorkspace(
         effectiveSaveWorkspaceId,
         effectiveArtifactViewId,
@@ -254,6 +264,7 @@ export function ReportFocusedView({
           entry: generativeArtifactRef.entry,
           revision: effectiveArtifactRevision,
           hash: effectiveArtifactInspection?.hash,
+          ...(isArtifactSessionSandbox ? { sourceScopeId: generativeArtifactRef.scopeId } : {}),
         },
       );
       if (res.ok) {
@@ -277,6 +288,7 @@ export function ReportFocusedView({
     generativeArtifactRef,
     canSaveArtifactView,
     effectiveSaveWorkspaceId,
+    isArtifactSessionSandbox,
     onSaveToWorkspaceViews,
     card,
     activeStageStore,
@@ -469,8 +481,8 @@ export function ReportFocusedView({
                         data-artifact-save-view={generativeArtifactRef.artifactId}
                         disabled={!canSaveArtifactView}
                         title={
-                          isArtifactSessionSandbox
-                            ? (isEn ? 'Bind a workspace to persist saved views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                          !effectiveSaveWorkspaceId
+                            ? (isEn ? 'Assign a workspace to persist saved views to .phytory/views/' : '先归属工作区后可保存至 .phytory/views/')
                             : (isEn ? 'Save to workspace views (.phytory/views/)' : '保存为工作区视图（.phytory/views/）')
                         }
                         onClick={() => { void handleArtifactSaveView(); }}

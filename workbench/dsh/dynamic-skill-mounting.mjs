@@ -95,6 +95,7 @@ import {
   resolveWorkspaceCwd,
   safeService,
 } from './host-utils.mjs'
+import { isPhytoryInitialized } from './phytory-store.mjs'
 
 export {
   DYNAMIC_SKILL_MODELS_PATH,
@@ -494,6 +495,28 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return null
   }
 
+  async function resolveBoundWorkspacePath(workspaceId) {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) return null
+    const cleanId = workspaceId.trim()
+    const registry = safeService(ctx, 'workspaceRegistry')
+    const ws = typeof registry?.get === 'function' ? registry.get(cleanId) : null
+    if (ws && typeof ws.path === 'string' && ws.path.trim()) {
+      return resolve(ws.path.trim())
+    }
+    if (typeof config.generativeArtifactsService?.resolveScopeRoot === 'function') {
+      try {
+        const resolvedRoot = await config.generativeArtifactsService.resolveScopeRoot(cleanId, { createIfSession: false })
+        if (typeof resolvedRoot === 'string' && resolvedRoot.trim()) {
+          return resolve(resolvedRoot.trim())
+        }
+      } catch {
+        /* fall through */
+      }
+    }
+    const cwd = resolveWorkspaceCwd(ctx, { workspaceId: cleanId, fallbackToProcessCwd: false })
+    return typeof cwd === 'string' && cwd.trim() ? resolve(cwd.trim()) : null
+  }
+
   async function prepareTurnUiContext(request = {}, sessionId = null) {
     const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
       focusedStageViewId: request.focusedStageViewId,
@@ -505,7 +528,14 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       workspaceId: request.workspaceId ?? null,
       sessionId,
     })
-    const sessionSandboxRoot = !boundWorkspaceId && sessionId
+    const boundWorkspacePath = boundWorkspaceId
+      ? await resolveBoundWorkspacePath(boundWorkspaceId)
+      : null
+    const requiresSessionSandbox = Boolean(
+      sessionId
+      && (!boundWorkspaceId || (boundWorkspacePath && !isPhytoryInitialized(boundWorkspacePath))),
+    )
+    const sessionSandboxRoot = requiresSessionSandbox
       ? await ensureUnboundSessionSandboxRoot(sessionId)
       : null
 

@@ -657,13 +657,13 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.match(sessionBoundWithPresetsHtml, /批次吞吐与失败率趋势/);
   assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="tail-latency"/);
 
-  // 4. Session mode All workspaces scope: expanded sidebar has no header workspace chip; collapsed sidebar surfaces 全部工作区 / All workspaces chip
+  // 4. Session mode without concrete workspace: no persistent "Viewing all workspaces" stage banner (ADR-0038 Clause 5)
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);
   assert.doesNotMatch(sessionUnboundHeader, /data-session-header-workspace-chip=""/);
   assert.doesNotMatch(sessionUnboundHeader, /未绑定工作区/);
-  assert.match(sessionUnboundHtml, /data-session-unbound-banner=""/);
-  assert.match(sessionUnboundHtml, /data-session-scope-banner="all"/);
-  assert.match(sessionUnboundHtml, /当前为全部工作区视角/);
+  assert.doesNotMatch(sessionUnboundHtml, /data-session-unbound-banner=""/);
+  assert.doesNotMatch(sessionUnboundHtml, /data-session-scope-banner="all"/);
+  assert.doesNotMatch(sessionUnboundHtml, /当前为全部工作区视角/);
   assert.doesNotMatch(sessionUnboundHtml, /当前会话模式未绑定工作区/);
 
   const sessionCollapsedBoundHeader = headerOf(sessionCollapsedBoundHtml);
@@ -683,7 +683,8 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.match(sessionCollapsedAllEnHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="ungrouped"/);
   assert.match(sessionCollapsedAllEnHeader, /Ungrouped/);
   assert.doesNotMatch(sessionCollapsedAllEnHeader, /All workspaces|Unbound workspace|is-unbound/);
-  assert.match(sessionCollapsedAllEnHtml, /Viewing all workspaces/);
+  assert.doesNotMatch(sessionCollapsedAllEnHtml, /Viewing all workspaces/);
+  assert.doesNotMatch(sessionCollapsedAllEnHtml, /data-session-unbound-banner=/);
   assert.doesNotMatch(sessionCollapsedAllEnHtml, /No workspace bound for Session Mode/);
 
   // 5. Stage Presentation Mode renders non-overlapping top strip

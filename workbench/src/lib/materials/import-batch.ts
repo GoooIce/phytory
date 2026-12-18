@@ -9,6 +9,7 @@ import { deleteStoredMaterialHandles, storeMaterialBatch } from '../local-materi
 import type { WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
 import { canWriteGraph } from '../canvas-graph-transaction.ts';
+import { ensureWorkspacePhytoryInitialized } from '../phytory-init-gate.ts';
 import type { MaterialsHost } from './host.ts';
 import {
   buildReferenceSourceNode,
@@ -41,6 +42,7 @@ export interface ImportBatchOptions {
   byteThreshold?: number;
   countThreshold?: number;
   onConfirmBoundary?: (need: ExternalImportConfirmationNeed) => Promise<boolean> | boolean;
+  ensurePhytoryInitialized?: (workspaceId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
   host?: MaterialsHost;
 }
 
@@ -218,7 +220,41 @@ export async function importBatchToCanvas(
     };
   }
 
-  // 4. Persist external files atomically to local IDB (rolled back on any failure).
+  // 4. Unified on-demand `.phytory/` gate before writing external copies under `.phytory/runtime/imports/`.
+  const canHostImport = Boolean(
+    workspaceId
+    && (options?.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
+  );
+  const shouldGatePhytory = Boolean(
+    canHostImport
+    && workspaceId
+    && (options?.ensurePhytoryInitialized || (!options?.host && typeof window !== 'undefined' && typeof document !== 'undefined')),
+  );
+  if (shouldGatePhytory && workspaceId) {
+    const gate = options?.ensurePhytoryInitialized
+      ? await options.ensurePhytoryInitialized(workspaceId)
+      : await ensureWorkspacePhytoryInitialized({
+          workspaceId,
+          action: 'import-copy',
+          host,
+        });
+    if (!gate.ok) {
+      if (gate.status === 'error' && gate.error) {
+        throw new Error(gate.error);
+      }
+      return {
+        count: workspaceRefCount,
+        firstId,
+        label: lastLabel,
+        cancelled: workspaceRefCount === 0,
+        workspaceRefCount,
+        importedCopyCount: 0,
+        localPreviewCount: 0,
+      };
+    }
+  }
+
+  // 5. Persist external files atomically to local IDB (rolled back on any failure).
   if (!canWriteGraph(useWorkbench.getState(), 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('请先打开可编辑的画布');
   }
@@ -230,11 +266,6 @@ export async function importBatchToCanvas(
   }
   const handleIds = allFiles.length > 0 ? await storeMaterialBatch(allFiles) : [];
   let handleCursor = 0;
-
-  const canHostImport = Boolean(
-    workspaceId
-    && (options?.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
-  );
 
   try {
     const stateBeforeExternal = useWorkbench.getState();

@@ -51,6 +51,7 @@ import {
   excerptSourceText,
   formatSourceExcerptAnchorLabel,
 } from '../lib/research-excerpt.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
 import { renderMaterialPreview } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
@@ -470,6 +471,18 @@ export function SourceReaderPanel({
     if (!projectId || !capabilities.canReplaceSourceCopy || replacing) return;
     setReplacing(true);
     try {
+      if (workspaceId) {
+        const initGate = await ensureWorkspacePhytoryInitialized({
+          workspaceId,
+          action: 'import-copy',
+        });
+        if (!initGate.ok) {
+          if (initGate.status === 'error' && initGate.error) {
+            notify('error', initGate.error);
+          }
+          return;
+        }
+      }
       const res = await replaceImportedCopySource(projectId, node.id, file, { workspaceId });
       setLiveFileVersion(res.fileVersion);
       setDegradation(null);

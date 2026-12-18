@@ -22,6 +22,7 @@ import {
 } from '../lib/isolated-panel-coordinator.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildReportCitationChip,
@@ -528,7 +529,6 @@ export function WorkspaceReportStage({
     () => (slice.focusedReportId ? allCards.find((card) => card.id === slice.focusedReportId) ?? null : null),
     [allCards, slice.focusedReportId],
   );
-  const isStageEmpty = !focusedCard && visibleCards.length === 0 && visibleArtifactSkeletons.length === 0;
 
   const staleCards = useMemo(() => allCards.filter((card) => card.stale), [allCards]);
   const citedIdSet = useMemo(
@@ -679,7 +679,28 @@ export function WorkspaceReportStage({
 
   const handleSaveCardToWorkspaceViews = useCallback(
     (targetCard: ReportStageCardModel) => {
-      void saveStageViewToWorkspace(workspaceId, targetCard.viewId ?? targetCard.id).then((res) => {
+      if (!workspaceId) {
+        notify(
+          'info',
+          isEn
+            ? 'Assign this session to a local workspace before saving views.'
+            : '请先将该会话归属到具体本地工作区，再保存为工作区视图。',
+        );
+        onBindWorkspace();
+        return;
+      }
+      void (async () => {
+        const initGate = await ensureWorkspacePhytoryInitialized({
+          workspaceId,
+          action: 'save-view',
+        });
+        if (!initGate.ok) {
+          if (initGate.status === 'error' && initGate.error) {
+            notify('error', initGate.error);
+          }
+          return;
+        }
+        const res = await saveStageViewToWorkspace(workspaceId, targetCard.viewId ?? targetCard.id);
         if (res.ok) {
           notify(
             'success',
@@ -693,9 +714,9 @@ export function WorkspaceReportStage({
             res.error ?? (isEn ? 'Failed to save workspace view.' : '保存工作区视图失败。'),
           );
         }
-      });
+      })();
     },
-    [isEn, notify, saveStageViewToWorkspace, workspaceId],
+    [isEn, notify, onBindWorkspace, saveStageViewToWorkspace, workspaceId],
   );
 
   const handleRefreshStaleOrList = () => {
@@ -1290,37 +1311,6 @@ export function WorkspaceReportStage({
         );
       })() : null}
 
-      {/* All-workspaces scope guidance banner when stage already displays cards (when empty, folded inline into the unified empty card) */}
-      {!workspaceId && !isStageEmpty ? (
-        <div
-          className="wb-report-stage-unbound is-all-scope"
-          role="status"
-          data-session-unbound-banner=""
-          data-session-scope-banner="all"
-        >
-          <div className="wb-report-stage-unbound-row">
-            <div>
-              <div className="wb-report-stage-unbound-title">
-                {isEn ? 'Viewing all workspaces' : '当前为全部工作区视角'}
-              </div>
-              <p className="wb-report-stage-unbound-desc">
-                {isEn
-                  ? 'Select a specific local workspace in the sidebar to load its saved exploration views and local datasets; in All workspaces scope, recent session artifacts below and chat on the right remain available.'
-                  : '在左侧边栏选择具体本地工作区即可加载该工作区的已保存视图与本地数据概览；当前全部工作区视角下仍可查看下方近期会话产物，并在右侧直接对话。'}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-toolbar-btn--accent"
-              data-session-bind-workspace=""
-              onClick={onBindWorkspace}
-            >
-              {isEn ? 'Create or select workspace' : '选择或新建工作区'}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
       {/* Non-blocking load error */}
       {slice.error ? (
         <div className="wb-warning" role="alert" data-report-stage-error="">
@@ -1558,30 +1548,6 @@ export function WorkspaceReportStage({
                   );
                 })}
               </div>
-              {!workspaceId ? (
-                <div
-                  className="wb-stage-empty-scope-row"
-                  role="status"
-                  data-session-unbound-banner=""
-                  data-session-scope-banner="all"
-                >
-                  <span className="wb-stage-empty-scope-copy">
-                    <strong>{isEn ? 'Viewing all workspaces' : '当前为全部工作区视角'}</strong>
-                    {' · '}
-                    {isEn
-                      ? 'Select a local workspace to load saved views and local datasets.'
-                      : '选择具体本地工作区可加载本地数据与已保存视图。'}
-                  </span>
-                  <button
-                    type="button"
-                    className="wb-report-foot-btn wb-report-foot-btn--accent"
-                    data-session-bind-workspace=""
-                    onClick={onBindWorkspace}
-                  >
-                    {isEn ? 'Create or select workspace' : '选择或新建工作区'}
-                  </button>
-                </div>
-              ) : null}
             </article>
           ) : null}
         </div>

@@ -18,6 +18,7 @@ import {
 } from '../lib/phytory-spec-tickets-client.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { getSpecWorkflowCopy } from '../lib/canvas-specialty-i18n.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 export function WayfinderToSpecInlinePanel({
@@ -66,6 +67,16 @@ export function WayfinderToSpecInlinePanel({
     setChecking(true);
     setErrorText(null);
     try {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: phytoryWorkspaceId,
+        action: 'to-spec',
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          setErrorText(initGate.error);
+        }
+        return;
+      }
       const payload = await inspectEffortForSpecApi(phytoryWorkspaceId, {
         effortIdOrSlug: effortRef,
         allowPartial,
@@ -101,6 +112,16 @@ export function WayfinderToSpecInlinePanel({
     setSubmitting(true);
     setErrorText(null);
     try {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: phytoryWorkspaceId,
+        action: 'to-spec',
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          setErrorText(initGate.error);
+        }
+        return;
+      }
       const res = await createDraftSpecApi(phytoryWorkspaceId, {
         sourceMode: 'map',
         effortIdOrSlug: effortRef,

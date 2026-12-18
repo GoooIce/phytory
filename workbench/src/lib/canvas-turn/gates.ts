@@ -27,6 +27,7 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../phytory-handoff-client.ts';
+import { ensureWorkspacePhytoryInitialized } from '../phytory-init-gate.ts';
 import { detectWorkspaceInitGateTrigger } from '../phytory-projection.ts';
 import { deliveryMessage, handOffQuestion, type RequestTarget } from '../request-handoff.ts';
 import {
@@ -155,23 +156,38 @@ export async function executeDraftSubmitWithGates(
 
   // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
   if (directCmd?.command === 'handoff') {
-    const handoffInitGate = detectWorkspaceInitGateTrigger(
-      text,
-      effectiveWsId,
-      wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-    );
-    if (handoffInitGate.required && handoffInitGate.reason) {
+    if (!effectiveWsId) {
+      const handoffInitGate = detectWorkspaceInitGateTrigger(text, undefined, false);
       wbState.openWorkspaceInitPrompt({
         command: handoffInitGate.command ?? 'handoff',
-        reason: handoffInitGate.reason,
+        reason: handoffInitGate.reason ?? '/handoff 需要先绑定本地工作区目录。',
         pendingText: text,
         sourceNodeId: nodeId,
       });
       return { status: 'blocked-workspace' };
     }
+    const isWsInitialized = wbState.phytorySnapshot?.initialized === true
+      && wbState.phytorySnapshot.workspaceId === effectiveWsId;
+    if (!isWsInitialized) {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: effectiveWsId,
+        action: 'handoff',
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          deps.store.store.getState().notify('error', initGate.error);
+        }
+        return { status: 'blocked-workspace' };
+      }
+      const afterInit = deps.store.store.getState();
+      if (!isTurnTargetWritable(afterInit, projectId, nodeId)) {
+        return { status: 'blocked-workspace' };
+      }
+    }
+    const liveWbBeforeHandoff = deps.store.store.getState();
     const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
-    const targetNode = (parentId ? wbState.nodes.find(n => n.id === parentId) : null)
-      ?? wbState.nodes.find(n => n.id === nodeId);
+    const targetNode = (parentId ? liveWbBeforeHandoff.nodes.find(n => n.id === parentId) : null)
+      ?? liveWbBeforeHandoff.nodes.find(n => n.id === nodeId);
     const created = await createHandoffPacketApi({
       workspaceId: effectiveWsId ?? null,
       sourceNodeId: targetNode?.id ?? nodeId,
@@ -199,6 +215,39 @@ export async function executeDraftSubmitWithGates(
     }
     latestWb.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
     return { status: 'direct-handoff' };
+  }
+
+  // Explicit `.phytory/` truth-writing slash commands (e.g. `/to-spec`, `/triage`, `/wayfinder`)
+  // use the unified on-demand `.phytory/` gate on concrete uninitialized workspaces, while
+  // ordinary chat, `/ask-phytory`, and research-action skills never prompt.
+  if (effectiveWsId) {
+    const isWsInitialized = wbState.phytorySnapshot?.initialized === true
+      && wbState.phytorySnapshot.workspaceId === effectiveWsId;
+    const truthGate = detectWorkspaceInitGateTrigger(text, effectiveWsId, isWsInitialized);
+    if (truthGate.required && truthGate.command) {
+      const action = truthGate.command === 'to-spec'
+        ? 'to-spec'
+        : truthGate.command === 'triage'
+          ? 'triage'
+          : truthGate.command === 'init-workspace'
+            ? 'init-workspace'
+            : 'work-item';
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: effectiveWsId,
+        action,
+        actionLabel: `/${truthGate.command}`,
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          deps.store.store.getState().notify('error', initGate.error);
+        }
+        return { status: 'blocked-workspace' };
+      }
+      const afterInit = deps.store.store.getState();
+      if (!isTurnTargetWritable(afterInit, projectId, nodeId)) {
+        return { status: 'blocked-workspace' };
+      }
+    }
   }
 
   if (forceOutputCitation) {

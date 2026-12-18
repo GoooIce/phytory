@@ -270,6 +270,7 @@ export async function persistWorkspaceSavedView({
   slug: rawSlug,
   view: rawView,
   confirmed,
+  sourceScopeId: rawSourceScopeId = null,
   generativeArtifactsService = null,
   invalidateReportCache = null,
   nowFn = () => Date.now(),
@@ -308,49 +309,71 @@ export async function persistWorkspaceSavedView({
   const nowIso = new Date(nowFn()).toISOString()
   let viewCandidate
   if (isArtifactSavedViewCandidate(rawView)) {
-    const inspectedArtifact = generativeArtifactsService && typeof generativeArtifactsService.inspectArtifact === 'function'
-      ? (await generativeArtifactsService.inspectArtifact({
-          workspaceId,
-          artifactId: rawView.artifactId,
-          includeSource: false,
-        })).artifact
-      : await inspectWorkspaceArtifactForSavedView({
-          workspacePath: workspace.path,
-          workspaceId,
-          artifactId: rawView.artifactId,
-        })
-    const entryPath = rawView.entry !== undefined && rawView.entry !== null
-      ? rawView.entry
+    const cleanSourceScope = typeof rawSourceScopeId === 'string' && rawSourceScopeId.trim()
+      ? rawSourceScopeId.trim()
+      : (typeof rawView.sourceScopeId === 'string' && rawView.sourceScopeId.trim()
+          ? rawView.sourceScopeId.trim()
+          : null)
+    const { sourceScopeId: _ignoredSourceScope, ...cleanRawView } = rawView
+    let inspectedArtifact
+    if (
+      cleanSourceScope
+      && isSessionArtifactScopeId(cleanSourceScope)
+      && generativeArtifactsService
+      && typeof generativeArtifactsService.migrateSandboxArtifactToWorkspace === 'function'
+    ) {
+      const migrated = await generativeArtifactsService.migrateSandboxArtifactToWorkspace({
+        sourceScopeId: cleanSourceScope,
+        workspaceId,
+        artifactId: cleanRawView.artifactId,
+      })
+      inspectedArtifact = migrated.artifact
+    } else if (generativeArtifactsService && typeof generativeArtifactsService.inspectArtifact === 'function') {
+      inspectedArtifact = (await generativeArtifactsService.inspectArtifact({
+        workspaceId,
+        artifactId: cleanRawView.artifactId,
+        includeSource: false,
+      })).artifact
+    } else {
+      inspectedArtifact = await inspectWorkspaceArtifactForSavedView({
+        workspacePath: workspace.path,
+        workspaceId,
+        artifactId: cleanRawView.artifactId,
+      })
+    }
+    const entryPath = cleanRawView.entry !== undefined && cleanRawView.entry !== null
+      ? cleanRawView.entry
       : inspectedArtifact.entry
     viewCandidate = {
-      ...rawView,
-      ...(rawView.schemaVersion === undefined && rawView.schema_version === undefined
+      ...cleanRawView,
+      ...(cleanRawView.schemaVersion === undefined && cleanRawView.schema_version === undefined
         ? { schemaVersion: WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION }
         : {}),
       viewId: slugCheck.slug,
       id: slugCheck.slug,
-      kind: rawView.kind ?? 'generative_artifact',
+      kind: cleanRawView.kind ?? 'generative_artifact',
       artifactId: inspectedArtifact.artifactId,
-      title: rawView.title !== undefined ? rawView.title : inspectedArtifact.title,
-      ...(rawView.subtitle === undefined && inspectedArtifact.subtitle ? { subtitle: inspectedArtifact.subtitle } : {}),
-      ...(rawView.badge === undefined && inspectedArtifact.badge ? { badge: inspectedArtifact.badge } : {}),
-      ...(rawView.description === undefined && inspectedArtifact.description
+      title: cleanRawView.title !== undefined ? cleanRawView.title : inspectedArtifact.title,
+      ...(cleanRawView.subtitle === undefined && inspectedArtifact.subtitle ? { subtitle: inspectedArtifact.subtitle } : {}),
+      ...(cleanRawView.badge === undefined && inspectedArtifact.badge ? { badge: inspectedArtifact.badge } : {}),
+      ...(cleanRawView.description === undefined && inspectedArtifact.description
         ? { description: inspectedArtifact.description }
         : {}),
       entry: entryPath,
-      ...(rawView.artifactPath === undefined && typeof entryPath === 'string'
+      ...(cleanRawView.artifactPath === undefined && typeof entryPath === 'string'
         ? { artifactPath: `.phytory/artifacts/${inspectedArtifact.artifactId}/${entryPath}` }
         : {}),
-      savedRevision: rawView.savedRevision !== undefined ? rawView.savedRevision : inspectedArtifact.revision,
-      savedHash: rawView.savedHash !== undefined ? rawView.savedHash : inspectedArtifact.hash,
-      savedAt: rawView.savedAt ?? rawView.updatedAt ?? nowIso,
+      savedRevision: cleanRawView.savedRevision !== undefined ? cleanRawView.savedRevision : inspectedArtifact.revision,
+      savedHash: cleanRawView.savedHash !== undefined ? cleanRawView.savedHash : inspectedArtifact.hash,
+      savedAt: cleanRawView.savedAt ?? cleanRawView.updatedAt ?? nowIso,
     }
   } else {
+    const { sourceScopeId: _ignoredSourceScope, ...cleanRawView } = rawView
     viewCandidate = {
-      ...rawView,
+      ...cleanRawView,
       viewId: slugCheck.slug,
       id: slugCheck.slug,
-      savedAt: rawView.savedAt ?? rawView.updatedAt ?? nowIso,
+      savedAt: cleanRawView.savedAt ?? cleanRawView.updatedAt ?? nowIso,
     }
   }
 

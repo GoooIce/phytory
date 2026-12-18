@@ -401,3 +401,58 @@ test('unbound session temporary sandbox (__session__:<sessionId>) authors, previ
   );
   assert.equal(removedSaveViewFetchRes.status, 404);
 });
+
+test('migrateSandboxArtifactToWorkspace copies active non-symlink files from __session__:<sessionId> to bound workspace .phytory/artifacts/ (#297)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gen-artifacts-migrate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const stateDir = join(root, 'state');
+  const extDir = join(root, 'ext-workspace');
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(extDir, { recursive: true });
+  await writeFile(join(extDir, 'notes.txt'), 'existing user file\n', 'utf8');
+
+  const ctx = {
+    workspaceRegistry: {
+      get: (id) => (id === 'ws-ext-mig' ? { id: 'ws-ext-mig', path: extDir } : undefined),
+    },
+  };
+  const service = createGenerativeArtifactsService(ctx, { stateDir });
+  t.after(() => service.dispose());
+
+  // 1. Author ephemeral artifact strictly in session sandbox -> external dir stays untouched
+  const ensured = await service.ensureSessionSandboxRoot('sess-mig-1');
+  const sandboxArtDir = join(ensured.sandboxRoot, '.phytory', 'artifacts', 'orbit-lab');
+  await mkdir(join(sandboxArtDir, 'lib'), { recursive: true });
+  await writeFile(
+    join(sandboxArtDir, 'index.html'),
+    '<!doctype html><html><head><title>轨道仿真器</title></head><body><canvas id="orb"></canvas></body></html>',
+    'utf8',
+  );
+  await writeFile(join(sandboxArtDir, 'lib', 'calc.js'), 'window.ORBIT_G = 6.674e-11;\n', 'utf8');
+  await writeFile(join(root, 'secret.js'), 'secret\n', 'utf8');
+  await symlink(join(root, 'secret.js'), join(sandboxArtDir, 'leak.js'));
+
+  const { readdir } = await import('node:fs/promises');
+  assert.deepEqual(await readdir(extDir), ['notes.txt'], 'External workspace must have zero files created before explicit persistence');
+
+  // 2. Migrate into target workspace on explicit save
+  const migrated = await service.migrateSandboxArtifactToWorkspace({
+    sourceScopeId: '__session__:sess-mig-1',
+    workspaceId: 'ws-ext-mig',
+    artifactId: 'orbit-lab',
+  });
+  assert.equal(migrated.ok, true);
+  assert.equal(migrated.workspaceId, 'ws-ext-mig');
+  assert.equal(migrated.artifact.scopeId, 'ws-ext-mig');
+  assert.equal(migrated.artifact.isSessionSandbox, false);
+  assert.equal(migrated.artifact.revision, 1);
+  assert.equal(migrated.artifact.title, '轨道仿真器');
+  assert.equal(migrated.artifact.files.some((f) => f.path === 'index.html'), true);
+  assert.equal(migrated.artifact.files.some((f) => f.path === 'lib/calc.js'), true);
+  assert.equal(migrated.artifact.files.some((f) => f.path === 'leak.js'), false, 'Symlinked files must never be migrated');
+  assert.equal(
+    await readFile(join(extDir, '.phytory', 'artifacts', 'orbit-lab', 'lib', 'calc.js'), 'utf8'),
+    'window.ORBIT_G = 6.674e-11;\n',
+  );
+});

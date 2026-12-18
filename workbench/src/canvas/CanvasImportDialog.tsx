@@ -11,6 +11,7 @@ import {
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
 import { importBatchToCanvas, normalizeImportBatches } from '../lib/materials/import-batch.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import {
   mountWorkspaceReferences,
@@ -569,6 +570,10 @@ export function CanvasImportDialog({
         layout: 'spread',
         workspaceId: workspaceId ?? undefined,
         onConfirmBoundary: requestBoundaryConfirm,
+        ensurePhytoryInitialized: (wsId) => ensureWorkspacePhytoryInitialized({
+          workspaceId: wsId,
+          action: 'import-copy',
+        }),
       });
       if (result.cancelled) {
         return;
