@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useEffect,
   useRef,
   useState,
@@ -14,22 +15,22 @@ import {
   type HostEnvironmentPort,
   type NotificationPermissionState,
 } from '../lib/host-environment-port.ts';
-import { normalizeWorkbenchTheme, type WorkbenchTheme } from '../lib/settings.ts';
+import { type WorkbenchTheme } from '../lib/settings.ts';
 import { useHostDiagnosticsController } from '../lib/settings-slices/diagnostics-and-probes-slice.ts';
 import { useModelChannelSettings } from '../lib/settings-slices/model-channel-slice.ts';
 import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui-slice.ts';
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
-import { CardInteractiveViewSettingsCard } from './settings/CardInteractiveViewSection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
+import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
-import { CanvasBackupSettingsSection, RolesSettingsSection } from './settings/RolesAndBackupSections.tsx';
+import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
 
 export {
   AutoTitlingSettingsCard,
-  CardInteractiveViewSettingsCard,
   DesktopReleaseSection,
+  FastDecisionEngineSettingsCard,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -39,7 +40,7 @@ const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
 }> = [
   { id: 'all', zh: '全部', en: 'All' },
   { id: 'models-workspace', zh: '模型与工作区', en: 'Models & Workspace' },
-  { id: 'appearance', zh: '外观与引导', en: 'Appearance & Guide' },
+  { id: 'appearance', zh: '外观与数据', en: 'Appearance & Data' },
   { id: 'advanced', zh: '高级与诊断', en: 'Advanced & Diagnostics' },
 ];
 
@@ -85,17 +86,11 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const edges = useWorkbench((state) => state.edges);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
-  const agentRole = useWorkbench((state) => state.agentRole);
-  const executionBudget = useWorkbench((state) => state.executionBudget);
-  const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
   const locale = useWorkbench((state) => state.locale);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
-  const setAgentRole = useWorkbench((state) => state.setAgentRole);
-  const tutorialDone = useWorkbench((state) => state.tutorialDone);
-  const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
   const setPaper = useWorkbench((state) => state.setPaper);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
@@ -153,6 +148,240 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const showSection = (sectionId: string): boolean => (
     settingsCategory === 'all' || resolveSettingsSectionCategory(sectionId) === settingsCategory
   );
+
+  const visibleCards: Array<{ id: string; node: ReactNode }> = [];
+  if (showSection('models')) {
+    visibleCards.push({
+      id: 'models',
+      node: (
+        <ModelsSettingsSection
+          key="models"
+          snapshot={modelSnapshot}
+          viewModel={modelViewModel}
+          agentReasoningEffort={agentReasoningEffort}
+          locale={locale}
+          focused={focusedSection === 'models'}
+          onSelectModel={setAgentModel}
+          onSelectReasoningEffort={setAgentReasoningEffort}
+        />
+      ),
+    });
+  }
+  if (showSection('auto-titling')) {
+    visibleCards.push({
+      id: 'auto-titling',
+      node: (
+        <AutoTitlingSettingsCard
+          key="auto-titling"
+          modelCatalog={modelViewModel.modelCatalog}
+          resolvedHostDefault={modelViewModel.resolvedHostDefault}
+          modelsLoading={modelSnapshot.loading}
+          locale={locale}
+        />
+      ),
+    });
+  }
+  if (showSection('fast-decision-engine')) {
+    visibleCards.push({
+      id: 'fast-decision-engine',
+      node: (
+        <FastDecisionEngineSettingsCard
+          key="fast-decision-engine"
+          modelCatalog={modelViewModel.modelCatalog}
+          resolvedHostDefault={modelViewModel.resolvedHostDefault}
+          modelsLoading={modelSnapshot.loading}
+          locale={locale}
+          focused={focusedSection === 'fast-decision-engine'}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('workspace-conventions')) {
+    visibleCards.push({
+      id: 'workspace-conventions',
+      node: <WorkspaceConventionsSettingsCard key="workspace-conventions" env={activeEnv} />,
+    });
+  }
+  if (showSection('keys')) {
+    visibleCards.push({
+      id: 'keys',
+      node: (
+        <CredentialsVaultSection
+          key="keys"
+          snapshot={modelSnapshot}
+          focused={focusedSection === 'keys'}
+          onOpenModelConnection={() => { openModelConnection({ tab: 'magpie' }); }}
+        />
+      ),
+    });
+  }
+  if (showSection('appearance')) {
+    visibleCards.push({
+      id: 'appearance',
+      node: (
+        <section
+          key="appearance"
+          className="wb-settings-card"
+          data-settings-section="appearance"
+          data-settings-focused={focusedSection === 'appearance' ? 'true' : undefined}
+        >
+          <h2>外观</h2>
+          <div className="wb-settings-field">
+            <span>工作台主题</span>
+            <div className="wb-settings-theme-grid" role="group" aria-label="快捷切换工作台主题" data-settings-theme-grid="">
+              {THEME_CARD_OPTIONS.map((item) => {
+                const active = theme === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`wb-settings-theme-card${active ? ' is-active' : ''}`}
+                    data-settings-theme-option={item.id}
+                    aria-pressed={active}
+                    onClick={() => setTheme(item.id)}
+                  >
+                    <span className="wb-settings-theme-card-head">
+                      <span className={`wb-theme-swatch wb-theme-swatch--${item.id}`} aria-hidden="true" />
+                      <span className="wb-settings-theme-card-name">{item.name}</span>
+                      <span className="wb-settings-theme-card-badge">{item.badge}</span>
+                    </span>
+                    <span className="wb-settings-theme-card-desc">{item.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <label className="wb-settings-field">
+            <span>{locale === 'en' ? 'Interface language' : '界面语言'}</span>
+            <select
+              value={locale}
+              onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'zh')}
+              aria-describedby="wb-locale-beta-note"
+              data-locale-select=""
+            >
+              <option value="zh">中文</option>
+              <option value="en">English (Beta)</option>
+            </select>
+          </label>
+          <p id="wb-locale-beta-note" className="wb-settings-note" data-locale-beta-note="">
+            {locale === 'en'
+              ? 'English (Beta): covers navigation and shell chrome; some settings and isolated panels remain in Chinese (英文界面当前为 Beta，部分设置项与隔离面板仍保留中文)。'
+              : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与隔离面板仍为中文（English UI is currently in Beta; some settings and isolated panels remain in Chinese）。'}
+          </p>
+          <label className="wb-settings-field">
+            <span>画布纸面</span>
+            <select value={paper} onChange={(event) => setPaper(event.target.value === 'grid' ? 'grid' : 'plain')} data-paper-select="">
+              <option value="plain">纸面</option>
+              <option value="grid">网格</option>
+            </select>
+          </label>
+          <p className="wb-settings-note">
+            中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、探索舞台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。
+          </p>
+        </section>
+      ),
+    });
+  }
+  if (showSection('notifications')) {
+    visibleCards.push({
+      id: 'notifications',
+      node: (
+        <section
+          key="notifications"
+          className="wb-settings-card"
+          data-settings-section="notifications"
+          data-settings-focused={focusedSection === 'notifications' ? 'true' : undefined}
+        >
+          <h2>分支回答通知</h2>
+          {notificationPermission === 'default' ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              onClick={() => {
+                void activeEnv.runtime.requestNotificationPermission().then(setNotificationPermission);
+              }}
+            >
+              开启系统通知
+            </button>
+          ) : (
+            <p role="status">
+              {notificationPermission === 'granted'
+                ? '屏幕外的分支答完时，系统会逐条通知。'
+                : notificationPermission === 'denied'
+                  ? '可在浏览器的网站设置中允许通知。'
+                  : '当前浏览器环境无法发送系统通知。'}
+            </p>
+          )}
+        </section>
+      ),
+    });
+  }
+  if (showSection('data')) {
+    visibleCards.push({
+      id: 'data',
+      node: (
+        <CanvasBackupSettingsSection
+          key="data"
+          source={source}
+          projectId={projectId}
+          projectName={projectName}
+          nodes={nodes}
+          edges={edges}
+          locale={locale}
+          focused={focusedSection === 'data'}
+          onNotify={notify}
+          onRequestConfirm={requestConfirm}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('diagnostics')) {
+    visibleCards.push({
+      id: 'diagnostics',
+      node: (
+        <section
+          key="diagnostics"
+          className="wb-settings-card"
+          data-settings-section="diagnostics"
+          data-settings-focused={focusedSection === 'diagnostics' ? 'true' : undefined}
+        >
+          <h2>诊断</h2>
+          {diagnostics.error ? <div className="wb-index-warning" role="status" data-diagnostics-error="">{diagnostics.error}</div> : null}
+          <SettingsHostDriftNotice />
+          <dl className="wb-settings-kv">
+            <dt>版本</dt>
+            <dd data-diagnostic-version="">
+              {diagnostics.version?.version ?? '未记录'}
+              {diagnostics.version?.latest && diagnostics.version.latest !== diagnostics.version.version
+                ? ` → ${diagnostics.version.latest}`
+                : ''}
+            </dd>
+            <dt>本地会话</dt><dd data-diagnostic-sessions="">{diagnostics.sessionCount ?? '未记录'}</dd>
+            <dt>运行模式</dt><dd>原生工作台（隔离样式域）</dd>
+          </dl>
+        </section>
+      ),
+    });
+  }
+  if (showSection('desktop-release')) {
+    visibleCards.push({
+      id: 'desktop-release',
+      node: (
+        <DesktopReleaseSection
+          key="desktop-release"
+          focused={focusedSection === 'desktop-release'}
+          locale={locale}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+
+  const splitIndex = visibleCards.length === 3 ? 1 : Math.ceil(visibleCards.length / 2);
+  const leftColumnCards = visibleCards.slice(0, splitIndex);
+  const rightColumnCards = visibleCards.slice(splitIndex);
 
   const handleCategoryTabKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     const currentId = (event.target as HTMLElement).dataset.settingsCategoryTab as SettingsCategory | undefined;
@@ -236,270 +465,15 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       </div>
 
       <div className="wb-settings-grid" role="tabpanel" aria-label={locale === 'en' ? 'Settings content' : '设置内容'}>
-        {showSection('models') ? (
-          <ModelsSettingsSection
-            snapshot={modelSnapshot}
-            viewModel={modelViewModel}
-            agentReasoningEffort={agentReasoningEffort}
-            locale={locale}
-            focused={focusedSection === 'models'}
-            onSelectModel={setAgentModel}
-            onSelectReasoningEffort={setAgentReasoningEffort}
-          />
+        {leftColumnCards.length > 0 ? (
+          <div className="wb-settings-col" data-settings-col="left">
+            {leftColumnCards.map((entry) => entry.node)}
+          </div>
         ) : null}
-
-        {showSection('auto-titling') ? (
-          <AutoTitlingSettingsCard
-            modelCatalog={modelViewModel.modelCatalog}
-            resolvedHostDefault={modelViewModel.resolvedHostDefault}
-            modelsLoading={modelSnapshot.loading}
-            locale={locale}
-            env={activeEnv}
-          />
-        ) : null}
-
-        {showSection('card-interactive-view') ? (
-          <CardInteractiveViewSettingsCard
-            modelCatalog={modelViewModel.modelCatalog}
-            resolvedHostDefault={modelViewModel.resolvedHostDefault}
-            modelsLoading={modelSnapshot.loading}
-            locale={locale}
-            env={activeEnv}
-          />
-        ) : null}
-
-        {showSection('workspace-conventions') ? (
-          <WorkspaceConventionsSettingsCard env={activeEnv} />
-        ) : null}
-
-        {showSection('roles') ? (
-          <RolesSettingsSection
-            agentRole={agentRole}
-            onSetAgentRole={setAgentRole}
-            focused={focusedSection === 'roles'}
-            env={activeEnv}
-          />
-        ) : null}
-
-        {showSection('keys') ? (
-          <CredentialsVaultSection
-            snapshot={modelSnapshot}
-            focused={focusedSection === 'keys'}
-            onOpenModelConnection={() => { openModelConnection({ tab: 'magpie' }); }}
-          />
-        ) : null}
-
-        {showSection('execution-budget') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="execution-budget"
-            data-settings-focused={focusedSection === 'execution-budget' ? 'true' : undefined}
-          >
-            <h2>执行预算默认设置</h2>
-            <p className="wb-settings-note">配置新任务执行时的默认调用上限与超时约束，支持本地持久化。</p>
-            <div className="wb-settings-field-row">
-              <label className="wb-settings-field">
-                <span>最大调用次数 (maxCalls)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={executionBudget.maxCalls}
-                  onChange={(event) => {
-                    const val = parseInt(event.target.value, 10);
-                    if (Number.isFinite(val) && val > 0) {
-                      setExecutionBudget({ ...executionBudget, maxCalls: val });
-                    }
-                  }}
-                  data-budget-max-calls=""
-                />
-              </label>
-              <label className="wb-settings-field">
-                <span>超时限制（秒）</span>
-                <input
-                  type="number"
-                  min={10}
-                  max={3600}
-                  value={Math.round(executionBudget.deadlineMs / 1000)}
-                  onChange={(event) => {
-                    const secs = parseInt(event.target.value, 10);
-                    if (Number.isFinite(secs) && secs > 0) {
-                      setExecutionBudget({ ...executionBudget, deadlineMs: secs * 1000 });
-                    }
-                  }}
-                  data-budget-deadline-secs=""
-                />
-              </label>
-            </div>
-          </section>
-        ) : null}
-
-        {showSection('notifications') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="notifications"
-            data-settings-focused={focusedSection === 'notifications' ? 'true' : undefined}
-          >
-            <h2>分支回答通知</h2>
-            {notificationPermission === 'default' ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                onClick={() => {
-                  void activeEnv.runtime.requestNotificationPermission().then(setNotificationPermission);
-                }}
-              >
-                开启系统通知
-              </button>
-            ) : (
-              <p role="status">
-                {notificationPermission === 'granted'
-                  ? '屏幕外的分支答完时，系统会逐条通知。'
-                  : notificationPermission === 'denied'
-                    ? '可在浏览器的网站设置中允许通知。'
-                    : '当前浏览器环境无法发送系统通知。'}
-              </p>
-            )}
-          </section>
-        ) : null}
-
-        {showSection('appearance') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="appearance"
-            data-settings-focused={focusedSection === 'appearance' ? 'true' : undefined}
-          >
-            <h2>外观</h2>
-            <label className="wb-settings-field">
-              <span>工作台主题</span>
-              <select
-                value={theme}
-                onChange={(event) => setTheme(normalizeWorkbenchTheme(event.target.value))}
-                data-theme-select=""
-              >
-                <option value="archival-light">档案浅屏（默认 · 暖白档案纸）</option>
-                <option value="precision-dark">精密暗屏（低眩光暗岩工作台）</option>
-                <option value="command-dark">指挥暗屏（深海高对比演示风格）</option>
-              </select>
-            </label>
-            <div className="wb-settings-theme-grid" role="group" aria-label="快捷切换工作台主题" data-settings-theme-grid="">
-              {THEME_CARD_OPTIONS.map((item) => {
-                const active = theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`wb-settings-theme-card${active ? ' is-active' : ''}`}
-                    data-settings-theme-option={item.id}
-                    aria-pressed={active}
-                    onClick={() => setTheme(item.id)}
-                  >
-                    <span className="wb-settings-theme-card-head">
-                      <span className={`wb-theme-swatch wb-theme-swatch--${item.id}`} aria-hidden="true" />
-                      <span className="wb-settings-theme-card-name">{item.name}</span>
-                      <span className="wb-settings-theme-card-badge">{item.badge}</span>
-                    </span>
-                    <span className="wb-settings-theme-card-desc">{item.desc}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <label className="wb-settings-field">
-              <span>{locale === 'en' ? 'Interface language' : '界面语言'}</span>
-              <select
-                value={locale}
-                onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'zh')}
-                aria-describedby="wb-locale-beta-note"
-                data-locale-select=""
-              >
-                <option value="zh">中文</option>
-                <option value="en">English (Beta)</option>
-              </select>
-            </label>
-            <p id="wb-locale-beta-note" className="wb-settings-note" data-locale-beta-note="">
-              {locale === 'en'
-                ? 'English (Beta): covers navigation and shell chrome; some settings and isolated panels remain in Chinese (英文界面当前为 Beta，部分设置项与隔离面板仍保留中文)。'
-                : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与隔离面板仍为中文（English UI is currently in Beta; some settings and isolated panels remain in Chinese）。'}
-            </p>
-            <label className="wb-settings-field">
-              <span>画布纸面</span>
-              <select value={paper} onChange={(event) => setPaper(event.target.value === 'grid' ? 'grid' : 'plain')} data-paper-select="">
-                <option value="plain">纸面</option>
-                <option value="grid">网格</option>
-              </select>
-            </label>
-            <p className="wb-settings-note">
-              中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。
-            </p>
-          </section>
-        ) : null}
-
-        {showSection('data') ? (
-          <CanvasBackupSettingsSection
-            source={source}
-            projectId={projectId}
-            projectName={projectName}
-            nodes={nodes}
-            edges={edges}
-            locale={locale}
-            focused={focusedSection === 'data'}
-            onNotify={notify}
-            onRequestConfirm={requestConfirm}
-            env={activeEnv}
-          />
-        ) : null}
-
-        {showSection('tutorial') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="tutorial"
-            data-settings-focused={focusedSection === 'tutorial' ? 'true' : undefined}
-          >
-            <h2>教程</h2>
-            <ol className="wb-settings-steps">
-              <li>在「画布」点击「新建对话」或右键空白处创建思维节点；在顶栏选择全局默认执行模式与模型，右键单卡可按需覆盖。</li>
-              <li>从节点右侧端口拖拽拉出分支追问，或导入本地文档/便签作为上下文连线引用。</li>
-              <li>选中任意节点打开右侧详情抽屉，查看完整回答、多轮问答、图表与组合视图区块排序。</li>
-              <li>从顶栏或节点菜单进入「会话模式」，在中栏工作区报表台查看生成式探索视图、已保存视图与分析图，并在右侧线性对话栏继续追问或将结论发送到画布。</li>
-            </ol>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={() => setTutorialDone(!tutorialDone)} data-tutorial-toggle="">
-                <Icon name="check" />{tutorialDone ? '重置教程状态' : '标记教程已完成'}
-              </button>
-              <span className="wb-pill wb-pill--material">{tutorialDone ? '已完成' : '未完成'}</span>
-            </div>
-          </section>
-        ) : null}
-
-        {showSection('diagnostics') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="diagnostics"
-            data-settings-focused={focusedSection === 'diagnostics' ? 'true' : undefined}
-          >
-            <h2>诊断</h2>
-            {diagnostics.error ? <div className="wb-index-warning" role="status" data-diagnostics-error="">{diagnostics.error}</div> : null}
-            <SettingsHostDriftNotice />
-            <dl className="wb-settings-kv">
-              <dt>版本</dt>
-              <dd data-diagnostic-version="">
-                {diagnostics.version?.version ?? '未记录'}
-                {diagnostics.version?.latest && diagnostics.version.latest !== diagnostics.version.version
-                  ? ` → ${diagnostics.version.latest}`
-                  : ''}
-              </dd>
-              <dt>本地会话</dt><dd data-diagnostic-sessions="">{diagnostics.sessionCount ?? '未记录'}</dd>
-              <dt>运行模式</dt><dd>原生工作台（隔离样式域）</dd>
-            </dl>
-          </section>
-        ) : null}
-
-        {showSection('desktop-release') ? (
-          <DesktopReleaseSection
-            focused={focusedSection === 'desktop-release'}
-            locale={locale}
-            env={activeEnv}
-          />
+        {rightColumnCards.length > 0 ? (
+          <div className="wb-settings-col" data-settings-col="right">
+            {rightColumnCards.map((entry) => entry.node)}
+          </div>
         ) : null}
 
         {showSection('brand') ? (

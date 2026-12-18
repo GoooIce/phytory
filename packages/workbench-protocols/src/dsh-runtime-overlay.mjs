@@ -8,7 +8,7 @@
  *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, and `product-analytics`
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
- *     `llm-deepseek-account`, `account-controller`).
+ *     `deepseek-auth`, `llm-deepseek-account`).
  *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`) and `safeMode`
  *     gating (omitting `extraPatches` when `safeMode` is active).
  *   - Persists overlay and `desktop-profile/` (`package.json`, `cordis.patch.yml`)
@@ -45,8 +45,8 @@ export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
 export const HMR_PLUGIN_IDS = Object.freeze(['hmr', 'client-hmr']);
 export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
   'deepseek-account',
+  'deepseek-auth',
   'llm-deepseek-account',
-  'account-controller',
 ]);
 export const AGENT_DEFAULT_MODEL_PLUGIN_ID = 'agent-default-model';
 export const AGENT_DEFAULT_MODEL_PLUGIN_NAME = '@deepseek-ai/dsh-agent-default-model';

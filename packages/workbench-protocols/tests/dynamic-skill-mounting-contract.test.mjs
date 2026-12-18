@@ -4,13 +4,16 @@ import {
   DYNAMIC_SKILL_BUILTIN_PRESETS,
   DYNAMIC_SKILL_DRIVERS,
   DYNAMIC_SKILL_MAX_MOUNTED,
+  DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PHASES,
+  DYNAMIC_SKILL_MOUNT_PATH,
   DYNAMIC_SKILL_ROUTE_KINDS,
   DYNAMIC_SKILL_STAGE1_BATCH_SIZE,
   DYNAMIC_SKILL_STAGE1_TIMEOUT_MS,
   DYNAMIC_SKILL_STAGE1_TOP_K,
   DYNAMIC_SKILL_STAGE2_TIMEOUT_MS,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
+  FAST_DECISION_STRATEGIES,
   aggregateStage1Candidates,
   buildStage1DecisionsRequest,
   buildStage1LlmPrompt,
@@ -22,20 +25,24 @@ import {
   formatStage1SkillLine,
   isBuiltinGeneralPreset,
   isGreetingOrUltraShortAck,
+  isValidFastDecisionStrategy,
   parseStage1DecisionResponse,
   parseStage1LlmResponse,
   parseStage2DecisionResponse,
   parseStage2LlmResponse,
   partitionSkillCatalogIntoBatches,
   renderDynamicSkillContent,
-  sanitizeDynamicSkillAuditEntry,
 } from '../src/dynamic-skill-mounting-contract.mjs';
+import * as dynamicSkillContract from '../src/dynamic-skill-mounting-contract.mjs';
 
 test('contract constants match generalized dynamic skill mounting budgets and UI state enums', () => {
   assert.deepEqual(DYNAMIC_SKILL_MOUNT_PHASES, ['idle', 'deciding', 'mounted', 'none', 'skipped', 'fail_open']);
   assert.deepEqual(DYNAMIC_SKILL_ROUTE_KINDS, ['none', 'explicit_slash', 'local_skip', 'two_stage']);
   assert.deepEqual(DYNAMIC_SKILL_DRIVERS, ['local', 'decisions', 'systemone', 'llm', 'fallback']);
   assert.deepEqual(DYNAMIC_SKILL_BUILTIN_PRESETS, ['standard', 'ptc', 'minimal', 'cordis']);
+  assert.equal(DYNAMIC_SKILL_MOUNT_PATH, '/api/domain-skills/mount');
+  assert.equal(DYNAMIC_SKILL_MODELS_PATH, '/api/domain-skills/models');
+  assert.deepEqual(FAST_DECISION_STRATEGIES, ['auto', 'magpie_only', 'custom_systemone']);
   assert.equal(DYNAMIC_SKILL_MAX_MOUNTED, 3);
   assert.equal(DYNAMIC_SKILL_STAGE1_BATCH_SIZE, 120);
   assert.equal(DYNAMIC_SKILL_STAGE1_TOP_K, 5);
@@ -261,35 +268,14 @@ test('renderDynamicSkillContent formats canonical tags with escaping', () => {
   assert.ok(rendered.includes('<skill_instructions>\n# Neutral Check\n\nFollow steps.\n</skill_instructions>'));
 });
 
-test('sanitizeDynamicSkillAuditEntry strips all unknown fields and bounds every value strictly', () => {
-  const entry = sanitizeDynamicSkillAuditEntry({
-    timestamp: '2026-12-05T10:00:00.000Z',
-    agentPreset: 'standard',
-    routeKind: 'two_stage',
-    driver: 'decisions',
-    durationMs: 312.7,
-    mountedSkillIds: ['neutral-check', 'INVALID SKILL SECRET', 'summary-brief'],
-    phase: 'mounted',
-    reasonCode: 'OK! secret=sk-1234567890',
-    prompt: 'CANARY_PROMPT_MUST_NEVER_BE_LOGGED',
-    apiKey: 'sk-super-secret',
-  });
+test('fast decision strategy validator accepts canonical strategies and retired audit exports are absent', () => {
+  assert.equal(isValidFastDecisionStrategy('auto'), true);
+  assert.equal(isValidFastDecisionStrategy('magpie_only'), true);
+  assert.equal(isValidFastDecisionStrategy('custom_systemone'), true);
+  assert.equal(isValidFastDecisionStrategy('manual'), false);
+  assert.equal(isValidFastDecisionStrategy(''), false);
+  assert.equal(isValidFastDecisionStrategy(null), false);
 
-  assert.deepEqual(Object.keys(entry).sort(), [
-    'agentPreset',
-    'driver',
-    'durationMs',
-    'mountedSkillIds',
-    'phase',
-    'reasonCode',
-    'routeKind',
-    'timestamp',
-  ]);
-  assert.deepEqual(entry.mountedSkillIds, ['neutral-check', 'summary-brief']);
-  assert.equal(entry.durationMs, 312);
-  assert.equal(entry.reasonCode, 'unknown');
-  const serialized = JSON.stringify(entry);
-  assert.equal(serialized.includes('CANARY_PROMPT'), false);
-  assert.equal(serialized.includes('sk-super-secret'), false);
-  assert.equal(serialized.includes('sk-1234567890'), false);
+  assert.equal('DYNAMIC_SKILL_AUDIT_PATH' in dynamicSkillContract, false);
+  assert.equal('sanitizeDynamicSkillAuditEntry' in dynamicSkillContract, false);
 });

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
@@ -13,6 +13,7 @@ import {
   scanMachOBinaries,
   setTreeReadOnly,
   setTreeWritable,
+  walkTreeEntries,
 } from './build_python_runtime.mjs';
 import { rehashSingleRuntimeManifest } from './desktop_release_lib.mjs';
 
@@ -49,6 +50,61 @@ function isPathReadOnly(targetPath) {
   return (statSync(targetPath).mode & 0o200) === 0;
 }
 
+/**
+ * Discover nested macOS `.app` bundles (directories ending in `.app` that contain
+ * `Contents/Info.plist` or `Contents/MacOS`), sorted deepest-first so nested-in-nested
+ * bundles are always signed inside-out.
+ */
+export function discoverNestedAppBundles(treeRoot) {
+  const entries = walkTreeEntries(treeRoot);
+  const bundles = [];
+  for (const entry of entries) {
+    if (entry.kind !== 'dir') continue;
+    if (!basename(entry.full).endsWith('.app')) continue;
+    if (
+      existsSync(join(entry.full, 'Contents', 'Info.plist'))
+      || existsSync(join(entry.full, 'Contents', 'MacOS'))
+    ) {
+      bundles.push({ full: entry.full, rel: entry.rel });
+    }
+  }
+  bundles.sort((a, b) => {
+    const depthDiff = b.rel.split('/').length - a.rel.split('/').length;
+    return depthDiff !== 0 ? depthDiff : a.rel.localeCompare(b.rel);
+  });
+  return bundles;
+}
+
+function compareDeepestFirst(a, b) {
+  const depthDiff = b.rel.split('/').length - a.rel.split('/').length;
+  return depthDiff !== 0 ? depthDiff : a.rel.localeCompare(b.rel);
+}
+
+function compareBundleInnerMachO(bundleRel, a, b) {
+  const prefix = `${bundleRel}/`;
+  const subA = a.rel.startsWith(prefix) ? a.rel.slice(prefix.length) : a.rel;
+  const subB = b.rel.startsWith(prefix) ? b.rel.slice(prefix.length) : b.rel;
+  const aIsMacOS = subA.startsWith('Contents/MacOS/');
+  const bIsMacOS = subB.startsWith('Contents/MacOS/');
+  if (aIsMacOS !== bIsMacOS) return aIsMacOS ? 1 : -1;
+  const depthDiff = subB.split('/').length - subA.split('/').length;
+  return depthDiff !== 0 ? depthDiff : subA.localeCompare(subB);
+}
+
+function buildCodesignArgs({ targetPath, identity, identifier, entitlementsPath = null }) {
+  const args = ['--force', '--sign', identity, '--options', 'runtime'];
+  if (identity !== '-') {
+    args.push('--timestamp');
+  } else {
+    args.push('--identifier', identifier);
+  }
+  if (entitlementsPath) {
+    args.push('--entitlements', entitlementsPath);
+  }
+  args.push(targetPath);
+  return args;
+}
+
 export async function signMacOSRuntimeTrees({
   trees = [...DEFAULT_MACOS_RUNTIME_TREES],
   identity = process.env.MACOS_SIGN_IDENTITY || '-',
@@ -70,6 +126,7 @@ export async function signMacOSRuntimeTrees({
   let signed = 0;
   let cacheHits = 0;
   let totalMachO = 0;
+  let signedBundles = 0;
 
   for (const rawTree of trees) {
     const tree = resolve(rawTree);
@@ -80,6 +137,19 @@ export async function signMacOSRuntimeTrees({
     }
     totalMachO += scan.machOCount;
 
+    const nestedBundles = discoverNestedAppBundles(tree);
+    const bundleMachOMap = new Map(nestedBundles.map((b) => [b.rel, []]));
+    const standaloneMachO = [];
+    for (const entry of scan.machOFiles) {
+      // Assign each Mach-O to its deepest enclosing .app bundle (nestedBundles is sorted deepest-first)
+      const enclosing = nestedBundles.find((b) => entry.rel.startsWith(`${b.rel}/`));
+      if (enclosing) {
+        bundleMachOMap.get(enclosing.rel).push(entry);
+      } else {
+        standaloneMachO.push(entry);
+      }
+    }
+
     const manifestPath = join(tree, 'runtime.json');
     const startedReadOnly =
       isPathReadOnly(tree) || (existsSync(manifestPath) && isPathReadOnly(manifestPath));
@@ -88,9 +158,9 @@ export async function signMacOSRuntimeTrees({
     }
 
     try {
-      // Sign deeper paths first so dylibs/so files are signed before top-level executables
-      const sorted = [...scan.machOFiles].sort((a, b) => b.rel.split('/').length - a.rel.split('/').length);
-      await mapLimit(sorted, concurrency, async (entry) => {
+      // 1. Sign standalone Mach-O binaries (deepest paths first so dylibs/so are signed before top-level executables)
+      const sortedStandalone = [...standaloneMachO].sort(compareDeepestFirst);
+      await mapLimit(sortedStandalone, concurrency, async (entry) => {
         const needsPyEnt = isPythonMainBinary(entry.rel);
         const origMode = statSync(entry.full).mode & 0o777;
         const entryWasReadOnly = !startedReadOnly && process.platform !== 'win32' && (origMode & 0o200) === 0;
@@ -116,16 +186,12 @@ export async function signMacOSRuntimeTrees({
             return;
           }
 
-          const args = ['--force', '--sign', identity, '--options', 'runtime'];
-          if (identity !== '-') {
-            args.push('--timestamp');
-          } else {
-            args.push('--identifier', `org.phytory.runtime.${contentHash.slice(0, 16)}`);
-          }
-          if (needsPyEnt) {
-            args.push('--entitlements', PYTHON_ENTITLEMENTS);
-          }
-          args.push(entry.full);
+          const args = buildCodesignArgs({
+            targetPath: entry.full,
+            identity,
+            identifier: `org.phytory.runtime.${contentHash.slice(0, 16)}`,
+            entitlementsPath: needsPyEnt ? PYTHON_ENTITLEMENTS : null,
+          });
 
           await execFileFn('codesign', args);
           if (useCache) {
@@ -143,9 +209,76 @@ export async function signMacOSRuntimeTrees({
         }
       });
 
-      await mapLimit(sorted, concurrency, async (entry) => {
+      // 2. Sign nested .app bundles in strict inside-out order (deepest bundle first, inner Mach-Os before bundle)
+      for (const bundle of nestedBundles) {
+        const innerMachO = [...(bundleMachOMap.get(bundle.rel) || [])].sort((a, b) =>
+          compareBundleInnerMachO(bundle.rel, a, b),
+        );
+        const bundleStartedReadOnly = !startedReadOnly && isPathReadOnly(bundle.full);
+        const temporarilyUnlocked = [];
+        if (bundleStartedReadOnly) {
+          setTreeWritable(bundle.full);
+        } else if (!startedReadOnly && process.platform !== 'win32') {
+          const unlockIfReadOnly = (targetPath) => {
+            if (!existsSync(targetPath)) return;
+            const origMode = statSync(targetPath).mode & 0o777;
+            if ((origMode & 0o200) === 0) {
+              chmodSync(targetPath, origMode | 0o200);
+              temporarilyUnlocked.push({ path: targetPath, origMode });
+            }
+          };
+          for (const entry of innerMachO) {
+            unlockIfReadOnly(entry.full);
+          }
+          unlockIfReadOnly(join(bundle.full, 'Contents', '_CodeSignature'));
+          unlockIfReadOnly(join(bundle.full, 'Contents', '_CodeSignature', 'CodeResources'));
+        }
+
+        try {
+          // Skip single-file cache copying for binaries inside .app bundles so bundle signing stays deterministic
+          for (const entry of innerMachO) {
+            const contentHash = createHash('sha256').update(readFileSync(entry.full)).digest('hex');
+            const args = buildCodesignArgs({
+              targetPath: entry.full,
+              identity,
+              identifier: `org.phytory.runtime.${contentHash.slice(0, 16)}`,
+            });
+            await execFileFn('codesign', args);
+            signed += 1;
+          }
+
+          const bundleHash = createHash('sha256').update(bundle.rel).digest('hex').slice(0, 16);
+          const bundleArgs = buildCodesignArgs({
+            targetPath: bundle.full,
+            identity,
+            identifier: `org.phytory.runtime.bundle.${bundleHash}`,
+          });
+          await execFileFn('codesign', bundleArgs);
+          signedBundles += 1;
+        } finally {
+          if (bundleStartedReadOnly) {
+            setTreeReadOnly(bundle.full);
+          } else {
+            for (let i = temporarilyUnlocked.length - 1; i >= 0; i -= 1) {
+              const item = temporarilyUnlocked[i];
+              if (!existsSync(item.path)) continue;
+              try {
+                chmodSync(item.path, item.origMode);
+              } catch {
+                /* best effort */
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Verify standalone Mach-O files and nested .app bundles
+      await mapLimit(sortedStandalone, concurrency, async (entry) => {
         await execFileFn('codesign', ['--verify', '--strict', entry.full]);
       });
+      for (const bundle of nestedBundles) {
+        await execFileFn('codesign', ['--verify', '--deep', '--strict', bundle.full]);
+      }
 
       rehashSingleRuntimeManifest(tree, { manageReadOnly: false });
     } finally {
@@ -155,7 +288,7 @@ export async function signMacOSRuntimeTrees({
     }
   }
 
-  return { skipped: false, totalMachO, signed, cacheHits };
+  return { skipped: false, totalMachO, signed, cacheHits, signedBundles };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -163,7 +296,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const identity = unsigned ? '-' : process.env.MACOS_SIGN_IDENTITY || '-';
   signMacOSRuntimeTrees({ identity })
     .then((res) => {
-      console.log(`[sign-macos-runtime] totalMachO=${res.totalMachO} signed=${res.signed} cacheHits=${res.cacheHits}`);
+      console.log(
+        `[sign-macos-runtime] totalMachO=${res.totalMachO} signed=${res.signed} cacheHits=${res.cacheHits} signedBundles=${res.signedBundles}`,
+      );
     })
     .catch((err) => {
       console.error(`[sign-macos-runtime] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);

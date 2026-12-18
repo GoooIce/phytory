@@ -142,13 +142,9 @@ def build_base_overlay(
     if default_preset is not None:
         overlay.append(
             {
-                "insert": [
-                    {
-                        "id": "agent-preset-registry",
-                        "name": "@deepseek-ai/dsh-agent-preset-registry",
-                        "config": {"default": default_preset},
-                    }
-                ]
+                "id": "agent-preset-registry",
+                "disabled": False,
+                "config": {"default": default_preset},
             }
         )
 

@@ -155,6 +155,10 @@ test(
         }))
         return
       }
+      if (record.method === 'POST' && record.url === '/v1/decisions') {
+        const qNames = (record.jsonBody?.questions ?? []).map((q) => q.name)
+        assert.equal(qNames.includes('placement'), false, 'Host must never send placement question to /v1/decisions')
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ answers: nextRouteAnswers }))
     })
@@ -162,6 +166,12 @@ test(
     const ctx = new Context()
     t.after(async () => {
       await ctx.fiber.dispose()
+    })
+    ctx.provide('sessionProjections')
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} }
+      },
     })
     await ctx.plugin(SystemPrompt)
     const mockSettingsCtx = createMockCtx({ magpieBaseUrl: mock.baseOrigin })
@@ -261,6 +271,7 @@ test(
       assert.equal(mountResp.status, 200)
       assert.equal(mountResp.json.ok, true)
       assert.equal(mountResp.json.phase, 'none')
+      assert.equal(mountResp.json.driver, 'decisions', 'Empty dynamic skill pool must preserve real Turn UI routing driver')
       assert.equal(mountResp.json.turnUiHint?.modality, scenario.expectedModality)
 
       const userMsg = createUserMessage({
@@ -517,6 +528,7 @@ test('Parallel Stage-1 + System One Turn UI Routing shares <= 2500ms budget in 1
   })
   assert.equal(llmUiRes.ok, true)
   assert.equal(llmUiRes.phase, 'none')
+  assert.equal(llmUiRes.driver, 'llm', 'Empty skill pool falling back to ctx.llm must preserve driver: llm')
   assert.equal(llmUiRes.turnUiHint?.modality, 'artifact')
   assert.equal(llmUiRes.turnUiHint?.placement, 'stage')
 
@@ -718,4 +730,283 @@ test('unbound session (!workspaceId) creates <stateDir>/generative-session-sandb
   })
   assert.equal(resStatus, 200)
   assert.match(resBody, /<canvas id="phase">/)
+})
+
+test('ADR-0037 T1 (#273): empty routableSkills preserves real driver & non-zero elapsed ms; explicit /skill splits methodology (0ms skip) vs research-action/custom (skip skill select, run Turn UI routing with citedStageViewId & fast decision config)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-adr0037-t1-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const skillDir = join(root, '.dsh', 'skills', 'stat-analysis')
+  await mkdir(skillDir, { recursive: true })
+  await writeFile(
+    join(skillDir, 'SKILL.md'),
+    '---\nname: stat-analysis\ndescription: Statistical hypothesis testing and exploratory plots.\n---\n\n# stat-analysis\n\nRun reproducible statistical analysis.\n',
+    'utf8',
+  )
+  const dynamicSkills = [
+    {
+      name: 'stat-analysis',
+      rootDir: root,
+      path: '.dsh/skills/stat-analysis/SKILL.md',
+      role: 'research-action',
+      description: 'Statistical hypothesis testing and exploratory plots.',
+      routeSummary: 'Statistical hypothesis testing and exploratory plots.',
+      group: 'stats',
+      groupLabel: '统计分析',
+    },
+    {
+      name: 'custom-method-flow',
+      rootDir: root,
+      path: '.dsh/skills/stat-analysis/SKILL.md',
+      role: 'methodology',
+      description: 'Custom methodology workflow.',
+      group: 'planning',
+    },
+  ]
+
+  const seenDecisionTasks = []
+  let seenSystemOneRequest = null
+
+  const magpieMock = await startMockDecisionServer(t, async (record, res) => {
+    if (record.method === 'GET' && record.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        data: [
+          { id: 'router-fast', kind: 'decision', native_endpoints: ['/v1/decisions'] },
+          { id: 'router-custom-model', kind: 'decision', native_endpoints: ['/v1/decisions'] },
+        ],
+      }))
+      return
+    }
+    await new Promise((r) => setTimeout(r, 25))
+    const parsedInput = JSON.parse(record.jsonBody.input)
+    seenDecisionTasks.push({ task: parsedInput.task, model: record.jsonBody.model, input: parsedInput })
+    const qNames = (record.jsonBody.questions ?? []).map((q) => q.name)
+    assert.equal(qNames.includes('placement'), false, 'No placement question should be sent to Magpie')
+
+    res.writeHead(200, { 'content-type': 'application/json' })
+    if (parsedInput.task === 'phytory_turn_ui_routing') {
+      const targetQ = (record.jsonBody.questions ?? []).find((q) => q.name === 'target_action')
+      const firstChoice = targetQ?.choices?.[0]?.value ?? 'new'
+      res.end(JSON.stringify({
+        answers: [
+          { name: 'modality', choice: 'phytory_ui' },
+          ...(targetQ ? [{ name: 'target_action', choice: firstChoice }] : []),
+        ],
+      }))
+      return
+    }
+    res.end(JSON.stringify({ answers: [] }))
+  })
+
+  const customSystemOneMock = await startMockDecisionServer(t, async (record, res) => {
+    await new Promise((r) => setTimeout(r, 20))
+    seenSystemOneRequest = record
+    assert.equal(record.url, '/v1/systemone')
+    assert.equal(Object.keys(record.jsonBody.questions).includes('placement'), false)
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      answers: {
+        modality: { choice: 'artifact' },
+        target_action: { choice: 'edit:cohort-boxplot' },
+      },
+    }))
+  })
+
+  // 1. Empty routableSkills workspace preserves real driver & non-zero elapsed ms
+  const emptyService = createDynamicSkillMountingService(
+    createMockCtx({ magpieBaseUrl: magpieMock.baseOrigin }),
+    {
+      dynamicSkills: [],
+      auditFile: join(root, 'audit-empty.jsonl'),
+    },
+  )
+  const emptyHandler = createDynamicSkillMountingHandler(
+    createMockCtx({ magpieBaseUrl: magpieMock.baseOrigin }),
+    {},
+    emptyService,
+  )
+
+  const emptyHttpResp = await apiJson(emptyHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      sessionId: 'sess-empty-real',
+      turnKey: 'rpc-empty-real',
+      agentPreset: 'standard',
+      prompt: '画一张队列箱线图探索差异',
+      decisionModel: 'router-custom-model',
+    },
+  })
+  assert.equal(emptyHttpResp.status, 200)
+  assert.equal(emptyHttpResp.json.phase, 'none')
+  assert.equal(emptyHttpResp.json.driver, 'decisions')
+  assert.ok(
+    emptyHttpResp.json.decisionDurationMs >= 15,
+    `Expected real non-zero decisionDurationMs >= 15, got ${emptyHttpResp.json.decisionDurationMs}`,
+  )
+  assert.equal(emptyHttpResp.json.turnUiHint?.modality, 'phytory_ui')
+  assert.equal(emptyHttpResp.json.turnUiHint?.placement, 'stage')
+  assert.equal(seenDecisionTasks.at(-1)?.model, 'router-custom-model')
+
+  // 2. Explicit /skill role split on service with dynamic skills
+  const splitService = createDynamicSkillMountingService(
+    createMockCtx({ magpieBaseUrl: magpieMock.baseOrigin }),
+    {
+      dynamicSkills,
+      auditFile: join(root, 'audit-split.jsonl'),
+    },
+  )
+  const splitHandler = createDynamicSkillMountingHandler(
+    createMockCtx({ magpieBaseUrl: magpieMock.baseOrigin }),
+    {},
+    splitService,
+  )
+
+  const callsBeforeMethodology = magpieMock.requests.length
+
+  // 2a. Methodology slash skills (/grill-me, /triage, /wayfinder, custom role: methodology) -> 0ms ZERO external calls
+  for (const prompt of [
+    '/grill-me 评估当前研究假设的边界',
+    '/triage 收录一条新异常线索',
+    '/wayfinder 建立跨会话探索地图',
+    '/custom-method-flow 走自定义方法论流程',
+  ]) {
+    const methRes = await splitService.mountForTurn({
+      agentPreset: 'standard',
+      prompt,
+      activeStageViews: [{ viewId: 'cohort-boxplot', title: '箱线图', surface: 'phytory_ui' }],
+    })
+    assert.equal(methRes.routeKind, 'explicit_slash', prompt)
+    assert.equal(methRes.driver, 'local', prompt)
+    assert.equal(methRes.decisionDurationMs, 0, prompt)
+    assert.equal(methRes.turnUiHint, undefined, prompt)
+  }
+  assert.equal(
+    magpieMock.requests.length,
+    callsBeforeMethodology,
+    'Methodology explicit /skill invocations must make ZERO external decision calls',
+  )
+
+  // 2b. Explicit research-action /stat-analysis -> skips Stage-1/Stage-2 skill selection, loads directly, AND runs Turn UI routing with citedStageViewId ranked first!
+  const tasksBeforeStat = seenDecisionTasks.length
+  const statResp = await apiJson(splitHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      sessionId: 'sess-stat-1',
+      turnKey: 'rpc-stat-1',
+      agentPreset: 'standard',
+      prompt: '/stat-analysis 对引用视图补做 Kruskal-Wallis 检验并更新交互图表',
+      activeStageViews: [
+        { viewId: 'other-view', title: '其他视图', surface: 'phytory_ui', focused: true },
+        { viewId: 'cohort-boxplot', title: '分组箱线图', surface: 'phytory_ui' },
+      ],
+      focusedStageViewId: 'other-view',
+      citedStageViewId: 'cohort-boxplot',
+    },
+  })
+  assert.equal(statResp.status, 200)
+  assert.equal(statResp.json.routeKind, 'explicit_slash')
+  assert.equal(statResp.json.phase, 'mounted')
+  assert.deepEqual(statResp.json.mountedSkills.map((s) => s.id), ['stat-analysis'])
+  assert.equal(statResp.json.driver, 'decisions')
+  assert.ok(statResp.json.decisionDurationMs >= 15)
+  assert.deepEqual(statResp.json.turnUiHint, {
+    modality: 'phytory_ui',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cohort-boxplot' },
+    reasonCode: 'ok',
+  })
+  const statTasks = seenDecisionTasks.slice(tasksBeforeStat).map((x) => x.task)
+  assert.deepEqual(
+    statTasks,
+    ['phytory_turn_ui_routing'],
+    'Explicit research-action /skill must skip Stage-1/Stage-2 skill recall and run ONLY Turn UI routing',
+  )
+
+  // Pre-step injects BOTH <skill_content> AND <turn_ui_hint> from staged explicit /stat-analysis result
+  const preStep = splitService.createPreStepHandler()
+  const statUserMsg = {
+    id: 'u-stat-1',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'rpc-stat-1' },
+    content: [{ type: 'text', text: '/stat-analysis 对引用视图补做 Kruskal-Wallis 检验并更新交互图表' }],
+  }
+  const preStepDecision = await preStep(
+    {
+      agent: { id: 'sess-stat-1', session: { id: 'sess-stat-1' } },
+      messages: [statUserMsg],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [statUserMsg] }),
+  )
+  assert.equal(preStepDecision.messages.some((m) => m.source?.kind === 'skill-invocation' && m.source?.name === 'stat-analysis'), true)
+  assert.equal(preStepDecision.messages.some((m) => m.source?.kind === TURN_UI_HINT_SOURCE_KIND), true)
+
+  // 2c. Explicit custom/external /custom-viz-tool (not in dynamicSkills) with custom_systemone config pass-through
+  const customResp = await apiJson(splitHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      sessionId: 'sess-custom-1',
+      turnKey: 'rpc-custom-1',
+      agentPreset: 'standard',
+      prompt: '/custom-viz-tool 把箱线图升级成交互仿真微应用',
+      activeStageViews: [
+        { viewId: 'cohort-boxplot', title: '分组箱线图', surface: 'phytory_ui' },
+      ],
+      citedStageViewId: 'cohort-boxplot',
+      strategy: 'custom_systemone',
+      customEndpoint: customSystemOneMock.baseOrigin,
+      decisionModel: 'lan-clef-v2',
+    },
+  })
+  assert.equal(customResp.status, 200)
+  assert.equal(customResp.json.routeKind, 'explicit_slash')
+  assert.equal(customResp.json.phase, 'skipped')
+  assert.equal(customResp.json.reasonCode, 'explicit_slash_passthrough')
+  assert.equal(customResp.json.driver, 'systemone')
+  assert.ok(customResp.json.decisionDurationMs >= 10)
+  assert.deepEqual(customResp.json.turnUiHint, {
+    modality: 'artifact',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cohort-boxplot' },
+    reasonCode: 'ok',
+  })
+  assert.equal(seenSystemOneRequest?.jsonBody?.model, 'lan-clef-v2')
+  assert.equal(Object.keys(seenSystemOneRequest?.jsonBody?.questions?.target_action?.criteria ?? {})[0], 'edit:cohort-boxplot')
+
+  // 3. Fast decision config strategy: 'magpie_only' when Magpie unconfigured does NOT call ctx.llm
+  let llmCallsUnderMagpieOnly = 0
+  const fallbackLlm = createMockLlm(() => {
+    llmCallsUnderMagpieOnly += 1
+    return JSON.stringify({ modality: 'prose', target: 'new', reasonCode: 'ok' })
+  })
+  const magpieOnlyService = createDynamicSkillMountingService(
+    createMockCtx({ llm: fallbackLlm.llm }),
+    { dynamicSkills: [], auditFile: join(root, 'audit-mo.jsonl') },
+  )
+  const moRes = await magpieOnlyService.mountForTurn({
+    agentPreset: 'standard',
+    prompt: '生成交互式相关性热图',
+    strategy: 'magpie_only',
+  })
+  assert.equal(moRes.ok, true)
+  assert.equal(moRes.driver, 'local')
+  assert.equal(moRes.decisionDurationMs, 0)
+  assert.equal(moRes.turnUiHint, undefined)
+  assert.equal(llmCallsUnderMagpieOnly, 0, 'strategy=magpie_only must never call ctx.llm fallback')
+
+  // 4. Invalid citedStageViewId rejected with HTTP 400
+  const badCitedResp = await apiJson(splitHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      agentPreset: 'standard',
+      prompt: 'test',
+      citedStageViewId: 12345,
+    },
+  })
+  assert.equal(badCitedResp.status, 400)
 })

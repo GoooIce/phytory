@@ -117,7 +117,7 @@ import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { isBranchReferenceEdge } from '../lib/canvas-drafts.ts';
+import { isBranchReferenceEdge, isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
 import { addBranchReference, launchInlineThoughtOnCanvas, openBranchDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-draft-store.ts';
 import { CanvasEmptyOverlay } from './EmptyCanvasTipsCarousel.tsx';
 import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
@@ -708,6 +708,11 @@ function CanvasSurface() {
           inspectorWidthRef.current,
           Number.isFinite(domInspectorWidth) ? domInspectorWidth : 0,
         );
+    const bottomHudEl = wrapperRef.current?.querySelector<HTMLElement>('.wb-canvas-bottom-hud');
+    const bottomHudRect = bottomHudEl?.getBoundingClientRect() ?? null;
+    const bottomHudHeight = bottomHudRect && bottomHudRect.height > 0
+      ? Math.max(0, wrapperRect.bottom - bottomHudRect.top)
+      : 0;
     const state = useWorkbench.getState();
     return computeCanvasSafeRect({
       wrapperRect,
@@ -718,6 +723,7 @@ function CanvasSurface() {
       inspectorWidth: effectiveInspectorWidth,
       toastOpen: state.toasts.length > 0,
       executionPanelLeft,
+      bottomHudHeight,
     });
   }, []);
 
@@ -909,15 +915,18 @@ function CanvasSurface() {
     if (safe === null) return;
     const rect = nodeRect(node);
     const isFrame = node.data.kind === 'frame';
-    const internal = isFrame ? flowStore.getState().nodeLookup.get(node.id) : undefined;
-    const effectiveRect = isFrame
-      ? {
-          x: rect.x,
-          y: rect.y,
-          width: Math.max(1, internal?.measured?.width ?? rect.width),
-          height: Math.max(1, internal?.measured?.height ?? rect.height),
-        }
-      : rect;
+    const internal = flowStore.getState().nodeLookup.get(node.id);
+    const measuredWidth = internal?.measured?.width;
+    const measuredHeight = internal?.measured?.height;
+    const fallbackDraftHeight = isUnsentCanvasDraftNode(node)
+      ? Math.max(rect.height, 340)
+      : rect.height;
+    const effectiveRect = {
+      x: rect.x,
+      y: rect.y,
+      width: Math.max(1, measuredWidth && measuredWidth > 0 ? measuredWidth : rect.width),
+      height: Math.max(1, measuredHeight && measuredHeight > 0 ? measuredHeight : fallbackDraftHeight),
+    };
     const next = computeFocusNodeViewport(effectiveRect, safe, {
       currentZoom: instance.getZoom(),
       minZoom: ZOOM_MIN,
@@ -1065,14 +1074,17 @@ function CanvasSurface() {
     void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput), focusRequest.zoom).then(() => {
       const state = useWorkbench.getState();
       if (state.projectId !== owner.projectId || state.source !== owner.source || state.switchingProject
-        || state.selectedId !== node.id || state.focusRequest?.nonce !== focusRequest.nonce
+        || (!focusRequest.preserveSelection && state.selectedId !== node.id)
+        || state.focusRequest?.nonce !== focusRequest.nonce
         || focusRequest.savedEvidence || focusRequest.researchLocator) return;
       // Restore only after the camera has settled: React Flow may remount the
       // card while measuring it, losing an earlier focus and selection.
       requestAnimationFrame(() => {
         const current = useWorkbench.getState();
         if (!current.projectId || current.projectId !== owner.projectId || current.source !== owner.source
-          || current.switchingProject || current.selectedId !== node.id || current.focusRequest?.nonce !== focusRequest.nonce) return;
+          || current.switchingProject
+          || (!focusRequest.preserveSelection && current.selectedId !== node.id)
+          || current.focusRequest?.nonce !== focusRequest.nonce) return;
         const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(node.id)}"]`);
         if (!field || field.disabled) return;
         const caret = takeCardDraftReturn(current.projectId, node.id);

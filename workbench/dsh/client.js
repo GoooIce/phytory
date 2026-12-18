@@ -397,6 +397,7 @@
   // dsh/client-src/sidebar-locale.mjs
   var WB_NS = "dsh-thoughtdag-workbench";
   var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
+  var PHYTORY_LOCALE_KEY = "thoughtdag.workbench.locale";
   var SIDEBAR_SECTIONS_KEY = "thoughtdag.sidebar.sections.v1";
   var CANVAS_FOLD_LIMIT = 6;
   var SESSION_PAGE_SIZE = 40;
@@ -465,7 +466,7 @@
       newSessionAria: "新建会话",
       noCanvasMatch: "没有匹配的画布",
       saved: "已保存",
-      openInHostSession: "在宿主原会话中打开",
+      openInHostSession: "打开原始会话",
       canvases: "画布",
       corpus: "默认画布",
       sessions: "会话",
@@ -747,7 +748,7 @@
       newSessionAria: "New session",
       noCanvasMatch: "No matching canvas",
       saved: "Saved",
-      openInHostSession: "Open in host chat",
+      openInHostSession: "Open raw session",
       canvases: "Canvases",
       corpus: "Default canvas",
       sessions: "Sessions",
@@ -992,6 +993,14 @@
       mcDsSignOutConfirmCta: "Sign out"
     })
   });
+  function normalizeHostWorkbenchLocale(value) {
+    if (typeof value !== "string") return null;
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) return null;
+    if (normalized === "en" || normalized.startsWith("en-") || normalized.startsWith("en_")) return "en";
+    if (normalized === "zh" || normalized.startsWith("zh-") || normalized.startsWith("zh_")) return "zh";
+    return null;
+  }
   function formatWorkbenchText(translate, key, params = {}) {
     let text = String((typeof translate === "function" ? translate(key) : tWorkbench(key)) ?? "");
     for (const [name, value] of Object.entries(params)) {
@@ -1331,7 +1340,11 @@
       uiWorkspace = null,
       workspaces = null,
       layout = null,
+      locale = null,
+      onLocaleChange = null,
       getRemoteSession = () => null,
+      getRemoteModels = () => null,
+      getSessionStatus = () => null,
       getRemotePresets = () => null,
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
@@ -1345,6 +1358,48 @@
       return formatWorkbenchText(() => template, key, params);
     };
     const selectedPresetBySession = /* @__PURE__ */ new Map();
+    const activeStatusObservers = /* @__PURE__ */ new Set();
+    const normalizeSessionStatusSource = (candidate) => {
+      if (!candidate || typeof candidate !== "object") return null;
+      if (typeof candidate.getSnapshot === "function" && typeof candidate.subscribe === "function") {
+        return candidate;
+      }
+      if (candidate.sessionStatus && typeof candidate.sessionStatus.getSnapshot === "function" && typeof candidate.sessionStatus.subscribe === "function") {
+        return candidate.sessionStatus;
+      }
+      return null;
+    };
+    const resolveSessionStatusSource = () => {
+      try {
+        const injected = normalizeSessionStatusSource(getSessionStatus());
+        if (injected) return injected;
+      } catch {
+      }
+      try {
+        return normalizeSessionStatusSource(uiSession?.sessionStatus);
+      } catch {
+        return null;
+      }
+    };
+    const syncSessionStatus = () => {
+      for (const rebind of [...activeStatusObservers]) {
+        try {
+          rebind();
+        } catch {
+        }
+      }
+    };
+    const fetchRemoteModelCatalog = async () => {
+      const remoteModels = getRemoteModels();
+      if (remoteModels && typeof remoteModels.catalog === "function") {
+        return remoteModels.catalog();
+      }
+      const remoteSession = getRemoteSession();
+      if (remoteSession && typeof remoteSession.modelCatalog === "function") {
+        return remoteSession.modelCatalog();
+      }
+      return null;
+    };
     let openModelConnectionImpl = () => false;
     let readModelConnectionSummaryImpl = () => ({
       ...DEFAULT_MODEL_CONNECTION_SUMMARY,
@@ -1403,12 +1458,9 @@
       },
       getModelCatalog: async () => {
         try {
-          const remoteSession = getRemoteSession();
-          if (remoteSession && typeof remoteSession.modelCatalog === "function") {
-            const res = await remoteSession.modelCatalog();
-            if (res?.ok && Array.isArray(res.value?.groups)) {
-              return normalizeModelCatalogResponse(res.value);
-            }
+          const res = await fetchRemoteModelCatalog();
+          if (res?.ok && Array.isArray(res.value?.groups)) {
+            return normalizeModelCatalogResponse(res.value);
           }
         } catch {
         }
@@ -1512,10 +1564,22 @@
       observe: async (sessionId, listener) => {
         if (!sessions.list.getSnapshot().byId[sessionId]) await sessions.refresh();
         const reference = sessions.retain(sessionId, { source: "controllerOperation" });
+        let offStatus = null;
+        let rebindStatus = null;
         try {
           const binding = await reference.ready;
           const session = binding.session;
-          const pending = () => uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction;
+          let currentStatusSource = null;
+          let released = false;
+          const pending = () => {
+            const source = currentStatusSource ?? resolveSessionStatusSource();
+            if (!source || typeof source.getSnapshot !== "function") return void 0;
+            try {
+              return source.getSnapshot()?.get?.(sessionId)?.pendingInteraction;
+            } catch {
+              return void 0;
+            }
+          };
           let watchedInteraction;
           let offInteraction;
           const answeredQuestions = /* @__PURE__ */ new Set();
@@ -1550,17 +1614,33 @@
               } : null
             });
           };
+          const bindStatusSource = ({ emitIfChanged = false } = {}) => {
+            if (released) return;
+            const nextSource = resolveSessionStatusSource();
+            if (nextSource === currentStatusSource) return;
+            offStatus?.();
+            offStatus = null;
+            currentStatusSource = nextSource;
+            if (currentStatusSource) {
+              offStatus = currentStatusSource.subscribe(publish);
+            }
+            if (emitIfChanged) publish();
+          };
           const offSession = session.subscribe(publish);
-          const offStatus = uiSession.sessionStatus.subscribe(publish);
+          bindStatusSource({ emitIfChanged: false });
           const offEvents = binding.eventSource?.subscribe(publish);
-          let released = false;
+          rebindStatus = () => bindStatusSource({ emitIfChanged: true });
+          activeStatusObservers.add(rebindStatus);
           publish();
           return {
             release: () => {
               if (released) return;
               released = true;
+              if (rebindStatus) activeStatusObservers.delete(rebindStatus);
               offSession();
-              offStatus();
+              offStatus?.();
+              offStatus = null;
+              currentStatusSource = null;
               offEvents?.();
               offInteraction?.();
               reference.release();
@@ -1609,14 +1689,11 @@
               let provider = explicitTarget?.provider ?? "";
               let modelId = explicitTarget?.modelId ?? "";
               if (!explicitTarget && requestedEffort) {
-                const remoteSession2 = getRemoteSession();
-                if (remoteSession2 && typeof remoteSession2.modelCatalog === "function") {
-                  const catalogRes = await remoteSession2.modelCatalog();
-                  const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null);
-                  if (def) {
-                    provider = def.provider;
-                    modelId = def.model;
-                  }
+                const catalogRes = await fetchRemoteModelCatalog();
+                const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null);
+                if (def) {
+                  provider = def.provider;
+                  modelId = def.model;
                 }
               }
               const remoteSession = getRemoteSession();
@@ -1717,6 +1794,8 @@
             }
           };
         } catch (error) {
+          if (rebindStatus) activeStatusObservers.delete(rebindStatus);
+          offStatus?.();
           reference.release();
           throw error;
         }
@@ -1883,12 +1962,71 @@
         throw new Error(result?.error?.message ?? translate("renameFailed"));
       }
     };
+    const getLocale = () => {
+      try {
+        const snapshot = typeof locale?.getLocale === "function" ? locale.getLocale() : typeof locale?.getSnapshot === "function" ? locale.getSnapshot() : locale?.snapshot;
+        return normalizeHostWorkbenchLocale(snapshot?.active ?? snapshot);
+      } catch {
+        return null;
+      }
+    };
+    const setLocale = (nextLocale) => {
+      const normalized = normalizeHostWorkbenchLocale(nextLocale);
+      if (!normalized || typeof locale?.setLocale !== "function") return false;
+      try {
+        locale.setLocale(normalized);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const subscribeLocale = (listener) => {
+      if (typeof listener !== "function") return () => {
+      };
+      let active = true;
+      let lastLocale = getLocale();
+      const notify = (candidate) => {
+        if (!active) return;
+        const next = normalizeHostWorkbenchLocale(candidate) ?? getLocale();
+        if (!next || next === lastLocale) return;
+        lastLocale = next;
+        listener(next);
+      };
+      const disposers = [];
+      if (typeof onLocaleChange === "function") {
+        try {
+          const off = onLocaleChange((snapshot) => notify(snapshot?.active ?? snapshot));
+          if (typeof off === "function") disposers.push(off);
+        } catch {
+        }
+      }
+      if (typeof locale?.subscribe === "function") {
+        try {
+          const off = locale.subscribe(() => notify(null));
+          if (typeof off === "function") disposers.push(off);
+        } catch {
+        }
+      }
+      return () => {
+        if (!active) return;
+        active = false;
+        for (const off of disposers) {
+          try {
+            off();
+          } catch {
+          }
+        }
+      };
+    };
     const hostApi = {
       openSession,
       currentSession,
       renameSession,
       canvasExecution,
       researchMaterials,
+      getLocale,
+      setLocale,
+      subscribeLocale,
       openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
       openModelConnection: (options) => openModelConnectionImpl(options),
       getModelConnectionSummary: () => readModelConnectionSummaryImpl()
@@ -1897,13 +2035,17 @@
       currentSession,
       openSession,
       renameSession,
+      getLocale,
+      setLocale,
+      subscribeLocale,
       isWorkbenchPanelActive,
       openWorkspacePreservingPanel,
       resolveWorkspaceSessionId,
       canvasExecution,
       researchMaterials,
       hostApi,
-      bindModelConnection
+      bindModelConnection,
+      syncSessionStatus
     };
   }
 
@@ -1915,7 +2057,7 @@
   var MAGPIE_CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
   var MAGPIE_PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/;
   var MAGPIE_ENV_LINE_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-  var ACCOUNT_CLIENT_VERSION = "0.2.1-rc.2";
+  var ACCOUNT_CLIENT_VERSION = "0.3.0-rc.4";
   var WAITING_ACCOUNT_PHASES = /* @__PURE__ */ new Set(["initializing", "waiting-browser", "exchanging", "committing"]);
   function describeError(error) {
     if (error instanceof Error) return error.message;
@@ -2065,6 +2207,7 @@
       getRemoteCredentials = () => null,
       getRemoteLlm = () => null,
       getRemoteAccount = () => null,
+      getRemoteModels = () => null,
       getRemoteSession = () => null,
       openRemoteStream = null,
       getModelCatalog = async () => ({ models: [] }),
@@ -2212,9 +2355,14 @@
       if (newlySucceeded) {
         void (async () => {
           try {
-            const remoteSession = getRemoteSession();
-            if (typeof remoteSession?.initializeDefaultModel === "function") {
-              await remoteSession.initializeDefaultModel();
+            const remoteModels = getRemoteModels();
+            if (typeof remoteModels?.initializeDefaultModel === "function") {
+              await remoteModels.initializeDefaultModel();
+            } else {
+              const remoteSession = getRemoteSession();
+              if (typeof remoteSession?.initializeDefaultModel === "function") {
+                await remoteSession.initializeDefaultModel();
+              }
             }
           } catch {
           }
@@ -2250,7 +2398,11 @@
           try {
             for await (const frame of stream) {
               if (stopped) break;
-              applyAccountView(frame.value, { fromStream: true });
+              const rawValue = frame?.value;
+              const view = rawValue && typeof rawValue === "object" && "state" in rawValue ? rawValue.state : rawValue;
+              if (view) {
+                applyAccountView(view, { fromStream: true });
+              }
               try {
                 frame.accept();
               } catch {
@@ -3624,6 +3776,100 @@
     }
     return nextTheme;
   }
+  var NARROW_DESKTOP_MAX_WIDTH = 1200;
+  var NARROW_DESKTOP_MEDIA_QUERY = `(max-width: ${NARROW_DESKTOP_MAX_WIDTH}px)`;
+  function isNarrowDesktopViewport(win) {
+    if (!win || typeof win !== "object") return false;
+    try {
+      if (typeof win.matchMedia === "function") {
+        const mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY);
+        if (mql && typeof mql.matches === "boolean") return mql.matches;
+      }
+    } catch {
+    }
+    const width = win.innerWidth;
+    return typeof width === "number" && Number.isFinite(width) && width > 0 && width <= NARROW_DESKTOP_MAX_WIDTH;
+  }
+  function computeResponsiveSidebarTransition({
+    wasNarrow = null,
+    nextNarrow = false,
+    currentCollapsed = false,
+    autoCollapsedByNarrow = false,
+    userOverrodeNarrow = false,
+    stagePresenting = false
+  }) {
+    const narrow = Boolean(nextNarrow);
+    if (stagePresenting) {
+      if (narrow && wasNarrow !== true) {
+        return {
+          isNarrow: true,
+          autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      if (!narrow && wasNarrow === true) {
+        return {
+          isNarrow: false,
+          autoCollapsedByNarrow: false,
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      return {
+        isNarrow: narrow,
+        autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+        userOverrodeNarrow: Boolean(userOverrodeNarrow),
+        action: "none",
+        suppressFocus: false
+      };
+    }
+    if (narrow) {
+      if (wasNarrow !== true) {
+        if (!currentCollapsed) {
+          return {
+            isNarrow: true,
+            autoCollapsedByNarrow: true,
+            userOverrodeNarrow: false,
+            action: "collapse",
+            suppressFocus: true
+          };
+        }
+        return {
+          isNarrow: true,
+          autoCollapsedByNarrow: false,
+          userOverrodeNarrow: false,
+          action: "none",
+          suppressFocus: false
+        };
+      }
+      return {
+        isNarrow: true,
+        autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+        userOverrodeNarrow: Boolean(userOverrodeNarrow),
+        action: "none",
+        suppressFocus: false
+      };
+    }
+    if (wasNarrow === true && autoCollapsedByNarrow && currentCollapsed) {
+      return {
+        isNarrow: false,
+        autoCollapsedByNarrow: false,
+        userOverrodeNarrow: false,
+        action: "restore",
+        suppressFocus: false
+      };
+    }
+    return {
+      isNarrow: false,
+      autoCollapsedByNarrow: false,
+      userOverrodeNarrow: false,
+      action: "none",
+      suppressFocus: false
+    };
+  }
   function shouldAutoCollapseForPresentation(mode) {
     const isStageOrLedgerRoute = Boolean(
       mode && typeof mode.route === "string" && mode.route !== "" && mode.route !== "canvas" && mode.route !== "aux"
@@ -3634,7 +3880,8 @@
     wasPresenting,
     nextPresenting,
     currentCollapsed,
-    collapsedBeforePresentation
+    collapsedBeforePresentation,
+    keepCollapsedForNarrow = false
   }) {
     if (nextPresenting === wasPresenting) {
       return {
@@ -3652,7 +3899,7 @@
         suppressFocus: !currentCollapsed
       };
     }
-    const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true;
+    const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true && !keepCollapsedForNarrow;
     return {
       stagePresenting: false,
       collapsedBeforePresentation: null,
@@ -3701,6 +3948,16 @@
       return String(entry.title ?? entry.label ?? entry.kind ?? entry.name ?? fallback);
     }
     return fallback;
+  }
+  function resolveActiveSessionModeId({
+    isWorkbenchActive = false,
+    route = null,
+    workbenchSessionId = null
+  } = {}) {
+    if (!isWorkbenchActive || route !== "session") return null;
+    if (typeof workbenchSessionId !== "string") return null;
+    const trimmed = workbenchSessionId.trim();
+    return trimmed === "" ? null : trimmed;
   }
   function sessionRowActive({
     isWorkbenchActive = false,
@@ -4292,6 +4549,9 @@
       const sidebarBridgeRef = React.useRef(null);
       const stagePresentingRef = React.useRef(false);
       const collapsedBeforePresentationRef = React.useRef(null);
+      const narrowViewportRef = React.useRef(null);
+      const autoCollapsedByNarrowRef = React.useRef(false);
+      const userOverrodeNarrowRef = React.useRef(false);
       const suppressCollapsedFocusRef = React.useRef(false);
       const pendingSearchFocusRef = React.useRef(false);
       const quickNewBusyRef = React.useRef(false);
@@ -4319,6 +4579,10 @@
       };
       const focusSidebarSearchInput = React.useCallback(() => {
         if (collapsedRef.current) {
+          if (narrowViewportRef.current === true) {
+            userOverrodeNarrowRef.current = true;
+            autoCollapsedByNarrowRef.current = false;
+          }
           pendingSearchFocusRef.current = true;
           suppressCollapsedFocusRef.current = false;
           ctx.layout.toggleSidebar();
@@ -4407,12 +4671,20 @@
                 });
               }
               const nextPresenting = shouldAutoCollapseForPresentation(mode);
+              const prevBeforePresentation = collapsedBeforePresentationRef.current;
+              const keepCollapsedForNarrow = Boolean(
+                narrowViewportRef.current === true && !userOverrodeNarrowRef.current
+              );
               const transition = computePresentationCollapseTransition({
                 wasPresenting: stagePresentingRef.current,
                 nextPresenting,
                 currentCollapsed: collapsedRef.current,
-                collapsedBeforePresentation: collapsedBeforePresentationRef.current
+                collapsedBeforePresentation: prevBeforePresentation,
+                keepCollapsedForNarrow
               });
+              if (stagePresentingRef.current && !nextPresenting && keepCollapsedForNarrow && prevBeforePresentation === false && collapsedRef.current === true) {
+                autoCollapsedByNarrowRef.current = true;
+              }
               stagePresentingRef.current = transition.stagePresenting;
               collapsedBeforePresentationRef.current = transition.collapsedBeforePresentation;
               if (transition.action === "collapse") {
@@ -4434,6 +4706,60 @@
         return () => {
           alive = false;
           offMode();
+        };
+      }, []);
+      React.useEffect(() => {
+        if (!win) return void 0;
+        const syncNarrowViewport = (explicitMatches) => {
+          const nextNarrow = typeof explicitMatches === "boolean" ? explicitMatches : isNarrowDesktopViewport(win);
+          const transition = computeResponsiveSidebarTransition({
+            wasNarrow: narrowViewportRef.current,
+            nextNarrow,
+            currentCollapsed: collapsedRef.current,
+            autoCollapsedByNarrow: autoCollapsedByNarrowRef.current,
+            userOverrodeNarrow: userOverrodeNarrowRef.current,
+            stagePresenting: stagePresentingRef.current
+          });
+          narrowViewportRef.current = transition.isNarrow;
+          autoCollapsedByNarrowRef.current = transition.autoCollapsedByNarrow;
+          userOverrodeNarrowRef.current = transition.userOverrodeNarrow;
+          if (transition.action === "collapse") {
+            suppressCollapsedFocusRef.current = transition.suppressFocus;
+            ctx.layout.toggleSidebar();
+          } else if (transition.action === "restore") {
+            ctx.layout.toggleSidebar();
+          }
+        };
+        let mql = null;
+        const onMediaChange = (event) => syncNarrowViewport(typeof event?.matches === "boolean" ? event.matches : void 0);
+        const onResize = () => syncNarrowViewport();
+        try {
+          if (typeof win.matchMedia === "function") {
+            mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY);
+            if (typeof mql?.addEventListener === "function") {
+              mql.addEventListener("change", onMediaChange);
+            } else if (typeof mql?.addListener === "function") {
+              mql.addListener(onMediaChange);
+            }
+          }
+        } catch {
+        }
+        if (typeof win.addEventListener === "function") {
+          win.addEventListener("resize", onResize);
+        }
+        syncNarrowViewport(typeof mql?.matches === "boolean" ? mql.matches : void 0);
+        return () => {
+          try {
+            if (typeof mql?.removeEventListener === "function") {
+              mql.removeEventListener("change", onMediaChange);
+            } else if (typeof mql?.removeListener === "function") {
+              mql.removeListener(onMediaChange);
+            }
+          } catch {
+          }
+          if (typeof win.removeEventListener === "function") {
+            win.removeEventListener("resize", onResize);
+          }
         };
       }, []);
       React.useEffect(() => {
@@ -4483,6 +4809,10 @@
         };
       }, []);
       const toggle = () => {
+        if (narrowViewportRef.current === true) {
+          userOverrodeNarrowRef.current = true;
+          autoCollapsedByNarrowRef.current = false;
+        }
         suppressCollapsedFocusRef.current = false;
         toggleRef.current?.focus();
         ctx.layout.toggleSidebar();
@@ -5060,7 +5390,11 @@
       } catch {
         currentId = null;
       }
-      const activeSessionModeId = isWorkbenchActive && workbenchMode.route === "session" ? workbenchMode.sessionId ?? currentId : null;
+      const activeSessionModeId = resolveActiveSessionModeId({
+        isWorkbenchActive,
+        route: workbenchMode.route,
+        workbenchSessionId: workbenchMode.sessionId
+      });
       const filtered = filterSidebarProjectsAndSessions({
         projects: projectState.projects ?? [],
         sessions: sessionState,
@@ -6741,6 +7075,8 @@
       });
       const hasCordisInject = typeof ctx.inject === "function";
       const remoteSessionSvc = ctx.remote?.session ?? null;
+      let remoteModelsSvc = hasCordisInject ? null : ctx.remote?.models ?? null;
+      let uiSessionStatusSvc = null;
       let remotePresetsSvc = null;
       let remoteSkillsSvc = null;
       let remoteFileRefsSvc = null;
@@ -6750,7 +7086,64 @@
       let remoteAccountSvc = hasCordisInject ? null : ctx.remote?.account ?? null;
       let onRemoteConnectionServicesChanged = null;
       let onRemoteAccountServiceReady = null;
+      let onSessionStatusChanged = null;
       if (hasCordisInject) {
+        try {
+          ctx.inject(["remote", "remote.models"], (rCtx) => {
+            let svc = null;
+            try {
+              svc = rCtx.remote?.models ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof rCtx.get === "function") {
+              try {
+                svc = rCtx.get("remote.models") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            remoteModelsSvc = svc;
+            onRemoteConnectionServicesChanged?.();
+            if (typeof rCtx.effect === "function") {
+              rCtx.effect(() => () => {
+                if (remoteModelsSvc === svc) {
+                  remoteModelsSvc = null;
+                  onRemoteConnectionServicesChanged?.();
+                }
+              }, "dsh-thoughtdag: remote.models");
+            }
+          });
+        } catch {
+        }
+        try {
+          ctx.inject(["uiSession", "uiSession.sessionStatus"], (sCtx) => {
+            let svc = null;
+            try {
+              svc = sCtx.uiSession?.sessionStatus ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof sCtx.get === "function") {
+              try {
+                svc = sCtx.get("uiSession.sessionStatus") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            uiSessionStatusSvc = svc;
+            onSessionStatusChanged?.();
+            if (typeof sCtx.effect === "function") {
+              sCtx.effect(() => () => {
+                if (uiSessionStatusSvc === svc) {
+                  uiSessionStatusSvc = null;
+                  onSessionStatusChanged?.();
+                }
+              }, "dsh-thoughtdag: uiSession.sessionStatus");
+            }
+          });
+        } catch {
+        }
         try {
           ctx.inject(["remote", "remote.agentPresets"], (rCtx) => {
             remotePresetsSvc = rCtx.remote?.agentPresets ?? null;
@@ -6806,7 +7199,11 @@
         uiWorkspace: ctx.uiWorkspace,
         workspaces: ctx.workspaces,
         layout: ctx.layout,
+        locale: ctx.locale,
+        onLocaleChange: typeof ctx.on === "function" ? (listener) => ctx.on("locale/change", listener) : null,
         getRemoteSession: () => remoteSessionSvc,
+        getRemoteModels: () => remoteModelsSvc,
+        getSessionStatus: () => uiSessionStatusSvc,
         getRemotePresets: () => remotePresetsSvc,
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
@@ -6814,6 +7211,26 @@
         tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID
       });
+      onSessionStatusChanged = () => {
+        hostBridge.syncSessionStatus();
+      };
+      ctx.effect(() => {
+        let storedLocale = null;
+        try {
+          storedLocale = normalizeHostWorkbenchLocale(storage?.getItem?.(PHYTORY_LOCALE_KEY));
+        } catch {
+          storedLocale = null;
+        }
+        if (storedLocale) {
+          hostBridge.setLocale(storedLocale);
+        }
+        return hostBridge.subscribeLocale((nextLocale) => {
+          try {
+            storage?.setItem?.(PHYTORY_LOCALE_KEY, nextLocale);
+          } catch {
+          }
+        });
+      }, "dsh-thoughtdag: locale synchronization");
       const getColorScheme = () => {
         try {
           const themeSvc = (typeof ctx.get === "function" ? ctx.get("theme") : null) ?? ctx.theme;
@@ -6836,6 +7253,7 @@
         getRemoteCredentials: () => remoteCredentialsSvc,
         getRemoteLlm: () => remoteLlmSvc,
         getRemoteAccount: () => remoteAccountSvc,
+        getRemoteModels: () => remoteModelsSvc,
         getRemoteSession: () => remoteSessionSvc,
         openRemoteStream: (spec) => {
           try {

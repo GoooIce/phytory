@@ -2228,6 +2228,7 @@ test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject 
                 onNewQuestion: () => {},
                 onImportMaterials: () => {},
                 onQuickSearch: () => {},
+                defaultMoreOpen: true,
               })),
             };
           } finally {
@@ -2245,7 +2246,7 @@ test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject 
     assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="redo")(?![^>]*\bdisabled\b)/);
     assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="layout")(?![^>]*\bdisabled\b)/);
     assert.match(out.writable.html, /data-canvas-new-question=""/);
-    assert.match(out.writable.html, /data-canvas-new-triage=""/);
+    assert.match(out.writable.html, /data-toolbar-more-menu=""[\s\S]*?data-canvas-new-triage=""/);
     assert.match(out.writable.html, /data-toolbar-more-trigger=""/);
 
     for (const key of CANVAS_LOCK_MODES) {
@@ -2270,7 +2271,7 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
       routerHtmls: Record<string, string>;
       forkBarHtmls: Record<string, string>;
       phaseBoundaryHtml: Record<string, string>;
-      extensionReadOnlySeen: Record<string, boolean>;
+      composedExtensionHtmls: Record<string, string>;
     };
   }>({
     contents: `
@@ -2283,24 +2284,12 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
       import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
       import { PhaseBoundaryBar } from '../canvas/PhaseBoundaryBar.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
-      import { registerDomainExtension, clearDomainExtensions } from '../lib/domain-extensions.ts';
 
       export function runDefenseInDepthProbes() {
-        const seenExtReadOnly: Record<string, boolean> = {};
+        const composedExtensionHtmls: Record<string, string> = {};
         let currentCaseKey = 'writable';
-        registerDomainExtension({
-          id: 'did-ext',
-          composedViewBlocks: [{
-            extensionType: 'probe-block',
-            label: 'Probe Block',
-            component: (props: { readOnly?: boolean }) => {
-              seenExtReadOnly[currentCaseKey] = Boolean(props.readOnly);
-              return React.createElement('div', { 'data-probe-ext-ro': String(Boolean(props.readOnly)) }, 'ext');
-            },
-          }],
-        });
 
-        try {
+        {
           const routeCard = {
             schema_version: 'phytory-route/1',
             summary: '路由',
@@ -2412,7 +2401,7 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
                 visible: true,
               }));
 
-              renderToString(React.createElement(
+              composedExtensionHtmls[c.key] = renderToString(React.createElement(
                 ReactFlowProvider,
                 null,
                 React.createElement(CanvasComposedViewCard, {
@@ -2430,10 +2419,8 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
             routerHtmls,
             forkBarHtmls,
             phaseBoundaryHtml,
-            extensionReadOnlySeen: seenExtReadOnly,
+            composedExtensionHtmls,
           };
-        } finally {
-          clearDomainExtensions();
         }
       }
     `,
@@ -2444,13 +2431,13 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
     assert.match(out.routerHtmls.writable, /<button\b(?=[^>]*data-route-trigger="research")(?![^>]*\bdisabled\b)/, 'writable PhytoryRouterCard should be enabled');
     assert.match(out.forkBarHtmls.writable, /<button\b(?=[^>]*data-draft-fork-dimension="methods_stats")(?![^>]*\bdisabled\b)/, 'writable DraftPerspectiveForkBar should be enabled');
     assert.match(out.phaseBoundaryHtml.writable, /data-phase-boundary-bar="n-did-thought"/);
-    assert.equal(out.extensionReadOnlySeen.writable, false, 'writable ExtensionBlock should receive readOnly=false');
+    assert.match(out.composedExtensionHtmls.writable, /data-composed-fallback="markdown"[^>]*data-composed-extension-type="probe-block"/);
 
     for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
       assert.match(out.routerHtmls[key], /<button\b(?=[^>]*data-route-trigger="research")(?=[^>]*\bdisabled\b)/, `${key} PhytoryRouterCard failed open when readOnly={false}`);
       assert.match(out.forkBarHtmls[key], /<button\b(?=[^>]*data-draft-fork-dimension="methods_stats")(?=[^>]*\bdisabled\b)/, `${key} DraftPerspectiveForkBar failed open when readOnly={false}`);
       assert.equal(out.phaseBoundaryHtml[key], '', `${key} PhaseBoundaryBar must render empty`);
-      assert.equal(out.extensionReadOnlySeen[key], true, `${key} CanvasComposedViewCard ExtensionBlock must receive readOnly=true`);
+      assert.match(out.composedExtensionHtmls[key], /data-composed-fallback="markdown"[^>]*data-composed-extension-type="probe-block"/, `${key} CanvasComposedViewCard ExtensionBlock must safely render read-only markdown fallback`);
     }
   } finally {
     await harness.dispose();

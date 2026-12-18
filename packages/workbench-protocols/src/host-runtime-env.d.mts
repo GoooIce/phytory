@@ -4,7 +4,7 @@
  */
 import type { ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 
-export declare const DEFAULT_DSH_PACKAGE_FALLBACK: '@deepseek-ai/dsh@0.2.1-rc.2';
+export declare const DEFAULT_DSH_PACKAGE_FALLBACK: '@deepseek-ai/dsh@0.3.0-rc.4';
 
 export declare const SECRET_ENV_EXACT_KEYS: readonly [
   'DEEPSEEK_API_KEY',

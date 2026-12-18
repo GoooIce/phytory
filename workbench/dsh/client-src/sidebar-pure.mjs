@@ -72,6 +72,105 @@ export function applyHostPhytoryTheme(rawTheme, { doc = null, getThemeService = 
   return nextTheme
 }
 
+export const NARROW_DESKTOP_MAX_WIDTH = 1200
+export const NARROW_DESKTOP_MEDIA_QUERY = `(max-width: ${NARROW_DESKTOP_MAX_WIDTH}px)`
+
+export function isNarrowDesktopViewport(win) {
+  if (!win || typeof win !== 'object') return false
+  try {
+    if (typeof win.matchMedia === 'function') {
+      const mql = win.matchMedia(NARROW_DESKTOP_MEDIA_QUERY)
+      if (mql && typeof mql.matches === 'boolean') return mql.matches
+    }
+  } catch { /* fallback to innerWidth */ }
+  const width = win.innerWidth
+  return typeof width === 'number' && Number.isFinite(width) && width > 0 && width <= NARROW_DESKTOP_MAX_WIDTH
+}
+
+export function computeResponsiveSidebarTransition({
+  wasNarrow = null,
+  nextNarrow = false,
+  currentCollapsed = false,
+  autoCollapsedByNarrow = false,
+  userOverrodeNarrow = false,
+  stagePresenting = false,
+}) {
+  const narrow = Boolean(nextNarrow)
+  if (stagePresenting) {
+    if (narrow && wasNarrow !== true) {
+      return {
+        isNarrow: true,
+        autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+        userOverrodeNarrow: false,
+        action: 'none',
+        suppressFocus: false,
+      }
+    }
+    if (!narrow && wasNarrow === true) {
+      return {
+        isNarrow: false,
+        autoCollapsedByNarrow: false,
+        userOverrodeNarrow: false,
+        action: 'none',
+        suppressFocus: false,
+      }
+    }
+    return {
+      isNarrow: narrow,
+      autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+      userOverrodeNarrow: Boolean(userOverrodeNarrow),
+      action: 'none',
+      suppressFocus: false,
+    }
+  }
+
+  if (narrow) {
+    if (wasNarrow !== true) {
+      if (!currentCollapsed) {
+        return {
+          isNarrow: true,
+          autoCollapsedByNarrow: true,
+          userOverrodeNarrow: false,
+          action: 'collapse',
+          suppressFocus: true,
+        }
+      }
+      return {
+        isNarrow: true,
+        autoCollapsedByNarrow: false,
+        userOverrodeNarrow: false,
+        action: 'none',
+        suppressFocus: false,
+      }
+    }
+    return {
+      isNarrow: true,
+      autoCollapsedByNarrow: Boolean(autoCollapsedByNarrow),
+      userOverrodeNarrow: Boolean(userOverrodeNarrow),
+      action: 'none',
+      suppressFocus: false,
+    }
+  }
+
+  if (wasNarrow === true && autoCollapsedByNarrow && currentCollapsed) {
+    return {
+      isNarrow: false,
+      autoCollapsedByNarrow: false,
+      userOverrodeNarrow: false,
+      action: 'restore',
+      suppressFocus: false,
+    }
+  }
+
+  return {
+    isNarrow: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: false,
+    action: 'none',
+    suppressFocus: false,
+  }
+}
+
 export function shouldAutoCollapseForPresentation(mode) {
   const isStageOrLedgerRoute = Boolean(
     mode
@@ -88,6 +187,7 @@ export function computePresentationCollapseTransition({
   nextPresenting,
   currentCollapsed,
   collapsedBeforePresentation,
+  keepCollapsedForNarrow = false,
 }) {
   if (nextPresenting === wasPresenting) {
     return {
@@ -105,7 +205,7 @@ export function computePresentationCollapseTransition({
       suppressFocus: !currentCollapsed,
     }
   }
-  const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true
+  const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true && !keepCollapsedForNarrow
   return {
     stagePresenting: false,
     collapsedBeforePresentation: null,
@@ -161,6 +261,17 @@ export function formatActivityLabel(entry, { fallback = WORKBENCH_LOCALE_DICTS.z
     return String(entry.title ?? entry.label ?? entry.kind ?? entry.name ?? fallback)
   }
   return fallback
+}
+
+export function resolveActiveSessionModeId({
+  isWorkbenchActive = false,
+  route = null,
+  workbenchSessionId = null,
+} = {}) {
+  if (!isWorkbenchActive || route !== 'session') return null
+  if (typeof workbenchSessionId !== 'string') return null
+  const trimmed = workbenchSessionId.trim()
+  return trimmed === '' ? null : trimmed
 }
 
 export function sessionRowActive({

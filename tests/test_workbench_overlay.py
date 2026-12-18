@@ -25,7 +25,7 @@ def test_base_overlay_mounts_workbench_without_domain_coupling(tmp_path):
 
     assert {"id": "ui-sidebar", "disabled": True} in document
     rows = [entry["insert"][0] for entry in document if "insert" in entry]
-    assert [row["id"] for row in rows] == ["thoughtdag", "agent-preset-registry"]
+    assert [row["id"] for row in rows] == ["thoughtdag"]
 
     host = rows[0]
     assert host["name"].endswith("/workbench/dsh/index.mjs")
@@ -34,7 +34,14 @@ def test_base_overlay_mounts_workbench_without_domain_coupling(tmp_path):
         "trustedHosts": [],
         "taskControl": True,
     }
-    assert rows[1]["config"] == {"default": "standard"}
+    preset_registry = next(
+        entry for entry in document if entry.get("id") == "agent-preset-registry"
+    )
+    assert preset_registry == {
+        "id": "agent-preset-registry",
+        "disabled": False,
+        "config": {"default": "standard"},
+    }
 
     hmr = next(entry for entry in document if entry.get("id") == "hmr")
     assert hmr["config"]["root"] == ["workbench/dsh", "packages/workbench-protocols/src"]
@@ -66,9 +73,12 @@ def test_base_overlay_supports_desktop_persistence_and_extra_patches(tmp_path):
     hmr = next(entry for entry in document if entry.get("id") == "hmr")
     assert hmr["config"]["root"] == ["workbench/dsh", "packages/workbench-protocols/src", "extra/src"]
     assert any(row["id"] == "custom-patch" for row in rows)
-    assert rows[-1] == {
+    preset_registry = next(
+        entry for entry in document if entry.get("id") == "agent-preset-registry"
+    )
+    assert preset_registry == {
         "id": "agent-preset-registry",
-        "name": "@deepseek-ai/dsh-agent-preset-registry",
+        "disabled": False,
         "config": {"default": "custom-default"},
     }
 

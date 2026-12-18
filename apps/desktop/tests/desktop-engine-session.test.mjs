@@ -330,7 +330,7 @@ test('mid-boot failure tears down partial host supervisor, redacts secrets in re
     authenticateHostSessionFn: async () => {
       if (shouldFailAuth) {
         throw new Error(
-          'Auth failed for http://127.0.0.1:44200/auth?t=one-time-tok-123 with dsh_session=sess_xyz999 Bearer jwt_secret_token_99 sk-live-secret123456 DEEPSEEK_API_KEY=rawkey789',
+          'Auth failed for http://127.0.0.1:44200/auth?t=one-time-tok-123 with dsh_session=sess_xyz999 and dsh-auth-abc123_XYZ-=v030_secret_456 Bearer jwt_secret_token_99 sk-live-secret123456 DEEPSEEK_API_KEY=rawkey789',
         );
       }
       return 'dsh_session=recovered-ok';
@@ -348,15 +348,28 @@ test('mid-boot failure tears down partial host supervisor, redacts secrets in re
   assert.equal(recovery.inRecovery, true);
   assert.equal(recovery.step, 'host-auth');
   assert.equal(recovery.title, '禾络（Phytory）启动失败');
-  for (const leaked of ['one-time-tok-123', 'sess_xyz999', 'jwt_secret_token_99', 'sk-live-secret123456', 'rawkey789']) {
+  for (const leaked of ['one-time-tok-123', 'sess_xyz999', 'v030_secret_456', 'jwt_secret_token_99', 'sk-live-secret123456', 'rawkey789']) {
     assert.equal(recovery.detail.includes(leaked), false, `recovery detail must redact ${leaked}: ${recovery.detail}`);
   }
-  assert.match(recovery.detail, /\[REDACTED\]/);
+  assert.match(recovery.detail, /dsh_session=\[REDACTED\]/);
+  assert.match(recovery.detail, /dsh-auth-abc123_XYZ-=\[REDACTED\]/);
 
-  // Helper check for Cookie header redaction too
+  // Helper check for Cookie / Set-Cookie headers and standalone dsh-auth-* redaction too
   assert.equal(
     sanitizeRecoveryDetail('Header Cookie: dsh_session=abc123; Path=/'),
     'Header Cookie: [REDACTED]',
+  );
+  assert.equal(
+    sanitizeRecoveryDetail('Set-Cookie: dsh-auth-a1B2_c3-D4=tok_secret_987; HttpOnly; Path=/'),
+    'Set-Cookie: [REDACTED]',
+  );
+  assert.equal(
+    sanitizeRecoveryDetail('auth value dsh-auth-a1B2_c3-D4=tok_secret_987; HttpOnly; Path=/'),
+    'auth value dsh-auth-a1B2_c3-D4=[REDACTED]; HttpOnly; Path=/',
+  );
+  assert.equal(
+    sanitizeRecoveryDetail('DSH-AUTH-UPPER_99=upper_secret; dsh_session=legacy_secret'),
+    'DSH-AUTH-UPPER_99=[REDACTED]; dsh_session=[REDACTED]',
   );
   const directRecovery = buildRecoveryContext(new Error('token=mysecret'));
   assert.equal(directRecovery.inRecovery, true);

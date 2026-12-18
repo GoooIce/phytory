@@ -5,7 +5,6 @@
  *   - POST /api/workbench/titles/node
  *   - POST /api/workbench/titles/canvas
  *   - POST /api/workbench/titles/frame
- *   - GET  /api/workbench/titles/audit
  *
  * Uses `new URL(path, window.location.origin)` with `credentials: 'same-origin'`
  * (matching `shared-canvas-client.ts`) and degrades gracefully on offline,
@@ -16,7 +15,6 @@ import type { TitleLanguage, TitleSource } from '../../../packages/workbench-pro
 export const CANVAS_TITLE_NODE_PATH = '/api/workbench/titles/node';
 export const CANVAS_TITLE_CANVAS_PATH = '/api/workbench/titles/canvas';
 export const CANVAS_TITLE_FRAME_PATH = '/api/workbench/titles/frame';
-export const CANVAS_TITLE_AUDIT_PATH = '/api/workbench/titles/audit';
 
 export type TitleCallStatus = 'renamed' | 'kept' | 'locked' | 'fallback' | 'error';
 
@@ -110,36 +108,6 @@ export interface FrameTitleResponse {
   durationMs: number;
 }
 
-export interface TitleAuditEvent {
-  timestamp: string;
-  targetKind: 'node' | 'canvas' | 'frame';
-  status: TitleCallStatus;
-  model: string | null;
-  durationMs: number;
-  inputTokens: number;
-  outputTokens: number;
-  reason: string;
-  candidateLength: number;
-  retriedConflict?: boolean;
-}
-
-export interface TitleAuditSummary {
-  ok: true;
-  totalCalls: number;
-  renamedCount: number;
-  keptCount: number;
-  lockedCount: number;
-  fallbackCount: number;
-  errorCount: number;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  recentEvents: TitleAuditEvent[];
-}
-
-export type TitleAuditFetchResult =
-  | { ok: true; data: TitleAuditSummary }
-  | { ok: false; offline: boolean; status?: number; error: string };
-
 export type TitleFetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface CanvasTitleClientOptions {
@@ -152,7 +120,6 @@ export interface CanvasTitleClient {
   requestNodeTitle: (payload: NodeTitleRequest, signal?: AbortSignal) => Promise<NodeTitleResponse | null>;
   requestCanvasTitle: (payload: CanvasTitleRequest, signal?: AbortSignal) => Promise<CanvasTitleResponse | null>;
   requestFrameTitle: (payload: FrameTitleRequest, signal?: AbortSignal) => Promise<FrameTitleResponse | null>;
-  fetchAuditSummary: (limit?: number, signal?: AbortSignal) => Promise<TitleAuditFetchResult>;
 }
 
 const DEFAULT_CLIENT_TIMEOUT_MS = 20_000;
@@ -267,46 +234,6 @@ function parseCanvasResponse(raw: unknown): CanvasTitleResponse | null {
   };
 }
 
-function parseAuditEvent(raw: unknown): TitleAuditEvent | null {
-  if (!isPlainRecord(raw)) return null;
-  const targetKind = raw.targetKind === 'canvas' || raw.targetKind === 'frame' || raw.targetKind === 'node'
-    ? raw.targetKind
-    : 'node';
-  const status = parseStatus(raw.status) ?? 'error';
-  return {
-    timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
-    targetKind,
-    status,
-    model: typeof raw.model === 'string' && raw.model.trim() !== '' ? raw.model.trim() : null,
-    durationMs: nonNegativeInt(raw.durationMs),
-    inputTokens: nonNegativeInt(raw.inputTokens),
-    outputTokens: nonNegativeInt(raw.outputTokens),
-    reason: typeof raw.reason === 'string' && raw.reason.trim() !== '' ? raw.reason.trim() : 'unknown',
-    candidateLength: nonNegativeInt(raw.candidateLength),
-    ...(raw.retriedConflict === true ? { retriedConflict: true } : {}),
-  };
-}
-
-function parseAuditSummary(raw: unknown): TitleAuditSummary | null {
-  if (!isPlainRecord(raw) || raw.ok !== true) return null;
-  const eventsRaw = Array.isArray(raw.recentEvents) ? raw.recentEvents : [];
-  const recentEvents = eventsRaw
-    .map(parseAuditEvent)
-    .filter((entry): entry is TitleAuditEvent => entry !== null);
-  return {
-    ok: true,
-    totalCalls: nonNegativeInt(raw.totalCalls),
-    renamedCount: nonNegativeInt(raw.renamedCount),
-    keptCount: nonNegativeInt(raw.keptCount),
-    lockedCount: nonNegativeInt(raw.lockedCount),
-    fallbackCount: nonNegativeInt(raw.fallbackCount),
-    errorCount: nonNegativeInt(raw.errorCount),
-    totalInputTokens: nonNegativeInt(raw.totalInputTokens),
-    totalOutputTokens: nonNegativeInt(raw.totalOutputTokens),
-    recentEvents,
-  };
-}
-
 export function createCanvasTitleClient(options: CanvasTitleClientOptions = {}): CanvasTitleClient {
   const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
     ? options.timeoutMs
@@ -393,36 +320,6 @@ export function createCanvasTitleClient(options: CanvasTitleClientOptions = {}):
     async requestFrameTitle(payload, signal) {
       const raw = await postJson(CANVAS_TITLE_FRAME_PATH, stripEmptyModelOverride(payload), signal);
       return parseNodeOrFrameResponse(raw);
-    },
-    async fetchAuditSummary(limit = 50, signal) {
-      const bounded = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50;
-      const fetched = await runFetch(
-        `${CANVAS_TITLE_AUDIT_PATH}?limit=${bounded}`,
-        { method: 'GET' },
-        signal,
-      );
-      if (!fetched.ok) {
-        return { ok: false, offline: fetched.offline, error: fetched.error };
-      }
-      if (!fetched.response.ok) {
-        return {
-          ok: false,
-          offline: fetched.response.status === 404 || fetched.response.status === 502 || fetched.response.status === 503,
-          status: fetched.response.status,
-          error: `宿主轻命名服务返回 HTTP ${fetched.response.status}`,
-        };
-      }
-      let raw: unknown;
-      try {
-        raw = await fetched.response.json();
-      } catch {
-        return { ok: false, offline: true, error: '宿主返回非 JSON 响应' };
-      }
-      const parsed = parseAuditSummary(raw);
-      if (!parsed) {
-        return { ok: false, offline: false, error: '审计摘要格式无效' };
-      }
-      return { ok: true, data: parsed };
     },
   };
 }

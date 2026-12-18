@@ -5,7 +5,11 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { buildFormaRuntimeManifest } from './build_forma_runtime.mjs';
 import { setTreeReadOnly, setTreeWritable } from './build_python_runtime.mjs';
-import { ensureManagedRuntimes, shouldCopyDesktopAsset } from './prepare_desktop_app.mjs';
+import {
+  ensureManagedRuntimes,
+  pruneNonTargetNativeDirs,
+  shouldCopyDesktopAsset,
+} from './prepare_desktop_app.mjs';
 
 test('desktop asset copies retain source assets but exclude Python caches and loose bytecode', t => {
   const dir = mkdtempSync(join(tmpdir(), 'desktop-assets-'));
@@ -217,4 +221,88 @@ test('ensureManagedRuntimes honors --skip-runtime-assembly and fails closed on m
     }),
     /integrity mismatch/i,
   );
+});
+
+test('pruneNonTargetNativeDirs removes foreign platform/arch native dirs and optional packages for darwin-arm64 while preserving darwin-arm64 and JS packages', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-prune-native-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const writeFixture = (rel, content = 'fixture') => {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+    return abs;
+  };
+
+  // Kept darwin-arm64 native dirs & bundles
+  const keptFiles = [
+    'node_modules/@deepseek-ai/dsh-cua-macos/index.js',
+    'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/hash1/DSH Computer Use.app/Contents/Info.plist',
+    'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/hash1/DSH Computer Use.app/Contents/MacOS/dsh-cua-native',
+    'node_modules/@deepseek-ai/libreoffice-kit/index.js',
+    'node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/darwin-arm64/frame-forwarding.node',
+    'node_modules/node-pty/prebuilds/darwin-arm64/pty.node',
+    'node_modules/@deepseek-ai/libreoffice-kit-darwin-arm64/bin/libreoffice-kit',
+    'node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips.dylib',
+    // Pure-JS packages whose names mention windows/win32 must remain intact
+    'node_modules/@deepseek-ai/dsh-win32-process/index.js',
+    'node_modules/@deepseek-ai/dsh-sandbox-windows-acl/index.js',
+  ];
+
+  // Pruned foreign-arch / foreign-platform dirs & optional packages
+  const prunedDirs = [
+    'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64',
+    'node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/darwin-x64',
+    'node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-arm64',
+    'node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-x64',
+    'node_modules/node-pty/prebuilds/darwin-x64',
+    'node_modules/node-pty/prebuilds/win32-ia32',
+    'node_modules/node-pty/prebuilds/linux-x64',
+    'node_modules/node-pty/prebuilds/linux-arm64',
+    'node_modules/node-pty/prebuilds/linux-arm',
+    'node_modules/node-pty/prebuilds/linux-x64-glibc',
+    'node_modules/node-pty/prebuilds/linux-arm64-glibc',
+    'node_modules/@deepseek-ai/libreoffice-kit-darwin-x64',
+    'node_modules/@deepseek-ai/libreoffice-kit-win32-x64',
+    'node_modules/@deepseek-ai/libreoffice-kit-linux-x64',
+    'node_modules/@img/sharp-libvips-darwin-x64',
+    'node_modules/@img/sharp-libvips-linux-x64',
+  ];
+
+  for (const rel of keptFiles) writeFixture(rel);
+  writeFixture(
+    'node_modules/@deepseek-ai/libreoffice-kit-darwin-arm64/package.json',
+    JSON.stringify({ name: '@deepseek-ai/libreoffice-kit-darwin-arm64', os: ['darwin'], cpu: ['arm64'] }),
+  );
+  writeFixture(
+    'node_modules/@deepseek-ai/libreoffice-kit-darwin-x64/package.json',
+    JSON.stringify({ name: '@deepseek-ai/libreoffice-kit-darwin-x64', os: ['darwin'], cpu: ['x64'] }),
+  );
+  writeFixture(
+    'node_modules/@deepseek-ai/libreoffice-kit-win32-x64/package.json',
+    JSON.stringify({ name: '@deepseek-ai/libreoffice-kit-win32-x64', os: ['win32'], cpu: ['x64'] }),
+  );
+  for (const dir of prunedDirs) {
+    writeFixture(`${dir}/native.bin`);
+  }
+
+  // Non-darwin-arm64 target is a no-op
+  const noop = pruneNonTargetNativeDirs(root, 'win32-x64');
+  assert.equal(noop.removedCount, 0);
+  assert.deepEqual(noop.removedDirs, []);
+  for (const dir of prunedDirs) {
+    assert.equal(existsSync(join(root, dir)), true, `win32-x64 target must not prune ${dir}`);
+  }
+
+  // darwin-arm64 target prunes all foreign native dirs/packages and keeps darwin-arm64 + pure-JS
+  const result = pruneNonTargetNativeDirs(root, 'darwin-arm64');
+  assert.equal(result.removedCount, prunedDirs.length);
+  assert.deepEqual(result.removedDirs, [...prunedDirs].sort());
+
+  for (const dir of prunedDirs) {
+    assert.equal(existsSync(join(root, dir)), false, `expected pruned dir to be removed: ${dir}`);
+  }
+  for (const rel of keptFiles) {
+    assert.equal(existsSync(join(root, rel)), true, `expected kept file to remain: ${rel}`);
+  }
 });

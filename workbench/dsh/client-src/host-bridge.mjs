@@ -11,6 +11,7 @@ import {
   UPSTREAM_GENERIC_PRESET_NAME,
   WORKBENCH_LOCALE_DICTS,
   formatWorkbenchText,
+  normalizeHostWorkbenchLocale,
 } from './sidebar-locale.mjs'
 
 export { BUILTIN_PRESET_ZH }
@@ -327,7 +328,11 @@ export function createHostBridge(adapter = {}) {
     uiWorkspace = null,
     workspaces = null,
     layout = null,
+    locale = null,
+    onLocaleChange = null,
     getRemoteSession = () => null,
+    getRemoteModels = () => null,
+    getSessionStatus = () => null,
     getRemotePresets = () => null,
     getRemoteSkills = () => null,
     getRemoteFileRefs = () => null,
@@ -343,6 +348,53 @@ export function createHostBridge(adapter = {}) {
   }
 
   const selectedPresetBySession = new Map()
+  const activeStatusObservers = new Set()
+
+  const normalizeSessionStatusSource = (candidate) => {
+    if (!candidate || typeof candidate !== 'object') return null
+    if (typeof candidate.getSnapshot === 'function' && typeof candidate.subscribe === 'function') {
+      return candidate
+    }
+    if (
+      candidate.sessionStatus
+      && typeof candidate.sessionStatus.getSnapshot === 'function'
+      && typeof candidate.sessionStatus.subscribe === 'function'
+    ) {
+      return candidate.sessionStatus
+    }
+    return null
+  }
+
+  const resolveSessionStatusSource = () => {
+    try {
+      const injected = normalizeSessionStatusSource(getSessionStatus())
+      if (injected) return injected
+    } catch { /* ignore */ }
+    try {
+      return normalizeSessionStatusSource(uiSession?.sessionStatus)
+    } catch {
+      return null
+    }
+  }
+
+  const syncSessionStatus = () => {
+    for (const rebind of [...activeStatusObservers]) {
+      try { rebind() } catch { /* isolate observer errors */ }
+    }
+  }
+
+  const fetchRemoteModelCatalog = async () => {
+    const remoteModels = getRemoteModels()
+    if (remoteModels && typeof remoteModels.catalog === 'function') {
+      return remoteModels.catalog()
+    }
+    const remoteSession = getRemoteSession()
+    if (remoteSession && typeof remoteSession.modelCatalog === 'function') {
+      return remoteSession.modelCatalog()
+    }
+    return null
+  }
+
   let openModelConnectionImpl = () => false
   let readModelConnectionSummaryImpl = () => ({
     ...DEFAULT_MODEL_CONNECTION_SUMMARY,
@@ -400,12 +452,9 @@ export function createHostBridge(adapter = {}) {
     },
     getModelCatalog: async () => {
       try {
-        const remoteSession = getRemoteSession()
-        if (remoteSession && typeof remoteSession.modelCatalog === 'function') {
-          const res = await remoteSession.modelCatalog()
-          if (res?.ok && Array.isArray(res.value?.groups)) {
-            return normalizeModelCatalogResponse(res.value)
-          }
+        const res = await fetchRemoteModelCatalog()
+        if (res?.ok && Array.isArray(res.value?.groups)) {
+          return normalizeModelCatalogResponse(res.value)
         }
       } catch { /* fallback */ }
       return { models: [], default: null, defaultSelection: null }
@@ -510,10 +559,22 @@ export function createHostBridge(adapter = {}) {
     observe: async (sessionId, listener) => {
       if (!sessions.list.getSnapshot().byId[sessionId]) await sessions.refresh()
       const reference = sessions.retain(sessionId, { source: 'controllerOperation' })
+      let offStatus = null
+      let rebindStatus = null
       try {
         const binding = await reference.ready
         const session = binding.session
-        const pending = () => uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction
+        let currentStatusSource = null
+        let released = false
+        const pending = () => {
+          const source = currentStatusSource ?? resolveSessionStatusSource()
+          if (!source || typeof source.getSnapshot !== 'function') return undefined
+          try {
+            return source.getSnapshot()?.get?.(sessionId)?.pendingInteraction
+          } catch {
+            return undefined
+          }
+        }
         let watchedInteraction
         let offInteraction
         const answeredQuestions = new Set()
@@ -552,17 +613,33 @@ export function createHostBridge(adapter = {}) {
               : null,
           })
         }
+        const bindStatusSource = ({ emitIfChanged = false } = {}) => {
+          if (released) return
+          const nextSource = resolveSessionStatusSource()
+          if (nextSource === currentStatusSource) return
+          offStatus?.()
+          offStatus = null
+          currentStatusSource = nextSource
+          if (currentStatusSource) {
+            offStatus = currentStatusSource.subscribe(publish)
+          }
+          if (emitIfChanged) publish()
+        }
         const offSession = session.subscribe(publish)
-        const offStatus = uiSession.sessionStatus.subscribe(publish)
+        bindStatusSource({ emitIfChanged: false })
         const offEvents = binding.eventSource?.subscribe(publish)
-        let released = false
+        rebindStatus = () => bindStatusSource({ emitIfChanged: true })
+        activeStatusObservers.add(rebindStatus)
         publish()
         return {
           release: () => {
             if (released) return
             released = true
+            if (rebindStatus) activeStatusObservers.delete(rebindStatus)
             offSession()
-            offStatus()
+            offStatus?.()
+            offStatus = null
+            currentStatusSource = null
             offEvents?.()
             offInteraction?.()
             reference.release()
@@ -614,14 +691,11 @@ export function createHostBridge(adapter = {}) {
             let provider = explicitTarget?.provider ?? ''
             let modelId = explicitTarget?.modelId ?? ''
             if (!explicitTarget && requestedEffort) {
-              const remoteSession = getRemoteSession()
-              if (remoteSession && typeof remoteSession.modelCatalog === 'function') {
-                const catalogRes = await remoteSession.modelCatalog()
-                const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null)
-                if (def) {
-                  provider = def.provider
-                  modelId = def.model
-                }
+              const catalogRes = await fetchRemoteModelCatalog()
+              const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null)
+              if (def) {
+                provider = def.provider
+                modelId = def.model
               }
             }
             const remoteSession = getRemoteSession()
@@ -742,6 +816,8 @@ export function createHostBridge(adapter = {}) {
           },
         }
       } catch (error) {
+        if (rebindStatus) activeStatusObservers.delete(rebindStatus)
+        offStatus?.()
         reference.release()
         throw error
       }
@@ -909,12 +985,70 @@ export function createHostBridge(adapter = {}) {
     }
   }
 
+  const getLocale = () => {
+    try {
+      const snapshot = typeof locale?.getLocale === 'function'
+        ? locale.getLocale()
+        : (typeof locale?.getSnapshot === 'function' ? locale.getSnapshot() : locale?.snapshot)
+      return normalizeHostWorkbenchLocale(snapshot?.active ?? snapshot)
+    } catch {
+      return null
+    }
+  }
+
+  const setLocale = (nextLocale) => {
+    const normalized = normalizeHostWorkbenchLocale(nextLocale)
+    if (!normalized || typeof locale?.setLocale !== 'function') return false
+    try {
+      locale.setLocale(normalized)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const subscribeLocale = (listener) => {
+    if (typeof listener !== 'function') return () => {}
+    let active = true
+    let lastLocale = getLocale()
+    const notify = (candidate) => {
+      if (!active) return
+      const next = normalizeHostWorkbenchLocale(candidate) ?? getLocale()
+      if (!next || next === lastLocale) return
+      lastLocale = next
+      listener(next)
+    }
+    const disposers = []
+    if (typeof onLocaleChange === 'function') {
+      try {
+        const off = onLocaleChange((snapshot) => notify(snapshot?.active ?? snapshot))
+        if (typeof off === 'function') disposers.push(off)
+      } catch { /* ignore */ }
+    }
+    if (typeof locale?.subscribe === 'function') {
+      try {
+        const off = locale.subscribe(() => notify(null))
+        if (typeof off === 'function') disposers.push(off)
+      } catch { /* ignore */ }
+    }
+    return () => {
+      if (!active) return
+      active = false
+      for (const off of disposers) {
+        try { off() } catch { /* ignore */ }
+      }
+    }
+  }
+
   const hostApi = {
     openSession,
     currentSession,
     renameSession,
     canvasExecution,
     researchMaterials,
+    getLocale,
+    setLocale,
+    subscribeLocale,
     openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
     openModelConnection: (options) => openModelConnectionImpl(options),
     getModelConnectionSummary: () => readModelConnectionSummaryImpl(),
@@ -924,6 +1058,9 @@ export function createHostBridge(adapter = {}) {
     currentSession,
     openSession,
     renameSession,
+    getLocale,
+    setLocale,
+    subscribeLocale,
     isWorkbenchPanelActive,
     openWorkspacePreservingPanel,
     resolveWorkspaceSessionId,
@@ -931,5 +1068,6 @@ export function createHostBridge(adapter = {}) {
     researchMaterials,
     hostApi,
     bindModelConnection,
+    syncSessionStatus,
   }
 }

@@ -131,6 +131,29 @@ export const MAX_PHYTORY_UI_NODES = MAX_STAGE_BLOCKS;
 export const MAX_PHYTORY_UI_STATE_VARS = 16;
 export const MAX_PHYTORY_UI_EXPR_DEPTH = 16;
 export const MAX_PHYTORY_UI_BATCH_ACTIONS = 4;
+export const MAX_PHYTORY_UI_LABEL_CHARS = 120;
+export const MAX_PHYTORY_UI_UNIT_CHARS = 32;
+export const MAX_PHYTORY_UI_PLACEHOLDER_CHARS = 160;
+export const MAX_PHYTORY_UI_SEARCH_QUERY_CHARS = 200;
+export const MAX_PHYTORY_UI_DESCRIPTION_CHARS = 240;
+export const MAX_PHYTORY_UI_COLUMN_NAME_CHARS = 128;
+export const MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS = 32;
+export const PHYTORY_UI_FILTER_KEY_RE = FILTER_KEY_RE;
+export const DATA_TABLE_OPTION_KEYS = Object.freeze([
+  'sortable',
+  'defaultSort',
+  'searchQuery',
+  'searchColumns',
+  'minColumn',
+  'minValue',
+  'maxColumn',
+  'maxValue',
+  'filterColumn',
+  'filterValue',
+  'entityKey',
+  'entityValueColumn',
+  'entityLabelColumn',
+]);
 
 export const BANNED_PHYTORY_UI_CONSTRUCTS = Object.freeze([
   'Query',
@@ -208,6 +231,7 @@ const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const NODE_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const STATE_VAR_RE = /^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+export const PHYTORY_UI_STATE_VAR_RE = STATE_VAR_RE;
 const BLOCK_NAME_RE = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 const RESERVED_NODE_IDS = new Set([
   'true',
@@ -628,13 +652,14 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
   }),
   Object.freeze({
     name: 'DataTable',
-    positionalArgs: Object.freeze(['columns', 'rows', 'caption', 'filterValue', 'filterColumn']),
+    positionalArgs: Object.freeze(['columns', 'rows', 'caption', 'filterValue', 'filterColumn', 'options']),
     minArgs: 2,
-    maxArgs: 5,
+    maxArgs: 6,
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string, filterValue?: any, filterColumn?: string)',
+    promptDescription:
+      'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string|null, filterValue?: any, filterColumn?: string|null, options?: { sortable?: boolean|string[], defaultSort?: { column, direction?: "asc"|"desc" }, searchQuery?: string, searchColumns?: string[], minColumn?: string, minValue?: number, maxColumn?: string, maxValue?: number, entityKey?: string, entityValueColumn?: string, entityLabelColumn?: string })',
   }),
   Object.freeze({
     name: 'SimpleChart',
@@ -678,13 +703,13 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
   }),
   Object.freeze({
     name: 'RankedList',
-    positionalArgs: Object.freeze(['items', 'maxItems', 'filterTag']),
+    positionalArgs: Object.freeze(['items', 'maxItems', 'filterTag', 'searchQuery']),
     minArgs: 1,
-    maxArgs: 3,
+    maxArgs: 4,
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number, filterTag?: string)',
+    promptDescription: 'RankedList([{ id?, label, score?, subtitle?, badge?, tag?, entityKey?, entityValue? }], maxItems?: number|null, filterTag?: string|null, searchQuery?: string|null)',
   }),
   Object.freeze({
     name: 'Callout',
@@ -735,6 +760,36 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
     stateVarArgIndices: Object.freeze([1]),
     actionArgIndices: Object.freeze([]),
     promptDescription: 'ToggleGroup(label: string, $stateVar, options: (string|{ value, label })[])',
+  }),
+  Object.freeze({
+    name: 'Slider',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'min', 'max', 'step', 'unit']),
+    minArgs: 4,
+    maxArgs: 6,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'Slider(label: string, $stateVar, min: number, max: number, step?: number, unit?: string)',
+  }),
+  Object.freeze({
+    name: 'SearchInput',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'placeholder']),
+    minArgs: 2,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'SearchInput(label: string, $stateVar, placeholder?: string)',
+  }),
+  Object.freeze({
+    name: 'Switch',
+    positionalArgs: Object.freeze(['label', 'stateVar', 'description']),
+    minArgs: 2,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([1]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'Switch(label: string, $stateVar, description?: string)',
   }),
   Object.freeze({
     name: 'ActionButton',
@@ -1165,6 +1220,66 @@ class ExprParser {
     }
     this.expectPunct(')');
     return args;
+  }
+
+  parseBlockCallArgs(depth, spec) {
+    this.expectPunct('(');
+    const declaredArgs = Array.isArray(spec?.positionalArgs) ? spec.positionalArgs : [];
+    const slots = [];
+    let posIndex = 0;
+    let seenNamed = false;
+    while (this.peek() && !(this.peek().type === 'punct' && this.peek().value === ')')) {
+      const cur = this.peek();
+      const next = this.tokens[this.pos + 1];
+      if (cur?.type === 'ident' && next?.type === 'punct' && next.value === ':') {
+        const argName = cur.value;
+        this.next(); // ident
+        this.next(); // ':'
+        const slotIdx = declaredArgs.indexOf(argName);
+        if (slotIdx < 0) {
+          throw new Error(`Line ${this.line}: "${spec.name}" has no declared argument "${argName}"`);
+        }
+        if (slots[slotIdx] !== undefined) {
+          throw new Error(`Line ${this.line}: "${spec.name}" received duplicate argument "${argName}"`);
+        }
+        slots[slotIdx] = this.parseExpr(depth + 1);
+        seenNamed = true;
+      } else {
+        if (seenNamed) {
+          throw new Error(`Line ${this.line}: "${spec.name}" positional argument cannot follow named argument`);
+        }
+        if (slots[posIndex] !== undefined) {
+          throw new Error(`Line ${this.line}: "${spec.name}" received duplicate positional argument #${posIndex + 1}`);
+        }
+        slots[posIndex] = this.parseExpr(depth + 1);
+        posIndex += 1;
+      }
+      if (this.peek()?.type === 'punct' && this.peek().value === ',') {
+        this.next();
+      } else {
+        break;
+      }
+    }
+    this.expectPunct(')');
+    if (slots.length > spec.maxArgs) {
+      throw new Error(
+        `Line ${this.line}: "${spec.name}" expects ${spec.minArgs}..${spec.maxArgs} arguments, got ${slots.length}`,
+      );
+    }
+    for (let i = 0; i < spec.minArgs; i += 1) {
+      if (slots[i] === undefined) {
+        const missingName = declaredArgs[i] ? ` ("${declaredArgs[i]}")` : '';
+        throw new Error(
+          `Line ${this.line}: "${spec.name}" is missing required argument #${i + 1}${missingName}`,
+        );
+      }
+    }
+    for (let i = 0; i < slots.length; i += 1) {
+      if (slots[i] === undefined) {
+        slots[i] = { kind: 'literal', value: null };
+      }
+    }
+    return slots;
   }
 
   parseSingleAction(actionName, depth) {
@@ -1730,7 +1845,7 @@ export function parsePhytoryUi(rawCode, options = {}) {
 
         const parser = new ExprParser(tokens.slice(3), stmt.line);
         try {
-          const argExprs = parser.parseArgList(0);
+          const argExprs = parser.parseBlockCallArgs(0, spec);
           if (parser.pos < parser.tokens.length) {
             errors.push(`Line ${stmt.line}: unexpected trailing tokens after "${blockName}(...)"`);
             continue;
@@ -2117,6 +2232,171 @@ function resolveActionIntent(act, state, evalContext = undefined) {
   }
 }
 
+const DATA_TABLE_OPTION_KEY_SET = new Set(DATA_TABLE_OPTION_KEYS);
+
+function validateEvaluatedPrimitiveProps(blockName, nodeId, props, evalErrors) {
+  if (blockName === 'Slider') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
+      return;
+    }
+    const min = props.min;
+    const max = props.max;
+    if (typeof min !== 'number' || !Number.isFinite(min) || typeof max !== 'number' || !Number.isFinite(max) || min >= max) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) requires finite numeric bounds with min < max`);
+      return;
+    }
+    if (props.step !== undefined && props.step !== null) {
+      if (typeof props.step !== 'number' || !Number.isFinite(props.step) || props.step <= 0 || props.step > (max - min)) {
+        evalErrors.push(`Block "Slider" (#${nodeId}) requires positive finite step <= (max - min)`);
+        return;
+      }
+    }
+    if (props.unit !== undefined && props.unit !== null) {
+      if (typeof props.unit !== 'string' || props.unit.length > MAX_PHYTORY_UI_UNIT_CHARS) {
+        evalErrors.push(`Block "Slider" (#${nodeId}) unit must be a string (<= ${MAX_PHYTORY_UI_UNIT_CHARS} chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'number' || !Number.isFinite(binding.value)) {
+      evalErrors.push(`Block "Slider" (#${nodeId}) $stateVar must hold a finite numeric value`);
+      return;
+    }
+    props.stateVar = {
+      stateKey: binding.stateKey,
+      value: Math.min(max, Math.max(min, binding.value)),
+    };
+    return;
+  }
+
+  if (blockName === 'SearchInput') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
+      return;
+    }
+    if (props.placeholder !== undefined && props.placeholder !== null) {
+      if (typeof props.placeholder !== 'string' || props.placeholder.length > MAX_PHYTORY_UI_PLACEHOLDER_CHARS) {
+        evalErrors.push(`Block "SearchInput" (#${nodeId}) placeholder must be a string (<= ${MAX_PHYTORY_UI_PLACEHOLDER_CHARS} chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'string' || binding.value.length > MAX_PHYTORY_UI_SEARCH_QUERY_CHARS) {
+      evalErrors.push(`Block "SearchInput" (#${nodeId}) $stateVar must hold a string (<= ${MAX_PHYTORY_UI_SEARCH_QUERY_CHARS} chars)`);
+    }
+    return;
+  }
+
+  if (blockName === 'Switch') {
+    if (typeof props.label !== 'string' || !props.label.trim() || props.label.length > MAX_PHYTORY_UI_LABEL_CHARS) {
+      evalErrors.push(`Block "Switch" (#${nodeId}) requires a non-empty label (<= ${MAX_PHYTORY_UI_LABEL_CHARS} chars)`);
+      return;
+    }
+    if (props.description !== undefined && props.description !== null) {
+      if (typeof props.description !== 'string' || props.description.length > MAX_PHYTORY_UI_DESCRIPTION_CHARS) {
+        evalErrors.push(`Block "Switch" (#${nodeId}) description must be a string (<= ${MAX_PHYTORY_UI_DESCRIPTION_CHARS} chars)`);
+        return;
+      }
+    }
+    const binding = props.stateVar;
+    if (!isPlainObject(binding) || typeof binding.stateKey !== 'string' || typeof binding.value !== 'boolean') {
+      evalErrors.push(`Block "Switch" (#${nodeId}) $stateVar must hold a boolean value`);
+    }
+    return;
+  }
+
+  if (blockName === 'DataTable' && props.options !== undefined && props.options !== null) {
+    const opts = props.options;
+    if (!isPlainObject(opts) || hasUnsafeTree(opts, { forbidDynamicKeys: true })) {
+      evalErrors.push(`Block "DataTable" (#${nodeId}) options must be a safe plain object`);
+      return;
+    }
+    for (const key of Object.keys(opts)) {
+      if (!DATA_TABLE_OPTION_KEY_SET.has(key)) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) contains unsupported option "${key}"`);
+        return;
+      }
+    }
+    if (opts.sortable !== undefined && opts.sortable !== null) {
+      const validBool = typeof opts.sortable === 'boolean';
+      const validColList = Array.isArray(opts.sortable)
+        && opts.sortable.length <= MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS
+        && opts.sortable.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= MAX_PHYTORY_UI_COLUMN_NAME_CHARS);
+      if (!validBool && !validColList) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.sortable must be boolean or string[]`);
+        return;
+      }
+    }
+    if (opts.defaultSort !== undefined && opts.defaultSort !== null) {
+      if (!isPlainObject(opts.defaultSort)) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort must be an object`);
+        return;
+      }
+      for (const k of Object.keys(opts.defaultSort)) {
+        if (k !== 'column' && k !== 'direction') {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort contains unsupported key "${k}"`);
+          return;
+        }
+      }
+      if (typeof opts.defaultSort.column !== 'string' || !opts.defaultSort.column.trim() || opts.defaultSort.column.length > MAX_PHYTORY_UI_COLUMN_NAME_CHARS) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort.column must be a non-empty string`);
+        return;
+      }
+      if (opts.defaultSort.direction !== undefined && opts.defaultSort.direction !== 'asc' && opts.defaultSort.direction !== 'desc') {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.defaultSort.direction must be "asc" or "desc"`);
+        return;
+      }
+    }
+    if (opts.searchQuery !== undefined && opts.searchQuery !== null) {
+      if (typeof opts.searchQuery !== 'string' || opts.searchQuery.length > MAX_PHYTORY_UI_SEARCH_QUERY_CHARS) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchQuery must be a string (<= ${MAX_PHYTORY_UI_SEARCH_QUERY_CHARS} chars)`);
+        return;
+      }
+    }
+    if (opts.searchColumns !== undefined && opts.searchColumns !== null) {
+      const valid = Array.isArray(opts.searchColumns)
+        && opts.searchColumns.length <= MAX_PHYTORY_UI_TABLE_OPTION_COLUMNS
+        && opts.searchColumns.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= MAX_PHYTORY_UI_COLUMN_NAME_CHARS);
+      if (!valid) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.searchColumns must be string[]`);
+        return;
+      }
+    }
+    for (const colKey of ['minColumn', 'maxColumn', 'filterColumn', 'entityValueColumn', 'entityLabelColumn']) {
+      if (opts[colKey] !== undefined && opts[colKey] !== null) {
+        if (typeof opts[colKey] !== 'string' || !opts[colKey].trim() || opts[colKey].length > MAX_PHYTORY_UI_COLUMN_NAME_CHARS) {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.${colKey} must be a non-empty string`);
+          return;
+        }
+      }
+    }
+    if (opts.filterValue !== undefined && opts.filterValue !== null) {
+      const validFilterVal = typeof opts.filterValue === 'boolean'
+        || (typeof opts.filterValue === 'number' && Number.isFinite(opts.filterValue))
+        || (typeof opts.filterValue === 'string' && opts.filterValue.length <= MAX_PHYTORY_UI_SEARCH_QUERY_CHARS);
+      if (!validFilterVal) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.filterValue must be a primitive string, finite number, or boolean`);
+        return;
+      }
+    }
+    for (const numKey of ['minValue', 'maxValue']) {
+      if (opts[numKey] !== undefined && opts[numKey] !== null) {
+        if (typeof opts[numKey] !== 'number' || !Number.isFinite(opts[numKey])) {
+          evalErrors.push(`Block "DataTable" (#${nodeId}) options.${numKey} must be a finite number`);
+          return;
+        }
+      }
+    }
+    if (opts.entityKey !== undefined && opts.entityKey !== null) {
+      if (typeof opts.entityKey !== 'string' || !PHYTORY_UI_FILTER_KEY_RE.test(opts.entityKey.trim())) {
+        evalErrors.push(`Block "DataTable" (#${nodeId}) options.entityKey must be a valid identifier`);
+        return;
+      }
+    }
+  }
+}
+
 /**
  * Evaluates a parsed `phytory-ui` program into resolved node props against current local state.
  */
@@ -2216,6 +2496,7 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
         props[propName] = evaluatePhytoryUiExpr(argExpr, state, evalContext);
       }
     }
+    validateEvaluatedPrimitiveProps(node.blockName, id, props, evalErrors);
     evaluatedNodes.set(id, {
       id,
       blockName: node.blockName,
@@ -2278,6 +2559,13 @@ export function validateGenerativeLayoutPayload(rawPayload, blockId = 'generativ
       error: `generative_layout block "${blockId}" failed phytory-ui validation: ${parsed.errors[0] ?? 'invalid syntax'}`,
     };
   }
+  const evaluated = evaluatePhytoryUiProgram(parsed, {}, { blockSpecs: options?.blockSpecs });
+  if (!evaluated.ok) {
+    return {
+      ok: false,
+      error: `generative_layout block "${blockId}" failed phytory-ui evaluation: ${evaluated.errors[0] ?? 'invalid arguments'}`,
+    };
+  }
   let fallbackMarkdown;
   if (rawPayload.fallbackMarkdown !== undefined) {
     if (
@@ -2315,13 +2603,13 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     'Treat both scientific research inquiries and software engineering tasks with unified project rigor across Session Mode and Canvas Mode.',
     `When a user's idea is still half-formed, involves route trade-offs or scope boundaries, prepares a next-step assignment, or benefits from interactive multi-metric comparisons, local filterable tables, or exploratory KPI summaries, adaptively emit a compact fenced \`\`\`${PHYTORY_UI_FENCE_LANG} block instead of a wall of prose.`,
     'Project visualization alignment & assignment guidance:',
-    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), scope & exclusion comparison tables (`DataTable`), local ephemeral toggles (`@Set($var, val)` with `ToggleGroup` or `FilterSelect`), and verification checklists (`KeyValueList` or `RankedList`).',
+    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), sortable/filterable comparison tables with optional row-click entity citation (`DataTable` with `options: { sortable, searchQuery, minColumn/minValue, maxColumn/maxValue, filterColumn/filterValue, entityKey }`), local ephemeral controls (`ToggleGroup`, `FilterSelect`, `Slider`, `SearchInput`, `Switch` bound to `$state`; boolean `Switch` states can bind `filterValue: $flag` or `$flag ? true : "all"` so OFF shows all rows), and filterable verification checklists (`KeyValueList` or `RankedList`).',
     '- Pair aligned options with `ActionButton(label, @PrefillFollowup(prompt, label?))` so the user can assign a clear, concrete next-step prompt in one click — use direct task instructions when scope is clear, or prefill `/grill-me ...` (converge ambiguous decisions), `/wayfinder ...` (map multi-route explorations), or `/to-spec ...` (freeze an agreed specification) according to scope and ambiguity.',
     '- Push Right / human sign-off safety: `@PrefillFollowup` buttons ONLY prefill an editable draft (Session composer or Canvas Thought Node draft) for human review — they never auto-send turns, never silently mutate `.phytory/work/` truth files, and never replace explicit human approval.',
     'Rules:',
     '- Line-oriented positional statements: `$var = literal` for local ephemeral UI state, `dataId = WorkspaceData(pathOrIndex, options?)` for read-only workspace structured data bindings, `id = BlockName(arg1, arg2, ...)` for nodes, and a required `root = ...` entry node.',
     '- Read-only workspace data bindings (> 32 KB safe): bind workspace-relative `.csv`, `.tsv`, `.json`, or `"analysis-index:<indexId>"` slices via `WorkspaceData("data/cohort.csv", { columns?: [...], limit?: 200, offset?: 0, filterColumn?: "...", filterValue?: $var, table?: "..." })` directly into `DataTable`, `SimpleChart`, or `SpecChart` instead of pasting large raw tables inline.',
-    `- Workspace Report Stage live view evolution: add \`viewId=<slug> title="..."\` on the fence header (e.g. \`\`\`${PHYTORY_UI_FENCE_LANG} viewId=cohort-overview title="Cohort Overview"\`) to create a persistent stage view or update an existing \`viewId\` in place with automatic version undo history.`,
+    `- Exploration Stage live view evolution: add \`viewId=<slug> title="..."\` on the fence header (e.g. \`\`\`${PHYTORY_UI_FENCE_LANG} viewId=cohort-overview title="Cohort Overview"\`) to create a persistent stage view or update an existing \`viewId\` in place with automatic version undo history.`,
     '- Stream friendly: define `root = Stack([...])` early or at the end; child slots take node identifiers (`[kpis, table]`).',
     '- Allowed actions inside `ActionButton`: `@Set($var, val)`, `@Reset($var)`, `@StageAction(actionName, flatParams)`, `@CiteEntity(key, value, label?)`, `@PrefillFollowup(prompt, label?)`, or `Action([...])`.',
     '- Strictly forbidden: `Query(...)`, `Mutation(...)`, `@Run(...)`, `@OpenUrl(...)`, raw HTML/script tags, or provenance-locked scientific evidence blocks.',
@@ -2336,7 +2624,7 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     '- Descriptor & incremental evolution: after writing or editing files on disk, reference the micro-app in chat with a compact ```phytory-artifact JSON block (`{"artifactId":"<slug>","viewId":"artifact-<slug>","title":"...","entry":"index.html"}`). On follow-up modification turns, apply targeted native file `edit` diffs (10-20 lines) to existing `.phytory/artifacts/<artifactId>/` files rather than rewriting the entire micro-app from scratch.',
     '',
     '### Pre-Turn Advisory UI Routing (<turn_ui_hint>)',
-    '- A transient `<turn_ui_hint>` block may accompany a user turn with a pre-turn heuristic suggestion for modality (`prose` | `phytory_ui` | `artifact`), placement (`inline` <= 450px | `stage` Workspace Report Stage), and target (`new` | `edit:<viewId>`).',
-    '- `<turn_ui_hint>` is strictly advisory: follow it when appropriate (especially `edit:<viewId>` in-place updates rather than creating duplicate parallel cards), and freely override (upgrade or downgrade) the suggested modality, placement, or target whenever inspecting actual workspace files via `read`/`bash` tools reveals that real data size, dimensionality, or user intent warrants a better fit.',
+    '- A transient `<turn_ui_hint>` block may accompany a user turn with a pre-turn heuristic suggestion for modality (`prose` | `phytory_ui` | `artifact`; deterministically mapped to `inline` for `prose` and `stage` Exploration Stage for `phytory_ui`/`artifact`) and target (`new` | `edit:<viewId>`).',
+    '- `<turn_ui_hint>` is strictly advisory: follow it when appropriate (especially `edit:<viewId>` in-place updates rather than creating duplicate parallel cards), and freely override (upgrade or downgrade) the suggested modality or target whenever inspecting actual workspace files via `read`/`bash` tools reveals that real data size, dimensionality, or user intent warrants a better fit.',
   ].join('\n');
 }

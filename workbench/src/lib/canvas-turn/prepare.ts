@@ -5,9 +5,12 @@ import {
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
-import { localizePresetLabel } from '../execution-channel.ts';
-import { compileExecutionContext } from '../execution-context.ts';
 import {
+  compileExecutionContext,
+  formatCanvasCitedEntitiesContext,
+} from '../execution-context.ts';
+import {
+  resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
   toDynamicSkillMountRecord,
   type DynamicSkillMountRecord,
@@ -149,7 +152,7 @@ export function resolveTurnSessionStrategy(input: {
       preset,
       compileContext: false,
       reasonCode: 'preset-mismatch',
-      reason: `当前执行模式（${localizePresetLabel(preset)}）与父节点会话模式（${localizePresetLabel(parentPreset)}）不兼容，无法原生延续会话；请切回原模式或改用「仅引输出」发送。`,
+      reason: '父节点使用了不兼容的历史会话配置，无法原生延续会话；请改用「仅引输出」发送。',
       carryParentId: parent.id,
       canFallbackToOutputCitation: true,
     };
@@ -393,7 +396,7 @@ export async function prepareThoughtTurnInternal(
 
   const preset = input.track === 'structured'
     ? (input.preset?.trim() || (input.draft?.researchGoal ? 'research' : DEFAULT_DSH_PRESET))
-    : ((input.preset ?? targetNode.data.dshPreset ?? ctx.agentPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET);
+    : (input.preset?.trim() || DEFAULT_DSH_PRESET);
   const model = toCanvasModelId(input.model ?? targetNode.data.dshModel ?? ctx.agentModel ?? 'harness/agent');
   const resolvedEffortRaw = input.reasoningEffort !== undefined
     ? input.reasoningEffort
@@ -541,6 +544,8 @@ export async function prepareThoughtTurnInternal(
     assertPostAwaitTargetWritable(deps.store, input, effectiveNodes);
   };
 
+  const draftCitedEntities = targetNode.data.questionDraft?.citedEntities;
+
   if (input.track === 'structured') {
     const draft = input.draft!;
     const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
@@ -554,6 +559,7 @@ export async function prepareThoughtTurnInternal(
         question: trimmedQuestion,
         intent: effectiveSourceNodeIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: effectiveSourceNodeIds,
+        ...(draftCitedEntities?.length ? { citedEntities: draftCitedEntities } : {}),
         nodes: effectiveNodes,
         edges: effectiveEdges,
         omitMaterials: true,
@@ -575,6 +581,7 @@ export async function prepareThoughtTurnInternal(
         question: trimmedQuestion,
         intent: extraIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: extraIds,
+        ...(draftCitedEntities?.length ? { citedEntities: draftCitedEntities } : {}),
         nodes: effectiveNodes,
         edges: effectiveEdges,
         omitMaterials: true,
@@ -589,8 +596,14 @@ export async function prepareThoughtTurnInternal(
       if (materialNodes.length > 0) {
         await applyResearchPrep(promptText, materialNodes, materialIds, undefined, false);
       }
-    } else if (workspaceId && strategy.kind === 'create') {
-      await applyResearchPrep(promptText, [], [], undefined, true);
+    } else {
+      const citedBlock = formatCanvasCitedEntitiesContext(draftCitedEntities);
+      if (citedBlock) {
+        promptText = [citedBlock, '[当前问题]', promptText].join('\n\n');
+      }
+      if (workspaceId && strategy.kind === 'create') {
+        await applyResearchPrep(promptText, [], [], undefined, true);
+      }
     }
   }
 
@@ -656,10 +669,6 @@ export async function prepareThoughtTurnInternal(
     } else {
       promptText = appendShortCodeLegendToPrompt(promptText, turnProvenance.shortCodeIndex, turnProvenance.nodes);
     }
-  }
-
-  if (input.track === 'dsh' && ctx.agentRole && strategy?.kind === 'create') {
-    promptText = `[角色设定：${ctx.agentRole.name}]\n${ctx.agentRole.prompt}\n\n${promptText}`;
   }
 
   // Compute canonical minimal patches for any updated Reference Source nodes (#124)
@@ -821,6 +830,7 @@ export async function mountPreparedTurnDynamicSkills(
     ],
     workspaceId: prepared.workspaceId,
   });
+  const fastDecisionConfig = resolveFastDecisionEngineConfig(deps.store.store.getState());
 
   await runDynamicSkillMountForTurn({
     agentPreset: prepared.preset,
@@ -831,6 +841,8 @@ export async function mountPreparedTurnDynamicSkills(
     workspaceSignals: params.workspaceSignals,
     activeStageViews: stageSummary.activeStageViews,
     focusedStageViewId: stageSummary.focusedStageViewId,
+    citedStageViewId: stageSummary.citedStageViewId,
+    ...fastDecisionConfig,
     preserveOnFailOpen: params.preserveOnFailOpen,
     host: deps.host,
     checkAbort: async () => {

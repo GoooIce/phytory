@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useWorkbench } from '../store.ts';
+import { isFollowUpCanvasDraft, isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
+import { canvasCitedEntityDedupeKey } from '../lib/execution-context.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
@@ -88,7 +90,6 @@ import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
 import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
-import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import type { RefObject } from 'react';
 
 export type { RightDrawerTab };
@@ -174,6 +175,7 @@ export function CanvasRightDrawer({
     () => [],
   );
   const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && node.data.canvasResearchView === undefined;
+  const isUnsentDraft = isUnsentCanvasDraftNode(node);
   const requestAnchorNode = useMemo(
     () => resolveAnswerRequestAnchorNode(node.data, nodes),
     [node.data, nodes],
@@ -273,19 +275,6 @@ export function CanvasRightDrawer({
       hasExecution,
     }));
   }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
-
-  const cardAnchorMap = useMemo<ReadonlyMap<number, string> | undefined>(() => {
-    if (!isThoughtDetailNode || !node.data.response) return undefined;
-    const sliced = sliceMarkdownForCardView(node.data.response);
-    if (sliced.blocks.length === 0) return undefined;
-    const map = new Map<number, string>();
-    for (const block of sliced.blocks) {
-      if (!map.has(block.anchorMatch.blockIndex)) {
-        map.set(block.anchorMatch.blockIndex, block.anchorId);
-      }
-    }
-    return map.size > 0 ? map : undefined;
-  }, [isThoughtDetailNode, node.data.response]);
 
   useEffect(() => {
     if (focusSection === 'premise-drift' && driftSectionRef.current) {
@@ -730,7 +719,39 @@ export function CanvasRightDrawer({
             {node.data.revisionInvarianceCheck ? (
               <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" readOnly={!capabilities.canMutateNode} />
             ) : null}
-            {isThoughtDetailNode && node.data.question ? (
+            {isThoughtDetailNode && isUnsentDraft ? (() => {
+              const draft = node.data.questionDraft!;
+              const typedText = (draft.branchDraftText ?? '').trim();
+              const isFollowUpDraft = isFollowUpCanvasDraft(draft);
+              const citedEntities = draft.citedEntities ?? [];
+              return (
+                <section style={{ minWidth: 0 }} data-drawer-unsent-draft="">
+                  {citedEntities.length > 0 ? (
+                    <div className="wb-draft-cited-items" data-drawer-draft-cited-items="" style={{ marginBottom: 8 }}>
+                      {citedEntities.map((item) => (
+                        <span
+                          key={canvasCitedEntityDedupeKey(item)}
+                          className="wb-draft-cited-item"
+                          data-draft-cited-item=""
+                          data-draft-cited-key={item.key}
+                          data-draft-cited-value={item.value}
+                        >
+                          <span className="wb-draft-cited-item-label" title={item.label}>{item.label}</span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
+                  {typedText ? (
+                    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{typedText}</div>
+                  ) : (
+                    <p className="wb-drawer-empty-caption" style={{ margin: 0 }}>
+                      {isFollowUpDraft ? copy.draft.followUpDraftPending : copy.draft.newConversationDraftPending}
+                    </p>
+                  )}
+                </section>
+              );
+            })() : isThoughtDetailNode && node.data.question ? (
               <section style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{node.data.question}</div>
@@ -996,7 +1017,6 @@ export function CanvasRightDrawer({
                   <SafeMarkdownView
                     text={node.data.response}
                     citationContext={answerCitationContext}
-                    cardAnchors={cardAnchorMap}
                     highlightedAnchorId={focusAnchorId ?? null}
                     generativeUi={{
                       mode: 'interactive',
@@ -1005,11 +1025,25 @@ export function CanvasRightDrawer({
                         kind: 'canvas-node',
                         nodeId: node.id,
                         node,
+                        requestAnchorNode,
                         workspaceId: effectiveWorkspaceId,
                         containerSurface: 'drawer',
                         locale,
                         canMutate: capabilities.canMutateNode,
                         cardArchived: Boolean(node.data.archived),
+                        ...(capabilities.canOpenFullscreen && supportsCardFullscreen
+                          ? {
+                              onOpenFullscreen: (triggerEl?: HTMLElement) => {
+                                if (onOpenFullscreen) {
+                                  onOpenFullscreen((triggerEl ?? drawerAsideRef.current) as HTMLElement);
+                                } else {
+                                  defaultInspectorShell.switchDrawerToFullscreen(node.id, {
+                                    returnFocusEl: triggerEl ?? null,
+                                  });
+                                }
+                              },
+                            }
+                          : {}),
                       },
                     }}
                   />
@@ -1049,7 +1083,7 @@ export function CanvasRightDrawer({
             {isThoughtDetailNode && node.data.importSessionId ? (
               <SessionCopyDrawerSection node={node} capabilities={capabilities} locale={locale} />
             ) : null}
-            {isThoughtDetailNode ? (
+            {isThoughtDetailNode && !isUnsentDraft ? (
               <TurnProvenancePanel node={node} />
             ) : null}
             {node.data.workItemProjection ? (

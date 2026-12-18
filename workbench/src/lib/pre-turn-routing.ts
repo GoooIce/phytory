@@ -8,14 +8,14 @@
  *   3. 0ms optimistic local pre-classification (`classifyLocalPreMount`) for explicit
  *      `/<skill>`, methodology `/workflow` passthrough, and short greetings/acknowledgments.
  *   4. Single fail-open HTTP boundary (`POST /thoughtdag/api/domain-skills/mount`,
- *      `GET /thoughtdag/api/domain-skills/audit`) and turn routing coordinator
+ *      `GET /thoughtdag/api/domain-skills/models`) and turn routing coordinator
  *      (`runDynamicSkillMountForTurn`).
  */
 
 import {
-  DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_BUILTIN_PRESETS,
   DYNAMIC_SKILL_MAX_MOUNTED,
+  DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
   extractExplicitSlashSkillNames,
@@ -24,12 +24,11 @@ import {
   isValidDynamicSkillDriver,
   isValidDynamicSkillMountPhase,
   isValidDynamicSkillRouteKind,
-  sanitizeDynamicSkillAuditEntry,
-  type DynamicSkillAuditEntry,
   type DynamicSkillDriver,
   type DynamicSkillMountPhase,
   type DynamicSkillMountResult,
   type DynamicSkillRouteKind,
+  type FastDecisionStrategy,
   type MountedSkillSummary,
 } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import {
@@ -50,6 +49,14 @@ import { extractGenerativeArtifactRefFromCard } from './generative-artifacts-cli
 import type { DshSkillOption } from './host-bridge.ts';
 import { resolveVisibleStageCards } from './session-stage/stage-filtering.ts';
 import type { WorkspaceStageSlice } from './session-stage/types.ts';
+import {
+  normalizeCardViewCustomEndpoint,
+  normalizeCardViewDecisionModel,
+  normalizeCardViewDecisionStrategy,
+  resolveCardViewFallbackModelOverride,
+  type AutoTitleModelOverrideSpec,
+  type CardViewDecisionStrategy,
+} from './settings.ts';
 
 const DEFAULT_API_BASE = '/thoughtdag/api';
 const FENCED_CODE_BLOCK_RE = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
@@ -60,11 +67,11 @@ export type RouteKind = DynamicSkillRouteKind;
 export type {
   ActiveStageViewInput,
   ActiveStageViewSummary,
-  DynamicSkillAuditEntry,
   DynamicSkillDriver,
   DynamicSkillMountPhase,
   DynamicSkillMountResult,
   DynamicSkillRouteKind,
+  FastDecisionStrategy,
   MountedSkillSummary,
   TurnUiRoutingDecision,
 };
@@ -78,6 +85,7 @@ export interface DomainModeTurnMountState {
   expandedSkillId: string | null;
   decisionDurationMs: number | null;
   reasonCode: string | null;
+  turnUiHint?: TurnUiRoutingDecision | null;
 }
 
 /** Persisted / node-local record stored on a Canvas Thought Node (never includes user prompt). */
@@ -94,6 +102,21 @@ export interface LocalPreMountDecision {
   turn: DomainModeTurnMountState;
 }
 
+export interface FastDecisionEngineConfigSource {
+  cardViewDecisionStrategy?: CardViewDecisionStrategy;
+  cardViewDecisionModel?: string;
+  cardViewCustomEndpoint?: string;
+  cardViewFallbackModel?: string;
+  autoTitleModel?: string;
+}
+
+export interface FastDecisionEngineConfig {
+  strategy: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec;
+}
+
 export interface DynamicSkillMountRequest {
   agentPreset: string;
   prompt: string;
@@ -103,6 +126,11 @@ export interface DynamicSkillMountRequest {
   workspaceSignals?: readonly string[];
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
+  strategy?: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   signal?: AbortSignal;
 }
 
@@ -127,6 +155,11 @@ export interface RunDynamicSkillMountOptions {
   workspaceSignals?: readonly string[];
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
+  citedStageViewId?: string | null;
+  strategy?: CardViewDecisionStrategy;
+  decisionModel?: string;
+  customEndpoint?: string;
+  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   knownSkills?: readonly DshSkillOption[];
   /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
   preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
@@ -150,10 +183,11 @@ export interface RunDynamicSkillMountOutcome {
 export interface ActiveStageViewsRoutingSummary {
   activeStageViews: ActiveStageViewSummary[];
   focusedStageViewId: string | null;
+  citedStageViewId: string | null;
 }
 
 export interface CollectActiveStageViewsInput {
-  /** Active Workspace Report Stage slice for the target workspace (when bound). */
+  /** Active Exploration Stage slice for the target workspace (when bound). */
   stageSlice?: WorkspaceStageSlice | null;
   /** Explicit stage view inputs supplied by the caller. */
   extraViews?: readonly ActiveStageViewInput[];
@@ -170,6 +204,8 @@ export interface CollectActiveStageViewsInput {
   focusFirstMarkdownView?: boolean;
   /** Optional explicit focused stage view ID override. */
   focusedStageViewId?: string | null;
+  /** Optional explicit cited target stage view ID (highest priority in target_action). */
+  citedStageViewId?: string | null;
 }
 
 function asPlainRecord(value: unknown): Record<string, unknown> | null {
@@ -205,6 +241,30 @@ function makeTimeoutSignal(ms: number, externalSignal?: AbortSignal): AbortSigna
 
 export function isBuiltinPresetId(presetId: string | undefined | null): boolean {
   return isBuiltinGeneralPreset(presetId ?? '');
+}
+
+/**
+ * Resolve normalized Fast Decision Engine settings from workbench store/settings fields
+ * for pass-through to `POST /thoughtdag/api/domain-skills/mount` (ADR-0037).
+ */
+export function resolveFastDecisionEngineConfig(
+  source: FastDecisionEngineConfigSource | null | undefined,
+): FastDecisionEngineConfig {
+  const strategy = normalizeCardViewDecisionStrategy(source?.cardViewDecisionStrategy);
+  const decisionModel = normalizeCardViewDecisionModel(source?.cardViewDecisionModel) || undefined;
+  const customEndpoint = strategy === 'custom_systemone'
+    ? (normalizeCardViewCustomEndpoint(source?.cardViewCustomEndpoint) || undefined)
+    : undefined;
+  const fallbackModelOverride = resolveCardViewFallbackModelOverride(
+    source?.cardViewFallbackModel,
+    source?.autoTitleModel,
+  ) ?? undefined;
+  return {
+    strategy,
+    ...(decisionModel ? { decisionModel } : {}),
+    ...(customEndpoint ? { customEndpoint } : {}),
+    ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +316,7 @@ export function turnMountStateFromResult(result: DynamicSkillMountResult): Domai
     expandedSkillId: null,
     decisionDurationMs: result.decisionDurationMs,
     reasonCode: result.reasonCode,
+    ...(result.turnUiHint ? { turnUiHint: result.turnUiHint } : {}),
   };
 }
 
@@ -342,6 +403,7 @@ export function collectActiveStageViewsForTurn(
 ): ActiveStageViewsRoutingSummary {
   const candidates: ActiveStageViewInput[] = [];
   let resolvedFocusedViewId: string | null = asTrimmedText(input.focusedStageViewId);
+  let resolvedCitedViewId: string | null = asTrimmedText(input.citedStageViewId);
   const slice = input.stageSlice ?? null;
 
   if (slice && slice.cards.length > 0) {
@@ -352,6 +414,42 @@ export function collectActiveStageViewsForTurn(
       ...slice.cards.filter((c) => !visibleIds.has(c.id)),
     ];
     const focusedReportId = asTrimmedText(slice.focusedReportId);
+    const citedRefs = Array.isArray(slice.citedReports) ? slice.citedReports : [];
+    if (!resolvedCitedViewId && citedRefs.length > 0) {
+      let fallbackExplicitViewId: string | null = null;
+      for (let idx = citedRefs.length - 1; idx >= 0; idx -= 1) {
+        const ref = citedRefs[idx];
+        if (!ref) continue;
+        const explicitViewId = asTrimmedText((ref as { viewId?: unknown }).viewId);
+        const refReportId = asTrimmedText(ref.reportId);
+        if (explicitViewId && !fallbackExplicitViewId) {
+          fallbackExplicitViewId = explicitViewId;
+        }
+        const matchedCard = orderedCards.find((card) => {
+          const artifactRef = extractGenerativeArtifactRefFromCard(card);
+          const hasGenerativeLayout = Array.isArray(card.blocks)
+            && card.blocks.some((b) => b.kind === 'generative_layout');
+          if (!artifactRef && !hasGenerativeLayout) return false;
+          const cardViewId = artifactRef
+            ? (card.viewId || artifactRef.viewId || card.id)
+            : (card.viewId || card.id);
+          return Boolean(
+            (explicitViewId && explicitViewId === cardViewId)
+            || (refReportId && (refReportId === card.id || refReportId === card.viewId || refReportId === cardViewId)),
+          );
+        });
+        if (matchedCard) {
+          const artifactRef = extractGenerativeArtifactRefFromCard(matchedCard);
+          resolvedCitedViewId = artifactRef
+            ? (matchedCard.viewId || artifactRef.viewId || matchedCard.id)
+            : (matchedCard.viewId || matchedCard.id);
+          break;
+        }
+      }
+      if (!resolvedCitedViewId && fallbackExplicitViewId) {
+        resolvedCitedViewId = fallbackExplicitViewId;
+      }
+    }
 
     for (const card of orderedCards) {
       const artifactRef = extractGenerativeArtifactRefFromCard(card);
@@ -361,6 +459,7 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
+        const isCited = Boolean(resolvedCitedViewId && resolvedCitedViewId === viewId);
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
         }
@@ -370,6 +469,7 @@ export function collectActiveStageViewsForTurn(
           title: card.title || artifactRef.title,
           surface: 'artifact',
           focused: isFocused,
+          ...(isCited ? { cited: true } : {}),
         });
         continue;
       }
@@ -382,6 +482,7 @@ export function collectActiveStageViewsForTurn(
           focusedReportId
           && (focusedReportId === card.id || focusedReportId === card.viewId || focusedReportId === viewId),
         );
+        const isCited = Boolean(resolvedCitedViewId && resolvedCitedViewId === viewId);
         if (isFocused && !resolvedFocusedViewId) {
           resolvedFocusedViewId = viewId;
         }
@@ -390,6 +491,7 @@ export function collectActiveStageViewsForTurn(
           title: card.title || viewId,
           surface: 'phytory_ui',
           focused: isFocused,
+          ...(isCited ? { cited: true } : {}),
         });
       }
     }
@@ -400,6 +502,9 @@ export function collectActiveStageViewsForTurn(
     const extraViewId = asTrimmedText(extra.viewId);
     if (extra.focused && !resolvedFocusedViewId && extraViewId) {
       resolvedFocusedViewId = extraViewId;
+    }
+    if (extra.cited && !resolvedCitedViewId && extraViewId) {
+      resolvedCitedViewId = extraViewId;
     }
     candidates.push(extra);
   }
@@ -424,13 +529,18 @@ export function collectActiveStageViewsForTurn(
 
   const activeStageViews = normalizeActiveStageViews(candidates, {
     focusedStageViewId: resolvedFocusedViewId,
+    citedStageViewId: resolvedCitedViewId,
   });
   const focusedStageViewId = activeStageViews.find((v) => v.focused)?.viewId
     ?? asTrimmedText(input.focusedStageViewId)
     ?? null;
+  const citedStageViewId = activeStageViews.find((v) => v.cited)?.viewId
+    ?? asTrimmedText(input.citedStageViewId)
+    ?? null;
   return {
     activeStageViews,
     focusedStageViewId,
+    citedStageViewId,
   };
 }
 
@@ -628,9 +738,25 @@ async function postPreTurnRoutingHttp(
 
   const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
     focusedStageViewId: request.focusedStageViewId,
+    citedStageViewId: request.citedStageViewId,
   });
   const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId
     ?? asTrimmedText(request.focusedStageViewId);
+  const citedStageViewId = normalizedStageViews.find((v) => v.cited)?.viewId
+    ?? asTrimmedText(request.citedStageViewId);
+  const strategy = asTrimmedText(request.strategy);
+  const decisionModel = asTrimmedText(request.decisionModel);
+  const customEndpoint = asTrimmedText(request.customEndpoint);
+  const fallbackModelOverride = request.fallbackModelOverride
+    && typeof request.fallbackModelOverride.provider === 'string'
+    && request.fallbackModelOverride.provider.trim()
+    && typeof request.fallbackModelOverride.model === 'string'
+    && request.fallbackModelOverride.model.trim()
+    ? {
+        provider: request.fallbackModelOverride.provider.trim(),
+        model: request.fallbackModelOverride.model.trim(),
+      }
+    : undefined;
 
   const response = await fetchFn(endpoint, {
     method: 'POST',
@@ -645,6 +771,11 @@ async function postPreTurnRoutingHttp(
       ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
       ...(normalizedStageViews.length > 0 ? { activeStageViews: normalizedStageViews } : {}),
       ...(focusedStageViewId ? { focusedStageViewId } : {}),
+      ...(citedStageViewId ? { citedStageViewId } : {}),
+      ...(strategy ? { strategy } : {}),
+      ...(decisionModel ? { decisionModel } : {}),
+      ...(customEndpoint ? { customEndpoint } : {}),
+      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
     }),
     ...(signal ? { signal } : {}),
   });
@@ -706,35 +837,138 @@ export async function mountDynamicDomainSkills(
   );
 }
 
+export interface FastDecisionModelDescriptor {
+  id: string;
+  name: string;
+  provider: string;
+  isGroup: boolean;
+  endpoints: string[];
+}
+
+export interface FastDecisionModelsSnapshot {
+  ok: true;
+  magpieConnected: boolean;
+  magpieOrigin: string | null;
+  decisionModels: FastDecisionModelDescriptor[];
+  llmFallbackAvailable: boolean;
+  discoveryError?: string;
+}
+
+export type FastDecisionFetchResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; offline?: boolean; status?: number };
+
+export interface FetchFastDecisionModelsOptions {
+  refresh?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+function parseFastDecisionModelDescriptor(raw: unknown): FastDecisionModelDescriptor | null {
+  const rec = asPlainRecord(raw);
+  if (!rec) return null;
+  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+  if (!id) return null;
+  const name = typeof rec.name === 'string' && rec.name.trim() !== '' ? rec.name.trim() : id;
+  const provider = typeof rec.provider === 'string' && rec.provider.trim() !== '' ? rec.provider.trim() : 'magpie';
+  const endpoints = Array.isArray(rec.endpoints)
+    ? rec.endpoints.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '').map((entry) => entry.trim())
+    : [];
+  return {
+    id,
+    name,
+    provider,
+    isGroup: rec.isGroup === true,
+    endpoints: endpoints.length > 0 ? endpoints : ['/v1/decisions'],
+  };
+}
+
+function parseFastDecisionModelsSnapshot(raw: unknown): FastDecisionModelsSnapshot | null {
+  const rec = asPlainRecord(raw);
+  if (!rec || rec.ok !== true) return null;
+  const decisionModels = Array.isArray(rec.decisionModels)
+    ? rec.decisionModels
+        .map(parseFastDecisionModelDescriptor)
+        .filter((entry): entry is FastDecisionModelDescriptor => entry !== null)
+    : [];
+  const magpieOrigin = typeof rec.magpieOrigin === 'string' && rec.magpieOrigin.trim() !== ''
+    ? rec.magpieOrigin.trim()
+    : null;
+  const discoveryError = typeof rec.discoveryError === 'string' && rec.discoveryError.trim() !== ''
+    ? rec.discoveryError.trim()
+    : undefined;
+  return {
+    ok: true,
+    magpieConnected: rec.magpieConnected === true,
+    magpieOrigin,
+    decisionModels,
+    llmFallbackAvailable: rec.llmFallbackAvailable === true,
+    ...(discoveryError ? { discoveryError } : {}),
+  };
+}
+
 /**
- * Fetch recent redacted Dynamic Skill Mounting audit entries (`GET /thoughtdag/api/domain-skills/audit`).
+ * Probe host Fast Decision Engine Magpie decision models (`GET /thoughtdag/api/domain-skills/models`).
+ * Degrades cleanly on offline, timeout, non-2xx, or malformed responses.
  */
-export async function fetchDynamicSkillAudit(
-  limit = 50,
+export async function fetchFastDecisionModels(
+  options: FetchFastDecisionModelsOptions = {},
   deps: DynamicSkillMountClientDeps = {},
-): Promise<{ ok: boolean; entries: DynamicSkillAuditEntry[] }> {
+): Promise<FastDecisionFetchResult<FastDecisionModelsSnapshot>> {
   const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (typeof fetchFn !== 'function') return { ok: false, entries: [] };
+  if (typeof fetchFn !== 'function') {
+    return { ok: false, offline: true, error: '当前运行环境不支持网络请求' };
+  }
   const apiBase = deps.apiBase ?? DEFAULT_API_BASE;
-  const boundedLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 50)));
-  const endpoint = `${apiBase}${DYNAMIC_SKILL_AUDIT_PATH.replace(/^\/api/, '')}?limit=${boundedLimit}`;
+  const path = `${apiBase}${DYNAMIC_SKILL_MODELS_PATH.replace(/^\/api/, '')}${options.refresh ? '?refresh=1' : ''}`;
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 12_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const parentSignal = options.signal;
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      clearTimeout(timer);
+      return { ok: false, offline: false, error: '请求已取消' };
+    }
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
   try {
-    const response = await fetchFn(endpoint, {
+    const response = await fetchFn(path, {
       method: 'GET',
       credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
     });
-    const raw = await response.json().catch(() => null);
-    const rec = asPlainRecord(raw);
-    if (!response.ok || !rec || rec.ok !== true || !Array.isArray(rec.entries)) {
-      return { ok: false, entries: [] };
+    if (!response.ok) {
+      return {
+        ok: false,
+        offline: response.status === 404 || response.status === 502 || response.status === 503,
+        status: response.status,
+        error: `宿主快决策探测服务返回 HTTP ${response.status}`,
+      };
     }
-    const entries = rec.entries
-      .map((item) => asPlainRecord(item))
-      .filter((item): item is Record<string, unknown> => item !== null)
-      .map((item) => sanitizeDynamicSkillAuditEntry(item));
-    return { ok: true, entries };
-  } catch {
-    return { ok: false, entries: [] };
+    let raw: unknown;
+    try {
+      raw = await response.json();
+    } catch {
+      return { ok: false, offline: true, error: '宿主返回非 JSON 响应' };
+    }
+    const parsed = parseFastDecisionModelsSnapshot(raw);
+    if (!parsed) {
+      return { ok: false, offline: false, error: '决策模型列表格式无效' };
+    }
+    return { ok: true, data: parsed };
+  } catch (caught) {
+    const msg = caught instanceof Error ? caught.message : String(caught);
+    return { ok: false, offline: true, error: msg || '网络请求失败' };
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 
@@ -748,6 +982,7 @@ function toTurnMountStateFromRecord(
     expandedSkillId: 'expandedSkillId' in value ? value.expandedSkillId : null,
     decisionDurationMs: value.decisionDurationMs,
     reasonCode: value.reasonCode,
+    ...('turnUiHint' in value && value.turnUiHint ? { turnUiHint: value.turnUiHint } : {}),
   };
 }
 
@@ -770,6 +1005,20 @@ export async function runDynamicSkillMountForTurn(
     knownSkills: options.knownSkills,
   });
 
+  const sharedRoutingFields: Omit<DynamicSkillMountRequest, 'agentPreset' | 'prompt'> = {
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+    ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
+    ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
+    ...(options.citedStageViewId ? { citedStageViewId: options.citedStageViewId } : {}),
+    ...(options.strategy ? { strategy: options.strategy } : {}),
+    ...(options.decisionModel ? { decisionModel: options.decisionModel } : {}),
+    ...(options.customEndpoint ? { customEndpoint: options.customEndpoint } : {}),
+    ...(options.fallbackModelOverride ? { fallbackModelOverride: options.fallbackModelOverride } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+
   if (preMount.immediate) {
     if (preMount.turn.phase !== 'idle') {
       await options.onStateChange?.(preMount.turn, { stage: 'immediate', preMount });
@@ -778,10 +1027,7 @@ export async function runDynamicSkillMountForTurn(
       const explicitReq: DynamicSkillMountRequest = {
         agentPreset: preset,
         prompt: mountPrompt,
-        ...(sessionId ? { sessionId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
+        ...sharedRoutingFields,
       };
       const explicitRes = await executePreTurnMountFailOpen(
         hostMountFn ? () => hostMountFn(explicitReq) : null,
@@ -813,12 +1059,7 @@ export async function runDynamicSkillMountForTurn(
   const twoStageReq: DynamicSkillMountRequest = {
     agentPreset: preset,
     prompt: mountPrompt,
-    ...(sessionId ? { sessionId } : {}),
-    ...(workspaceId ? { workspaceId } : {}),
-    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-    ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
-    ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
+    ...sharedRoutingFields,
   };
   const mountRes = await executePreTurnMountFailOpen(
     hostMountFn ? () => hostMountFn(twoStageReq) : null,

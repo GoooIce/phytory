@@ -38,11 +38,6 @@ import {
   type TitleSource,
 } from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
 import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-  type CardInteractiveViewRecord,
-} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-import {
   validateCanvasReplayContext,
   type CanvasReplayContext,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
@@ -60,7 +55,6 @@ import {
 export { DEFAULT_CANVAS_TITLE };
 export type {
   CanvasTitleAutoState,
-  CardInteractiveViewRecord,
   DynamicSkillMountRecord,
   TitleSource,
   TurnProvenanceSnapshot,
@@ -150,8 +144,6 @@ export interface WorkbenchNodeData {
   displayTitle?: string;
   titleSource?: TitleSource;
   titleLocked?: boolean;
-  /** ADR-0015 / Ticket #134: node-local Card Interactive View projection & interaction state (free Thought Nodes only; never mutates response or triggers Premise Drift). */
-  cardInteractiveView?: CardInteractiveViewRecord;
   /** ADR-0020 / Ticket #173: immutable stage exploration snapshot for one-click View Replay (never auto-mutated). */
   replayContext?: CanvasReplayContext;
   summaryType?: string;
@@ -550,6 +542,17 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
       || typeof goal.text !== 'string' || !goal.text.trim() || goal.text.length > 24000
       || [goal.maxCalls, goal.deadlineMs].some(value => !Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > 2_147_483_647)) return undefined;
   }
+  if (draft.citedEntities !== undefined) {
+    if (!Array.isArray(draft.citedEntities) || !draft.citedEntities.every(entry => {
+      const item = asRecord(entry);
+      return item
+        && typeof item.key === 'string' && item.key.trim() !== ''
+        && typeof item.value === 'string' && item.value.trim() !== ''
+        && typeof item.label === 'string' && item.label.trim() !== ''
+        && (item.viewId === undefined || typeof item.viewId === 'string')
+        && (item.sourceNodeId === undefined || typeof item.sourceNodeId === 'string');
+    })) return undefined;
+  }
   return draft as unknown as CanvasQuestionDraft;
 }
 
@@ -669,15 +672,6 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
   const displayTitle = isTruthProjected ? null : text(data.displayTitle);
   const titleSource = isTruthProjected ? undefined : titleSourceOf(data.titleSource);
   const titleLocked = isTruthProjected ? undefined : (typeof data.titleLocked === 'boolean' ? data.titleLocked : undefined);
-  const cardInteractiveView = isCardInteractiveViewAllowedForNode({
-    kind,
-    ...(workItemId === null ? {} : { workItemId }),
-    ...(phytoryRegionId === null ? {} : { phytoryRegionId }),
-    ...(phytoryPinnedArtifactPath === null ? {} : { phytoryPinnedArtifactPath }),
-    ...(control ? { canvasResearchView: data.canvasResearchView } : {}),
-  })
-    ? normalizeCardInteractiveViewRecord(data.cardInteractiveView)
-    : undefined;
   return {
     kind,
     question,
@@ -687,7 +681,6 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(displayTitle === null ? {} : { displayTitle }),
     ...(titleSource === undefined ? {} : { titleSource }),
     ...(titleLocked === undefined ? {} : { titleLocked }),
-    ...(cardInteractiveView === undefined ? {} : { cardInteractiveView }),
     summaryType: text(at(data.summaryTypes, index)) ?? undefined,
     isCollapsed: data.isCollapsed === true,
     archived: data.archived === true,
@@ -1631,14 +1624,7 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   } else {
     delete data.titleLocked;
   }
-  const encodedCardInteractiveView = isCardInteractiveViewAllowedForNode(node.data)
-    ? normalizeCardInteractiveViewRecord(node.data.cardInteractiveView)
-    : undefined;
-  if (encodedCardInteractiveView !== undefined) {
-    data.cardInteractiveView = encodedCardInteractiveView;
-  } else {
-    delete data.cardInteractiveView;
-  }
+  delete data.cardInteractiveView;
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
   const sanitizedTurnProvenance = sanitizeTurnProvenanceSnapshot(node.data.turnProvenance);
   if (sanitizedTurnProvenance !== undefined) data.turnProvenance = sanitizedTurnProvenance;

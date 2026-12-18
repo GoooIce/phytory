@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  fetchDynamicSkillAudit,
+  fetchFastDecisionModels,
   mountDynamicDomainSkills,
 } from './host-bridge.ts';
+import * as hostBridge from './host-bridge.ts';
 import { parseSessionJsonl } from './session-turns.ts';
 
 test('mountDynamicDomainSkills posts under built-in general presets to /thoughtdag/api/domain-skills/mount and parses sanitized result', async () => {
@@ -86,27 +87,43 @@ test('mountDynamicDomainSkills fails open on network failure or HTTP 500 without
   assert.deepEqual(errRes.mountedSkills, []);
 });
 
-test('fetchDynamicSkillAudit reads redacted audit entries and fails open on error', async () => {
-  const okFetch: typeof fetch = async () => new Response(JSON.stringify({
-    ok: true,
-    entries: [
-      {
-        timestamp: '2026-12-05T10:00:00.000Z',
-        agentPreset: 'standard',
-        routeKind: 'two_stage',
-        driver: 'decisions',
-        durationMs: 120,
-        mountedSkillIds: ['smoke-check'],
-        phase: 'mounted',
-        reasonCode: 'ok',
-      },
-    ],
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
+test('fetchFastDecisionModels probes /thoughtdag/api/domain-skills/models (+ ?refresh=1) and retired fetchDynamicSkillAudit is removed', async () => {
+  assert.equal('fetchDynamicSkillAudit' in hostBridge, false);
 
-  const audit = await fetchDynamicSkillAudit(10, { fetchImpl: okFetch });
-  assert.equal(audit.ok, true);
-  assert.equal(audit.entries.length, 1);
-  assert.equal(audit.entries[0]?.agentPreset, 'standard');
+  const seenUrls: string[] = [];
+  const okFetch: typeof fetch = async (input) => {
+    seenUrls.push(String(input));
+    return new Response(JSON.stringify({
+      ok: true,
+      magpieConnected: true,
+      magpieOrigin: 'http://127.0.0.1:3425',
+      decisionModels: [
+        { id: 'clef-flash', name: 'Clef Flash', provider: 'magpie', isGroup: false, endpoints: ['/v1/decisions'] },
+      ],
+      llmFallbackAvailable: true,
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const res1 = await fetchFastDecisionModels({}, { fetchImpl: okFetch });
+  assert.equal(res1.ok, true);
+  if (res1.ok) {
+    assert.equal(res1.data.magpieConnected, true);
+    assert.equal(res1.data.decisionModels.length, 1);
+    assert.equal(res1.data.decisionModels[0]?.id, 'clef-flash');
+  }
+
+  const res2 = await fetchFastDecisionModels({ refresh: true }, { fetchImpl: okFetch });
+  assert.equal(res2.ok, true);
+  assert.deepEqual(seenUrls, [
+    '/thoughtdag/api/domain-skills/models',
+    '/thoughtdag/api/domain-skills/models?refresh=1',
+  ]);
+
+  const offlineRes = await fetchFastDecisionModels({}, {
+    fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+  });
+  assert.equal(offlineRes.ok, false);
+  if (!offlineRes.ok) assert.equal(offlineRes.offline, true);
 });
 
 test('parseSessionJsonl ignores skill-invocation messages so original prompt & Output Citation stay byte-for-byte unpolluted', () => {
@@ -273,4 +290,66 @@ test('mountDynamicDomainSkills forwards activeStageViews & focusedStageViewId an
   assert.equal(parsed.turns[0]?.question, rawQuestion);
   assert.equal(parsed.turns[0]?.question.includes('<turn_ui_hint'), false);
   assert.equal(parsed.turns[0]?.response.includes('<turn_ui_hint'), false);
+});
+
+test('mountDynamicDomainSkills forwards fast decision engine config and citedStageViewId in POST body (ADR-0037 T1 #273)', async () => {
+  const captured: { body: Record<string, unknown> | null } = { body: null };
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    captured.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: 'standard',
+      mountedSkills: [],
+      decisionDurationMs: 24,
+      reasonCode: 'no_ready_dynamic_skills',
+      driver: 'systemone',
+      turnUiHint: {
+        modality: 'phytory_ui',
+        target: { mode: 'edit', viewId: 'cohort-overview' },
+        reasonCode: 'ok',
+      },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const res = await mountDynamicDomainSkills(
+    {
+      agentPreset: 'standard',
+      prompt: '把引用的视图切换为对数纵轴',
+      activeStageViews: [
+        { viewId: 'artifact-flow-sim', artifactId: 'flow-sim', title: '二维流场', surface: 'artifact', focused: true },
+        { viewId: 'cohort-overview', title: '队列总览', surface: 'phytory_ui' },
+      ],
+      focusedStageViewId: 'artifact-flow-sim',
+      citedStageViewId: 'cohort-overview',
+      strategy: 'custom_systemone',
+      decisionModel: 'clef-lan-v2',
+      customEndpoint: 'http://192.168.1.50:8090',
+      fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat' },
+    },
+    { fetchImpl },
+  );
+
+  assert.ok(captured.body);
+  assert.equal(captured.body.strategy, 'custom_systemone');
+  assert.equal(captured.body.decisionModel, 'clef-lan-v2');
+  assert.equal(captured.body.customEndpoint, 'http://192.168.1.50:8090');
+  assert.deepEqual(captured.body.fallbackModelOverride, { provider: 'deepseek', model: 'deepseek-chat' });
+  assert.equal(captured.body.citedStageViewId, 'cohort-overview');
+  assert.equal(captured.body.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal((captured.body.activeStageViews as Array<{ viewId: string; cited?: boolean }>)[0]?.viewId, 'cohort-overview');
+  assert.equal((captured.body.activeStageViews as Array<{ viewId: string; cited?: boolean }>)[0]?.cited, true);
+
+  assert.equal(res.driver, 'systemone');
+  assert.equal(res.decisionDurationMs, 24);
+  assert.deepEqual(res.turnUiHint, {
+    modality: 'phytory_ui',
+    placement: 'stage',
+    target: { mode: 'edit', viewId: 'cohort-overview' },
+    reasonCode: 'ok',
+  });
 });

@@ -759,7 +759,7 @@ export function extractArtifactTouchesFromPaths(rawPaths) {
 
 const EXTERNAL_ASSET_TAG_RE = /<(?:script|link|img|iframe|audio|video|source)\b[^>]*\b(?:src|href)\s*=\s*["']?(https?:\/\/(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$)|\[::1\](?::|\/|$))[^"'\s>]+|wss?:\/\/[^"'\s>]+)/gi;
 
-const DUPLICATE_HOST_ACTION_RE = /<(?:button|a)\b[^>]*>[\s\S]{0,120}?(?:固定到报表台|发送到(?:当前)?画布|保存(?:为|至)(?:工作区)?(?:预设|视图)|版本回退|回退版本|查看源码|Pin\s+to\s+Stage|Send\s+to\s+Canvas|Save\s+to\s+(?:Workspace\s+)?Views?|View\s+Source|Revision\s+Rollback)[\s\S]{0,120}?<\/(?:button|a)>/i;
+const DUPLICATE_HOST_ACTION_RE = /<(?:button|a)\b[^>]*>[\s\S]{0,120}?(?:固定到(?:报表台|探索舞台)|发送到(?:当前)?画布|保存(?:为|至)(?:工作区)?(?:预设|视图)|版本回退|回退版本|查看源码|Pin\s+to\s+Stage|Send\s+to\s+Canvas|Save\s+to\s+(?:Workspace\s+)?Views?|View\s+Source|Revision\s+Rollback)[\s\S]{0,120}?<\/(?:button|a)>/i;
 
 /**
  * Inspect artifact HTML source for two ADR-0034 Route B hygiene violations:

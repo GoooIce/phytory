@@ -5,6 +5,142 @@ import { formatDshFileMention } from './materials/mention.ts';
 import { formatExcerptProvenance } from './materials/reference-submission-gate.ts';
 
 export type ExecutionIntent = 'root' | 'continue' | 'branch' | 'fan-in';
+
+/** Structured Citation Item attached to a Canvas draft (ADR-0037 / #281). */
+export interface CanvasCitedEntity {
+  /** Structured key, e.g. 'view' | 'artifact' | 'block' | domain entity key. */
+  key: string;
+  /** Structured target identifier, e.g. viewId ('drug-cohort'), artifactId, or entity value. */
+  value: string;
+  /** Human-readable display title shown on the Canvas Citation Item UI (never raw view=... slug). */
+  label: string;
+  /** Optional explicit viewId when targeting a Generative Exploration Block or Micro-App. */
+  viewId?: string;
+  /** Optional originating Canvas nodeId for traceability. */
+  sourceNodeId?: string;
+}
+
+export const MAX_CANVAS_CITED_ENTITIES = 12;
+
+export function canvasCitedEntityDedupeKey(entity: Pick<CanvasCitedEntity, 'key' | 'value'>): string {
+  return `${entity.key.trim()}\u0000${entity.value.trim()}`;
+}
+
+/** Normalize a raw cited entity into a clean structured Citation Item with human-readable label. */
+export function normalizeCanvasCitedEntity(
+  raw: {
+    key: string;
+    value: string;
+    label?: string;
+    viewId?: string;
+    sourceNodeId?: string;
+  },
+  locale: 'zh' | 'en' = 'zh',
+): CanvasCitedEntity | null {
+  const key = typeof raw.key === 'string' ? raw.key.trim() : '';
+  const value = typeof raw.value === 'string' ? raw.value.trim() : '';
+  if (!key || !value) return null;
+  const viewId = (typeof raw.viewId === 'string' && raw.viewId.trim() !== '')
+    ? raw.viewId.trim()
+    : (key === 'view' ? value : undefined);
+  const sourceNodeId = (typeof raw.sourceNodeId === 'string' && raw.sourceNodeId.trim() !== '')
+    ? raw.sourceNodeId.trim()
+    : undefined;
+  const rawLabel = typeof raw.label === 'string' ? raw.label.replace(/\s+/g, ' ').trim() : '';
+  const refSlug = `${key}=${value}`;
+  const isRawSlugLabel = rawLabel === ''
+    || rawLabel === refSlug
+    || (key === 'view' && rawLabel === value)
+    || (key === 'artifact' && rawLabel === value);
+  let label = rawLabel;
+  if (isRawSlugLabel) {
+    if (key === 'view' || key === 'block') {
+      label = locale === 'en' ? 'Exploration View' : '生成式探索块';
+    } else if (key === 'artifact') {
+      label = locale === 'en' ? 'Micro-App' : '生成式微应用';
+    } else {
+      label = value;
+    }
+  }
+  return {
+    key,
+    value,
+    label,
+    ...(viewId ? { viewId } : {}),
+    ...(sourceNodeId ? { sourceNodeId } : {}),
+  };
+}
+
+/** Normalize and deduplicate a list of Citation Items by `key + value`. */
+export function normalizeCanvasCitedEntityList(
+  items: readonly CanvasCitedEntity[] | undefined,
+  locale: 'zh' | 'en' = 'zh',
+): CanvasCitedEntity[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: CanvasCitedEntity[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const normalized = normalizeCanvasCitedEntity(item, locale);
+    if (!normalized) continue;
+    const dedupeKey = canvasCitedEntityDedupeKey(normalized);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(normalized);
+    if (out.length >= MAX_CANVAS_CITED_ENTITIES) break;
+  }
+  return out;
+}
+
+/** Append incoming Citation Items to an existing list, deduplicating by `key + value`. */
+export function mergeCanvasCitedEntities(
+  existing: readonly CanvasCitedEntity[] | undefined,
+  incoming: readonly CanvasCitedEntity[],
+  locale: 'zh' | 'en' = 'zh',
+): { entities: CanvasCitedEntity[]; changed: boolean } {
+  const base = normalizeCanvasCitedEntityList(existing, locale);
+  const byKey = new Map(base.map((item, idx) => [canvasCitedEntityDedupeKey(item), idx]));
+  const next = [...base];
+  let changed = false;
+  for (const raw of incoming) {
+    const normalized = normalizeCanvasCitedEntity(raw, locale);
+    if (!normalized) continue;
+    const dedupeKey = canvasCitedEntityDedupeKey(normalized);
+    if (byKey.has(dedupeKey)) continue;
+    byKey.set(dedupeKey, next.length);
+    next.push(normalized);
+    changed = true;
+    if (next.length >= MAX_CANVAS_CITED_ENTITIES) break;
+  }
+  return { entities: next, changed };
+}
+
+/**
+ * Serialize attached Canvas Citation Items into deterministic structured context for the model,
+ * preserving target identifiers (key, value, viewId, label) without polluting visible question text.
+ */
+export function formatCanvasCitedEntitiesContext(
+  citedEntities: readonly CanvasCitedEntity[] | undefined,
+): string {
+  if (!Array.isArray(citedEntities) || citedEntities.length === 0) return '';
+  const lines: string[] = ['[本轮引用项：用户已显式绑定以下目标视图或实体，请结合对应目标回答当前问题]'];
+  for (const item of citedEntities.slice(0, MAX_CANVAS_CITED_ENTITIES)) {
+    const key = typeof item.key === 'string' ? item.key.trim() : '';
+    const value = typeof item.value === 'string' ? item.value.trim() : '';
+    const label = typeof item.label === 'string' ? item.label.replace(/\s+/g, ' ').trim() : '';
+    if (!key || !value) continue;
+    const meta: string[] = [`${key}=${value}`];
+    const viewId = (typeof item.viewId === 'string' && item.viewId.trim() !== '')
+      ? item.viewId.trim()
+      : (key === 'view' ? value : '');
+    if (viewId) {
+      meta.push(`viewId=${viewId}`);
+    }
+    lines.push(`- 「${label || value}」（${meta.join(', ')}）`);
+  }
+  return lines.length > 1 ? lines.join('\n') : '';
+}
+
 export interface ExecutionContextInput {
   projectId: string;
   requestId: string;
@@ -13,6 +149,8 @@ export interface ExecutionContextInput {
   intent: ExecutionIntent;
   sourceNodeIds: string[];
   branchParentNodeId?: string;
+  /** Structured Citation Items bound to this draft turn (ADR-0037 / #281). */
+  citedEntities?: readonly CanvasCitedEntity[];
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   contextOnly?: boolean;
@@ -272,11 +410,17 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
     : input.contextOnly
       ? '[所选历史上下文：仅供解释与研究规划；本次咨询不进行数据查询或科学验证]'
       : '[所选历史上下文：仅供理解问题；不是本次工具证据，须由 dsh 重新查询与验证]';
-  const text = renderedSources.length === 0 ? (input.includeQuestion === false ? '' : input.question) : [
-    header,
-    ...renderedSources.map(source => `[${label[source.layer]} ${source.nodeId}]\n${source.text}`),
-    ...(input.includeQuestion === false ? [] : ['[当前问题]', input.question]),
-  ].join('\n\n');
+  const citedBlock = formatCanvasCitedEntitiesContext(input.citedEntities);
+  const text = renderedSources.length === 0
+    ? (citedBlock
+      ? (input.includeQuestion === false ? citedBlock : [citedBlock, '[当前问题]', input.question].join('\n\n'))
+      : (input.includeQuestion === false ? '' : input.question))
+    : [
+        header,
+        ...renderedSources.map(source => `[${label[source.layer]} ${source.nodeId}]\n${source.text}`),
+        ...(citedBlock ? [citedBlock] : []),
+        ...(input.includeQuestion === false ? [] : ['[当前问题]', input.question]),
+      ].join('\n\n');
   const dataset = input.datasetVersion === undefined ? '' : input.contextOnly
     ? `[草稿记录 dataset ${input.datasetVersion ?? 'not_recorded'}；本次咨询未读取或核对数据版本]\n\n`
     : `[dataset ${input.datasetVersion ?? 'not_recorded'}；若当前数据集不匹配，须明确报告，不能静默替换]\n\n`;

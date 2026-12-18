@@ -149,3 +149,47 @@ test('extractNodeWorkspaceArtifactPaths and Output Citation include deduplicated
   assert.doesNotMatch(compiled.text, /denied\.md/);
   assert.doesNotMatch(compiled.text, /raw\.csv/);
 });
+
+test('#281: compileExecutionContext serializes structured citedEntities into model context without polluting user question', () => {
+  const srcNode = node('src-thought', {
+    kind: 'thought',
+    question: '队列指标汇总',
+    response: '含药物队列探索块',
+  });
+
+  const citedEntities = [
+    { key: 'view', value: 'drug-cohort', label: '药物队列核心指标', viewId: 'drug-cohort', sourceNodeId: 'src-thought' },
+    { key: 'drug', value: 'Metformin', label: '二甲双胍', sourceNodeId: 'src-thought' },
+  ];
+
+  const branchCompiled = compileExecutionContext({
+    projectId: 'p-281',
+    requestId: 'req-branch',
+    question: '请按年龄分层比较不良反应率',
+    intent: 'branch',
+    sourceNodeIds: ['src-thought'],
+    branchParentNodeId: 'src-thought',
+    citedEntities,
+    nodes: [srcNode],
+    edges: [],
+  });
+  assert.equal(branchCompiled.issues.length, 0);
+  assert.match(branchCompiled.text, /\[本轮引用项/);
+  assert.match(branchCompiled.text, /「药物队列核心指标」（view=drug-cohort, viewId=drug-cohort）/);
+  assert.match(branchCompiled.text, /「二甲双胍」（drug=Metformin）/);
+  assert.match(branchCompiled.text, /\[当前问题\]\n\n请按年龄分层比较不良反应率$/);
+
+  const rootCompiled = compileExecutionContext({
+    projectId: 'p-281',
+    requestId: 'req-root',
+    question: '解释这个视图的异常波动',
+    intent: 'root',
+    sourceNodeIds: [],
+    citedEntities: [citedEntities[0]!],
+    nodes: [srcNode],
+    edges: [],
+  });
+  assert.equal(rootCompiled.issues.length, 0);
+  assert.match(rootCompiled.text, /viewId=drug-cohort/);
+  assert.match(rootCompiled.text, /\[当前问题\]\n\n解释这个视图的异常波动$/);
+});

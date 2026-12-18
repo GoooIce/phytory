@@ -44,6 +44,16 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, pythonArgs
   for (const id of [...ALWAYS_DISABLED_PLUGIN_IDS, ...HMR_PLUGIN_IDS]) {
     assert.ok(disabledIds.includes(id), `Desktop overlay must disable ${id}`);
   }
+  assert.deepEqual(ALWAYS_DISABLED_PLUGIN_IDS, [
+    'ui-sidebar',
+    'desktop-product-telemetry',
+    'product-analytics',
+  ]);
+  assert.deepEqual(PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS, [
+    'deepseek-account',
+    'deepseek-auth',
+    'llm-deepseek-account',
+  ]);
   for (const id of PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS) {
     assert.ok(!disabledIds.includes(id), `Desktop overlay must preserve ADR-0014 plugin ${id}`);
   }

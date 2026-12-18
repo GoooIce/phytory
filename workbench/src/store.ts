@@ -60,10 +60,6 @@ import {
   DEFAULT_CANVAS_TITLE,
 } from './lib/model.ts';
 import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-} from '../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-import {
   buildDeterministicFrameTitleSuggestion,
   buildDeterministicNodeTitleFallback,
   createTitleActionRegistry,
@@ -97,6 +93,7 @@ import {
   type UpdateWorkbenchProjectTitleMetaPatch,
 } from './lib/graph-storage.ts';
 import {
+  DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
@@ -105,28 +102,22 @@ import {
   normalizeCardViewDecisionStrategy,
   normalizeCardViewFallbackModel,
   normalizeWorkbenchTheme,
+  readStoredLocale,
   saveAgentModel,
-  saveAgentPreset,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
-  saveCardInteractiveViewEnabled,
   saveCardViewCustomEndpoint,
   saveCardViewDecisionModel,
   saveCardViewDecisionStrategy,
   saveCardViewFallbackModel,
-  saveExecutionBudget,
-  saveAgentRole,
   saveLocale,
   savePaper,
   saveTheme,
   saveRecordPresentation,
-  saveTutorialDone,
-  type AgentRoleChoice,
-  type CardViewDecisionStrategy,
+  type FastDecisionStrategy,
   type WorkbenchLocale,
   type WorkbenchTheme,
-  type ExecutionBudget,
 } from './lib/settings.ts';
 import {
   bindDefaultSessionCopyRuntime,
@@ -152,7 +143,13 @@ import {
 import { listCanvasExecutions, stopCanvasTurnForDeletion } from './lib/canvas-turn/index.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
-import { defaultMaterialsHost, hasMaterialsHostBridge } from './lib/host-bridge.ts';
+import {
+  defaultMaterialsHost,
+  getHostLocale,
+  hasMaterialsHostBridge,
+  setHostLocale,
+  subscribeHostLocale,
+} from './lib/host-bridge.ts';
 import {
   getDefaultWorkspaceId,
   hydrateCanvasWorkspaceBindingsFromHost,
@@ -279,6 +276,7 @@ export interface FocusRequest {
   zoom?: number;
   savedEvidence?: true;
   draftInput?: true;
+  preserveSelection?: true;
   researchLocator?: ResearchLocatorNavigation;
   verificationVisit?: VerificationVisit;
   pdfHighlight?: PdfHighlightTarget;
@@ -336,15 +334,11 @@ export interface WorkbenchState {
   projects: ProjectMeta[];
   switchingProject: boolean;
   agentModel: string;
-  agentPreset: string;
   agentReasoningEffort: string;
-  executionBudget: ExecutionBudget;
-  agentRole: AgentRoleChoice | null;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
-  tutorialDone: boolean;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
@@ -352,8 +346,7 @@ export interface WorkbenchState {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
-  cardInteractiveViewEnabled: boolean;
-  cardViewDecisionStrategy: CardViewDecisionStrategy;
+  cardViewDecisionStrategy: FastDecisionStrategy;
   cardViewDecisionModel: string;
   cardViewFallbackModel: string;
   cardViewCustomEndpoint: string;
@@ -495,7 +488,7 @@ export interface WorkbenchState {
   setViewport: (viewport: WorkbenchViewport) => void;
   requestFit: () => void;
   markFitHandled: (nonce: number) => void;
-  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
+  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; preserveSelection?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
   markFocusHandled: (nonce: number) => void;
   openSourceReader: (
     nodeId: string,
@@ -579,22 +572,17 @@ export interface WorkbenchState {
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
-  setAgentPreset: (preset: string) => void;
   setAgentReasoningEffort: (effort: string) => void;
-  setExecutionBudget: (budget: ExecutionBudget) => void;
-  setAgentRole: (role: AgentRoleChoice | null) => void;
   setRecordPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
-  setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
-  setCardInteractiveViewEnabled: (enabled: boolean) => void;
-  setCardViewDecisionStrategy: (strategy: CardViewDecisionStrategy) => void;
+  setCardViewDecisionStrategy: (strategy: FastDecisionStrategy) => void;
   setCardViewDecisionModel: (model: string) => void;
   setCardViewFallbackModel: (model: string) => void;
   setCardViewCustomEndpoint: (endpoint: string) => void;
@@ -1006,20 +994,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const settings = loadSettings();
     return {
       agentModel: settings.agentModel,
-      agentPreset: settings.agentPreset,
       agentReasoningEffort: settings.agentReasoningEffort,
-      executionBudget: settings.executionBudget,
-      agentRole: settings.agentRole,
       recordPresentation: settings.recordPresentation,
       presentationRecordId: null,
-      tutorialDone: settings.tutorialDone,
       paper: settings.paper,
       theme: settings.theme,
       sidebarCollapsed: false,
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
-      cardInteractiveViewEnabled: settings.cardInteractiveViewEnabled,
       cardViewDecisionStrategy: settings.cardViewDecisionStrategy,
       cardViewDecisionModel: settings.cardViewDecisionModel,
       cardViewFallbackModel: settings.cardViewFallbackModel,
@@ -1360,11 +1343,16 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         })()
       : {};
     return {
-      selectedIds: [id],
-      selectedId: id,
-      selectedEdgeId: null,
+      ...(options?.preserveSelection
+        ? {}
+        : {
+            selectedIds: [id],
+            selectedId: id,
+            selectedEdgeId: null,
+          }),
       focusRequest: { id, nonce: nextFocusNonce(state), ...(options?.savedEvidence ? { savedEvidence: true } : {}),
         ...(options?.draftInput ? { draftInput: true } : {}),
+        ...(options?.preserveSelection ? { preserveSelection: true } : {}),
         ...(options?.researchLocator ? { researchLocator: options.researchLocator } : {}),
         ...(options?.verificationVisit ? { verificationVisit: options.verificationVisit } : {}),
         ...(options?.pdfHighlight ? { pdfHighlight: options.pdfHighlight } : {}),
@@ -1697,28 +1685,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
       const target = state.nodes.find((node) => node.id === id);
       if (!target || target.data.archived) return null;
-      let effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
+      const effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
         && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
         ? Object.fromEntries(
             Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
           ) as Partial<WorkbenchNodeData>
         : patch;
-      if ('cardInteractiveView' in effectivePatch) {
-        if (!isCardInteractiveViewAllowedForNode(target.data)) {
-          effectivePatch = Object.fromEntries(
-            Object.entries(effectivePatch).filter(([key]) => key !== 'cardInteractiveView'),
-          ) as Partial<WorkbenchNodeData>;
-        } else if (effectivePatch.cardInteractiveView !== undefined) {
-          const normalized = normalizeCardInteractiveViewRecord(effectivePatch.cardInteractiveView);
-          effectivePatch = { ...effectivePatch, cardInteractiveView: normalized };
-        }
-      }
       const nodes = state.nodes.map((node) => {
         if (node.id !== id) return node;
         const nextData: WorkbenchNodeData = { ...node.data, ...effectivePatch };
-        if ('cardInteractiveView' in effectivePatch && effectivePatch.cardInteractiveView === undefined) {
-          delete nextData.cardInteractiveView;
-        }
         return { ...node, data: nextData };
       });
       return {
@@ -2215,22 +2190,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     saveAgentModel(normalized);
     set({ agentModel: normalized });
   },
-  setAgentPreset: (preset) => {
-    saveAgentPreset(preset);
-    set({ agentPreset: preset });
-  },
   setAgentReasoningEffort: (effort) => {
     const normalized = effort.trim();
     saveAgentReasoningEffort(normalized);
     set({ agentReasoningEffort: normalized });
-  },
-  setExecutionBudget: (budget) => {
-    saveExecutionBudget(budget);
-    set({ executionBudget: budget });
-  },
-  setAgentRole: (agentRole) => {
-    saveAgentRole(agentRole);
-    set({ agentRole });
   },
   setRecordPresentation: (recordPresentation) => {
     saveRecordPresentation(recordPresentation);
@@ -2253,10 +2216,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     saveRecordPresentation(false);
     set({ recordPresentation: false, presentationRecordId: null });
   },
-  setTutorialDone: (tutorialDone) => {
-    saveTutorialDone(tutorialDone);
-    set({ tutorialDone });
-  },
   setPaper: (paper) => {
     savePaper(paper);
     set({ paper });
@@ -2272,8 +2231,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     set({ sidebarCollapsed: next });
   },
   setLocale: (locale) => {
-    saveLocale(locale);
-    set({ locale });
+    const normalized: WorkbenchLocale = locale === 'en' ? 'en' : 'zh';
+    saveLocale(normalized);
+    set({ locale: normalized });
+    setHostLocale(normalized);
   },
   setAutoTitleEnabled: (autoTitleEnabled) => {
     saveAutoTitleEnabled(autoTitleEnabled);
@@ -2283,10 +2244,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const normalized = normalizeAutoTitleModel(model);
     saveAutoTitleModel(normalized);
     set({ autoTitleModel: normalized });
-  },
-  setCardInteractiveViewEnabled: (cardInteractiveViewEnabled) => {
-    saveCardInteractiveViewEnabled(cardInteractiveViewEnabled);
-    set({ cardInteractiveViewEnabled });
   },
   setCardViewDecisionStrategy: (strategy) => {
     const normalized = normalizeCardViewDecisionStrategy(strategy);
@@ -3598,6 +3555,25 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       }
     });
     persistenceDisposers.push(unsubStore);
+    const storedLocale = readStoredLocale();
+    const hostLocale = getHostLocale();
+    if (storedLocale !== null) {
+      if (store.getState().locale !== storedLocale) {
+        store.setState({ locale: storedLocale });
+      }
+      if (hostLocale !== null) {
+        setHostLocale(storedLocale);
+      }
+    } else if (hostLocale !== null && store.getState().locale !== hostLocale) {
+      store.setState({ locale: hostLocale });
+    }
+    const unsubHostLocale = subscribeHostLocale((nextLocale) => {
+      if (store.getState().locale !== nextLocale) {
+        saveLocale(nextLocale);
+        store.setState({ locale: nextLocale });
+      }
+    });
+    persistenceDisposers.push(unsubHostLocale);
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const onPopstate = (event: PopStateEvent) => {
         const current = store.getState();
@@ -3702,12 +3678,13 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       command,
       {
         now: commitOptions.now,
-        defaultLimits: state.executionBudget,
+        defaultLimits: DEFAULT_EXECUTION_BUDGET,
         placeNodes,
       },
     );
     if (result.noOp) return result;
-    const selectId = (commitOptions.selectDraft ?? true) ? result.draftId : undefined;
+    const selectDraft = commitOptions.selectDraft ?? true;
+    const selectId = selectDraft ? result.draftId : undefined;
     const tx = store.getState().transactGraph(
       'graph-edit',
       { projectId: state.projectId, requireProject: true },
@@ -3725,7 +3702,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       throw new Error('请先打开或新建一个可保存的画布。');
     }
     if (result.draftId && (commitOptions.focusDraftInput ?? result.focusDraftInput)) {
-      store.getState().focusNode(result.draftId, { draftInput: true });
+      store.getState().focusNode(result.draftId, {
+        draftInput: true,
+        ...(selectDraft ? {} : { preserveSelection: true }),
+      });
     }
     return result;
   }

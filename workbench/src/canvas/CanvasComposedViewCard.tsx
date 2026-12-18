@@ -39,7 +39,6 @@ import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import { CardFullscreenModal } from './CardFullscreenModal.tsx';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
-import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import { useInlineNodeRename } from '../lib/canvas-node-actions.ts';
 import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import type { WorkbenchCardProps } from './types.ts';
@@ -442,7 +441,6 @@ function ExtensionBlock({
   material: CanvasViewMaterial;
   owner: ComposedOwner;
 }) {
-  const blocks = useDomainComposedViewBlocks();
   useWorkbench(state => state.readOnly);
   useWorkbench(state => state.recordPresentation);
   useWorkbench(state => state.switchingProject);
@@ -459,7 +457,6 @@ function ExtensionBlock({
     cardArchived: owner.cardArchived,
     onCloseFullscreen: owner.onCloseFullscreen,
   });
-  const extensionReadOnly = hostBinding.readOnly;
   if (component.extension_type === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
     const artifactRef = extractGenerativeArtifactRefFromPayload(component.payload ?? material.payload);
     if (artifactRef) {
@@ -492,21 +489,6 @@ function ExtensionBlock({
         </div>
       );
     }
-  }
-  const descriptor = blocks.find((entry) => entry.extensionType === component.extension_type);
-  if (descriptor) {
-    const Renderer = descriptor.component;
-    return (
-      <Renderer
-        id={component.id}
-        kind={component.kind}
-        title={component.title ?? material.title}
-        markdown={component.markdown ?? material.markdown}
-        source={component.source}
-        payload={component.payload ?? material.payload}
-        readOnly={extensionReadOnly}
-      />
-    );
   }
   const fallbackText = component.markdown || material.markdown || `扩展区块「${component.extension_type}」尚未注册，已安全回退为文本摘要。`;
   return (

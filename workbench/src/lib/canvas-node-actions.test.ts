@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { computeCardViewResponseFingerprint } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import {
   applyQaRoundDomainDocProposals,
   authorizeDomainDocProposalConflict,
@@ -17,15 +16,12 @@ import {
   resetNodeExecutionChannelOverride,
   resolveExecutionChannelPickerView,
   resolveTurnErrorRecoveryView,
-  resolveValidatedCardInteractiveView,
   retryStructuredThoughtNodeRequest,
-  setNodeCardInteractiveViewMode,
   stopRunningThoughtTurn,
   syncThoughtTurnFromSessionWithToast,
-  toggleNodeCardInteractiveViewMode,
   undoNodeDomainDocReceipt,
-  updateNodeCardInteractiveViewLocalState,
 } from './canvas-node-actions.ts';
+import * as canvasNodeActions from './canvas-node-actions.ts';
 import type { HostModelCatalog } from './host-bridge.ts';
 import { decodeGraph, type WorkbenchNodeData } from './model.ts';
 import { DomainDocConflictError } from './phytory-planning-client.ts';
@@ -39,20 +35,6 @@ function makeNode(id: string, data: Record<string, unknown>, overlay?: Record<st
   if (overlay) Object.assign(node.data, overlay);
   return node;
 }
-
-const SAMPLE_LONG_MARKDOWN = [
-  '以下对比三种纵向缺失处理策略：',
-  '',
-  '| 策略 | 适用假设 | 备注 |',
-  '| --- | --- | --- |',
-  '| LMM | MAR | 推荐主模型 |',
-  '| GEE | MCAR | 稳健方差 |',
-  '| 多重插补 | MAR | 需合并 Rubin 规则 |',
-  '',
-  '### 核查步骤',
-  '1. 绘制随访缺失热图并检验脱落机制。',
-  '2. 运行主模型并与插补敏感性结果比对。',
-].join('\n');
 
 test('Family 1: turn error/cancel/running recovery routes resume vs retry, edit-retry, stop, sync, and structured retry through injected ports', async () => {
   const toasts: Array<{ tone: string; message: string }> = [];
@@ -138,63 +120,12 @@ test('Family 1: turn error/cancel/running recovery routes resume vs retry, edit-
   assert.equal(retriedStructured, 1);
 });
 
-test('Family 2: Card Interactive View 5-step validation, mode toggle, and localState persistence stay unified', () => {
-  const fp = computeCardViewResponseFingerprint(SAMPLE_LONG_MARKDOWN);
-  const validNode = makeNode('t-cv', {
-    kind: 'thought',
-    question: '策略对比',
-    response: SAMPLE_LONG_MARKDOWN,
-    dshTurnState: 'completed',
-    cardInteractiveView: {
-      version: 1,
-      mode: 'interactive',
-      responseFingerprint: fp,
-      selectedBlocks: [{ blockId: 'B0', widgetKind: 'option_matrix' }],
-      driver: 'decisions',
-      decidedAt: '2026-12-15T00:00:00Z',
-    },
-  });
-
-  const resolved = resolveValidatedCardInteractiveView(validNode.data, { canMutateNode: true });
-  assert.equal(resolved.canManage, true);
-  assert.equal(resolved.activeView?.mode, 'interactive');
-
-  // Streaming or stale fingerprint invalidates activeView cleanly
-  const streaming = resolveValidatedCardInteractiveView(
-    { ...validNode.data, dshTurnState: 'running' },
-    { canMutateNode: true },
-  );
-  assert.equal(streaming.canManage, false);
-  assert.equal(streaming.activeView, null);
-
-  const staleFp = resolveValidatedCardInteractiveView(
-    {
-      ...validNode.data,
-      cardInteractiveView: { ...validNode.data.cardInteractiveView!, responseFingerprint: 'stale-fp' },
-    },
-    { canMutateNode: true },
-  );
-  assert.equal(staleFp.canManage, true);
-  assert.equal(staleFp.activeView, null);
-
-  const patches: Array<{ id: string; patch: Partial<WorkbenchNodeData>; record?: boolean }> = [];
-  const port = {
-    updateNodeData(id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) {
-      patches.push({ id, patch, record });
-    },
-  };
-
-  assert.equal(setNodeCardInteractiveViewMode('t-cv', resolved.activeView, 'interactive', port), false);
-  const toggled = toggleNodeCardInteractiveViewMode('t-cv', resolved.activeView, port);
-  assert.equal(toggled, 'compact_text');
-  assert.equal(patches.at(-1)?.patch.cardInteractiveView?.mode, 'compact_text');
-  assert.equal(patches.at(-1)?.record, false);
-
-  updateNodeCardInteractiveViewLocalState('t-cv', resolved.activeView, { checkedStepIndices: [1] }, port);
-  assert.deepEqual(patches.at(-1)?.patch.cardInteractiveView?.localState, { checkedStepIndices: [1] });
-
-  updateNodeCardInteractiveViewLocalState('t-cv', patches.at(-1)!.patch.cardInteractiveView as never, undefined, port);
-  assert.equal('localState' in (patches.at(-1)?.patch.cardInteractiveView ?? {}), false);
+test('Family 2 (retired ADR-0015): Card Interactive View helpers are removed from canvas-node-actions', () => {
+  assert.equal('resolveValidatedCardInteractiveView' in canvasNodeActions, false);
+  assert.equal('setNodeCardInteractiveViewMode' in canvasNodeActions, false);
+  assert.equal('toggleNodeCardInteractiveViewMode' in canvasNodeActions, false);
+  assert.equal('updateNodeCardInteractiveViewLocalState' in canvasNodeActions, false);
+  assert.equal('triggerCardInteractiveViewRegeneration' in canvasNodeActions, false);
 });
 
 test('Family 4: Execution Channel override picker resolution and diffing clear fields matching global canvas defaults', () => {
@@ -222,7 +153,6 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
   } as unknown as HostModelCatalog;
 
   const picker = resolveExecutionChannelPickerView({
-    agentPreset: 'research',
     agentModel: 'harness/agent',
     agentReasoningEffort: 'medium',
     catalog,
@@ -231,21 +161,18 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
   assert.equal(picker.currentModel, 'harness/agent');
   assert.equal(picker.reconciledEffort, 'medium');
   assert.ok(picker.hostDefaultLabel.length > 0);
+  assert.equal('currentPreset' in picker, false);
 
-  // Matching global defaults produces undefined override fields
+  // Matching global defaults produces undefined override fields (narrowed to model + effort tuple)
   assert.deepEqual(
     computeExecutionChannelOverridePatch({
-      presetDraft: 'research',
       modelDraft: 'harness/agent',
       effortDraft: 'medium',
-      agentPreset: 'research',
       agentModel: 'harness/agent',
       agentReasoningEffort: 'medium',
       catalog,
-      presets: [{ id: 'research', name: 'Research' }, { id: 'code', name: 'Code' }],
     }),
     {
-      dshPreset: undefined,
       dshModel: undefined,
       dshReasoningEffort: undefined,
     },
@@ -259,7 +186,6 @@ test('Family 4: Execution Channel override picker resolution and diffing clear f
       agentModel: 'harness/agent',
       agentReasoningEffort: 'medium',
       catalog,
-      includePreset: false,
     }),
     {
       dshModel: 'openai/gpt-fast',

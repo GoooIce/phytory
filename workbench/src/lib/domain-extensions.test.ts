@@ -6,9 +6,7 @@ import {
   domainExtensionRegistryApi,
   getDomainApiBase,
   getDomainCanvasExamples,
-  getDomainComposedViewBlocks,
   getDomainCorpora,
-  getDomainDraftForms,
   getDomainExtensions,
   getDomainPredictionPolicy,
   getDomainResearchExample,
@@ -16,9 +14,6 @@ import {
   registerDomainExtension,
   resolveDomainLegacyEntityAlias,
   subscribeDomainExtensions,
-  useDomainComposedViewBlocks,
-  useDomainDraftForms,
-  useDomainExtensions,
 } from './domain-extensions.ts';
 
 beforeEach(() => {
@@ -29,22 +24,17 @@ afterEach(() => {
   clearDomainExtensions();
 });
 
-test('pure MIT base mode exposes zero domain extensions, corpora, slash skills, or apiBase, and omits retired .phytorypack hooks', () => {
-  assert.equal(typeof useDomainExtensions, 'function');
-  assert.equal(typeof useDomainComposedViewBlocks, 'function');
-  assert.equal(typeof useDomainDraftForms, 'function');
+test('pure MIT base mode exposes zero domain extensions, corpora, slash skills, or apiBase, and omits retired .phytorypack & UI slot hooks', () => {
   assert.deepEqual(getDomainExtensions(), []);
   assert.deepEqual(getDomainCanvasExamples(), []);
   assert.deepEqual(getDomainCorpora(), []);
   assert.deepEqual(getDomainSlashSkills(), []);
-  assert.deepEqual(getDomainComposedViewBlocks(), []);
-  assert.deepEqual(getDomainDraftForms(), []);
   assert.equal(getDomainApiBase(), null);
   assert.equal(getDomainPredictionPolicy(), null);
   assert.equal(getDomainResearchExample(), null);
   assert.equal(resolveDomainLegacyEntityAlias({ type: 'gene', id: 'G1', label: 'alias' }), null);
 
-  // Retired ADR-0034 .phytorypack exports must stay absent
+  // Retired ADR-0034 .phytorypack exports and ADR-0037 / #274 zero-call UI slot hooks must stay absent
   for (const retired of [
     'hydrateDomainExtensionsFromHost',
     'getDomainModes',
@@ -59,8 +49,14 @@ test('pure MIT base mode exposes zero domain extensions, corpora, slash skills, 
     'useDomainStageActions',
     'getDomainStageViews',
     'useDomainStageViews',
+    'useDomainExtensions',
+    'useDomainComposedViewBlocks',
+    'useDomainDraftForms',
+    'getDomainComposedViewBlocks',
+    'getDomainDraftForms',
   ]) {
     assert.equal(retired in domainExtensionsModule, false, `expected ${retired} to be retired`);
+    assert.equal(retired in domainExtensionRegistryApi, false, `expected ${retired} to be absent from registry API`);
   }
 });
 
@@ -88,9 +84,6 @@ test('registerDomainExtension populates neutral base extension slots, notifies s
       legacyEntityAliases: [
         { type: 'gene', id: 'G_OLD', forbiddenLabel: 'legacy-name' },
       ],
-      composedViewBlocks: [
-        { extensionType: 'demo-block', label: 'Demo Block', component: () => null },
-      ],
     });
 
     assert.equal(notifications, 1);
@@ -98,8 +91,6 @@ test('registerDomainExtension populates neutral base extension slots, notifies s
     assert.equal(domainExtensionRegistryApi.getDomainExtensions().length, 1);
     assert.equal(getDomainApiBase(), '/domain-test/api');
     assert.deepEqual(getDomainSlashSkills(), [{ name: 'domain-scout', insertAfter: 'paper-plot' }]);
-    assert.equal(getDomainComposedViewBlocks().length, 1);
-    assert.equal(getDomainComposedViewBlocks()[0]?.extensionType, 'demo-block');
     assert.deepEqual(getDomainPredictionPolicy()?.conditions, ['cond_a', 'cond_b']);
     assert.equal(getDomainResearchExample()?.label, 'EntityA × EntityB');
     assert.match(

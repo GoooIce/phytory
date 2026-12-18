@@ -38,7 +38,6 @@ import { createPhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 import { registerCanvasTitle } from './canvas-title.mjs';
-import { registerCardInteractiveView } from './card-interactive-view.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
 import { registerPhytoryUiPrompt } from './phytory-ui-prompt.mjs';
@@ -67,6 +66,91 @@ function registerChartTools(ctx, config = {}) {
     return ctx.effect(mount, 'workbench chart tools');
   }
   return mount();
+}
+
+function bindIfConfigurable(target, prop, value) {
+  if (typeof value !== 'function') return value;
+  const desc = Reflect.getOwnPropertyDescriptor(target, prop);
+  if (desc && !desc.configurable && !desc.writable) return value;
+  return value.bind(target);
+}
+
+/**
+ * Compatibility shim for the frozen vendored `thoughtdag` host plugin.
+ * In dsh 0.3.0, `sessionController.modelCatalog()` moved to `modelController.catalog()`.
+ * Keep `modelController` optional (never required in `inject`) so dsh 0.2.x keeps booting,
+ * while transparently routing `ctx.sessionController.modelCatalog()` to `modelController.catalog()`
+ * whenever `modelController` is available.
+ */
+export function createHostContextWithModelCatalogCompat(ctx) {
+  if (!ctx || (typeof ctx !== 'object' && typeof ctx !== 'function')) return ctx;
+
+  let injectedModelController = null;
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['modelController'], (mCtx) => {
+        const svc = safeService(mCtx, 'modelController') ?? null;
+        injectedModelController = svc;
+        if (typeof mCtx?.effect === 'function') {
+          mCtx.effect(() => () => {
+            if (injectedModelController === svc) injectedModelController = null;
+          }, 'workbench modelController compat');
+        }
+      });
+    } catch { /* optional in dsh 0.2.x */ }
+  }
+
+  const resolveModelController = () => (
+    injectedModelController
+    ?? safeService(ctx, 'modelController')
+    ?? safeService(ctx?.root, 'modelController')
+    ?? null
+  );
+
+  const wrappedControllers = new WeakMap();
+  const wrapSessionController = (controller) => {
+    if (!controller || (typeof controller !== 'object' && typeof controller !== 'function')) {
+      return controller;
+    }
+    const cached = wrappedControllers.get(controller);
+    if (cached) return cached;
+    const proxy = new Proxy(controller, {
+      get(target, prop) {
+        if (prop === 'modelCatalog') {
+          const mc = resolveModelController();
+          if (mc && typeof mc.catalog === 'function') {
+            return (...args) => mc.catalog(...args);
+          }
+          const legacy = Reflect.get(target, 'modelCatalog', target);
+          return bindIfConfigurable(target, 'modelCatalog', legacy);
+        }
+        const value = Reflect.get(target, prop, target);
+        return bindIfConfigurable(target, prop, value);
+      },
+      has(target, prop) {
+        if (prop === 'modelCatalog') {
+          const mc = resolveModelController();
+          if (mc && typeof mc.catalog === 'function') return true;
+        }
+        return Reflect.has(target, prop);
+      },
+    });
+    wrappedControllers.set(controller, proxy);
+    return proxy;
+  };
+
+  return new Proxy(ctx, {
+    get(target, prop) {
+      if (prop === 'sessionController') {
+        const sc = Reflect.get(target, 'sessionController', target);
+        const desc = Reflect.getOwnPropertyDescriptor(target, 'sessionController');
+        if (desc && !desc.configurable && !desc.writable) return sc;
+        return wrapSessionController(sc);
+      }
+      const value = Reflect.get(target, prop, target);
+      return bindIfConfigurable(target, prop, value);
+    },
+  });
 }
 
 export async function apply(ctx, config) {
@@ -120,10 +204,9 @@ export async function apply(ctx, config) {
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   registerCanvasTitle(ctx, config);
-  registerCardInteractiveView(ctx, config);
   registerWorkspaceReports(ctx, runtimeConfig);
   registerStageActionTool(ctx, runtimeConfig);
   registerPhytoryUiPrompt(ctx);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
-  await applyHost(ctx, config);
+  await applyHost(createHostContextWithModelCatalogCompat(ctx), config);
 }

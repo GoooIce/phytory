@@ -49,6 +49,10 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
   assert.equal(recorded[0].order, PHYTORY_UI_PROMPT_ORDER);
   assert.equal(recorded[0].interpolate, false);
   assert.match(recorded[0].text, /```phytory-ui/);
+  assert.match(recorded[0].text, /Slider\(/);
+  assert.match(recorded[0].text, /SearchInput\(/);
+  assert.match(recorded[0].text, /Switch\(/);
+  assert.match(recorded[0].text, /sortable/);
   assert.match(recorded[0].text, /@PrefillFollowup/);
   assert.match(recorded[0].text, /PhytoryArtifactBridge\.readWorkspaceAsset/);
   assert.match(recorded[0].text, /\/workspace-assets\/__runtime__\/phytory-offline-viz\.js/);
@@ -76,6 +80,12 @@ test(
 
     // Register BEFORE SystemPrompt plugin mounts to prove ctx.inject(['systemPrompt'], ...) defers cleanly
     const disposePrompt = registerPhytoryUiPrompt(ctx);
+    ctx.provide('sessionProjections');
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} };
+      },
+    });
     await ctx.plugin(SystemPrompt);
 
     const standardKey = {};
@@ -188,6 +198,12 @@ test(
       await ctx.fiber.dispose();
     });
 
+    ctx.provide('sessionProjections');
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} };
+      },
+    });
     await ctx.plugin(SystemPrompt);
     ctx.webServer = { register: () => () => {} };
     ctx.sessions = { list: () => [] };

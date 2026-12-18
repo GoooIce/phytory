@@ -4,8 +4,8 @@
  * (.build/dsh-runtime), and verifies read-only CPython 3.13.x & Forma CLI runtimes (.build/runtime).
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
 import { assembleFormaRuntime } from './build_forma_runtime.mjs';
@@ -27,6 +27,123 @@ function gitCommitSha() {
   } catch {
     return 'unknown';
   }
+}
+
+const FOREIGN_DARWIN_ARM64_DIR_NAMES = new Set([
+  'darwin-x64',
+  'win32-x64',
+  'win32-arm64',
+  'win32-ia32',
+  'linux-x64',
+  'linux-arm64',
+  'linux-arm',
+  'linux-x64-glibc',
+  'linux-arm64-glibc',
+  'linux-x64-musl',
+  'linux-arm64-musl',
+  'linux-arm-gnueabihf',
+]);
+
+const NATIVE_CONTAINER_PARENTS = new Set([
+  'prebuilds',
+  'prebuild',
+  'prebuilt',
+  'native',
+  'bin',
+  'binaries',
+]);
+
+const FOREIGN_DARWIN_ARM64_PKG_SUFFIX_RE =
+  /-(?:darwin-x64|win32-(?:x64|arm64|ia32)|linux-(?:x64|arm64|arm)(?:-(?:glibc|musl|gnu|gnueabihf))?)$/;
+
+function isForeignDarwinArm64Package(pkgDir, pkgName, inScopeDir) {
+  const nameMatches =
+    FOREIGN_DARWIN_ARM64_PKG_SUFFIX_RE.test(pkgName)
+    || (inScopeDir && FOREIGN_DARWIN_ARM64_DIR_NAMES.has(pkgName));
+  if (!nameMatches) return false;
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) return true;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+    const osList = Array.isArray(pkg.os) ? pkg.os : null;
+    const cpuList = Array.isArray(pkg.cpu) ? pkg.cpu : null;
+    if (osList && cpuList && osList.includes('darwin') && cpuList.includes('arm64')) {
+      return false;
+    }
+    if ((osList && !osList.includes('darwin')) || (cpuList && !cpuList.includes('arm64'))) {
+      return true;
+    }
+  } catch {
+    /* unreadable package.json falls back to suffix match */
+  }
+  return true;
+}
+
+/**
+ * Prune foreign-platform / foreign-arch native binary directories and optional platform
+ * packages under `node_modules/` for `darwin-arm64` staging while keeping `darwin-arm64`
+ * binaries and unconditionally-imported pure-JS packages intact.
+ */
+export function pruneNonTargetNativeDirs(treeDir, target) {
+  const resolvedRoot = resolve(treeDir);
+  if (target !== 'darwin-arm64') {
+    return { target, removedDirs: [], removedCount: 0 };
+  }
+  const nodeModulesRoot = join(resolvedRoot, 'node_modules');
+  if (!existsSync(nodeModulesRoot)) {
+    return { target, removedDirs: [], removedCount: 0 };
+  }
+
+  const removedDirs = [];
+
+  function pruneDir(fullPath) {
+    rmSync(fullPath, { recursive: true, force: true });
+    removedDirs.push(relative(resolvedRoot, fullPath).split(sep).join('/'));
+  }
+
+  function walkPackageContents(dir, parentName) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const full = join(dir, entry.name);
+      if (entry.name === 'node_modules') {
+        walkNodeModules(full);
+        continue;
+      }
+      if (NATIVE_CONTAINER_PARENTS.has(parentName) && FOREIGN_DARWIN_ARM64_DIR_NAMES.has(entry.name)) {
+        pruneDir(full);
+        continue;
+      }
+      walkPackageContents(full, entry.name);
+    }
+  }
+
+  function walkNodeModules(nmDir) {
+    for (const entry of readdirSync(nmDir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const full = join(nmDir, entry.name);
+      if (entry.name.startsWith('@')) {
+        for (const scoped of readdirSync(full, { withFileTypes: true })) {
+          if (scoped.isSymbolicLink() || !scoped.isDirectory()) continue;
+          const pkgFull = join(full, scoped.name);
+          if (isForeignDarwinArm64Package(pkgFull, scoped.name, true)) {
+            pruneDir(pkgFull);
+            continue;
+          }
+          walkPackageContents(pkgFull, scoped.name);
+        }
+        continue;
+      }
+      if (isForeignDarwinArm64Package(full, entry.name, false)) {
+        pruneDir(full);
+        continue;
+      }
+      walkPackageContents(full, entry.name);
+    }
+  }
+
+  walkNodeModules(nodeModulesRoot);
+  removedDirs.sort();
+  return { target, removedDirs, removedCount: removedDirs.length };
 }
 
 function thinMachOInTree(rootDir) {
@@ -206,6 +323,7 @@ export async function prepareDesktopStaging({
   });
 
   if (target === 'darwin-arm64') {
+    pruneNonTargetNativeDirs(DSH_STAGE_DIR, target);
     thinMachOInTree(DSH_STAGE_DIR);
   }
 

@@ -12,7 +12,7 @@ import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
-import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, isFollowUpCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getNodeChannelOverride,
 } from '../lib/canvas-turn/index.ts';
@@ -30,7 +30,6 @@ import {
   localizeReasoningEffortLabel,
   shortModelDisplayName,
 } from '../lib/execution-channel.ts';
-import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -71,7 +70,6 @@ function DraftRetryChannelStrip({
   } = resolveExecutionChannelPickerView({
     dshModel,
     dshReasoningEffort,
-    agentPreset: '',
     agentModel,
     agentReasoningEffort,
     catalog,
@@ -96,7 +94,6 @@ function DraftRetryChannelStrip({
               agentModel,
               agentReasoningEffort,
               catalog,
-              includePreset: false,
             }),
             true,
           );
@@ -184,14 +181,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
   const title = issue ?? goal ?? draft.question;
   const agentModel = useWorkbench(state => state.agentModel);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
-  const draftForms = useDomainDraftForms();
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
     data,
-    agentPreset,
     agentModel,
     agentReasoningEffort,
     locale,
@@ -215,14 +209,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       })
     : null;
   const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
-  const isFollowUpDraft = Boolean(
-    parentId
-    || draft.branchParentNodeId
-    || draft.sourceNodeIds.length > 0
-    || draft.intent === 'branch'
-    || draft.intent === 'continue'
-    || draft.intent === 'fan-in',
-  );
+  const isFollowUpDraft = isFollowUpCanvasDraft(draft, parentId);
   const draftHeaderLabel = inlineDraft
     ? (isFollowUpDraft ? copy.followUpDraft : copy.newConversation)
     : null;
@@ -251,7 +238,12 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     : copy.newConversationDraftPending;
   const sanitizedDraftText = sanitizeOverviewDraftText(draft.branchDraftText);
   const sanitizedTitle = sanitizeOverviewDraftText(title);
-  const draftPreview = sanitizedDraftText || sanitizedTitle || draftPendingPlaceholder;
+  const isEmptyInlineDraft = inlineDraft && draft.branchDraftText !== undefined && sanitizedDraftText === '';
+  const draftPreview = isEmptyInlineDraft
+    ? draftPendingPlaceholder
+    : (sanitizedDraftText || sanitizedTitle || draftPendingPlaceholder);
+  const cardAriaLabel = verification?.label
+    ?? (isEmptyInlineDraft ? (draftHeaderLabel ?? copy.untitledDraft) : (sanitizedDraftText || title));
   const draftInspection = !sent && !identityMismatch && projectId
     ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
@@ -283,7 +275,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
-      aria-label={copy.cardAria(verification?.label ?? title)}
+      aria-label={copy.cardAria(cardAriaLabel)}
       aria-current={selected ? 'true' : undefined}
       onClick={() => useWorkbench.getState().select(id)}
       onDoubleClick={(event) => {
@@ -383,14 +375,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           />
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
-        {!sent && draftForms.length > 0 ? (
-          <div className="wb-draft-extension-forms nodrag nopan" data-draft-extension-forms={id}>
-            {draftForms.map(form => {
-              const FormComponent = form.component;
-              return <FormComponent key={form.id} nodeId={id} readOnly={readOnly} />;
-            })}
-          </div>
-        ) : null}
         {data.waitWhatResult ? (
           <WaitWhatInlineBox
             nodeId={id}

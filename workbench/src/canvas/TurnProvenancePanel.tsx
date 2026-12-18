@@ -13,6 +13,7 @@ import {
 import { buildSourceHighlightFromExcerpt, readSourceExcerptProvenance } from '../lib/research-excerpt.ts';
 import type { ResearchMaterialSnapshot } from '../lib/research-material-snapshot.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/structured-research/index.ts';
+import { isUnsentCanvasDraftNode } from '../lib/canvas-drafts.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { useWorkbench } from '../store.ts';
 
@@ -279,6 +280,10 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
   const isRunning = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
   const convention = legacySendSnapshot?.convention ?? null;
   const bothEmpty = !hasAnyInputs && !convention && receiptEntries.length === 0;
+
+  if (isUnsentCanvasDraftNode(node)) {
+    return null;
+  }
 
   if (bothEmpty) {
     const compactText = isRunning && !receipt

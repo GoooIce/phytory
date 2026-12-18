@@ -543,3 +543,105 @@ test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56p
 
   view.unmount()
 })
+
+test('DeepSeek account.watch unwraps dsh 0.3.0 AccountUpdate.state and preserves 0.2.1 bare AccountView, routing initializeDefaultModel via remote.models first (#292)', async (t) => {
+  const flush = async (ticks = 6) => {
+    for (let i = 0; i < ticks; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  // Helper to build a controllable async-iterable frame stream
+  const makeStream = (frames) => {
+    let accepted = 0
+    let disposed = false
+    return {
+      get accepted() { return accepted },
+      get disposed() { return disposed },
+      dispose() { disposed = true },
+      async *[Symbol.asyncIterator]() {
+        for (const value of frames) {
+          yield {
+            value,
+            accept() { accepted += 1 },
+          }
+        }
+      },
+    }
+  }
+
+  // 1) dsh 0.3.0: AccountUpdate { type, state } frames + remote.models.initializeDefaultModel()
+  const initCalls30 = []
+  const stream30 = makeStream([
+    {
+      type: 'snapshot',
+      state: { status: 'signed-out', links: {}, attempt: null },
+    },
+    {
+      type: 'credentials-changed',
+      state: {
+        status: 'credential-stored',
+        links: {},
+        attempt: { id: 'att-030', phase: 'succeeded' },
+      },
+    },
+  ])
+  const ctrl30 = createModelConnectionController({
+    getRemoteAccount: () => ({
+      watch: () => stream30,
+      getProfile: async () => ({ ok: true, value: { status: 'ready', value: { name: 'Alice 0.3.0' } } }),
+    }),
+    getRemoteModels: () => ({
+      initializeDefaultModel: async () => {
+        initCalls30.push('remote.models')
+        return { ok: true }
+      },
+    }),
+    getRemoteSession: () => ({
+      initializeDefaultModel: async () => {
+        initCalls30.push('remote.session')
+        return { ok: true }
+      },
+    }),
+    openRemoteStream: () => stream30,
+    getModelCatalog: async () => ({ models: [{ id: 'deepseek::deepseek-chat' }] }),
+  })
+  t.after(() => ctrl30.dispose())
+  ctrl30.startAccountStream()
+  await flush(10)
+
+  assert.equal(stream30.accepted, 2)
+  assert.equal(ctrl30.getSnapshot().deepseek.signedIn, true)
+  assert.equal(ctrl30.getSnapshot().deepseek.view?.status, 'credential-stored')
+  assert.equal(ctrl30.getSnapshot().deepseek.profileLabel, 'Alice 0.3.0')
+  assert.deepEqual(initCalls30, ['remote.models'])
+
+  // 2) dsh 0.2.1 legacy: bare AccountView frames + remote.session.initializeDefaultModel() fallback
+  const initCalls21 = []
+  const stream21 = makeStream([
+    { status: 'signed-out', links: {}, attempt: null },
+    { status: 'credential-stored', links: {}, attempt: { id: 'att-021', phase: 'succeeded' } },
+  ])
+  const ctrl21 = createModelConnectionController({
+    getRemoteAccount: () => ({
+      watch: () => stream21,
+      getProfile: async () => ({ ok: true, value: { status: 'ready', value: { name: 'Bob 0.2.1' } } }),
+    }),
+    getRemoteModels: () => null,
+    getRemoteSession: () => ({
+      initializeDefaultModel: async () => {
+        initCalls21.push('remote.session')
+        return { ok: true }
+      },
+    }),
+    openRemoteStream: () => stream21,
+    getModelCatalog: async () => ({ models: [] }),
+  })
+  t.after(() => ctrl21.dispose())
+  ctrl21.startAccountStream()
+  await flush(10)
+
+  assert.equal(stream21.accepted, 2)
+  assert.equal(ctrl21.getSnapshot().deepseek.signedIn, true)
+  assert.equal(ctrl21.getSnapshot().deepseek.view?.status, 'credential-stored')
+  assert.equal(ctrl21.getSnapshot().deepseek.profileLabel, 'Bob 0.2.1')
+  assert.deepEqual(initCalls21, ['remote.session'])
+})

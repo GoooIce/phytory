@@ -6,18 +6,23 @@ import { fileURLToPath } from 'node:url'
 
 import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.mjs'
 import {
+  NARROW_DESKTOP_MAX_WIDTH,
+  PHYTORY_LOCALE_KEY,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
+  computeResponsiveSidebarTransition,
   cwdMatchesWorkspace,
   extractArchiveActivity,
   filterSidebarProjectsAndSessions,
   formatActivityLabel,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
+  isNarrowDesktopViewport,
   isSidebarSystemPath,
   normalizePhytoryTheme,
   rebrandUpstreamLocaleDicts,
+  resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
   shouldAutoCollapseForPresentation,
@@ -1456,8 +1461,16 @@ test('i18n parity: WORKBENCH_LOCALE_DICTS zh/en share identical key sets, non-em
   assert.equal(isSidebarSystemPath('/private/tmp/scratch'), true)
   assert.equal(isSidebarSystemPath('/Users/researcher/project-a'), false)
   assert.equal(resolveSessionTimeBucket(Date.now() - 1000, Date.now(), { t: (k) => WORKBENCH_LOCALE_DICTS.en[k] }), 'Today')
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: 's1' }), 's1')
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: null }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'session', workbenchSessionId: '   ' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'canvas', workbenchSessionId: 's1' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: true, route: 'aux', workbenchSessionId: 's1' }), null)
+  assert.equal(resolveActiveSessionModeId({ isWorkbenchActive: false, route: 'session', workbenchSessionId: 's1' }), null)
   assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'session', activeSessionModeId: 's1', sessionId: 's1' }), true)
+  assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'session', activeSessionModeId: null, sessionId: 's1' }), false)
   assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'canvas', activeSessionModeId: 's1', sessionId: 's1' }), false)
+  assert.equal(sessionRowActive({ isWorkbenchActive: true, route: 'aux', activeSessionModeId: 's1', sessionId: 's1' }), false)
 })
 
 test('i18n guardrail: workbench/dsh/client-src/*.mjs contains zero hardcoded CJK string literals outside sidebar-locale.mjs', async () => {
@@ -1832,4 +1845,262 @@ test('ADR-0031 T2: desktop menu toggleSidebar flips collapsed state end-to-end a
     s.focusLog.some((el) => el.props?.id === 'td-sidebar-search'),
     'expanding sidebar via quick-search must focus #td-sidebar-search',
   )
+})
+
+test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, respects manual user override, and coordinates cleanly with Presentation Mode', async t => {
+  assert.equal(NARROW_DESKTOP_MAX_WIDTH, 1200)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1024 }), true)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1200 }), true)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1201 }), false)
+  assert.equal(isNarrowDesktopViewport({ innerWidth: 1440, matchMedia: () => ({ matches: true }) }), true)
+
+  // Pure responsive transition matrix
+  const enterNarrow = computeResponsiveSidebarTransition({
+    wasNarrow: false,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: false,
+    stagePresenting: false,
+  })
+  assert.deepEqual(enterNarrow, {
+    isNarrow: true,
+    autoCollapsedByNarrow: true,
+    userOverrodeNarrow: false,
+    action: 'collapse',
+    suppressFocus: true,
+  })
+
+  const stayNarrowOverridden = computeResponsiveSidebarTransition({
+    wasNarrow: true,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: true,
+    stagePresenting: false,
+  })
+  assert.equal(stayNarrowOverridden.action, 'none')
+  assert.equal(stayNarrowOverridden.userOverrodeNarrow, true)
+
+  const leaveNarrowAuto = computeResponsiveSidebarTransition({
+    wasNarrow: true,
+    nextNarrow: false,
+    currentCollapsed: true,
+    autoCollapsedByNarrow: true,
+    userOverrodeNarrow: false,
+    stagePresenting: false,
+  })
+  assert.equal(leaveNarrowAuto.action, 'restore')
+  assert.equal(leaveNarrowAuto.autoCollapsedByNarrow, false)
+
+  // 1. Initial mount at 1024x768 auto-collapses expanded sidebar without stealing focus
+  const narrow = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    viewport: { width: 1024, height: 768 },
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  assert.equal(narrow.collapsed, true, 'sidebar must auto-collapse on initial mount at <=1200px')
+  assert.equal(narrow.bridgedSidebarCollapsed, true)
+  assert.equal(narrow.focusLog.length, 0, 'narrow auto-collapse must not steal focus onto toggle button')
+
+  // 2. Manual user expand at 1024px overrides auto-collapse and survives further narrow resizes
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.setViewport({ width: 980, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'narrow resize must not fight manual user expand override')
+
+  // 3. Expanding to wide (1440px) resets override; returning to narrow (1180px) auto-collapses again; returning to 1440px restores expanded
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.focusLog.length = 0
+  narrow.setViewport({ width: 1180, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'crossing back into <=1200px must auto-collapse again')
+  assert.equal(narrow.focusLog.length, 0, 'crossing into <=1200px must suppress toggle focus')
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'leaving <=1200px after auto-collapse must restore expanded sidebar')
+
+  // 4. User manually collapsed at 1440px -> enters 1024px -> leaves to 1440px stays collapsed
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1024, height: 768 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'leaving <=1200px must NOT auto-expand when user had manually collapsed at wide width')
+
+  // 5. Presentation Mode coordination: enter presentation at 1440 (expanded) -> resize to 1024 -> exit presentation stays collapsed -> resize to 1440 restores expanded
+  findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false)
+  narrow.setWorkbenchMode({ stagePresentation: true })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true)
+  narrow.setViewport({ width: 1024, height: 768 })
+  await narrow.flush()
+  narrow.setWorkbenchMode({ stagePresentation: false })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, true, 'exiting presentation mode while viewport is <=1200px must keep sidebar collapsed')
+  narrow.setViewport({ width: 1440, height: 900 })
+  await narrow.flush()
+  assert.equal(narrow.collapsed, false, 'returning to >1200px after narrow presentation exit must restore originally expanded sidebar')
+})
+
+test('blank new session (route=session, sessionId=null) must not highlight stale host currentSessionId in outer sidebar (#283)', async (t) => {
+  const now = Date.now()
+  const sessions = {
+    ids: ['sess-stale', 'sess-other'],
+    byId: {
+      'sess-stale': {
+        id: 'sess-stale',
+        title: '未命名会话2026-12-02',
+        updatedAt: now - 2000,
+        cwd: '/tmp/ws-1',
+        retainedBy: { mainView: 1 },
+      },
+      'sess-other': {
+        id: 'sess-other',
+        title: '实验分析会话',
+        updatedAt: now - 1000,
+        cwd: '/tmp/ws-1',
+      },
+    },
+  }
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: '实验工作区', path: '/tmp/ws-1', sessionIds: ['sess-stale', 'sess-other'] }],
+    defaultWorkspaceId: 'ws-1',
+    projects: [{ id: 'cv-1', name: '主线画布', archived: false, workspaceId: 'ws-1' }],
+    activeProjectId: 'cv-1',
+    sessions,
+    initialMode: { route: 'session', sessionId: null, workspaceId: 'ws-1', workspaceFilter: 'ws-1' },
+  })
+
+  const getActiveSessionRows = () => findAll(
+    s.tree(),
+    (n) => 'data-td-session' in (n.props ?? {}) && (hasClass(n, 'is-active') || n.props['aria-current'] !== undefined),
+  )
+
+  // 1. Blank new session: host currentSessionId points to sess-stale, yet zero session rows may be active
+  assert.ok(findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-stale'), 'stale historical session row renders')
+  assert.ok(findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other'), 'other historical session row renders')
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    [],
+    'zero historical session rows may be highlighted or carry aria-current when workbenchMode.sessionId is null',
+  )
+
+  // 2. Clicking an existing historical session sets workbenchMode.sessionId and highlights only that row
+  findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other').props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    ['sess-other'],
+  )
+  const otherRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-other')
+  const staleRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-stale')
+  assert.equal(hasClass(otherRow, 'is-active'), true)
+  assert.equal(otherRow.props['aria-current'], 'true')
+  assert.equal(hasClass(staleRow, 'is-active'), false)
+  assert.equal(staleRow.props['aria-current'], undefined)
+
+  // 3. Returning to a blank new session clears highlights again; binding a persisted session after first message highlights only the new row
+  s.setWorkbenchMode({ route: 'session', sessionId: null })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+
+  sessions.ids.unshift('sess-new-1')
+  sessions.byId['sess-new-1'] = {
+    id: 'sess-new-1',
+    title: '首条消息新会话',
+    updatedAt: now,
+    cwd: '/tmp/ws-1',
+  }
+  s.setWorkbenchMode({ route: 'session', sessionId: 'sess-new-1' })
+  await s.flush()
+  assert.deepEqual(
+    getActiveSessionRows().map((n) => n.props['data-td-session']),
+    ['sess-new-1'],
+  )
+  const newRow = findOne(s.tree(), (n) => n.props?.['data-td-session'] === 'sess-new-1')
+  assert.equal(hasClass(newRow, 'is-active'), true)
+  assert.equal(newRow.props['aria-current'], 'true')
+
+  // 4. Switching to Canvas Mode or Settings Mode keeps all sidebar session rows unhighlighted
+  s.setWorkbenchMode({ route: 'canvas', sessionId: 'sess-new-1' })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+
+  s.setWorkbenchMode({ route: 'aux', sessionId: 'sess-new-1', settingsCategory: 'general', settingsSection: 'models' })
+  await s.flush()
+  assert.deepEqual(getActiveSessionRows().map((n) => n.props['data-td-session']), [])
+})
+
+test('host bridge locale sync switches outer sidebar chrome immediately between zh and en and preserves locale across reload (#285)', async t => {
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    includeSettingsSlot: true,
+    workspaces: [{ workspaceId: 'ws-1', title: '拟南芥实验室', path: '/tmp/ws-1', sessionIds: ['sess-1'] }],
+    projects: [{ id: 'proj-1', name: '信号通路', archived: false, workspaceId: 'ws-1' }],
+    sessions: {
+      ids: ['sess-1'],
+      byId: { 'sess-1': { id: 'sess-1', displayTitle: '文献检索', cwd: '/tmp/ws-1', updatedAt: Date.now() } },
+    },
+  })
+
+  const navZh = findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)
+  assert.equal(navZh?.props['aria-label'], '研究导航')
+  assert.match(textOf(s.tree()), /画布/)
+  assert.match(textOf(s.tree()), /会话/)
+  assert.match(textOf(s.tree()), /登录 \/ 接入模型/)
+
+  // Switch workbench -> host locale to en: outer sidebar chrome switches immediately without reload
+  assert.equal(s.hostApi.setLocale('en'), true)
+  await s.flush()
+  assert.equal(s.locale, 'en')
+  assert.equal(s.storage.get(PHYTORY_LOCALE_KEY), 'en')
+
+  const navEn = findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)
+  assert.equal(navEn?.props['aria-label'], 'Research navigation')
+  const enText = textOf(s.tree())
+  assert.match(enText, /All workspaces/)
+  assert.match(enText, /Canvases/)
+  assert.match(enText, /Sessions/)
+  assert.match(enText, /Sign in \/ Connect model/)
+  const newCanvasBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New canvas' || textOf(n).includes('New canvas')))
+  const newSessionBtnEn = findOne(s.tree(), n => n.tag === 'button' && (n.props['aria-label'] === 'New session' || textOf(n).includes('New session')))
+  assert.ok(newCanvasBtnEn, 'expected English New canvas control')
+  assert.ok(newSessionBtnEn, 'expected English New session control')
+
+  // Reloading with persisted storage restores English immediately even if host provisionally starts in zh
+  const reloaded = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    includeSettingsSlot: true,
+    initialStorage: { [PHYTORY_LOCALE_KEY]: s.storage.get(PHYTORY_LOCALE_KEY) },
+    workspaces: [{ workspaceId: 'ws-1', title: '拟南芥实验室', path: '/tmp/ws-1', sessionIds: ['sess-1'] }],
+  })
+  assert.equal(reloaded.locale, 'en')
+  assert.equal(findOne(reloaded.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)?.props['aria-label'], 'Research navigation')
+  assert.match(textOf(reloaded.tree()), /Sign in \/ Connect model/)
+
+  // Switching back to Chinese restores Chinese immediately
+  assert.equal(s.hostApi.setLocale('zh'), true)
+  await s.flush()
+  assert.equal(s.locale, 'zh')
+  assert.equal(s.storage.get(PHYTORY_LOCALE_KEY), 'zh')
+  assert.equal(findOne(s.tree(), n => n.tag === 'aside' && 'data-td-sidebar' in n.props)?.props['aria-label'], '研究导航')
+  assert.match(textOf(s.tree()), /登录 \/ 接入模型/)
 })

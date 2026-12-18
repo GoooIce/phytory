@@ -8,12 +8,20 @@ import {
 import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
-import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import {
+  extractGenerativeArtifactRefFromCard,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
+  validateGenerativeLayoutPayload,
+} from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
+  SafeMarkdownView,
+  type MarkdownStageAnchorPolicy,
+} from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
-import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
-import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
+import { useHostModelCatalog } from '../lib/host-environment-port.ts';
 import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
@@ -25,7 +33,6 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { hostRejected } from '../lib/host-bridge.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
@@ -33,7 +40,11 @@ import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
+  deterministicSessionUiViewId,
+  resolveFocusedStageViewId,
+  resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,
+  stageTurnUiProjectionKey,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
@@ -46,16 +57,19 @@ import {
   useSessionTurnSnapshot,
 } from '../lib/session-turn-registry.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
-import type { WorkbenchLocale } from '../lib/settings.ts';
+import { DEFAULT_AGENT_PRESET, type WorkbenchLocale } from '../lib/settings.ts';
 import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { dispatchGenerativeSurfaceIntent } from '../lib/generative-surface-host.ts';
 
 export interface SessionChatPaneProps {
+  id?: string;
   workspaceId: string | null;
   sessionId: string | null;
   locale: WorkbenchLocale;
+  collapsed?: boolean;
+  onCollapseChat?: () => void;
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
@@ -326,9 +340,12 @@ export function applySessionChatGenerativeIntent(
 }
 
 export function SessionChatPane({
+  id,
   workspaceId,
   sessionId,
   locale,
+  collapsed = false,
+  onCollapseChat,
   onSelectSession,
   onSendTurnToCanvas,
   onOpenCanvasNode,
@@ -344,16 +361,13 @@ export function SessionChatPane({
   const setStageContextEnabled = useSessionStageStore((state) => state.setStageContextEnabled);
   const consumeComposerPrefillDraft = useSessionStageStore((state) => state.consumeComposerPrefillDraft);
 
-  const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
-  const setAgentPreset = useWorkbench((state) => state.setAgentPreset);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
-  const domainExtensions = useDomainExtensions();
 
   // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
   const turnSnap = useSessionTurnSnapshot(sessionId);
@@ -388,7 +402,6 @@ export function SessionChatPane({
   );
 
   // Execution channel state synced with cached host catalog
-  const presets = useHostPresets(locale);
   const catalog = useHostModelCatalog().catalog;
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -405,12 +418,6 @@ export function SessionChatPane({
   const extractedStageEvents = sessionData.stageEvents;
   const visibleSendError = localValidationError ?? sendError;
 
-  // Follow dsh-agent-preset-registry semantics: lock preset after the first turn to protect KV Cache.
-  const isPresetLocked = Boolean(sessionId && parsedSession.turns.length > 0);
-  const effectiveAgentPreset = isPresetLocked && parsedSession.agentPreset
-    ? parsedSession.agentPreset
-    : agentPreset;
-
   const composer = useDualModeComposer({
     draftText: draft,
     onDraftTextChange: updateDraft,
@@ -418,8 +425,7 @@ export function SessionChatPane({
     locked: writeBlocked,
     workspaceId,
     sessionId,
-    activePreset: effectiveAgentPreset,
-    domainExtensionsVersion: domainExtensions,
+    activePreset: DEFAULT_AGENT_PRESET,
     focusPreventScroll: false,
     locale,
   });
@@ -433,6 +439,135 @@ export function SessionChatPane({
   const isStageContextAttached = Boolean(
     stageContextSnapshot && slice.stageContextEnabled && !slice.stageContextDismissedForTurn,
   );
+  const createTurnStageAnchorPolicy = useCallback(
+    (turnIndex: number, isLiveStreamingTurn = false): MarkdownStageAnchorPolicy => ({
+      resolveUiFence: ({ code, viewId, title, uiBlockIndex, isStreaming }) => {
+        const deterministicId = deterministicSessionUiViewId(turnIndex, uiBlockIndex);
+        const editTargetId = (isStreaming || isLiveStreamingTurn)
+          && uiBlockIndex === 0
+          && slice.activeRouting?.targetMode === 'edit'
+          ? (slice.activeRouting.targetViewId ?? null)
+          : null;
+        const activeSessionScope = parsedSession.sessionId ?? sessionId ?? null;
+        const settledProjectedId = !isLiveStreamingTurn
+          ? (
+              slice.turnProjectedViewIds[stageTurnUiProjectionKey(activeSessionScope, turnIndex, uiBlockIndex)]
+              ?? (activeSessionScope
+                ? slice.turnProjectedViewIds[stageTurnUiProjectionKey(null, turnIndex, uiBlockIndex)]
+                : undefined)
+              ?? (uiBlockIndex === 0 && turnMountsByIndex[turnIndex]?.turnUiHint?.target.mode === 'edit'
+                ? (turnMountsByIndex[turnIndex]?.turnUiHint?.target.viewId ?? null)
+                : null)
+            )
+          : null;
+        const candidateIds = [viewId, editTargetId, settledProjectedId, deterministicId].filter(
+          (id): id is string => typeof id === 'string' && id.trim().length > 0,
+        );
+        const matchedCard = slice.cards.find((card) =>
+          candidateIds.some((id) => card.id === id || card.viewId === id),
+        );
+        if (matchedCard) {
+          const cardIsStreaming = Boolean(slice.streamingCardsById[matchedCard.id]) || isStreaming;
+          return {
+            reportId: matchedCard.id,
+            viewId: matchedCard.viewId ?? matchedCard.id,
+            title: matchedCard.title || title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: cardIsStreaming ? 'streaming' : 'ready',
+            focused: slice.focusedReportId === matchedCard.id,
+          };
+        }
+        if (isStreaming || isLiveStreamingTurn) {
+          const fallbackId = viewId ?? editTargetId ?? settledProjectedId ?? deterministicId;
+          return {
+            reportId: fallbackId,
+            viewId: fallbackId,
+            title: title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: 'streaming',
+            focused: slice.focusedReportId === fallbackId,
+            pendingProjection: true,
+          };
+        }
+        if (viewId || editTargetId || settledProjectedId) {
+          if (typeof code === 'string' && !validateGenerativeLayoutPayload({ code }).ok) {
+            return null;
+          }
+          const fallbackId = viewId ?? editTargetId ?? settledProjectedId ?? deterministicId;
+          return {
+            reportId: fallbackId,
+            viewId: fallbackId,
+            title: title || (isEn ? 'Exploration View' : '生成式探索块'),
+            status: 'ready',
+            focused: slice.focusedReportId === fallbackId,
+            pendingProjection: true,
+          };
+        }
+        return null;
+      },
+      resolveArtifactFence: ({ artifactId, viewId, title, isStreaming }) => {
+        if (isStreaming) {
+          const skel = slice.streamingArtifactSkeletons.find(
+            (s) => !artifactId || s.artifactId === artifactId,
+          ) ?? slice.streamingArtifactSkeletons[0];
+          const reportId = skel?.viewId ?? skel?.artifactId ?? viewId ?? artifactId ?? 'pending-artifact';
+          return {
+            reportId,
+            viewId: skel?.viewId ?? viewId ?? null,
+            artifactId: skel?.artifactId ?? artifactId ?? null,
+            title: skel?.title || title || (isEn ? 'Generative Micro-App' : '生成式微应用'),
+            status: 'streaming',
+            focused: false,
+            pendingProjection: true,
+          };
+        }
+        const matchedCard = slice.cards.find((card) => {
+          const ref = extractGenerativeArtifactRefFromCard(card);
+          if (artifactId && ref?.artifactId === artifactId) return true;
+          if (viewId && (card.viewId === viewId || card.id === viewId)) return true;
+          return false;
+        });
+        const isSkeletonActive = Boolean(
+          artifactId && slice.streamingArtifactSkeletons.some((s) => s.artifactId === artifactId),
+        );
+        const resolvedReportId = matchedCard?.id ?? viewId ?? artifactId ?? 'artifact';
+        return {
+          reportId: resolvedReportId,
+          viewId: matchedCard?.viewId ?? viewId ?? null,
+          artifactId: artifactId ?? null,
+          title: matchedCard?.title || title || artifactId || (isEn ? 'Generative Micro-App' : '生成式微应用'),
+          status: isSkeletonActive ? 'streaming' : 'ready',
+          focused: Boolean(matchedCard && slice.focusedReportId === matchedCard.id),
+          pendingProjection: !matchedCard,
+        };
+      },
+      onFocusStageTarget: (target, fallbackEmit) => {
+        if (target.pendingProjection && fallbackEmit) {
+          fallbackEmit();
+          return;
+        }
+        focusReport(workspaceId, target.reportId);
+      },
+    }),
+    [
+      slice.cards,
+      slice.streamingCardsById,
+      slice.streamingArtifactSkeletons,
+      slice.activeRouting,
+      slice.turnProjectedViewIds,
+      slice.focusedReportId,
+      parsedSession.sessionId,
+      sessionId,
+      turnMountsByIndex,
+      focusReport,
+      workspaceId,
+      isEn,
+    ],
+  );
+
+  const streamingStageAnchorPolicy = useMemo(
+    () => createTurnStageAnchorPolicy(parsedSession.turns.length, true),
+    [createTurnStageAnchorPolicy, parsedSession.turns.length],
+  );
+
   const actionLogById = useMemo(() => {
     const map = new Map<string, StageActionLogEntry>();
     for (const entry of slice.actionLog) {
@@ -589,11 +724,6 @@ export function SessionChatPane({
     void executeResetNewSession();
   };
 
-  const handleSelectSessionPreset = (nextPresetId: string) => {
-    if (writeBlocked || isPresetLocked) return;
-    setAgentPreset(nextPresetId);
-  };
-
   const handleForkSession = async () => {
     if (!sessionId || sending) return;
     try {
@@ -629,11 +759,15 @@ export function SessionChatPane({
     displayPrompt,
     outgoingPrompt,
     cwd,
+    focusedStageViewId,
+    citedStageViewId,
     restoreDraftOnError,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
     cwd: string | null;
+    focusedStageViewId?: string | null;
+    citedStageViewId?: string | null;
     restoreDraftOnError: string;
   }) => {
     const sendScope = { workspaceId, sessionId };
@@ -645,10 +779,12 @@ export function SessionChatPane({
       workspaceId,
       displayPrompt,
       outgoingPrompt,
-      agentPreset: effectiveAgentPreset,
+      agentPreset: DEFAULT_AGENT_PRESET,
       model: agentModel,
       reasoningEffort: agentReasoningEffort,
       cwd,
+      focusedStageViewId,
+      citedStageViewId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
       restoreDraftOnError,
@@ -696,11 +832,15 @@ export function SessionChatPane({
       slice,
     });
     const cwd = composer.resolveWorkspaceCwd(workspaceId);
+    const citedStageViewId = resolvePrimaryCitedStageViewId(slice);
+    const focusedStageViewId = resolveFocusedStageViewId(slice);
 
     await dispatchSessionTurn({
       displayPrompt: trimmed,
       outgoingPrompt,
       cwd,
+      focusedStageViewId,
+      citedStageViewId,
       restoreDraftOnError: trimmed,
     });
   };
@@ -721,8 +861,10 @@ export function SessionChatPane({
 
   return (
     <aside
+      id={id}
       className="wb-session-chat-pane"
       data-session-chat-pane=""
+      hidden={collapsed || undefined}
       aria-label={isEn ? 'Session Chat' : '会话栏'}
     >
       {/* Chat Pane Header */}
@@ -792,6 +934,19 @@ export function SessionChatPane({
               </div>
             )}
           </div>
+          {onCollapseChat ? (
+            <button
+              type="button"
+              className="wb-report-foot-btn wb-session-chat-collapse-btn"
+              data-session-chat-collapse=""
+              aria-label={isEn ? 'Collapse chat pane' : '折叠对话栏'}
+              title={isEn ? 'Collapse chat pane' : '折叠对话栏'}
+              onClick={onCollapseChat}
+            >
+              <Icon name="chevron-right" size={13} />
+              <span>{isEn ? 'Hide' : '收起'}</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="wb-session-chat-head-actions">
@@ -850,21 +1005,6 @@ export function SessionChatPane({
             </button>
             {moreOpen ? (
               <div className="wb-session-chat-menu" role="menu" data-session-chat-menu="">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-session-chat-menu-item"
-                  data-session-open-host=""
-                  disabled={!sessionId}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    if (sessionId && !sessionTurnRegistry.openNativeSession(sessionId)) {
-                      notify('info', isEn ? 'Host session view unavailable in this runtime.' : '当前运行环境不支持直接打开宿主原会话。');
-                    }
-                  }}
-                >
-                  {isEn ? 'Open in host native session' : '在宿主原会话中打开'}
-                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -931,21 +1071,6 @@ export function SessionChatPane({
           </div>
         ) : null}
 
-        {!loadingLog && parsedSession.turns.length === 0 && !sending ? (
-          <div className="wb-session-chat-empty" data-session-chat-empty="">
-            <p className="wb-session-chat-empty-title">
-              {sessionId
-                ? (isEn ? `Session ${sessionId} ready` : `会话 ${sessionId} 已就绪`)
-                : (isEn ? 'Start a linear conversation alongside the Report Stage' : '在右侧展开线性对话，实时联动中栏报表台')}
-            </p>
-            <p className="wb-session-chat-empty-desc">
-              {isEn
-                ? 'Cite any report card from the center stage, invoke / Phytory Skills, or reference @ workspace files.'
-                : '可点击中栏卡片「引用到右侧」带入筛选与明细行，也可使用 / 禾络技能或 @ 工作区文件。新图表与筛选指令将实时推送到中栏。'}
-            </p>
-          </div>
-        ) : null}
-
         {parsedSession.turns.map((turn) => {
           const userParts = splitUserCitedPrefix(turn.question);
           const turnReceipt = receiptsByTurn.get(turn.index);
@@ -999,6 +1124,7 @@ export function SessionChatPane({
                         generativeUi={{
                           mode: 'interactive',
                           isStreaming: false,
+                          stageAnchor: createTurnStageAnchorPolicy(turn.index),
                           host: {
                             kind: 'session-chat',
                             workspaceId,
@@ -1148,6 +1274,7 @@ export function SessionChatPane({
                   generativeUi={{
                     mode: 'interactive',
                     isStreaming: true,
+                    stageAnchor: streamingStageAnchorPolicy,
                     host: {
                       kind: 'session-chat',
                       workspaceId,
@@ -1351,30 +1478,46 @@ export function SessionChatPane({
           </div>
         ) : null}
 
-        {/* Removable cited report chips */}
+        {/* Removable cited view / report chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">
-            {slice.citedReports.map((chip) => (
-              <span
-                key={chip.reportId}
-                className="wb-session-cited-chip"
-                data-cited-report-chip={chip.reportId}
-              >
-                <span className="wb-session-cited-chip-label">
-                  {isEn ? `Cited report: ${chip.title}` : `已引用报表：${chip.title}`}
-                  {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
-                </span>
-                <button
-                  type="button"
-                  className="wb-session-cited-chip-remove"
-                  data-remove-cited-report={chip.reportId}
-                  aria-label={isEn ? `Remove citation ${chip.title}` : `移除引用报表 ${chip.title}`}
-                  onClick={() => removeCitedReport(workspaceId, chip.reportId)}
+            {slice.citedReports.map((chip) => {
+              const hasTargetView = Boolean(chip.viewId);
+              return (
+                <span
+                  key={chip.reportId}
+                  className="wb-session-cited-chip"
+                  data-cited-report-chip={chip.reportId}
+                  data-cited-view-id={chip.viewId ?? undefined}
+                  data-cited-surface={chip.surface ?? undefined}
                 >
-                  ×
-                </button>
-              </span>
-            ))}
+                  <span className="wb-session-cited-chip-label">
+                    {hasTargetView
+                      ? (isEn ? `Cited view: ${chip.title}` : `已引用视图：${chip.title}`)
+                      : (isEn ? `Cited report: ${chip.title}` : `已引用报表：${chip.title}`)}
+                    {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
+                  </span>
+                  {chip.viewId ? (
+                    <code className="wb-session-cited-chip-id" data-cited-view-id-badge="">
+                      {chip.viewId}
+                    </code>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="wb-session-cited-chip-remove"
+                    data-remove-cited-report={chip.reportId}
+                    aria-label={
+                      hasTargetView
+                        ? (isEn ? `Remove cited view ${chip.title}` : `移除引用视图 ${chip.title}`)
+                        : (isEn ? `Remove citation ${chip.title}` : `移除引用报表 ${chip.title}`)
+                    }
+                    onClick={() => removeCitedReport(workspaceId, chip.reportId)}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : null}
 
@@ -1462,19 +1605,6 @@ export function SessionChatPane({
               >
                 @
               </button>
-
-              <DomainModePresetSelector
-                scope="session"
-                value={effectiveAgentPreset}
-                presets={presets}
-                locale={locale}
-                disabled={writeBlocked}
-                locked={isPresetLocked}
-                compact
-                openUp
-                onSelect={handleSelectSessionPreset}
-                onStartNewSession={handleNewSession}
-              />
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">

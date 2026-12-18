@@ -1,15 +1,9 @@
 import { useState } from 'react';
 import { canWriteGraph, useWorkbench } from '../store.ts';
-import { getDomainCanvasExamples, useDomainExtensions } from '../lib/domain-extensions.ts';
-import { installResearchCanvasExample, startResearchCanvasFigureFromExcerpt, type ResearchCanvasExampleId } from '../lib/research-canvas-examples.ts';
+import { installResearchCanvasExample, type ResearchCanvasExampleId } from '../lib/research-canvas-examples.ts';
 
 export function ResearchCanvasExamples() {
-  useDomainExtensions();
-  const domainExamples = getDomainCanvasExamples();
-  const excerptExamples = domainExamples.filter((entry) => entry.supportsExcerptStart);
   const disabled = useWorkbench((state) => !canWriteGraph(state, 'graph-edit', { requireReady: true }).ok);
-  const selectedExcerpt = useWorkbench((state) => state.source === 'project' && state.nodes.some((node) => node.id === state.selectedId
-    && !node.data.archived && Boolean(node.data.researchExcerpt)));
   const [busy, setBusy] = useState(false);
 
   return (
@@ -28,16 +22,10 @@ export function ResearchCanvasExamples() {
           setBusy(true);
           try {
             const state = useWorkbench.getState();
-            if (value.startsWith('excerpt-start:')) {
-              startResearchCanvasFigureFromExcerpt(value.slice('excerpt-start:'.length));
-              useWorkbench.getState().setRoute('canvas');
-              return;
-            }
             const exampleId = value as ResearchCanvasExampleId;
-            const descriptor = domainExamples.find((entry) => entry.id === exampleId);
             const title = exampleId === 'excerpt-derivation'
               ? '摘录与派生示例'
-              : (descriptor?.canvasTitle ?? exampleId);
+              : exampleId;
             const id = await state.createCanvas(title);
             if (!id) throw new Error(useWorkbench.getState().saveError ?? '示例画布未能创建');
             installResearchCanvasExample(exampleId);
@@ -50,15 +38,7 @@ export function ResearchCanvasExamples() {
         }}
       >
         <option value="">选择示例…</option>
-        {selectedExcerpt ? excerptExamples.map((entry) => (
-          <option key={`excerpt-start:${entry.id}`} value={`excerpt-start:${entry.id}`}>
-            {entry.selectedExcerptOptionLabel ?? `用选中摘录开始${entry.optionLabel}`}
-          </option>
-        )) : null}
         <option value="excerpt-derivation">摘录与派生示例</option>
-        {domainExamples.map((entry) => (
-          <option key={entry.id} value={entry.id}>{entry.optionLabel}</option>
-        ))}
       </select>
     </label>
   );

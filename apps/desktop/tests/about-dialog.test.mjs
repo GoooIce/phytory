@@ -138,11 +138,32 @@ test('buildDesktopAboutDialogContent strips secrets and private filesystem paths
     arch: 'arm64',
   });
 
-  for (const output of [dirty.messageBoxOptions.detail, dirty.diagnosticText]) {
+  const dirtyDshAuth = buildDesktopAboutDialogContent({
+    locale: 'en',
+    appVersion: 'dsh-auth-abc123_XYZ-=v030-secret-cookie',
+    formaRuntime: {
+      available: true,
+      mode: 'bundled',
+      version: 'dsh-auth-a1B2_c3-D4=forma-secret-cookie',
+      commit: 'dsh-auth-a1B2_c3-D4=commit-secret-cookie',
+    },
+    safeMode: false,
+    platform: 'darwin',
+    arch: 'arm64',
+  });
+
+  for (const output of [
+    dirty.messageBoxOptions.detail,
+    dirty.diagnosticText,
+    dirtyDshAuth.messageBoxOptions.detail,
+    dirtyDshAuth.diagnosticText,
+  ]) {
     assert.doesNotMatch(output, /\/Users\/researcher/i);
     assert.doesNotMatch(output, /C:\\Users\\researcher/i);
     assert.doesNotMatch(output, /sk-live-secret/i);
     assert.doesNotMatch(output, /dsh_session=/i);
+    assert.doesNotMatch(output, /dsh-auth-[A-Za-z0-9_-]+=/i);
+    assert.doesNotMatch(output, /secret-cookie/i);
     assert.doesNotMatch(output, /Application Support/i);
   }
 });

@@ -50,6 +50,10 @@ export type StageRefreshChange =
 
 export interface CitedReportChip {
   reportId: string;
+  /** Structured Exploration Stage generative view identifier (`viewId`) for pre-turn routing. */
+  viewId?: string;
+  /** Generative surface kind (`phytory_ui` or `artifact`) when citing an Exploration Stage view. */
+  surface?: 'phytory_ui' | 'artifact';
   title: string;
   badge?: string;
   filterSummary?: string;
@@ -250,6 +254,31 @@ export interface UpsertGenerativeStageViewInput {
   eventId?: string;
   focus?: boolean;
   pin?: boolean;
+  /** When true, projects incremental streaming `phytory-ui` in-place without recording settled history revisions. */
+  isStreaming?: boolean;
+  /** Owning turn identifier for streaming rollback / cleanup on cancel or settle. */
+  streamTurnId?: string;
+  /** Settled turn index and UI block ordinal for post-settle Stage Anchor lookup (ADR-0037 #276). */
+  turnIndex?: number;
+  uiBlockIndex?: number;
+}
+
+export interface StageStreamingCardMeta {
+  turnId: string;
+  kind: 'phytory_ui' | 'artifact';
+  viewId: string;
+  startedAt: number;
+}
+
+export interface StageArtifactSkeletonEntry {
+  id: string;
+  turnId: string;
+  sessionId: string | null;
+  artifactId: string | null;
+  viewId: string | null;
+  title: string;
+  mode: 'new' | 'edit';
+  startedAt: number;
 }
 
 export interface UpsertGenerativeArtifactStageCardInput {
@@ -285,6 +314,17 @@ export interface SaveStageViewResult {
   viewId?: string;
   relativePath?: string | null;
   error?: string;
+}
+
+export interface StageActiveTurnRoutingState {
+  turnId: string;
+  sessionId: string | null;
+  modality: 'phytory_ui' | 'artifact';
+  targetMode: 'new' | 'edit';
+  targetViewId?: string | null;
+  targetTitle?: string | null;
+  artifactId?: string | null;
+  startedAt: number;
 }
 
 export interface WorkspaceStageSlice {
@@ -324,6 +364,14 @@ export interface WorkspaceStageSlice {
   appliedEventIds: Record<string, boolean>;
   viewHistoryByViewId: Record<string, StageViewHistoryEntry>;
   viewReplayBanner: StageViewReplayBanner | null;
+  /** Transient pre-turn UI routing indicator active while a non-prose stage turn runs (ADR-0037). */
+  activeRouting: StageActiveTurnRoutingState | null;
+  /** Active streaming stage cards keyed by `card.id` (ADR-0037 Route A incremental projection). */
+  streamingCardsById: Record<string, StageStreamingCardMeta>;
+  /** Lightweight Route B micro-app skeleton placeholders shown before files settle (ADR-0037). */
+  streamingArtifactSkeletons: StageArtifactSkeletonEntry[];
+  /** Settled `(sessionScope, turnIndex, uiBlockIndex) -> viewId/cardId` projection map for chat Stage Anchor collapse (ADR-0037 #276). */
+  turnProjectedViewIds: Record<string, string>;
   /** True when background turn completions queued a deferred stage metadata reload while off-screen (Q9=A). */
   pendingRefresh: boolean;
   /** True when a non-blocking stage metadata reload was deferred while off-screen. */
@@ -449,8 +497,35 @@ export interface SessionStageStoreState {
         | 'agentUpdatedStageView'
         | 'category'
         | 'loadedOnce'
+        | 'activeRouting'
+        | 'streamingCardsById'
+        | 'streamingArtifactSkeletons'
+        | 'turnProjectedViewIds'
       >
     >,
+  ) => void;
+  setActiveTurnRouting: (
+    workspaceId: string | null,
+    routing: StageActiveTurnRoutingState | null,
+  ) => void;
+  clearActiveTurnRouting: (
+    workspaceId: string | null,
+    turnId?: string,
+  ) => void;
+  upsertStreamingArtifactSkeleton: (
+    workspaceId: string | null,
+    input: {
+      turnId: string;
+      sessionId?: string | null;
+      artifactId?: string | null;
+      viewId?: string | null;
+      title?: string | null;
+      mode?: 'new' | 'edit';
+    },
+  ) => void;
+  clearActiveTurnStreaming: (
+    workspaceId: string | null,
+    turnId: string,
   ) => void;
   applyStageAction: (
     workspaceId: string | null,
@@ -507,6 +582,7 @@ export interface SessionStageStoreState {
       deferQueries?: boolean;
       sessionId?: string | null;
       includeTurnEndProjections?: boolean;
+      turnUiEditViewId?: { turnIndex: number; viewId: string } | null;
     },
   ) => ExtractedSessionStageEvent[];
   markStagePendingRefresh: (
@@ -589,6 +665,15 @@ export function stageWorkspaceKey(workspaceId: string | null | undefined): strin
   return trimmed || UNBOUND_KEY;
 }
 
+export function stageTurnUiProjectionKey(
+  sessionId: string | null | undefined,
+  turnIndex: number,
+  uiBlockIndex: number,
+): string {
+  const scope = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'local';
+  return `${scope}:t${turnIndex}:u${uiBlockIndex}`;
+}
+
 export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
   return {
     cards: [],
@@ -627,6 +712,10 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     appliedEventIds: {},
     viewHistoryByViewId: {},
     viewReplayBanner: null,
+    activeRouting: null,
+    streamingCardsById: {},
+    streamingArtifactSkeletons: [],
+    turnProjectedViewIds: {},
     pendingRefresh: false,
     pendingStageReload: false,
   };

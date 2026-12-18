@@ -12,7 +12,6 @@ import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
 import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts';
-import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-view-orchestrator.ts';
 import {
   formatUnifiedActivityPillLabel,
   navigateToUnifiedActivity,
@@ -25,7 +24,7 @@ import {
   usePresentationMode,
   workbenchPanelCoordinator,
 } from './lib/isolated-panel-coordinator.ts';
-import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
+import { LOCALE_KEY, THEME_KEY, normalizeWorkbenchTheme, type WorkbenchLocale } from './lib/settings.ts';
 import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import {
@@ -198,7 +197,6 @@ export function WorkbenchApp() {
   useEffect(() => {
     startWorkbenchPersistence();
     startCanvasTitleOrchestrator();
-    startCardInteractiveViewOrchestrator();
     void hydrateWorkbench();
   }, []);
 
@@ -234,10 +232,16 @@ export function WorkbenchApp() {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== THEME_KEY) return;
-      const next = normalizeWorkbenchTheme(event.newValue);
-      if (useWorkbench.getState().theme !== next) {
-        useWorkbench.setState({ theme: next });
+      if (event.key === THEME_KEY) {
+        const next = normalizeWorkbenchTheme(event.newValue);
+        if (useWorkbench.getState().theme !== next) {
+          useWorkbench.setState({ theme: next });
+        }
+      } else if (event.key === LOCALE_KEY) {
+        const next: WorkbenchLocale = event.newValue === 'en' ? 'en' : 'zh';
+        if (useWorkbench.getState().locale !== next) {
+          useWorkbench.getState().setLocale(next);
+        }
       }
     };
     window.addEventListener('storage', onStorage);

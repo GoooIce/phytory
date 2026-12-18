@@ -12,8 +12,26 @@ import {
   type ResearchMode,
   type ResearchRevision,
 } from './structured-research/index.ts';
-import { compileExecutionContext, canvasDraftSource, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
-export type { CanvasDraftSource } from './execution-context.ts';
+import {
+  compileExecutionContext,
+  canvasDraftSource,
+  canvasCitedEntityDedupeKey,
+  mergeCanvasCitedEntities,
+  normalizeCanvasCitedEntity,
+  normalizeCanvasCitedEntityList,
+  type CanvasCitedEntity,
+  type CanvasDraftSource,
+  type ExecutionIntent,
+  type ExecutionContextSource,
+} from './execution-context.ts';
+export type { CanvasCitedEntity, CanvasDraftSource } from './execution-context.ts';
+export {
+  canvasCitedEntityDedupeKey,
+  formatCanvasCitedEntitiesContext,
+  mergeCanvasCitedEntities,
+  normalizeCanvasCitedEntity,
+  normalizeCanvasCitedEntityList,
+} from './execution-context.ts';
 import { decodeGraph, isCompletedThoughtNode, isContentKind, isContextEdge, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { connectionProblem } from './graph.ts';
 import { buildCanvasContextTopology } from './canvas-context-topology.ts';
@@ -58,11 +76,141 @@ export function isCarryableThoughtNode<T extends Pick<WorkbenchNode, 'data'>>(
   );
 }
 
+/** Resolve any persisted host session ID on a node. */
+export function resolveNodeHostSessionId<T extends Pick<WorkbenchNode, 'data'>>(
+  node: T | undefined,
+): string | undefined {
+  if (!node) return undefined;
+  const raw = node.data.dshSessionId
+    ?? node.data.canvasExecution?.sessionId
+    ?? node.data.importSessionId
+    ?? node.data.researchSessionId;
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined;
+}
+
+/** True when a thought node is currently running or waiting and may produce a host session on completion. */
+export function isNodeAwaitingHostSession<T extends Pick<WorkbenchNode, 'data'>>(
+  node: T | undefined,
+): boolean {
+  if (!node) return false;
+  if (node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') {
+    return true;
+  }
+  const exec = node.data.canvasExecution;
+  if (
+    exec
+    && exec.observation !== 'completed'
+    && exec.observation !== 'ended'
+    && exec.observation !== 'ambiguous'
+    && exec.delivery !== 'rejected'
+  ) {
+    return true;
+  }
+  if (!exec && node.data.researchPending && node.data.researchDelivery === 'sent') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when a carry-eligible thought parent statically lacks any host session ID
+ * and is NOT running/waiting to produce one (ADR-0012 §1 / #281).
+ */
+export function isParentStaticallyMissingHostSession<T extends Pick<WorkbenchNode, 'data'>>(
+  parent: T | undefined,
+): boolean {
+  if (!isCarryableThoughtNode(parent)) return false;
+  return !resolveNodeHostSessionId(parent) && !isNodeAwaitingHostSession(parent);
+}
+
+/**
+ * True when a Canvas node is an unsent draft with no execution, delivery, response,
+ * or recorded turn provenance yet (#281).
+ */
+export function isUnsentCanvasDraftNode<T extends Pick<WorkbenchNode, 'data'>>(
+  node: T | undefined,
+): boolean {
+  if (!node) return false;
+  const data = node.data;
+  if (!data.questionDraft) return false;
+  if (data.canvasExecution || data.researchDelivery) return false;
+  if (data.dshTurnState && data.dshTurnState !== 'draft') return false;
+  if (typeof data.response === 'string' && data.response.trim() !== '') return false;
+  if (data.turnProvenance || data.toolReadReceipt || data.researchSendSnapshot) return false;
+  if (data.canvasAnswer || data.record || data.validationRecord) return false;
+  return true;
+}
+
+/** True when a Canvas draft represents a follow-up/branch rather than a standalone new root conversation. */
+export function isFollowUpCanvasDraft(
+  draft: Pick<CanvasQuestionDraft, 'branchParentNodeId' | 'sourceNodeIds' | 'intent'>,
+  primaryParentId?: string | null,
+): boolean {
+  return Boolean(
+    primaryParentId
+    || draft.branchParentNodeId
+    || draft.sourceNodeIds.length > 0
+    || draft.intent === 'branch'
+    || draft.intent === 'continue'
+    || draft.intent === 'fan-in',
+  );
+}
+
+function isReusableCitationDraftCandidate<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
+  node: T,
+  projectId?: string,
+): boolean {
+  if (node.data.archived || !isUnsentCanvasDraftNode(node)) return false;
+  const draft = node.data.questionDraft!;
+  if (projectId && draft.projectId !== projectId) return false;
+  if (draft.branchSendIntent) return false;
+  if (draft.researchRevision || Object.hasOwn(draft.composition, 'hypothesisScope')) return false;
+  return true;
+}
+
+/** Find an existing open unsent branch draft belonging to `sourceId` (for Canvas citation reuse, #281). */
+export function findReusableUnsentBranchDraft<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
+  sourceId: string,
+  nodes: readonly T[],
+  projectId?: string,
+): T | undefined {
+  const candidates = nodes.filter((node) => {
+    if (!isReusableCitationDraftCandidate(node, projectId)) return false;
+    const draft = node.data.questionDraft!;
+    return draft.branchParentNodeId === sourceId
+      || (draft.intent === 'branch' && draft.sourceNodeIds.length === 1 && draft.sourceNodeIds[0] === sourceId);
+  });
+  return candidates.length > 0 ? candidates[candidates.length - 1] : undefined;
+}
+
+/** Find an existing open unsent thought draft linked by provenance edge from a Composed View Node (#281). */
+export function findReusableUnsentComposedDraft<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
+  composedNodeId: string,
+  nodes: readonly T[],
+  edges: readonly WorkbenchEdge[],
+  projectId?: string,
+): T | undefined {
+  const linkedTargetIds = new Set(
+    edges
+      .filter((edge) => edge.source === composedNodeId && edge.data.edgeRole === 'provenance')
+      .map((edge) => edge.target),
+  );
+  if (linkedTargetIds.size === 0) return undefined;
+  const candidates = nodes.filter((node) => {
+    if (!linkedTargetIds.has(node.id) || !isReusableCitationDraftCandidate(node, projectId)) return false;
+    const draft = node.data.questionDraft!;
+    return draft.intent === 'root' && draft.sourceNodeIds.length === 0;
+  });
+  return candidates.length > 0 ? candidates[candidates.length - 1] : undefined;
+}
+
 export interface DraftPassModeState<T extends Pick<WorkbenchNode, 'id' | 'data'> = WorkbenchNode> {
   isPeerFanIn: boolean;
   primaryParentId: string | undefined;
   primaryParent: T | undefined;
   canSessionCarry: boolean;
+  parentStaticallyMissingSession: boolean;
+  canSelectSessionCarry: boolean;
   effectivePassMode: ContextPassMode | null;
 }
 
@@ -86,16 +234,20 @@ export function resolveDraftPassModeState<T extends Pick<WorkbenchNode, 'id' | '
     : (draft.branchParentNodeId ?? (uniqueSources.length === 1 ? uniqueSources[0] : undefined));
   const primaryParent = primaryParentId ? nodes.find(node => node.id === primaryParentId) : undefined;
   const canSessionCarry = isCarryableThoughtNode(primaryParent);
+  const parentStaticallyMissingSession = isParentStaticallyMissingHostSession(primaryParent);
+  const canSelectSessionCarry = canSessionCarry && !parentStaticallyMissingSession;
   const effectivePassMode: ContextPassMode | null = uniqueSources.length === 0
     ? null
     : !canSessionCarry
       ? 'output-citation'
-      : (draft.contextPassMode ?? 'session-carry');
+      : (draft.contextPassMode ?? (parentStaticallyMissingSession ? 'output-citation' : 'session-carry'));
   return {
     isPeerFanIn,
     primaryParentId,
     primaryParent,
     canSessionCarry,
+    parentStaticallyMissingSession,
+    canSelectSessionCarry,
     effectivePassMode,
   };
 }
@@ -227,6 +379,8 @@ export interface CanvasQuestionDraft {
   branchParentNodeId?: string;
   /** Spec #109 / ADR-0012: explicit dual-track context passing mode for this draft. */
   contextPassMode?: ContextPassMode;
+  /** Structured Citation Items (引用项) attached to this draft (#281). */
+  citedEntities?: CanvasCitedEntity[];
   /** Card editor's raw text, including an intentionally empty unsent draft. */
   branchDraftText?: string;
   branchQuestionText?: string;
@@ -350,6 +504,7 @@ export interface PrepareCanvasDraftInput extends CanvasDraftGraph {
   sourceNodeIds: string[];
   branchParentNodeId?: string;
   contextPassMode?: ContextPassMode;
+  citedEntities?: readonly CanvasCitedEntity[];
   branchQuestionText?: string;
   source?: CanvasDraftSource;
   now: string;
@@ -384,7 +539,16 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
   if (input.researchGoal) validateResearchGoal(input.researchGoal);
   const question = input.researchGoal?.text ?? input.branchQuestionText ?? compositionQuestion(input.composition);
   const researchRevision = input.researchRevision ?? input.baseDraft?.researchRevision;
-  const compilation = compileDraftContext({ ...input, researchRevision, question, datasetVersion: input.composition.datasetVersion });
+  const citedEntities = normalizeCanvasCitedEntityList(
+    input.citedEntities !== undefined ? input.citedEntities : input.baseDraft?.citedEntities,
+  );
+  const compilation = compileDraftContext({
+    ...input,
+    citedEntities,
+    researchRevision,
+    question,
+    datasetVersion: input.composition.datasetVersion,
+  });
   const parent = input.sourceNodeIds.length === 1 ? input.nodes.find(node => node.id === input.sourceNodeIds[0]) : undefined;
   const source = input.source ?? (parent ? canvasDraftSource(parent) : undefined);
   const previous = structuredClone(input.baseDraft ?? {}) as Partial<CanvasQuestionDraft>;
@@ -398,6 +562,7 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
   delete previous.source;
   delete previous.contextPassMode;
   delete previous.draftOrigin;
+  delete previous.citedEntities;
   if (input.workspaceId === null) delete previous.workspaceId;
   return {
     ...previous,
@@ -407,6 +572,7 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
     sourceNodeIds: [...new Set(input.sourceNodeIds)], sourceSnapshots: compilation.sources,
     ...(input.branchParentNodeId ? { branchParentNodeId: input.branchParentNodeId } : {}),
     ...(contextPassMode ? { contextPassMode } : {}),
+    ...(citedEntities.length > 0 ? { citedEntities } : {}),
     ...(input.branchQuestionText !== undefined ? { branchQuestionText: input.branchQuestionText } : {}),
     contextText: compilation.text, ...(source ? { source: structuredClone(source) } : {}),
     createdAt: input.createdAt ?? input.baseDraft?.createdAt ?? input.now, updatedAt: input.now,
@@ -562,6 +728,7 @@ export type CanvasDraftCommand =
       draftId?: string;
       position?: { x: number; y: number };
       initialText?: string;
+      citedEntities?: readonly CanvasCitedEntity[];
     }
   | {
       type: 'create-branch';
@@ -572,6 +739,7 @@ export type CanvasDraftCommand =
       researchMode?: 'thought' | 'evidence';
       limits?: { maxCalls: number; deadlineMs: number };
       contextPassMode?: ContextPassMode;
+      citedEntities?: readonly CanvasCitedEntity[];
     }
   | {
       type: 'create-panel-revision';
@@ -620,6 +788,17 @@ export type CanvasDraftCommand =
       type: 'set-pass-mode';
       nodeId: string;
       mode: ContextPassMode;
+    }
+  | {
+      type: 'add-cited-entity';
+      nodeId: string;
+      entity: CanvasCitedEntity;
+    }
+  | {
+      type: 'remove-cited-entity';
+      nodeId: string;
+      key: string;
+      value: string;
     }
   | {
       type: 'add-reference';
@@ -913,6 +1092,7 @@ export function applyCanvasDraftCommand(
         intent: 'root',
         draftOrigin: 'thought',
         sourceNodeIds: [],
+        ...(command.citedEntities ? { citedEntities: command.citedEntities } : {}),
         now,
         composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
         branchQuestionText: initialText.trim() ? initialText : '请继续说明',
@@ -975,7 +1155,8 @@ export function applyCanvasDraftCommand(
           : Boolean(prior?.researchGoal && frozenVersion);
       const limits = command.limits ?? options.defaultLimits ?? DEFAULT_RESEARCH_LIMITS;
       const initialGoal = command.initialGoal ?? '';
-      const defaultContextPassMode: ContextPassMode = !isCarryableThoughtNode(source)
+      const parentStaticallyMissingSession = isParentStaticallyMissingHostSession(source);
+      const defaultContextPassMode: ContextPassMode = !isCarryableThoughtNode(source) || parentStaticallyMissingSession
         ? 'output-citation'
         : (command.contextPassMode ?? 'session-carry');
       const id = command.draftId ?? `branch-${generateId()}`;
@@ -989,6 +1170,7 @@ export function applyCanvasDraftCommand(
         sourceNodeIds: [command.sourceId],
         branchParentNodeId: command.sourceId,
         contextPassMode: defaultContextPassMode,
+        ...(command.citedEntities ? { citedEntities: command.citedEntities } : {}),
         now,
         composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
         ...(useEvidenceGoal
@@ -1511,6 +1693,7 @@ export function applyCanvasDraftCommand(
 
       const primaryNode = nextBranchParent ? graph.nodes.find(item => item.id === nextBranchParent) : undefined;
       const primaryIsCarryableThought = isCarryableThoughtNode(primaryNode);
+      const primaryStaticallyMissingSession = isParentStaticallyMissingHostSession(primaryNode);
       const nextContextPassMode: ContextPassMode = command.contextPassMode !== undefined
         ? command.contextPassMode
         : isPeerFanIn || !primaryIsCarryableThought
@@ -1518,7 +1701,7 @@ export function applyCanvasDraftCommand(
           : wasRoot
             ? 'output-citation'
             : nextBranchParent
-              ? (draft.contextPassMode ?? 'session-carry')
+              ? (draft.contextPassMode ?? (primaryStaticallyMissingSession ? 'output-citation' : 'session-carry'))
               : 'output-citation';
 
       const passModes = computeDraftEdgePassModes(
@@ -1580,9 +1763,13 @@ export function applyCanvasDraftCommand(
       }
       const wireRejection = draftWireRejectionReason(draft);
       if (wireRejection) throw new Error(wireRejection);
-      const { canSessionCarry } = resolveDraftPassModeState(draft, graph.nodes);
-      if (command.mode === 'session-carry' && !canSessionCarry) {
-        throw new Error('当前草稿没有单一可延续会话的父思维节点，无法切至「会话延续」');
+      const { canSelectSessionCarry, parentStaticallyMissingSession } = resolveDraftPassModeState(draft, graph.nodes);
+      if (command.mode === 'session-carry' && !canSelectSessionCarry) {
+        throw new Error(
+          parentStaticallyMissingSession
+            ? '父节点无宿主会话，无法切至「会话延续」'
+            : '当前草稿没有单一可延续会话的父思维节点，无法切至「会话延续」',
+        );
       }
       if (draft.contextPassMode === command.mode) {
         const expectedModes = computeDraftEdgePassModes(draft, graph.nodes);
@@ -1622,6 +1809,65 @@ export function applyCanvasDraftCommand(
           edges: nextEdges,
         },
         draftId: node.id,
+      };
+    }
+
+    case 'add-cited-entity':
+    case 'remove-cited-entity': {
+      const node = graph.nodes.find(item => item.id === command.nodeId);
+      const draft = node?.data.questionDraft;
+      if (!node || !draft || draft.projectId !== graph.projectId || node.data.archived || !isUnsentCanvasDraftNode(node)) {
+        throw new Error('只能修改当前画布中尚未发送的草稿');
+      }
+      if ('branchSendIntent' in draft && draft.branchSendIntent) {
+        throw new Error('请先取消等待发送，再修改草稿。');
+      }
+      let nextEntities: CanvasCitedEntity[];
+      if (command.type === 'add-cited-entity') {
+        const normalized = normalizeCanvasCitedEntity(command.entity);
+        if (!normalized) {
+          return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
+        }
+        const merged = mergeCanvasCitedEntities(draft.citedEntities, [normalized]);
+        if (!merged.changed) {
+          return { graph, draftId: node.id, noOp: true, focusDraftInput: true };
+        }
+        nextEntities = merged.entities;
+      } else {
+        const targetDedupeKey = canvasCitedEntityDedupeKey({ key: command.key, value: command.value });
+        const existing = draft.citedEntities ?? [];
+        nextEntities = existing.filter((item) => canvasCitedEntityDedupeKey(item) !== targetDedupeKey);
+        if (nextEntities.length === existing.length) {
+          return { graph, draftId: node.id, noOp: true };
+        }
+      }
+      const updated = prepareCanvasDraft({
+        ...draft,
+        baseDraft: draft,
+        nodes,
+        edges,
+        citedEntities: nextEntities,
+        now,
+      });
+      if (draft.branchDraftText !== undefined) {
+        updated.branchDraftText = draft.branchDraftText;
+      }
+      return {
+        graph: {
+          projectId: graph.projectId,
+          nodes: graph.nodes.map(item => (item.id !== command.nodeId ? item : {
+            ...item,
+            data: {
+              ...item.data,
+              question: updated.question,
+              questionDraft: updated,
+              modifiedAt: updated.updatedAt,
+            },
+          })),
+          edges,
+        },
+        draftId: node.id,
+        focusDraftInput: command.type === 'add-cited-entity',
       };
     }
 

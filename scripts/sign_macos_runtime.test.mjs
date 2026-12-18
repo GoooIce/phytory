@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -21,6 +22,7 @@ import {
 } from './build_python_runtime.mjs';
 import {
   DEFAULT_MACOS_RUNTIME_TREES,
+  discoverNestedAppBundles,
   signMacOSRuntimeTrees,
 } from './sign_macos_runtime.mjs';
 
@@ -102,7 +104,7 @@ test('signMacOSRuntimeTrees unlocks read-only runtime/forma, re-signs with Devel
     execFileFn: fakeExecFile,
   });
 
-  assert.deepEqual(res, { skipped: false, totalMachO: 1, signed: 1, cacheHits: 0 });
+  assert.deepEqual(res, { skipped: false, totalMachO: 1, signed: 1, cacheHits: 0, signedBundles: 0 });
   assert.equal(calls.length, 2);
 
   // Verify sign invocation uses Developer ID + hardened runtime + timestamp and NO --entitlements
@@ -203,5 +205,184 @@ test('signMacOSRuntimeTrees applies Python entitlements only to bin/python3.13, 
       execFileFn: fakeExecFile,
     }),
     /Fat Mach-O/i,
+  );
+});
+
+test('signMacOSRuntimeTrees signs nested DSH Computer Use.app inside-out after standalone Mach-O, skips in-bundle cache, and deep-strict verifies bundles', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phytory-sign-nested-app-'));
+  t.after(() => {
+    setTreeWritable(root);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const dshRoot = join(root, 'dsh-runtime');
+  const cacheDir = join(root, 'codesign-cache');
+  const standaloneNode = join(
+    dshRoot,
+    'node_modules',
+    '@deepseek-ai',
+    'libreoffice-kit',
+    'frame-forwarding',
+    'prebuilds',
+    'darwin-arm64',
+    'frame-forwarding.node',
+  );
+  const cuaApp = join(
+    dshRoot,
+    'node_modules',
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    'darwin-arm64',
+    'abc123',
+    'DSH Computer Use.app',
+  );
+  const helperBin = join(cuaApp, 'Contents', 'Helpers', 'dsh-app-cast-helper');
+  const mainBin = join(cuaApp, 'Contents', 'MacOS', 'dsh-cua-native');
+  const codeResources = join(cuaApp, 'Contents', '_CodeSignature', 'CodeResources');
+  const infoPlist = join(cuaApp, 'Contents', 'Info.plist');
+
+  mkdirSync(join(standaloneNode, '..'), { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents', 'Helpers'), { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents', 'MacOS'), { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents', '_CodeSignature'), { recursive: true });
+
+  writeFileSync(standaloneNode, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('standalone-node')]));
+  writeFileSync(helperBin, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('cua-helper')]));
+  writeFileSync(mainBin, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('cua-main')]));
+  writeFileSync(codeResources, '<plist>upstream-signature</plist>', 'utf8');
+  writeFileSync(infoPlist, '<plist>DSH Computer Use</plist>', 'utf8');
+  if (process.platform !== 'win32') {
+    chmodSync(standaloneNode, 0o755);
+    chmodSync(helperBin, 0o755);
+    chmodSync(mainBin, 0o755);
+  }
+
+  const calls = [];
+  const fakeExecFile = async (cmd, args) => {
+    calls.push({ cmd, args: [...args] });
+    assert.equal(cmd, 'codesign');
+    if (args.includes('--sign')) {
+      const targetPath = args[args.length - 1];
+      if (targetPath === cuaApp) {
+        writeFileSync(codeResources, '<plist>phytory-resigned</plist>', 'utf8');
+      } else {
+        writeFileSync(targetPath, Buffer.concat([readFileSync(targetPath), Buffer.from('::signed')]));
+      }
+    }
+    return { stdout: '', stderr: '' };
+  };
+
+  const identity = 'Developer ID Application: Phytory Test (TEAM123456)';
+  const res = await signMacOSRuntimeTrees({
+    trees: [dshRoot],
+    identity,
+    useCache: true,
+    cacheDir,
+    platform: 'darwin',
+    execFileFn: fakeExecFile,
+  });
+
+  assert.deepEqual(res, { skipped: false, totalMachO: 3, signed: 3, cacheHits: 0, signedBundles: 1 });
+  assert.equal(calls.length, 6);
+
+  // Exact inside-out signing order: standalone -> helper -> main executable -> outer .app bundle
+  assert.deepEqual(calls[0].args, ['--force', '--sign', identity, '--options', 'runtime', '--timestamp', standaloneNode]);
+  assert.deepEqual(calls[1].args, ['--force', '--sign', identity, '--options', 'runtime', '--timestamp', helperBin]);
+  assert.deepEqual(calls[2].args, ['--force', '--sign', identity, '--options', 'runtime', '--timestamp', mainBin]);
+  assert.deepEqual(calls[3].args, ['--force', '--sign', identity, '--options', 'runtime', '--timestamp', cuaApp]);
+
+  // Verification: standalone uses --strict; nested .app bundle uses --deep --strict
+  assert.deepEqual(calls[4].args, ['--verify', '--strict', standaloneNode]);
+  assert.deepEqual(calls[5].args, ['--verify', '--deep', '--strict', cuaApp]);
+
+  // Only standalone Mach-O is cached; in-bundle Mach-Os skip single-file cache
+  assert.equal(readdirSync(cacheDir).length, 1);
+  assert.equal(readFileSync(codeResources, 'utf8'), '<plist>phytory-resigned</plist>');
+
+  // Second pass: reset standaloneNode to pre-sign bytes to confirm standalone hits cache while bundle always re-signs cleanly
+  writeFileSync(standaloneNode, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('standalone-node')]));
+  calls.length = 0;
+  const second = await signMacOSRuntimeTrees({
+    trees: [dshRoot],
+    identity,
+    useCache: true,
+    cacheDir,
+    platform: 'darwin',
+    execFileFn: fakeExecFile,
+  });
+  assert.deepEqual(second, { skipped: false, totalMachO: 3, signed: 2, cacheHits: 1, signedBundles: 1 });
+  const signedTargetsSecond = calls.filter((c) => c.args.includes('--sign')).map((c) => c.args.at(-1));
+  assert.deepEqual(signedTargetsSecond, [helperBin, mainBin, cuaApp]);
+});
+
+test('signMacOSRuntimeTrees signs nested-in-nested .app bundles deepest-first with ad-hoc identifiers and ignores non-bundle .app dirs', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phytory-sign-deep-app-'));
+  t.after(() => {
+    setTreeWritable(root);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const tree = join(root, 'dsh-runtime');
+  const outerApp = join(tree, 'node_modules', 'pkg', 'Outer.app');
+  const innerApp = join(outerApp, 'Contents', 'Helpers', 'Inner.app');
+  const fakeAppDir = join(tree, 'node_modules', 'pkg', 'docs', 'not-a-bundle.app');
+
+  const innerBin = join(innerApp, 'Contents', 'MacOS', 'inner-bin');
+  const outerBin = join(outerApp, 'Contents', 'MacOS', 'outer-bin');
+
+  mkdirSync(join(innerApp, 'Contents', 'MacOS'), { recursive: true });
+  mkdirSync(join(outerApp, 'Contents', 'MacOS'), { recursive: true });
+  mkdirSync(fakeAppDir, { recursive: true });
+
+  writeFileSync(join(innerApp, 'Contents', 'Info.plist'), '<plist>inner</plist>', 'utf8');
+  writeFileSync(join(outerApp, 'Contents', 'Info.plist'), '<plist>outer</plist>', 'utf8');
+  writeFileSync(join(fakeAppDir, 'README.md'), 'just docs', 'utf8');
+  writeFileSync(innerBin, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('inner')]));
+  writeFileSync(outerBin, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('outer')]));
+
+  const discovered = discoverNestedAppBundles(tree);
+  assert.deepEqual(
+    discovered.map((b) => b.full),
+    [innerApp, outerApp],
+    'discoverNestedAppBundles must sort deepest-first and ignore non-bundle .app dirs',
+  );
+
+  const calls = [];
+  const fakeExecFile = async (cmd, args) => {
+    calls.push({ cmd, args: [...args] });
+    return { stdout: '', stderr: '' };
+  };
+
+  const res = await signMacOSRuntimeTrees({
+    trees: [tree],
+    identity: '-',
+    useCache: false,
+    platform: 'darwin',
+    execFileFn: fakeExecFile,
+  });
+
+  assert.deepEqual(res, { skipped: false, totalMachO: 2, signed: 2, cacheHits: 0, signedBundles: 2 });
+
+  const signCalls = calls.filter((c) => c.args.includes('--sign'));
+  assert.deepEqual(
+    signCalls.map((c) => c.args.at(-1)),
+    [innerBin, innerApp, outerBin, outerApp],
+  );
+  for (const call of signCalls) {
+    assert.equal(call.args.includes('--timestamp'), false);
+    assert.equal(call.args.includes('--identifier'), true);
+    assert.equal(call.args.includes('--options'), true);
+    assert.equal(call.args[call.args.indexOf('--options') + 1], 'runtime');
+  }
+
+  const verifyCalls = calls.filter((c) => c.args.includes('--verify'));
+  assert.deepEqual(
+    verifyCalls.map((c) => c.args),
+    [
+      ['--verify', '--deep', '--strict', innerApp],
+      ['--verify', '--deep', '--strict', outerApp],
+    ],
   );
 });

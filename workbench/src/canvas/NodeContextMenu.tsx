@@ -30,13 +30,10 @@ import {
   commitInlineNodeTitleDraft,
   computeExecutionChannelOverridePatch,
   resetNodeExecutionChannelOverride,
-  resolveValidatedCardInteractiveView,
-  toggleNodeCardInteractiveViewMode,
   toggleNodeRejectedExplorationWithUndo,
-  triggerCardInteractiveViewRegeneration,
 } from '../lib/canvas-node-actions.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
-import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
+import { useHostModelCatalog } from '../lib/host-environment-port.ts';
 import { resolveNodeSessionId, useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
@@ -101,7 +98,6 @@ export function NodeContextMenu({
   const [titleEditorMode, setTitleEditorMode] = useState<'thought' | 'alias' | 'frame' | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
 
-  const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const locale = useWorkbench((state) => state.locale);
@@ -112,9 +108,7 @@ export function NodeContextMenu({
   const regenerateNodeTitle = useWorkbench((state) => state.regenerateNodeTitle);
   const suggestFrameTitle = useWorkbench((state) => state.suggestFrameTitle);
   const notify = useWorkbench((state) => state.notify);
-  const presets = useHostPresets(locale, undefined, { enabled: overridePickerOpen });
   const catalog = useHostModelCatalog(undefined, { enabled: overridePickerOpen }).catalog;
-  const [overridePresetDraft, setOverridePresetDraft] = useState('');
   const [overrideModelDraft, setOverrideModelDraft] = useState('');
   const [overrideEffortDraft, setOverrideEffortDraft] = useState('');
 
@@ -160,10 +154,9 @@ export function NodeContextMenu({
   useEffect(() => {
     setOverridePickerOpen(false);
     if (!node) return;
-    setOverridePresetDraft(node.data.dshPreset ?? agentPreset);
     setOverrideModelDraft(toCanvasModelId(node.data.dshModel ?? agentModel));
     setOverrideEffortDraft(node.data.dshReasoningEffort ?? agentReasoningEffort);
-  }, [nodeId, node, agentPreset, agentModel, agentReasoningEffort]);
+  }, [nodeId, node, agentModel, agentReasoningEffort]);
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;
@@ -360,10 +353,6 @@ export function NodeContextMenu({
   const isComposedView = node.data.canvasResearchView !== undefined;
   const isThoughtMenu = node.data.kind === 'thought' && !isComposedView && !node.data.workItemProjection && !node.data.workItemId;
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
-  const { canManage: canManageCardView, activeView: rawActiveCardView } = resolveValidatedCardInteractiveView(node.data, {
-    canMutateNode: capabilities.canMutateNode,
-  });
-  const activeCardView = canManageCardView ? rawActiveCardView : null;
 
   const existingDisplayTitle = nodeDisplayTitle(node.data);
   const thoughtResolvedTitle = capabilities.canEditThoughtTitle
@@ -693,39 +682,6 @@ export function NodeContextMenu({
       </button>,
     );
   }
-  if (activeCardView) {
-    moreSubmenuItems.push(
-      <button
-        key="toggle-card-view"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-workbench-menu-toggle-card-view=""
-        onClick={run(() => {
-          toggleNodeCardInteractiveViewMode(node.id, activeCardView, { updateNodeData });
-        })}
-      >
-        <Icon name="layout" />
-        <span>{activeCardView.mode === 'interactive' ? copy.switchToCompact : copy.switchToInteractive}</span>
-      </button>,
-    );
-  }
-  if (canManageCardView) {
-    moreSubmenuItems.push(
-      <button
-        key="regenerate-card-view"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-workbench-menu-regenerate-card-view=""
-        onClick={run(() => {
-          void triggerCardInteractiveViewRegeneration(node.id);
-        })}
-      >
-        <Icon name="spark" /><span>{copy.reevaluateCardView}</span>
-      </button>,
-    );
-  }
   if (canOverrideChannel) {
     moreSubmenuItems.push(
       <button
@@ -749,12 +705,9 @@ export function NodeContextMenu({
           key="override-channel-panel"
           locale={locale}
           copy={copy}
-          presets={presets}
           catalog={catalog}
-          presetDraft={overridePresetDraft}
           modelDraft={overrideModelDraft}
           effortDraft={overrideEffortDraft}
-          onPresetChange={setOverridePresetDraft}
           onModelChange={(nextModel, nextEffort) => {
             setOverrideModelDraft(nextModel);
             setOverrideEffortDraft(nextEffort);
@@ -764,14 +717,11 @@ export function NodeContextMenu({
             updateNodeData(
               node.id,
               computeExecutionChannelOverridePatch({
-                presetDraft: overridePresetDraft,
                 modelDraft: overrideModelDraft,
                 effortDraft: overrideEffortDraft,
-                agentPreset,
                 agentModel,
                 agentReasoningEffort,
                 catalog,
-                presets,
               }),
               true,
             );

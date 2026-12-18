@@ -1312,22 +1312,24 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
   }
 });
 
-test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identifiers in <th scope="row"> and workbench.css scopes uppercase headers strictly to thead th', async () => {
+test('S1 (#272) & F7 (#253): scientific table column/row headers preserve exact casing (p值, pH, mRNA, kDa, qPCR, log2FC) with zero forced uppercase in workbench.css', async () => {
   const { readFileSync } = await import('node:fs');
   const { resolve } = await import('node:path');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
 
+  const scientificColumns = ['靶标符号', 'p值', 'pH', 'mRNA', 'kDa', 'qPCR', 'log2FC'] as const;
   const scientificIdentifiers = ['mRNA', 'pH', 'Co', 'CO', 'IC50', 'Ki', 'Channel-A1'] as const;
   const code = [
     'tbl = DataTable(',
-    '  ["靶标符号", "测定值", "单位"],',
+    `  ${JSON.stringify(scientificColumns)},`,
     '  [',
-    '    ["mRNA", 14.2, "TPM"],',
-    '    ["pH", 7.38, "—"],',
-    '    ["Co", 0.42, "µmol/L"],',
-    '    ["CO", 1.85, "ppm"],',
-    '    ["IC50", 12.6, "nM"],',
-    '    ["Ki", 3.4, "nM"],',
-    '    ["Channel-A1", 98.1, "%"]',
+    '    ["mRNA", 0.0021, 7.38, 14.2, 42.5, 21.3, 1.84],',
+    '    ["pH", 0.041, 7.40, 8.9, 18.0, 24.1, -0.62],',
+    '    ["Co", 0.12, 7.35, 3.1, 58.9, 28.4, 0.15],',
+    '    ["CO", 0.0004, 7.32, 19.8, 28.0, 19.6, 2.31],',
+    '    ["IC50", 0.008, 7.42, 11.4, 65.2, 22.0, -1.45],',
+    '    ["Ki", 0.019, 7.39, 9.7, 51.3, 23.5, -0.98],',
+    '    ["Channel-A1", 0.0001, 7.41, 25.6, 110.4, 18.2, 3.12]',
     '  ],',
     '  "大小写敏感科研符号核对表"',
     ')',
@@ -1349,7 +1351,11 @@ test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identi
   assert.ok(tbodyMatch, 'expected DataTable <tbody>');
 
   const colHeaders = [...theadMatch[1].matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
-  assert.deepEqual(colHeaders, ['靶标符号', '测定值', '单位']);
+  assert.deepEqual(
+    colHeaders,
+    [...scientificColumns],
+    'DataTable <th scope="col"> cells must preserve exact scientific column header casing',
+  );
 
   const rowHeaders = [...tbodyMatch[1].matchAll(/<th scope="row"(?:\s+class="[^"]*")?>([^<]+)<\/th>/g)].map(
     (m) => m[1],
@@ -1361,40 +1367,57 @@ test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identi
   );
   assert.doesNotMatch(tbodyMatch[1], />MRNA<|>PH<|>IC50\s*<\/td>|>CHANNEL-A1</);
 
-  // CSS contract: strip comments and verify uppercase table rules in workbench.css are scoped strictly to `thead th`
+  // Markdown table in SafeMarkdownView (used in Canvas Right Drawer) also preserves exact header casing
+  const mdTableHtml = renderToStaticMarkup(
+    React.createElement(SafeMarkdownView, {
+      text: [
+        '| 指标 | p值 | pH | mRNA | kDa | qPCR | log2FC |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+        '| 药物组 | 0.003 | 7.38 | 14.2 | 42.5 | 21.3 | 1.84 |',
+      ].join('\n'),
+    }),
+  );
+  const mdThead = mdTableHtml.match(/<thead>([\s\S]*?)<\/thead>/)?.[1] ?? '';
+  for (const header of ['p值', 'pH', 'mRNA', 'kDa', 'qPCR', 'log2FC']) {
+    assert.ok(mdThead.includes(`>${header}<`), `Markdown table header must preserve "${header}"`);
+  }
+
+  // CSS contract: strip comments and verify ZERO table header/cell rules in workbench.css force uppercase
   const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
 
   const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
-  const tableHeaderUppercaseSelectors: string[] = [];
+  const tableUppercaseViolations: string[] = [];
+  let theadRuleBody = '';
   for (const match of css.matchAll(leafRuleRe)) {
     const selectorGroup = match[1].trim();
     const body = match[2];
     const hasUppercase =
       /\buppercase\b/.test(body) || /text-transform\s*:\s*uppercase\b/i.test(body);
-    if (!hasUppercase) continue;
 
     for (const rawSel of selectorGroup.split(',')) {
       const sel = rawSel.trim().replace(/\s+/g, ' ');
-      if (!/(?:^|[\s>+~:(])(?:th|td)(?=$|[\s>+~:.#[:)])/.test(sel)) continue;
-      tableHeaderUppercaseSelectors.push(sel);
-      assert.match(
-        sel,
-        /\bthead\s+th\b/,
-        `Table cell uppercase styling in workbench.css must be scoped to "thead th", found: "${sel}"`,
-      );
-      assert.doesNotMatch(
-        sel,
-        /\btbody\b|scope\s*=\s*['"]?row['"]?/i,
-        `Table row headers (tbody th / scope="row") must never receive uppercase styling, found: "${sel}"`,
-      );
+      if (sel === '.wb-root thead th') {
+        theadRuleBody = body;
+      }
+      if (!hasUppercase) continue;
+      if (!/(?:^|[\s>+~:(])(?:thead|tbody|table|th|td)(?=$|[\s>+~:.#[:)])/.test(sel)) continue;
+      tableUppercaseViolations.push(sel);
     }
   }
 
-  assert.ok(
-    tableHeaderUppercaseSelectors.includes('.wb-root thead th'),
-    'expected .wb-root thead th to retain column-header uppercase micro-label styling',
+  assert.deepEqual(
+    tableUppercaseViolations,
+    [],
+    `No table header or cell rule in workbench.css may apply uppercase text-transform; found: ${tableUppercaseViolations.join(', ')}`,
   );
+  assert.ok(theadRuleBody, 'expected .wb-root thead th rule to exist in workbench.css');
+  assert.match(theadRuleBody, /\bfont-mono\b/);
+  assert.match(theadRuleBody, /(?:^|\s)text-\[11px\](?=\s|;|$)/);
+  assert.match(theadRuleBody, /\bfont-semibold\b/);
+  assert.match(theadRuleBody, /(?:^|\s)tracking-\[0\.04em\](?=\s|;|$)/);
+  assert.match(theadRuleBody, /\btext-ink-muted\b/);
+  assert.doesNotMatch(theadRuleBody, /\buppercase\b|text-transform\s*:\s*uppercase/i);
   assert.doesNotMatch(
     css,
     /(?:^|[},])\s*\.wb-root\s+th\s*\{/m,
@@ -2277,4 +2300,1310 @@ test('Ticket #263: ReportStageBlocksSurface and ComposedSurface project structur
 
   resetWorkbenchStore();
   useSessionStageStore.getState().reset();
+});
+
+test('S3 (#272): user-facing generative exploration block header badges hide internal viewId slugs while preserving data-* DOM hooks', async () => {
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { ReportStageCard } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { normalizeReportStageCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+
+  const baseHost = {
+    kind: 'canvas-node' as const,
+    containerSurface: 'drawer' as const,
+    workspaceId: 'ws-s3',
+    nodeId: 'node-s3',
+    readOnly: false,
+  };
+
+  try {
+    useWorkbench.setState({ locale: 'zh' });
+
+    // 1. SafeMarkdownView with viewId + title shows readable title only (no parenthesized slug)
+    const withTitleHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui viewId=drug-cohort title="药物队列对比"',
+          'm = Metric("样本量", 128)',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    assert.match(withTitleHtml, /data-phytory-ui-view-id="drug-cohort"/);
+    const badgeWithTitle = withTitleHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeWithTitle, '生成式探索块 · 药物队列对比');
+    assert.doesNotMatch(badgeWithTitle, /drug-cohort/);
+
+    // 2. SafeMarkdownView with viewId only (no title) omits the slug rather than displaying raw viewId
+    useWorkbench.setState({ locale: 'en' });
+    const viewIdOnlyHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui viewId=drug-cohort',
+          'm = Metric("样本量", 128)',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    assert.match(viewIdOnlyHtml, /data-phytory-ui-view-id="drug-cohort"/);
+    const badgeViewIdOnly = viewIdOnlyHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeViewIdOnly, 'Generative Exploration');
+    assert.doesNotMatch(badgeViewIdOnly, /drug-cohort/);
+
+    // 3. SafeMarkdownView with title only (no viewId) still displays the readable title
+    useWorkbench.setState({ locale: 'zh' });
+    const titleOnlyHtml = await renderWithLiveStores(
+      React.createElement(SafeMarkdownView, {
+        text: [
+          '```phytory-ui title="剂量反应曲线"',
+          'm = Metric("IC50", 12.6, "nM")',
+          'root = Stack([m])',
+          '```',
+        ].join('\n'),
+        generativeUi: { mode: 'interactive', isStreaming: false, host: baseHost },
+      }),
+    );
+    const badgeTitleOnly = titleOnlyHtml.match(/<span class="wb-gen-fence-badge">([\s\S]*?)<\/span>/)?.[1] ?? '';
+    assert.equal(badgeTitleOnly, '生成式探索块 · 剂量反应曲线');
+  } finally {
+    resetWorkbenchStore();
+  }
+
+  // 4. ReportStageCard & ReportFocusedView version pills retain data-report-view-id without leaking the slug in text
+  const stageCard = normalizeReportStageCard({
+    id: 'drug-cohort',
+    viewId: 'drug-cohort',
+    title: '药物队列对比',
+    kind: 'artifact',
+    source: 'session_artifact',
+    status: 'ready',
+    span: 'wide',
+    blocks: [
+      {
+        id: 'gen-s3',
+        kind: 'generative_layout',
+        title: '药物队列对比',
+        payload: { code: 'm = Metric("样本量", 128)\nroot = Stack([m])' },
+      },
+    ],
+  });
+  assert.ok(stageCard);
+
+  const versionMeta = {
+    viewId: 'drug-cohort',
+    versionNumber: 2,
+    totalVersions: 3,
+    canUndo: true,
+    canRedo: true,
+    isSaved: false,
+    hasSavedBefore: false,
+    saving: false,
+    saveError: null,
+  };
+
+  const stageCardHtml = await renderWithLiveStores(
+    React.createElement(ReportStageCard, {
+      card: stageCard,
+      pinned: false,
+      cited: false,
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      viewVersionMeta: versionMeta,
+      onFocus: () => {},
+      onCite: () => {},
+      onTogglePin: () => {},
+      onRefresh: () => {},
+      onSendToCanvas: () => {},
+    } as unknown as Parameters<typeof ReportStageCard>[0]),
+  );
+  assert.match(stageCardHtml, /data-report-view-id="drug-cohort"/);
+  const stageVersionPill = stageCardHtml.match(/<span[^>]*wb-report-view-version-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(stageVersionPill, 'v2/3');
+  assert.doesNotMatch(stageVersionPill, /drug-cohort/);
+
+  const focusedHtml = await renderWithLiveStores(
+    React.createElement(ReportFocusedView, {
+      card: stageCard,
+      pinned: false,
+      cited: false,
+      activeFilters: {},
+      updatedByAgent: false,
+      selectedRows: [],
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      viewVersionMeta: versionMeta,
+      onBack: () => {},
+      onTogglePin: () => {},
+      onCite: () => {},
+      onSendToCanvas: () => {},
+      onRefresh: () => {},
+      onApplyFilters: () => {},
+      onToggleRow: () => {},
+      onClearRows: () => {},
+    } as unknown as Parameters<typeof ReportFocusedView>[0]),
+  );
+  assert.match(focusedHtml, /data-report-view-id="drug-cohort"/);
+  const focusedVersionPill = focusedHtml.match(/<span[^>]*wb-report-view-version-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(focusedVersionPill, 'v2/3');
+  assert.doesNotMatch(focusedVersionPill, /drug-cohort/);
+
+  // 5. ReportFocusedView for a generative artifact card hides viewId slug in revision pill (matching GenerativeArtifactSurface)
+  const { buildReportStageCardFromArtifact } = await import('./generative-artifacts-client.ts');
+  const artifactCard = buildReportStageCardFromArtifact({
+    scopeId: 'ws-s3',
+    artifactId: 'art-drug-cohort',
+    viewId: 'drug-cohort-app',
+    title: '药物队列微应用',
+    entry: 'index.html',
+    revision: 2,
+    sessionId: 'sess-s3',
+  });
+  assert.ok(artifactCard);
+
+  const focusedArtifactHtml = await renderWithLiveStores(
+    React.createElement(ReportFocusedView, {
+      card: artifactCard,
+      pinned: false,
+      cited: false,
+      activeFilters: {},
+      updatedByAgent: false,
+      selectedRows: [],
+      workspaceId: 'ws-s3',
+      locale: 'zh',
+      onBack: () => {},
+      onTogglePin: () => {},
+      onCite: () => {},
+      onSendToCanvas: () => {},
+      onRefresh: () => {},
+      onApplyFilters: () => {},
+      onToggleRow: () => {},
+      onClearRows: () => {},
+    } as unknown as Parameters<typeof ReportFocusedView>[0]),
+  );
+  assert.match(focusedArtifactHtml, /data-report-view-id="drug-cohort-app"/);
+  const focusedArtifactPill = focusedArtifactHtml.match(/<span[^>]*wb-gen-artifact-rev-pill[^>]*>([\s\S]*?)<\/span>/)?.[1] ?? '';
+  assert.equal(focusedArtifactPill, '修订 v2');
+  assert.doesNotMatch(focusedArtifactPill, /drug-cohort-app/);
+});
+
+test('S3 (#272): 3-item KpiStrip exposes data-kpi-count and uses container-aware 3-column / 2+1 full-span / 1-column CSS without row-2 orphan void', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+
+  const renderKpiCount = (count: number): string => {
+    const items = Array.from({ length: count }, (_, idx) => ({
+      label: `指标 ${idx + 1}`,
+      value: (idx + 1) * 12.5,
+      unit: '%',
+    }));
+    const code = `k = KpiStrip(${JSON.stringify(items)})\nroot = Stack([k])`;
+    return renderToStaticMarkup(
+      React.createElement(GenerativeSurface, {
+        source: { kind: 'phytory-ui', code, isStreaming: false },
+        locale: 'zh',
+        fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+      }),
+    );
+  };
+
+  const html3 = renderKpiCount(3);
+  assert.match(html3, /<div class="wb-gen-kpi-items" data-kpi-count="3">/);
+  assert.equal((html3.match(/class="wb-gen-metric-card /g) ?? []).length, 3);
+  assert.match(renderKpiCount(2), /<div class="wb-gen-kpi-items" data-kpi-count="2">/);
+  assert.match(renderKpiCount(4), /<div class="wb-gen-kpi-items" data-kpi-count="4">/);
+
+  const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  assert.match(
+    css,
+    /\.wb-gen-kpi-strip\s*\{[^}]*inline-size:\s*100%;[^}]*container-type:\s*inline-size;[^}]*container-name:\s*wb-gen-kpi;[^}]*\}/s,
+    '.wb-gen-kpi-strip must define an inline-size container with definite 100% inline-size',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    '3-item KpiStrip must default to 3 equal columns in standard/wide containers',
+  );
+
+  const cq359Idx = css.indexOf('@container wb-gen-kpi (max-width: 359px)');
+  const cq219Idx = css.indexOf('@container wb-gen-kpi (max-width: 219px)');
+  assert.ok(cq359Idx >= 0, 'expected @container wb-gen-kpi (max-width: 359px) narrow drawer rule');
+  assert.ok(cq219Idx > cq359Idx, 'expected @container wb-gen-kpi (max-width: 219px) to follow (max-width: 359px)');
+
+  const cq359Block = css.slice(cq359Idx, cq219Idx);
+  assert.match(
+    cq359Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    'narrow drawer/card 3-item KpiStrip must switch to 2 columns',
+  );
+  assert.match(
+    cq359Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*>\s*:last-child\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*\}/s,
+    'narrow drawer/card 3-item KpiStrip must span the 3rd card across both columns to eliminate row-2 orphan space',
+  );
+
+  const cq219Block = css.slice(cq219Idx, cq219Idx + 320);
+  assert.match(
+    cq219Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*\}/s,
+    'ultra-narrow 3-item KpiStrip must stack cleanly into 1 column',
+  );
+  assert.match(
+    cq219Block,
+    /\.wb-gen-kpi-items\[data-kpi-count="3"\]\s*>\s*:last-child\s*\{[^}]*grid-column:\s*auto;[^}]*\}/s,
+    'ultra-narrow 3-item KpiStrip must reset grid-column to auto',
+  );
+});
+
+test('ADR-0037 T2 (#277): Route A DataTable (stable sort, search/range filter, row-click cite), Slider, SearchInput, Switch, and RankedList search render accessibly and fail closed on invalid args', async () => {
+  const {
+    clampSliderValue,
+    nextDataTableSortState,
+    transformDataTableRows,
+  } = await import('./generative-surface/index.ts');
+
+  const code = [
+    '$minAuc = 0.70',
+    '$query = "TP"',
+    '$onlyCore = true',
+    'slider = Slider("AUC 下限", $minAuc, 0, 1, 0.05, "AUC")',
+    'search = SearchInput("检索标志物", $query, "按基因名筛选…")',
+    'sw = Switch("仅看核心基因", $onlyCore, "只保留多队列一致验证标志物")',
+    'tbl = DataTable(["基因", "AUC", "队列"], [',
+    '  { "基因": "TP63", "AUC": 0.72, "队列": "core" },',
+    '  { "基因": "TP53", "AUC": 0.94, "队列": "core" },',
+    '  { "基因": "TP73", "AUC": 0.61, "队列": "core" },',
+    '  { "基因": "BRCA1", "AUC": 0.91, "队列": "core" },',
+    '  { "基因": "TP53BP1", "AUC": 0.88, "队列": "ext" }',
+    '], "差异标志物", $onlyCore ? "core" : "all", "队列", { sortable: ["基因", "AUC"], defaultSort: { column: "AUC", direction: "desc" }, searchQuery: $query, minColumn: "AUC", minValue: $minAuc, entityKey: "gene", entityValueColumn: "基因" })',
+    'ranked = RankedList([',
+    '  { id: "r1", label: "TP53", score: 0.94, subtitle: "抑癌核心", tag: "core", entityKey: "gene", entityValue: "TP53" },',
+    '  { id: "r2", label: "BRCA1", score: 0.91, subtitle: "DNA 修复", tag: "core", entityKey: "gene", entityValue: "BRCA1" }',
+    '], 10, null, $query)',
+    'root = Stack([slider, search, sw, tbl, ranked])',
+  ].join('\n');
+
+  // 1. Interactive (non-readOnly) render: accessible controls, sortable <th> button + aria-sort, filtered rows sorted desc, citable rows
+  const html = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      readOnly: false,
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(html, /data-generative-surface="ready"/);
+  assert.match(html, /data-gen-block="Slider"/);
+  assert.match(html, /type="range"[^>]*min="0"[^>]*max="1"[^>]*step="0\.05"[^>]*value="0\.7"/);
+  assert.match(html, /data-gen-slider-value="\$minAuc"[^>]*>0\.7 AUC<\/output>/);
+  assert.match(html, /data-gen-block="SearchInput"/);
+  assert.match(html, /type="search"[^>]*value="TP"/);
+  assert.match(html, /data-gen-search-clear="\$query"/);
+  assert.match(html, /data-gen-block="Switch"/);
+  assert.match(html, /type="checkbox"[^>]*role="switch"[^>]*checked=""/);
+  assert.match(html, /只保留多队列一致验证标志物/);
+
+  // DataTable sortable markup (modern-web-guidance: aria-sort ONLY on sorted <th>, button inside <th>, non-sortable column plain <th>, role="status" sr-only region)
+  assert.match(html, /<th scope="col" aria-sort="descending" data-gen-sortable-col="AUC"><button type="button" class="wb-gen-sort-btn" aria-description="可点击排序" data-gen-sort-col="AUC">/);
+  assert.match(html, /<th scope="col" data-gen-sortable-col="基因"><button type="button"/);
+  assert.match(html, /<th scope="col">队列<\/th>/, 'non-sortable column must stay plain <th> without button');
+  assert.doesNotMatch(html, /aria-sort="none"/, 'never emit aria-sort="none" on unsorted headers');
+  assert.match(html, /role="status" data-gen-table-sort-status=""/);
+  assert.doesNotMatch(html, /<table[^>]*aria-live=/, 'never put aria-live on <table>');
+
+  // Filtering composition: TP73 (0.61 < 0.70), BRCA1 (query "TP"), TP53BP1 (queue "ext") all filtered out; TP53 (0.94) sorts before TP63 (0.72)
+  assert.ok(html.includes('TP53'));
+  assert.ok(html.includes('TP63'));
+  assert.doesNotMatch(html, /TP73|BRCA1|TP53BP1/);
+  assert.ok(html.indexOf('TP53') < html.indexOf('TP63'), 'defaultSort desc must place TP53 (0.94) before TP63 (0.72)');
+
+  // Row-click entity citation active when !readOnly
+  assert.match(html, /data-gen-cite-row="gene:TP53"/);
+  assert.match(html, /data-gen-cite-entity="gene:TP53"/);
+
+  // Read-only mode suppresses row-click citation affordances while keeping table readable
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      readOnly: true,
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+  assert.doesNotMatch(readOnlyHtml, /data-gen-cite-row=/);
+  assert.doesNotMatch(readOnlyHtml, /data-gen-cite-entity=/);
+
+  // 2. Pure sort/filter/entity-extraction seam: stable numeric & string sort, tie preservation, missing values last, toggle cycle
+  const s1 = nextDataTableSortState(null, 'score');
+  assert.deepEqual(s1, { column: 'score', direction: 'asc' });
+  const s2 = nextDataTableSortState(s1, 'score');
+  assert.deepEqual(s2, { column: 'score', direction: 'desc' });
+  const s3 = nextDataTableSortState(s2, 'score');
+  assert.deepEqual(s3, { column: 'score', direction: 'asc' });
+  const sSwitch = nextDataTableSortState(s2, 'name');
+  assert.deepEqual(sSwitch, { column: 'name', direction: 'asc' });
+
+  const tieRows = [
+    { id: 'A-10', score: 0.5, tag: 'first-tie' },
+    { id: 'A-2', score: null, tag: 'missing' },
+    { id: 'A-1', score: 0.5, tag: 'second-tie' },
+    { id: 'A-3', score: 0.9, tag: 'top' },
+  ];
+  const ascNum = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'score', direction: 'asc' },
+    options: { entityKey: 'sample', entityValueColumn: 'id', entityLabelColumn: 'tag' },
+    locale: 'en',
+  });
+  assert.deepEqual(ascNum.map((r) => r.cells[2]), ['first-tie', 'second-tie', 'top', 'missing']);
+  assert.deepEqual(ascNum[0]?.entity, { key: 'sample', value: 'A-10', label: 'first-tie' });
+
+  const descNum = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'score', direction: 'desc' },
+    locale: 'en',
+  });
+  assert.deepEqual(descNum.map((r) => r.cells[2]), ['top', 'first-tie', 'second-tie', 'missing']);
+
+  const ascStr = transformDataTableRows({
+    columns: ['id', 'score', 'tag'],
+    rows: tieRows,
+    sortState: { column: 'id', direction: 'asc' },
+    locale: 'en',
+  });
+  assert.deepEqual(ascStr.map((r) => r.cells[0]), ['A-1', 'A-2', 'A-3', 'A-10']);
+
+  // 3. Slider clamping + fail-closed invalid bounds degradation
+  assert.equal(clampSliderValue(-5, 0, 100), 0);
+  assert.equal(clampSliderValue(250, 0, 100), 100);
+  assert.equal(clampSliderValue(Number.NaN, 10, 20), 10);
+
+  const clampedHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'phytory-ui',
+        code: '$v = 999\ns = Slider("上限", $v, 0, 100, 10)\nroot = Stack([s])',
+        isStreaming: false,
+      },
+      locale: 'zh',
+      fallback: () => React.createElement('div', { 'data-fallback': '' }, 'fail'),
+    }),
+  );
+  assert.match(clampedHtml, /data-generative-surface="ready"/);
+  assert.match(clampedHtml, /value="100"/);
+
+  const badRangeHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'phytory-ui',
+        code: '$v = 5\ns = Slider("非法范围", $v, 10, 5, 1)\nroot = Stack([s])',
+        isStreaming: false,
+      },
+      locale: 'zh',
+      fallback: (errs) => React.createElement('div', { 'data-bad-slider-fallback': '' }, errs.join(';')),
+    }),
+  );
+  assert.match(badRangeHtml, /data-bad-slider-fallback=""/);
+});
+
+test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summary preview (title, KPIs, filter state, CTA), plain text clamps deterministically, and Drawer enables @CiteEntity + 3 header upgrade actions', async () => {
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const { ThoughtNodeCard } = await import('../canvas/nodes/ThoughtNodeCard.tsx');
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { decodeGraph } = await import('./model.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
+  const {
+    canDispatchGenerativeSurfaceIntent,
+    dispatchGenerativeSurfaceIntent,
+    resolveGenerativeSurfaceHostBinding,
+  } = await import('./generative-surface-host.ts');
+
+  const explorationMarkdown = [
+    '已完成亚组敏感性核查，摘要如下：',
+    '',
+    '```phytory-ui viewId=subgroup-sensitivity title="亚组敏感性分析"',
+    '$grp = "全部"',
+    'f1 = FilterSelect("亚组", $grp, ["全部", "高危队列", "低危队列"])',
+    'k1 = KpiStrip([{ label: "样本量", value: 128, unit: "例" }, { label: "效应量", value: "+14%", tone: "ok" }])',
+    'a1 = ActionButton("引用样本 S-101", @CiteEntity("sample", "S-101", "样本 S-101"))',
+    'root = Stack([f1, k1, a1])',
+    '```',
+  ].join('\n');
+
+  const longPlainMarkdown = Array.from(
+    { length: 8 },
+    (_, i) => `第 ${i + 1} 段：在对照组与干预组的敏感性检验中，各分层模型保持一致方向且残差分布符合正态假设。`,
+  ).join('\n\n');
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-gen-preview',
+        position: { x: 80, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '分析各亚组敏感性指标',
+          response: explorationMarkdown,
+          summary: '亚组效应一致',
+          dshSessionId: 'sess-t2-canvas',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'thought-plain-long',
+        position: { x: 540, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '解释残差检验结果',
+          response: longPlainMarkdown,
+          summary: '残差符合正态假设',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'composed-cite-target',
+        position: { x: 1000, y: 100 },
+        data: {
+          stepKind: 'thought',
+          question: '组合探索视图',
+          response: '',
+          canvasResearchView: {
+            version: 1,
+            viewId: 'cv-1',
+            declarations: [],
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const genNode = decoded.nodes[0];
+  const plainNode = decoded.nodes[1];
+  const composedNode = decoded.nodes[2];
+
+  try {
+    useSessionStageStore.getState().reset();
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'project',
+      projectId: 'proj-t2-275',
+      phytoryWorkspaceId: 'ws-t2-275',
+      locale: 'zh',
+      route: 'canvas',
+      nodes: [genNode, plainNode, composedNode],
+      edges: [],
+    });
+
+    // 1. 408px ThoughtNodeCard renders compact summary preview instead of blind-box grey chip
+    const genCardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, { id: genNode.id, data: genNode.data, selected: false }),
+      ),
+    );
+    assert.match(genCardHtml, /data-thought-phytory-ui-chip="thought-gen-preview"/);
+    assert.match(genCardHtml, /data-gen-thought-preview=""/);
+    assert.match(genCardHtml, /data-gen-preview-title=""[^>]*>亚组敏感性分析</);
+    assert.match(genCardHtml, /data-gen-preview-kpis=""/);
+    assert.match(genCardHtml, /样本量/);
+    assert.match(genCardHtml, /128/);
+    assert.match(genCardHtml, /效应量/);
+    assert.match(genCardHtml, /\+14%/);
+    assert.match(genCardHtml, /data-gen-preview-state=""/);
+    assert.match(genCardHtml, /亚组/);
+    assert.match(genCardHtml, /全部/);
+    assert.match(genCardHtml, /data-gen-preview-cta=""/);
+    assert.doesNotMatch(genCardHtml, /生成式探索块 · 在详情中交互查看/);
+    assert.doesNotMatch(genCardHtml, /data-generative-surface=/);
+    assert.doesNotMatch(genCardHtml, /root = Stack/);
+
+    // 2. Long plain-text ThoughtNodeCard renders deterministic height-clamped preview without card-view toggle bar
+    const plainCardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, { id: plainNode.id, data: plainNode.data, selected: false }),
+      ),
+    );
+    assert.match(plainCardHtml, /data-thought-response-layout="compact-clamped"/);
+    assert.match(plainCardHtml, /data-card-view-open-full="thought-plain-long"/);
+    assert.doesNotMatch(plainCardHtml, /data-card-view-bar=|data-card-view-mode-btn=/);
+
+    // 3. CanvasRightDrawer enables @CiteEntity (not disabled) and renders 3 upgrade actions in exploration block header
+    let fullscreenTriggered = false;
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(CanvasRightDrawer, {
+        node: genNode,
+        onOpenFullscreen: () => { fullscreenTriggered = true; },
+        onClose: () => {},
+      }),
+    );
+    assert.match(
+      drawerHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本 S-101<\/button>/,
+      '@CiteEntity ActionButton must be enabled inside CanvasRightDrawer',
+    );
+    assert.match(drawerHtml, /data-gen-drawer-fullscreen="1"/);
+    assert.match(drawerHtml, /data-gen-send-exploration-stage="1"/);
+    assert.match(drawerHtml, /发送到探索舞台/);
+    assert.match(drawerHtml, /data-gen-detach-composed="1"/);
+    assert.match(drawerHtml, /拆为组合视图/);
+
+    // 4. @CiteEntity host capability + dispatch works for BOTH canvas-node and canvas-composed
+    const canvasNodeTarget = {
+      kind: 'canvas-node' as const,
+      nodeId: genNode.id,
+      node: genNode,
+      workspaceId: 'ws-t2-275',
+      containerSurface: 'drawer' as const,
+      locale: 'zh' as const,
+      canMutate: true,
+      onOpenFullscreen: () => { fullscreenTriggered = true; },
+    };
+    const canvasComposedTarget = {
+      kind: 'canvas-composed' as const,
+      nodeId: composedNode.id,
+      workspaceId: 'ws-t2-275',
+      containerSurface: 'canvas-card' as const,
+      locale: 'zh' as const,
+      canMutate: true,
+    };
+    const citeIntent = {
+      type: 'cite_entity' as const,
+      entity: { key: 'sample', value: 'S-101', label: '样本 S-101' },
+    };
+
+    assert.equal(canDispatchGenerativeSurfaceIntent(citeIntent, canvasNodeTarget), true);
+    assert.equal(canDispatchGenerativeSurfaceIntent(citeIntent, canvasComposedTarget), true);
+
+    const nodeCiteRes = dispatchGenerativeSurfaceIntent(citeIntent, canvasNodeTarget);
+    assert.equal(nodeCiteRes.status, 'spawned');
+    if (nodeCiteRes.status === 'spawned') {
+      const child = useWorkbench.getState().nodes.find((n) => n.id === nodeCiteRes.draftId);
+      assert.ok(child, 'canvas-node @CiteEntity must spawn an editable follow-up branch draft');
+      const draftText = child.data.questionDraft?.branchDraftText ?? '';
+      assert.equal(draftText, '', 'canvas-node @CiteEntity must keep draft textarea empty without leaking slug text');
+      assert.doesNotMatch(draftText, /sample=S-101/);
+      assert.deepEqual(child.data.questionDraft?.citedEntities, [
+        { key: 'sample', value: 'S-101', label: '样本 S-101', sourceNodeId: genNode.id },
+      ]);
+      assert.equal(child.data.dshTurnState ?? 'idle', 'idle');
+      // Preserves selection on source node so right drawer stays anchored while focusing draft input
+      assert.equal(useWorkbench.getState().focusRequest?.id, nodeCiteRes.draftId);
+      assert.equal(useWorkbench.getState().focusRequest?.draftInput, true);
+      assert.equal(useWorkbench.getState().focusRequest?.preserveSelection, true);
+    }
+
+    const composedCiteRes = dispatchGenerativeSurfaceIntent(citeIntent, canvasComposedTarget);
+    assert.equal(composedCiteRes.status, 'spawned');
+    if (composedCiteRes.status === 'spawned') {
+      const child = useWorkbench.getState().nodes.find((n) => n.id === composedCiteRes.draftId);
+      assert.ok(child, 'canvas-composed @CiteEntity must spawn an editable follow-up draft');
+      const draftText = child.data.questionDraft?.branchDraftText ?? '';
+      assert.equal(draftText, '', 'canvas-composed @CiteEntity must keep draft textarea empty');
+      assert.deepEqual(child.data.questionDraft?.citedEntities, [
+        { key: 'sample', value: 'S-101', label: '样本 S-101', sourceNodeId: composedNode.id },
+      ]);
+      assert.ok(
+        useWorkbench.getState().edges.some((e) => e.source === composedNode.id && e.target === composedCiteRes.draftId),
+        'canvas-composed @CiteEntity must link provenance edge to spawned draft',
+      );
+    }
+
+    // 5. Header upgrade actions: Fullscreen, Send to Exploration Stage, Detach to Composed View Node
+    const binding = resolveGenerativeSurfaceHostBinding(canvasNodeTarget);
+    assert.ok(binding.onOpenFullscreenFence);
+    binding.onOpenFullscreenFence?.();
+    assert.equal(fullscreenTriggered, true);
+
+    const fencePayload = {
+      code: '$grp = "全部"\nk1 = KpiStrip([{ label: "样本量", value: 128 }])\nroot = Stack([k1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sensitivity',
+      title: '亚组敏感性分析',
+    };
+
+    assert.ok(binding.onDetachUiFenceToComposedNode);
+    binding.onDetachUiFenceToComposedNode?.(fencePayload);
+    const detachedNode = useWorkbench.getState().nodes.find((n) => n.data.canvasResearchView !== undefined && n.id !== composedNode.id);
+    assert.ok(detachedNode, 'Detach to Composed View Node must create a Composed View Node on canvas');
+    assert.ok(
+      useWorkbench.getState().edges.some((e) => e.source === genNode.id && e.target === detachedNode.id),
+      'Detached Composed View Node must keep provenance edge from source Thought Node',
+    );
+
+    assert.ok(binding.onSendUiFenceToExplorationStage);
+    binding.onSendUiFenceToExplorationStage?.(fencePayload);
+    const stageSlice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey('ws-t2-275')];
+    assert.ok(stageSlice, 'Send to Exploration Stage must populate workspace stage slice');
+    assert.equal(stageSlice.focusedReportId, 'subgroup-sensitivity');
+    assert.equal(useWorkbench.getState().route, 'session');
+    assert.ok(
+      useWorkbench.getState().toasts.some((t) => t.text.includes('探索舞台')),
+      'Send to Exploration Stage toast must use 探索舞台 wording',
+    );
+
+    // 6. SafeMarkdownView compact-chip mode also renders extracted preview summary
+    const compactMdHtml = renderToStaticMarkup(
+      React.createElement(SafeMarkdownView, {
+        text: explorationMarkdown,
+        generativeUi: { mode: 'compact-chip' },
+      }),
+    );
+    assert.match(compactMdHtml, /data-gen-thought-preview=""/);
+    assert.match(compactMdHtml, /亚组敏感性分析/);
+    assert.match(compactMdHtml, /128/);
+  } finally {
+    useSessionStageStore.getState().reset();
+    resetWorkbenchStore();
+  }
+});
+
+test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 引用到对话 and matching Canvas Drawer actions/labels on both phytory-ui and phytory-artifact blocks', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { decodeGraph } = await import('./model.ts');
+  const { resolveGenerativeSurfaceHostBinding } = await import('./generative-surface-host.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+
+  const mixedResponse = [
+    '已生成探索块与微应用：',
+    '',
+    '```phytory-ui viewId=subgroup-sens title="亚组敏感性分析"',
+    'm1 = Metric("样本量", 128, "例")',
+    'root = Stack([m1])',
+    '```',
+    '',
+    '```phytory-artifact',
+    JSON.stringify({
+      artifactId: 'vortex-sim',
+      viewId: 'view-vortex-sim',
+      title: '二维涡旋流场',
+      entry: 'index.html',
+    }),
+    '```',
+  ].join('\n');
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-mixed-drawer',
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          summary: '混合生成式节点',
+          question: '生成亚组分析与流场仿真',
+          response: mixedResponse,
+          dshSessionId: 'sess-drawer-mixed',
+          dshTurnState: 'completed',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+  const thoughtNode = decoded.nodes[0];
+
+  const renderLive = (el: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const prevWbInit = { ...wbInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    try {
+      return renderToStaticMarkup(el);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+    }
+  };
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      source: 'project',
+      projectId: 'proj-drawer-mixed',
+      phytoryWorkspaceId: 'ws-drawer-mixed',
+      locale: 'zh',
+      route: 'canvas',
+      nodes: [thoughtNode],
+      edges: [],
+    });
+
+    const drawerZhHtml = renderLive(
+      React.createElement(CanvasRightDrawer, {
+        node: thoughtNode,
+        onOpenFullscreen: () => {},
+        onClose: () => {},
+      }),
+    );
+
+    // 1. phytory-ui block in CanvasRightDrawer exposes all 4 Canvas Drawer actions with unified copy
+    assert.match(drawerZhHtml, /data-gen-drawer-cite="1"[^>]*>引用到对话<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-drawer-fullscreen="1"[^>]*>全屏<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-send-exploration-stage="1"[^>]*>发送到探索舞台<\/button>/);
+    assert.match(drawerZhHtml, /data-gen-detach-composed="1"[^>]*>拆为组合视图节点<\/button>/);
+
+    // 2. phytory-artifact block in CanvasRightDrawer exposes matching Canvas Drawer actions and NEVER reuses Exploration Stage labels
+    assert.match(drawerZhHtml, /data-artifact-cite-chat="vortex-sim"[^>]*>引用到对话<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-drawer-fullscreen="vortex-sim"[^>]*>全屏<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-send-exploration-stage="vortex-sim"[^>]*>发送到探索舞台<\/button>/);
+    assert.match(drawerZhHtml, /data-artifact-detach-composed="vortex-sim"[^>]*>拆为组合视图节点<\/button>/);
+    assert.doesNotMatch(drawerZhHtml, /data-artifact-pin-stage="vortex-sim"/, 'Canvas Drawer artifact must NOT reuse Exploration Stage Pin action');
+    assert.doesNotMatch(drawerZhHtml, /置顶到探索舞台/, 'Canvas Drawer artifact must NOT reuse 置顶到探索舞台 copy');
+    assert.doesNotMatch(drawerZhHtml, /data-artifact-send-canvas="vortex-sim"/, 'Canvas Drawer artifact must NOT reuse Exploration Stage Send to Canvas action');
+    assert.doesNotMatch(drawerZhHtml, />发送到画布</, 'Canvas Drawer artifact must NOT reuse 发送到画布 copy');
+
+    // 3. English locale labels match cleanly across both block kinds
+    useWorkbench.setState({ locale: 'en' });
+    const drawerEnHtml = renderLive(
+      React.createElement(CanvasRightDrawer, {
+        node: thoughtNode,
+        onOpenFullscreen: () => {},
+        onClose: () => {},
+      }),
+    );
+    assert.match(drawerEnHtml, /data-gen-drawer-cite="1"[^>]*>Cite in chat<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-drawer-fullscreen="1"[^>]*>Fullscreen<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-send-exploration-stage="1"[^>]*>Send to Exploration Stage<\/button>/);
+    assert.match(drawerEnHtml, /data-gen-detach-composed="1"[^>]*>Detach to Composed View Node<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-cite-chat="vortex-sim"[^>]*>Cite in chat<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-drawer-fullscreen="vortex-sim"[^>]*>Fullscreen<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-send-exploration-stage="vortex-sim"[^>]*>Send to Exploration Stage<\/button>/);
+    assert.match(drawerEnHtml, /data-artifact-detach-composed="vortex-sim"[^>]*>Detach to Composed View Node<\/button>/);
+
+    // 4. Invoking Canvas Drawer "引用到对话" spawns editable Canvas follow-up citation drafts referencing the block/view
+    useWorkbench.setState({ locale: 'zh' });
+    const binding = resolveGenerativeSurfaceHostBinding({
+      kind: 'canvas-node',
+      nodeId: thoughtNode.id,
+      node: thoughtNode,
+      workspaceId: 'ws-drawer-mixed',
+      containerSurface: 'drawer',
+      locale: 'zh',
+      canMutate: true,
+      onOpenFullscreen: () => {},
+    });
+    assert.ok(binding.onCiteUiFence, 'canvas-node host binding must expose onCiteUiFence');
+    assert.ok(binding.onCiteArtifactFence, 'canvas-node host binding must expose onCiteArtifactFence');
+
+    const beforeCount = useWorkbench.getState().nodes.length;
+    useWorkbench.setState({ selectedId: thoughtNode.id, selectedIds: [thoughtNode.id] });
+    binding.onCiteUiFence?.({
+      code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sens',
+      title: '亚组敏感性分析',
+    });
+    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 1);
+    const uiCitationDraft = useWorkbench.getState().nodes.at(-1);
+    assert.ok(uiCitationDraft);
+    assert.equal(uiCitationDraft.data.questionDraft?.branchDraftText, '');
+    assert.doesNotMatch(uiCitationDraft.data.question ?? '', /view=|subgroup-sens/);
+    assert.deepEqual(uiCitationDraft.data.questionDraft?.citedEntities, [
+      { key: 'view', value: 'subgroup-sens', label: '亚组敏感性分析', viewId: 'subgroup-sens', sourceNodeId: thoughtNode.id },
+    ]);
+    assert.equal(useWorkbench.getState().selectedId, thoughtNode.id, 'Citing from drawer must not hijack selectedId from source node');
+    assert.equal(useWorkbench.getState().focusRequest?.id, uiCitationDraft.id);
+    assert.equal(useWorkbench.getState().focusRequest?.preserveSelection, true);
+    assert.equal(uiCitationDraft.data.dshTurnState ?? 'idle', 'idle');
+
+    // Second citation from the SAME source node reuses the existing unsent branch draft and appends (no duplicate card!)
+    binding.onCiteArtifactFence?.({
+      descriptor: {
+        schemaVersion: 'generative-artifact/1',
+        artifactId: 'vortex-sim',
+        viewId: 'view-vortex-sim',
+        title: '二维涡旋流场',
+        entry: 'index.html',
+      },
+      blockIndex: 2,
+    });
+    assert.equal(useWorkbench.getState().nodes.length, beforeCount + 1, 'Subsequent citation from same source node must reuse existing unsent branch draft');
+    const reusedDraft = useWorkbench.getState().nodes.find((n) => n.id === uiCitationDraft.id);
+    assert.ok(reusedDraft);
+    assert.equal(reusedDraft.data.questionDraft?.branchDraftText, '');
+    assert.deepEqual(reusedDraft.data.questionDraft?.citedEntities, [
+      { key: 'view', value: 'subgroup-sens', label: '亚组敏感性分析', viewId: 'subgroup-sens', sourceNodeId: thoughtNode.id },
+      { key: 'view', value: 'view-vortex-sim', label: '二维涡旋流场', viewId: 'view-vortex-sim', sourceNodeId: thoughtNode.id },
+    ]);
+
+    // Repeating the same viewId deduplicates while still focusing the draft input
+    const nonceBeforeDup = useWorkbench.getState().focusRequest?.nonce ?? 0;
+    binding.onCiteUiFence?.({
+      code: 'm1 = Metric("样本量", 128, "例")\nroot = Stack([m1])',
+      blockIndex: 1,
+      viewId: 'subgroup-sens',
+      title: '亚组敏感性分析',
+    });
+    const afterDup = useWorkbench.getState().nodes.find((n) => n.id === uiCitationDraft.id);
+    assert.equal(afterDup?.data.questionDraft?.citedEntities?.length, 2, 'Duplicate key+value citation must be deduplicated');
+    assert.ok((useWorkbench.getState().focusRequest?.nonce ?? 0) > nonceBeforeDup, 'Deduplicated citation must still focus draft input');
+    assert.equal(afterDup?.data.dshTurnState ?? 'idle', 'idle');
+  } finally {
+    useSessionStageStore.getState().reset();
+    resetWorkbenchStore();
+  }
+});
+
+test('ADR-0037 #275 x #277 regression: 408px Canvas preview summary extracts Slider, SearchInput, and Switch active states', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const { ThoughtNodeCard } = await import('../canvas/nodes/ThoughtNodeCard.tsx');
+  const { extractPhytoryUiPreviewSummary } = await import('./generative-surface/preview-summary.ts');
+  const { decodeGraph } = await import('./model.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+
+  const controlsCode = [
+    '$alpha = 0.05',
+    '$query = "TP53"',
+    '$onlySig = true',
+    's1 = Slider("显著性阈值", $alpha, 0, 0.2, 0.01, "p")',
+    'q1 = SearchInput("基因检索", $query, "输入基因名")',
+    'sw1 = Switch("仅看显著项", $onlySig, "隐藏非显著结果")',
+    'm1 = Metric("命中基因", 14, "个")',
+    'root = Stack([s1, q1, sw1, m1])',
+  ].join('\n');
+
+  const zhSummary = extractPhytoryUiPreviewSummary(
+    controlsCode,
+    { viewId: 'gene-filter', title: '基因显著性筛选' },
+    0,
+    'zh',
+  );
+  assert.deepEqual(zhSummary.stateItems, [
+    { label: '显著性阈值', value: '0.05 p' },
+    { label: '基因检索', value: 'TP53' },
+    { label: '仅看显著项', value: '开' },
+  ]);
+
+  const enCode = [
+    '$cutoff = 2.5',
+    '$search = ""',
+    '$norm = false',
+    's1 = Slider("Fold Cutoff", $cutoff, 0, 10, 0.5)',
+    'q1 = SearchInput("Gene Search", $search, "Search...")',
+    'sw1 = Switch("Normalized", $norm)',
+    'root = Stack([s1, q1, sw1])',
+  ].join('\n');
+  const enSummary = extractPhytoryUiPreviewSummary(
+    enCode,
+    { viewId: 'gene-filter-en', title: 'Gene Filter' },
+    0,
+    'en',
+  );
+  assert.deepEqual(enSummary.stateItems, [
+    { label: 'Fold Cutoff', value: '2.5' },
+    { label: 'Normalized', value: 'Off' },
+  ]);
+
+  // Empty SearchInput alone falls back gracefully to a secondary state pill instead of dropping out
+  const searchOnlySummary = extractPhytoryUiPreviewSummary(
+    '$search = ""\nq1 = SearchInput("基因检索", $search)\nroot = Stack([q1])',
+    { title: '快速检索' },
+    0,
+    'zh',
+  );
+  assert.deepEqual(searchOnlySummary.stateItems, [
+    { label: '基因检索', value: '全部' },
+  ]);
+
+  // 408px ThoughtNodeCard renders the extracted Slider / SearchInput / Switch state pills visibly
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-controls-preview',
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          question: '筛选显著基因',
+          response: `\`\`\`phytory-ui viewId=gene-filter title="基因显著性筛选"\n${controlsCode}\n\`\`\``,
+          dshTurnState: 'completed',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  resetWorkbenchStore();
+  try {
+    useWorkbench.setState({
+      ready: true,
+      locale: 'zh',
+      nodes: decoded.nodes,
+      edges: [],
+    });
+    const cardHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, {
+          id: decoded.nodes[0].id,
+          data: decoded.nodes[0].data,
+          selected: false,
+        }),
+      ),
+    );
+    assert.match(cardHtml, /data-gen-preview-state=""/);
+    assert.match(cardHtml, /显著性阈值/);
+    assert.match(cardHtml, /0\.05 p/);
+    assert.match(cardHtml, /基因检索/);
+    assert.match(cardHtml, /TP53/);
+    assert.match(cardHtml, /仅看显著项/);
+  } finally {
+    resetWorkbenchStore();
+  }
+});
+
+test('DataTable options.filterColumn/filterValue treats boolean false Switch state as unfiltered and true as filtered', async () => {
+  const { transformDataTableRows } = await import('./generative-surface/index.ts');
+  const columns = ['基因(mRNA)', 'p值', '显著'];
+  const rows = [
+    { '基因(mRNA)': 'TP53', 'p值': 0.0012, '显著': true },
+    { '基因(mRNA)': 'KRAS', 'p值': 0.082, '显著': false },
+  ];
+
+  // Switch OFF (boolean false): show all rows rather than filtering to only false rows
+  const allRows = transformDataTableRows({
+    columns,
+    rows,
+    options: { filterColumn: '显著', filterValue: false },
+  });
+  assert.equal(allRows.length, 2);
+
+  // Switch ON (boolean true): filter to matching true rows
+  const sigOnlyRows = transformDataTableRows({
+    columns,
+    rows,
+    options: { filterColumn: '显著', filterValue: true },
+  });
+  assert.equal(sigOnlyRows.length, 1);
+  assert.equal(sigOnlyRows[0].cells[0], 'TP53');
+});
+
+test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling controls, Grid(columns=3) uses container queries without 2+1 orphan voids, and ReportStageBlocksSurface suppresses duplicate generative_layout card titles', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const {
+    ReportStageCard,
+    ReportStageBlocksSurface,
+    shouldRenderStageBlockTitle,
+  } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+
+  // 1. SearchInput + sibling Slider / Switch / FilterSelect markup & Grid(columns=3) container wrapper
+  const controlsCode = [
+    '$cutoff = 0.05',
+    '$query = "TP53"',
+    '$sigOnly = true',
+    '$cohort = "全部"',
+    'sl = Slider("p 值阈值", $cutoff, 0.001, 0.2, 0.005)',
+    'sq = SearchInput("基因检索", $query, "按基因名筛选…")',
+    'sw = Switch("仅看显著项", $sigOnly, "过滤 p < 阈值")',
+    'sel = FilterSelect("队列", $cohort, ["全部", "高危", "低危"])',
+    'g3 = Grid([sl, sq, sw], 3)',
+    'root = Stack([g3, sel])',
+  ].join('\n');
+
+  const controlsHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code: controlsCode, isStreaming: false },
+      locale: 'zh',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-grid-wrap" data-gen-block="Grid"><div class="wb-gen-grid wb-gen-grid--cols-3" data-grid-count="3">/,
+    'Grid(columns=3) must render inside .wb-gen-grid-wrap containment wrapper with data-grid-count',
+  );
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-control wb-gen-search-control nodrag nopan" data-gen-block="SearchInput"><label for="[^"]+" class="wb-gen-control-label">基因检索<\/label><div class="wb-gen-search-field"><input[^>]*type="search"[^>]*autoCorrect="off"[^>]*autoCapitalize="none"[^>]*spellCheck="false"/i,
+    'SearchInput must render label before .wb-gen-search-field with search-safe input attributes',
+  );
+  assert.match(
+    controlsHtml,
+    /<div class="wb-gen-control wb-gen-select-control nodrag nopan" data-gen-block="FilterSelect">/,
+    'FilterSelect must opt into .wb-gen-select-control for label-above-input control row alignment',
+  );
+
+  // 2. CSS regression assertions for SearchInput alignment and 3-column Grid container queries
+  const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  assert.match(
+    css,
+    /\.wb-gen-search-control,\s*\.wb-gen-select-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;[^}]*justify-content:\s*flex-start;[^}]*flex-wrap:\s*nowrap;[^}]*gap:\s*4px;[^}]*min-inline-size:\s*0;[^}]*\}/s,
+    '.wb-gen-search-control and .wb-gen-select-control must stack label above input with consistent 4px gap',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-search-field\s*\{[^}]*display:\s*flex;[^}]*inline-size:\s*100%;[^}]*\}/s,
+    '.wb-gen-search-field must stretch to full track inline-size',
+  );
+  const searchFieldRule = css.match(/\.wb-gen-search-field\s*\{[^}]*\}/s)?.[0] ?? '';
+  assert.doesNotMatch(
+    searchFieldRule,
+    /flex:\s*1\s+1\s+160px/,
+    '.wb-gen-search-field must not set a vertical flex-basis inside column-flex .wb-gen-search-control',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-switch-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;[^}]*justify-content:\s*flex-start;[^}]*\}/s,
+    '.wb-gen-switch-control must top-align inside control grid rows alongside Slider and SearchInput',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-stack--row:has\(>\s*\.wb-gen-control\)\s*\{[^}]*align-items:\s*flex-start;[^}]*\}/s,
+    'horizontal control rows must align sibling controls from their top label edge',
+  );
+
+  assert.match(
+    css,
+    /\.wb-gen-grid-wrap\s*\{[^}]*inline-size:\s*100%;[^}]*container-type:\s*inline-size;[^}]*container-name:\s*wb-gen-grid;[^}]*\}/s,
+    '.wb-gen-grid-wrap must establish a named inline-size container with definite 100% inline-size',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    '.wb-gen-grid--cols-3 must stay 3-up in wide containers',
+  );
+
+  const gridCq469Idx = css.indexOf('@container wb-gen-grid (max-width: 469px)');
+  const gridCq309Idx = css.indexOf('@container wb-gen-grid (max-width: 309px)');
+  assert.ok(gridCq469Idx >= 0, 'expected @container wb-gen-grid (max-width: 469px) rule');
+  assert.ok(gridCq309Idx > gridCq469Idx, 'expected @container wb-gen-grid (max-width: 309px) to follow (max-width: 469px)');
+
+  const gridCq469Block = css.slice(gridCq469Idx, gridCq309Idx);
+  assert.match(
+    gridCq469Block,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[^}]*\}/s,
+    'narrow .wb-gen-grid--cols-3 must step down to 2 equal columns',
+  );
+  assert.match(
+    gridCq469Block,
+    /\.wb-gen-grid--cols-3\s*>\s*:last-child:nth-child\(odd\)\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*\}/s,
+    'narrow .wb-gen-grid--cols-3 must span an odd trailing child across both columns to prevent a 2+1 orphan void',
+  );
+
+  const gridCq309Block = css.slice(gridCq309Idx, gridCq309Idx + 320);
+  assert.match(
+    gridCq309Block,
+    /\.wb-gen-grid--cols-3\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*\}/s,
+    'ultra-narrow .wb-gen-grid--cols-3 must stack cleanly into 1 column',
+  );
+  assert.match(
+    gridCq309Block,
+    /\.wb-gen-grid--cols-3\s*>\s*:last-child:nth-child\(odd\)\s*\{[^}]*grid-column:\s*auto;[^}]*\}/s,
+    'ultra-narrow .wb-gen-grid--cols-3 must reset grid-column to auto',
+  );
+
+  // 3. Duplicate title suppression in Overview, Focused View, and Presentation Mode
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'chart', title: '图表' }, '其他标题'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '亚组敏感度探索' }, '亚组敏感度探索'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '  亚组敏感度探索  ' }, '亚组敏感度探索'), false);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '亚组交互筛查' }, '综合研究面板'), true);
+  assert.equal(shouldRenderStageBlockTitle({ kind: 'generative_layout', title: '独立块标题' }, null), true);
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-284',
+    phytoryWorkspaceId: 'ws-284',
+    sessionModeWorkspaceId: 'ws-284',
+  });
+
+  const duplicateTitle = '亚组敏感度探索';
+  const duplicateCard = buildComposedReportArtifactCard(
+    {
+      id: 'card-284-dup',
+      title: duplicateTitle,
+      blocks: [
+        {
+          id: 'gen-1',
+          kind: 'generative_layout',
+          title: `  ${duplicateTitle}  `,
+          payload: { code: controlsCode },
+        },
+      ],
+    },
+    { sessionId: 'sess-284' },
+  );
+  assert.ok(duplicateCard);
+
+  const multiBlockCard = buildComposedReportArtifactCard(
+    {
+      id: 'card-284-multi',
+      title: '综合研究面板',
+      blocks: [
+        { id: 'sum-1', kind: 'summary', title: '结论摘要', markdown: '多块卡片保留各自小节标题' },
+        { id: 'gen-1', kind: 'generative_layout', title: '亚组交互筛查', payload: { code: controlsCode } },
+        { id: 'gen-2', kind: 'generative_layout', title: '参数灵敏度', payload: { code: 'm1 = Metric("样本", 42)\nroot = Stack([m1])' } },
+      ],
+    },
+    { sessionId: 'sess-284' },
+  );
+  assert.ok(multiBlockCard);
+
+  const countOccurrences = (haystack: string, needle: string): number =>
+    haystack.split(needle).length - 1;
+
+  try {
+    // 3a. Overview card (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
+    for (const presentationMode of [false, true]) {
+      const overviewHtml = await renderWithLiveStores(
+        React.createElement(ReportStageCard, {
+          card: duplicateCard,
+          pinned: false,
+          cited: false,
+          workspaceId: 'ws-284',
+          presentationMode,
+          locale: 'zh',
+          onFocus: () => {},
+          onCite: () => {},
+          onTogglePin: () => {},
+          onRefresh: () => {},
+          onSendToCanvas: () => {},
+        }),
+      );
+      assert.equal(
+        countOccurrences(overviewHtml, `>${duplicateTitle}<`),
+        1,
+        `Overview card (presentationMode=${presentationMode}) must render title T exactly once`,
+      );
+      assert.match(overviewHtml, new RegExp(`<h2 class="wb-report-stage-card-title">${duplicateTitle}</h2>`));
+      assert.doesNotMatch(overviewHtml, /<h3 class="wb-report-block-title">/);
+    }
+
+    // 3b. Focused View (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
+    for (const presentationMode of [false, true]) {
+      const focusedHtml = await renderWithLiveStores(
+        React.createElement(ReportFocusedView, {
+          card: duplicateCard,
+          pinned: false,
+          cited: false,
+          activeFilters: {},
+          sharedFilters: {},
+          selectedRows: [],
+          workspaceId: 'ws-284',
+          presentationMode,
+          locale: 'zh',
+          onBack: () => {},
+          onTogglePin: () => {},
+          onCite: () => {},
+          onSendToCanvas: () => {},
+          onRefresh: () => {},
+          onToggleRow: () => {},
+          onClearRows: () => {},
+        }),
+      );
+      assert.equal(
+        countOccurrences(focusedHtml, `>${duplicateTitle}<`),
+        1,
+        `Focused view (presentationMode=${presentationMode}) must render title T exactly once`,
+      );
+      assert.match(focusedHtml, new RegExp(`<h2 class="wb-report-focused-title">${duplicateTitle}</h2>`));
+      assert.doesNotMatch(focusedHtml, /<h3 class="wb-report-block-title">/);
+    }
+
+    // 3c. Multi-block card with distinct sub-block titles preserves all distinct <h3> headings in Overview, Focused, and Presentation Mode
+    const multiOverviewHtml = await renderWithLiveStores(
+      React.createElement(ReportStageCard, {
+        card: multiBlockCard,
+        pinned: false,
+        cited: false,
+        workspaceId: 'ws-284',
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      }),
+    );
+    assert.match(multiOverviewHtml, /<h2 class="wb-report-stage-card-title">综合研究面板<\/h2>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
+    assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
+
+    const multiPresentationHtml = await renderWithLiveStores(
+      React.createElement(ReportFocusedView, {
+        card: multiBlockCard,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        sharedFilters: {},
+        selectedRows: [],
+        workspaceId: 'ws-284',
+        presentationMode: true,
+        locale: 'zh',
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      }),
+    );
+    assert.match(multiPresentationHtml, /<h2 class="wb-report-focused-title">综合研究面板<\/h2>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
+    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
+
+    // 3d. Direct ReportStageBlocksSurface honors cardTitle suppression when provided and keeps heading when omitted
+    const suppressedDirectHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: duplicateCard.id,
+        cardTitle: duplicateTitle,
+        blocks: duplicateCard.blocks ?? [],
+        workspaceId: 'ws-284',
+        locale: 'zh',
+      }),
+    );
+    assert.doesNotMatch(suppressedDirectHtml, /<h3 class="wb-report-block-title">/);
+
+    const standaloneDirectHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: duplicateCard.id,
+        blocks: duplicateCard.blocks ?? [],
+        workspaceId: 'ws-284',
+        locale: 'zh',
+      }),
+    );
+    assert.match(standaloneDirectHtml, /<h3 class="wb-report-block-title">\s*亚组敏感度探索\s*<\/h3>/);
+  } finally {
+    resetWorkbenchStore();
+    useSessionStageStore.getState().reset();
+  }
 });

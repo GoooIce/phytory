@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { canWriteGraph, defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
+import { canvasCitedEntityDedupeKey } from '../lib/execution-context.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -28,6 +29,7 @@ import {
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
   removeBranchReference,
+  removeDraftCitedEntity,
   setDraftContextPassMode,
 } from '../lib/canvas-draft-store.ts';
 import {
@@ -45,9 +47,6 @@ import {
 } from '../lib/materials/reference-submission-gate.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
-import { useHostPresets } from '../lib/host-environment-port.ts';
-import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -104,13 +103,13 @@ export function ResearchCanvasDraftInput({
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
-  const domainExtensions = useDomainExtensions();
-  const presets = useHostPresets(locale);
   const selected = useWorkbench(state => state.selectedId === nodeId);
+  const focusRequestMatches = useWorkbench(
+    state => state.focusRequest?.id === nodeId && Boolean(state.focusRequest.draftInput),
+  );
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
@@ -154,7 +153,7 @@ export function ResearchCanvasDraftInput({
   const passModeState = draft ? resolveDraftPassModeState(draft, nodes) : null;
   const parentId = passModeState?.primaryParentId;
   const parent = passModeState?.primaryParent;
-  const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
+  const activePreset = DEFAULT_DSH_PRESET;
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
   const activeModelHealth = useSyncExternalStore(
     subscribeModelHealth,
@@ -221,7 +220,6 @@ export function ResearchCanvasDraftInput({
     workspaceId: skillWorkspaceId,
     sessionId: parentSessionId,
     activePreset,
-    domainExtensionsVersion: domainExtensions,
     getExtraMentionItems: getCanvasExtraMentions,
     buildWorkspaceMentions: buildCanvasWorkspaceMentions,
     onSelectMentionOption: handleSelectCanvasMention,
@@ -278,9 +276,9 @@ export function ResearchCanvasDraftInput({
   ]);
 
   useEffect(() => {
-    if (!eligible || !selected || locked || !input.current) return;
+    if (!eligible || (!selected && !focusRequestMatches) || locked || !input.current) return;
     syncComposerCursor(focusDraftTextareaAtEnd(input.current));
-  }, [eligible, selected, focusNonce, locked, projectId, nodeId, syncComposerCursor]);
+  }, [eligible, selected, focusRequestMatches, focusNonce, locked, projectId, nodeId, syncComposerCursor]);
 
   const forceFork = Boolean(
     node?.data.forceFork
@@ -356,7 +354,10 @@ export function ResearchCanvasDraftInput({
     : [];
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
+  const citedEntities = draft.citedEntities ?? [];
   const canToggleContextPassMode = passModeState?.canSessionCarry ?? false;
+  const parentStaticallyMissingSession = passModeState?.parentStaticallyMissingSession ?? false;
+  const canSelectSessionCarry = passModeState?.canSelectSessionCarry ?? false;
   const effectivePassMode = passModeState?.effectivePassMode ?? null;
   const hasHistory = effectivePassMode === 'session-carry';
   const pendingRefIds = hasHistory && parentId
@@ -391,23 +392,30 @@ export function ResearchCanvasDraftInput({
 
   const parentLabel = compactParentLabel(parent);
   const extraCount = (strategy.kind === 'continue' || strategy.kind === 'fork') ? strategy.extraSourceIds.length : 0;
-  const strategyLabel = strategy.kind === 'continue'
-    ? (parentLabel
-      ? copy.strategyContinueNamed(parentLabel, extraCount)
-      : copy.strategyContinueAnon(extraCount))
-    : strategy.kind === 'fork'
+  const showStaticMissingSessionHint = Boolean(
+    parentStaticallyMissingSession
+    && effectivePassMode === 'output-citation'
+    && !activeCarryBlock,
+  );
+  const strategyLabel = showStaticMissingSessionHint
+    ? copy.strategyStaticMissingSession
+    : strategy.kind === 'continue'
       ? (parentLabel
-        ? copy.strategyForkNamed(parentLabel, extraCount)
-        : copy.strategyForkAnon(extraCount))
-      : strategy.kind === 'blocked'
-        ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
-          ? copy.strategyWaitingParent
-          : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
-        : sourceNodeIds.length > 0
-          ? (parentLabel && sourceNodeIds.length === 1
-            ? copy.strategyOutputSingle(parentLabel)
-            : copy.strategyOutputMulti(sourceNodeIds.length))
-          : copy.strategyNewSession;
+        ? copy.strategyContinueNamed(parentLabel, extraCount)
+        : copy.strategyContinueAnon(extraCount))
+      : strategy.kind === 'fork'
+        ? (parentLabel
+          ? copy.strategyForkNamed(parentLabel, extraCount)
+          : copy.strategyForkAnon(extraCount))
+        : strategy.kind === 'blocked'
+          ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
+            ? copy.strategyWaitingParent
+            : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
+          : sourceNodeIds.length > 0
+            ? (parentLabel && sourceNodeIds.length === 1
+              ? copy.strategyOutputSingle(parentLabel)
+              : copy.strategyOutputMulti(sourceNodeIds.length))
+            : copy.strategyNewSession;
 
   const isEmptyDropTarget = canToggleContextPassMode
     ? nextSummary.total === 0
@@ -537,12 +545,6 @@ export function ResearchCanvasDraftInput({
     }
   };
 
-  const handleSelectDraftPreset = (nextPresetId: string) => {
-    if (wireLocked) return;
-    const nextOverride = nextPresetId === agentPreset ? undefined : nextPresetId;
-    useWorkbench.getState().updateNodeData(nodeId, { dshPreset: nextOverride }, false);
-  };
-
   const handlePinWorkspacePath = async (target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string }) => {
     if (!projectId || !skillWorkspaceId || readOnly || pinningPath) return;
     setPinningPath(target.path);
@@ -652,6 +654,42 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
+      {citedEntities.length > 0 ? (
+        <div
+          className="wb-draft-cited-items"
+          data-draft-cited-items={nodeId}
+          role="list"
+          aria-label={copy.citedItemsAria}
+        >
+          {citedEntities.map((item) => (
+            <span
+              key={canvasCitedEntityDedupeKey(item)}
+              className="wb-draft-cited-item"
+              role="listitem"
+              data-draft-cited-item=""
+              data-draft-cited-key={item.key}
+              data-draft-cited-value={item.value}
+              data-draft-cited-view-id={item.viewId || undefined}
+            >
+              <span className="wb-draft-cited-item-label" title={item.label}>
+                {item.label}
+              </span>
+              {!wireLocked ? (
+                <button
+                  type="button"
+                  className="wb-draft-cited-item-remove"
+                  data-draft-cited-remove={`${item.key}:${item.value}`}
+                  aria-label={copy.removeCitedItemAria(item.label)}
+                  title={copy.removeCitedItemAria(item.label)}
+                  onClick={() => action(() => removeDraftCitedEntity(nodeId, item.key, item.value))}
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div
         ref={autocompleteAnchorRef}
         className="wb-draft-input-anchor"
@@ -669,7 +707,7 @@ export function ResearchCanvasDraftInput({
             value={text}
             disabled={locked}
             maxLength={24000}
-            placeholder={copy.promptPlaceholder}
+            placeholder={citedEntities.length > 0 ? copy.citedPromptPlaceholder : copy.promptPlaceholder}
             {...composer.textareaHandlers}
             onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
           />
@@ -1025,17 +1063,6 @@ export function ResearchCanvasDraftInput({
       {(error || view?.error) ? <p role="alert" style={{ color: 'var(--color-status-danger)', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
-        <DomainModePresetSelector
-          scope="draft"
-          value={activePreset}
-          defaultPreset={agentPreset}
-          presets={presets}
-          locale={locale}
-          disabled={wireLocked}
-          compact
-          openUp
-          onSelect={handleSelectDraftPreset}
-        />
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"
@@ -1046,10 +1073,10 @@ export function ResearchCanvasDraftInput({
             <button
               type="button"
               className={`wb-context-pass-btn${effectivePassMode === 'session-carry' ? ' is-active is-carry' : ''}`}
-              disabled={wireLocked}
+              disabled={wireLocked || !canSelectSessionCarry}
               data-context-pass-toggle="session-carry"
               aria-pressed={effectivePassMode === 'session-carry'}
-              title={copy.sessionCarryTitle}
+              title={parentStaticallyMissingSession ? copy.sessionCarryDisabledMissingSession : copy.sessionCarryTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
             >
               {copy.sessionCarry}
@@ -1101,7 +1128,11 @@ export function ResearchCanvasDraftInput({
         )}
       </div>
 
-      <div className="wb-dsh-strategy-hint" data-dsh-strategy-hint={strategy.kind}>
+      <div
+        className="wb-dsh-strategy-hint"
+        data-dsh-strategy-hint={strategy.kind}
+        data-dsh-static-missing-session={showStaticMissingSessionHint ? 'true' : undefined}
+      >
         {strategyLabel}
       </div>
       {activeModelHealth && activeModelHealth.status !== 'ok' ? (

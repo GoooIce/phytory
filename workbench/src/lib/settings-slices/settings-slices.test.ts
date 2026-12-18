@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import {
-  WORKBENCH_STATE_PATHS,
-  WORKBENCH_STATE_SCHEMA_VERSION,
-} from '../../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 import { SettingsRoute } from '../../evidence/SettingsRoute.tsx';
 import { resetWorkbenchStore, useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
@@ -30,18 +26,16 @@ import {
   createDesktopReleaseController,
 } from './desktop-release-slice.ts';
 import {
-  createAutoTitlingDiagnosticsController,
-  createCardViewDiagnosticsController,
+  createFastDecisionProbesController,
   createHostDiagnosticsController,
-  deriveCardViewRoutingState,
-  validateCardViewCustomEndpointInput,
+  deriveFastDecisionRoutingState,
+  validateFastDecisionCustomEndpointInput,
 } from './diagnostics-and-probes-slice.ts';
 import {
   computeModelChannelSelection,
   deriveModelChannelViewModel,
   formatSettingsModelOptionLabel,
 } from './model-channel-slice.ts';
-import { createRoleLibraryController } from './role-library-slice.ts';
 import { createWorkspaceConventionsController } from './workspace-conventions-slice.ts';
 
 // ── 1. Desktop Release Metadata Slice ────────────────────────────────────────
@@ -232,99 +226,16 @@ test('WorkspaceConventionsController loads bound workspace convention, persists 
   });
 });
 
-// ── 4. Role Library Dual-Persistence Slice ───────────────────────────────────
+// ── 4. Fast Decision Engine Probes & Host Diagnostics Slice ──────────────────
 
-test('RoleLibraryController merges host + local custom/hidden roles, backfills host when local has extras, and persists mutations', async () => {
-  const putPayloads: unknown[] = [];
-  let hostRoleLib = {
-    custom: [{ id: 'host-pi', name: 'Host PI', prompt: 'From host' }],
-    hidden: ['skeptic'],
-  };
-
-  const env = createInMemoryHostEnvironmentPort({
-    storage: {
-      'phytory.roleLib': JSON.stringify({
-        custom: [
-          { id: 'host-pi', name: 'Stale Local PI', prompt: 'Should lose to host' },
-          { id: 'local-only', name: 'Local Biostat', prompt: 'Check power' },
-        ],
-        hidden: ['editor'],
-      }),
-    },
-    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method ?? 'GET').toUpperCase();
-      assert.equal(url, WORKBENCH_STATE_PATHS.roleLibrary);
-      if (method === 'GET') {
-        return Response.json(hostRoleLib);
-      }
-      if (method === 'PUT') {
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        putPayloads.push(body);
-        hostRoleLib = { custom: body.custom, hidden: body.hidden };
-        return Response.json({ ok: true });
-      }
-      return new Response('not found', { status: 404 });
-    }) as typeof fetch,
-  });
-
-  const controller = createRoleLibraryController(env);
-  const merged = await controller.hydrateFromHost();
-
-  // Host wins on duplicate ID, local-only appended, hidden unioned
-  assert.deepEqual(merged.custom.map((r) => `${r.id}:${r.name}`), [
-    'host-pi:Host PI',
-    'local-only:Local Biostat',
-  ]);
-  assert.deepEqual([...merged.hidden].sort(), ['editor', 'skeptic']);
-  // Host backfill PUT issued with schemaVersion
-  assert.equal(putPayloads.length, 1);
-  assert.equal((putPayloads[0] as { schemaVersion?: number }).schemaVersion, WORKBENCH_STATE_SCHEMA_VERSION);
-
-  // Validation rejects empty draft
-  const invalid = controller.addCustomRole({ id: '', name: 'X', prompt: 'Y' });
-  assert.equal(invalid.ok, false);
-
-  // Add custom role persists to both localStorage and host PUT
-  const added = controller.addCustomRole({ id: 'reviewer-2', name: 'Reviewer 2', prompt: 'Be strict' });
-  assert.equal(added.ok, true);
-  assert.equal(added.role?.id, 'reviewer-2');
-  assert.equal(putPayloads.length, 2);
-  assert.match(env.storageMap.get('phytory.roleLib') ?? '', /reviewer-2/);
-
-  // Toggle builtin & delete custom report whether active agent role should clear
-  assert.equal(controller.toggleBuiltin('critic', false, 'critic').clearActiveRole, true);
-  assert.equal(controller.deleteCustom('reviewer-2', 'reviewer-2').clearActiveRole, true);
-  assert.equal(controller.getSnapshot().roleLib.custom.some((r) => r.id === 'reviewer-2'), false);
-});
-
-// ── 5. Auto-Titling, Card View & Host Diagnostics Slice ──────────────────────
-
-test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titling audit, and card-view routing without test-only props', async () => {
+test('Diagnostics & Probes controllers load/refresh host diagnostics and Fast Decision Engine model discovery without retired audit ledgers', async () => {
   const env = createInMemoryHostEnvironmentPort({
     readHostDiagnostics: async () => ({
       version: { version: '2.4.0', latest: '2.5.0' },
       sessionCount: 7,
       error: null,
     }),
-    titleClient: {
-      fetchAuditSummary: async () => ({
-        ok: true,
-        data: {
-          ok: true,
-          totalCalls: 5,
-          renamedCount: 4,
-          keptCount: 1,
-          lockedCount: 0,
-          fallbackCount: 0,
-          errorCount: 0,
-          totalInputTokens: 900,
-          totalOutputTokens: 60,
-          recentEvents: [],
-        },
-      }),
-    },
-    cardViewClient: {
+    fastDecisionClient: {
       fetchModels: async () => ({
         ok: true,
         data: {
@@ -333,22 +244,6 @@ test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titli
           magpieOrigin: 'http://127.0.0.1:3425',
           decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
           llmFallbackAvailable: true,
-        },
-      }),
-      fetchAudit: async () => ({
-        ok: true,
-        data: {
-          ok: true,
-          totalCalls: 10,
-          upgradedCount: 6,
-          keptCompactCount: 4,
-          fallbackCount: 0,
-          errorCount: 0,
-          driverCounts: { decisions: 10, systemone: 0, llm: 0, fallback: 0 },
-          avgDurationMs: 120,
-          totalInputTokens: 400,
-          totalOutputTokens: 0,
-          recentEvents: [],
         },
       }),
     },
@@ -362,35 +257,28 @@ test('Diagnostics & Probes controllers load/refresh host diagnostics, auto-titli
     error: null,
   });
 
-  const titleDiag = createAutoTitlingDiagnosticsController(env);
-  await titleDiag.loadAudit();
-  assert.equal(titleDiag.getSnapshot().loading, false);
-  assert.equal(titleDiag.getSnapshot().result?.ok, true);
+  const fastProbe = createFastDecisionProbesController(env);
+  await fastProbe.probeModels(false);
+  const probeSnap = fastProbe.getSnapshot();
+  assert.equal(probeSnap.modelsProbing, false);
 
-  const cardDiag = createCardViewDiagnosticsController(env);
-  await Promise.all([cardDiag.probeModels(false), cardDiag.loadAudit()]);
-  const cardSnap = cardDiag.getSnapshot();
-  assert.equal(cardSnap.modelsProbing, false);
-  assert.equal(cardSnap.auditLoading, false);
-
-  const routing = deriveCardViewRoutingState({
-    enabled: true,
+  const routing = deriveFastDecisionRoutingState({
     strategy: 'auto',
     decisionModel: '',
     fallbackModel: '',
     customEndpoint: '',
-    modelsResult: cardSnap.modelsResult,
+    modelsResult: probeSnap.modelsResult,
     modelCatalog: env.catalog.getModelCatalogSnapshot().catalog,
     locale: 'zh',
   });
   assert.equal(routing.magpieTierState.tone, 'ready');
-  assert.equal(routing.auditStatusPill.tone, 'native');
+  assert.equal(routing.statusPill.tone, 'native');
   assert.equal(routing.effectiveSelectedDecisionModel, 'clef-flash');
 
   // Custom endpoint validation rejects credentials & query strings, accepts clean http(s)
-  assert.equal(validateCardViewCustomEndpointInput('http://user:pass@127.0.0.1:8094', 'zh').ok, false);
-  assert.equal(validateCardViewCustomEndpointInput('http://127.0.0.1:8094?foo=1', 'en').ok, false);
-  const validEp = validateCardViewCustomEndpointInput('http://127.0.0.1:8094/', 'zh');
+  assert.equal(validateFastDecisionCustomEndpointInput('http://user:pass@127.0.0.1:8094', 'zh').ok, false);
+  assert.equal(validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094?foo=1', 'en').ok, false);
+  const validEp = validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094/', 'zh');
   assert.equal(validEp.ok, true);
   if (validEp.ok) assert.equal(validEp.normalized, 'http://127.0.0.1:8094');
 });
@@ -738,22 +626,7 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     }),
     canOpenModelConnection: () => true,
     openModelConnection: () => true,
-    initialTitleAudit: {
-      ok: true,
-      data: {
-        ok: true,
-        totalCalls: 9,
-        renamedCount: 7,
-        keptCount: 2,
-        lockedCount: 0,
-        fallbackCount: 0,
-        errorCount: 0,
-        totalInputTokens: 1200,
-        totalOutputTokens: 90,
-        recentEvents: [],
-      },
-    },
-    initialCardViewModels: {
+    initialFastDecisionModels: {
       ok: true,
       data: {
         ok: true,
@@ -761,22 +634,6 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
         magpieOrigin: 'http://127.0.0.1:3425',
         decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
         llmFallbackAvailable: true,
-      },
-    },
-    initialCardViewAudit: {
-      ok: true,
-      data: {
-        ok: true,
-        totalCalls: 6,
-        upgradedCount: 4,
-        keptCompactCount: 2,
-        fallbackCount: 0,
-        errorCount: 0,
-        driverCounts: { decisions: 6, systemone: 0, llm: 0, fallback: 0 },
-        avgDurationMs: 110,
-        totalInputTokens: 310,
-        totalOutputTokens: 0,
-        recentEvents: [],
       },
     },
   });
@@ -817,9 +674,14 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     assert.match(html, /http:\/\/127\.0\.0\.1:3425（1 个模型）/);
     assert.match(html, /已登录 · researcher@example\.org/);
     assert.match(html, /Demo Lab Workspace/);
-    assert.match(html, /统计复核员（自定义）/);
-    assert.match(html, /data-auto-title-stat="calls"[^>]*>[\s\S]*9/);
-    assert.match(html, /原生决策已激活/);
+    assert.doesNotMatch(html, /data-settings-section="roles"/);
+    assert.doesNotMatch(html, /data-settings-section="tutorial"/);
+    assert.doesNotMatch(html, /data-settings-section="execution-budget"/);
+    assert.doesNotMatch(html, /data-settings-section="card-interactive-view"/);
+    assert.doesNotMatch(html, /data-auto-title-audit|data-card-view-audit|data-card-view-toggle/);
+    assert.match(html, /data-settings-section="auto-titling"/);
+    assert.match(html, /data-settings-section="fast-decision-engine"/);
+    assert.match(html, /原生快决策已激活/);
     assert.doesNotMatch(html, /data-settings-section="desktop-domain-packs"/);
     assert.match(html, /data-settings-section="desktop-release"/);
   } finally {

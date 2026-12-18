@@ -160,6 +160,7 @@ test(
     const { Context } = await import(require.resolve('@deepseek-ai/cordis'))
     const { default: SystemPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'))
     const { default: ToolRuntime } = await import(require.resolve('@deepseek-ai/dsh-tools'))
+    const NativeToolRegistryPlugin = await import(require.resolve('@deepseek-ai/dsh-tool-registry-native'))
 
     const root = await mkdtemp(join(tmpdir(), 'dsh-mcp-guard-real-'))
     const ctx = new Context()
@@ -168,8 +169,15 @@ test(
       await rm(root, { recursive: true, force: true })
     })
 
+    ctx.provide('sessionProjections')
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} }
+      },
+    })
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistryPlugin)
     const approvalRequests = []
     ctx.provide('approval')
     ctx.set('approval', {
@@ -220,31 +228,28 @@ test(
       ],
     })
 
-    const nativeRes = await ctx.tools.execute({
-      callId: 'c-1',
-      name: 'native_read_only',
-      arguments: {},
+    const nativeBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'c-1', name: 'native_read_only', arguments: '{}' }],
       signal: new AbortController().signal,
     })
+    const nativeRes = nativeBatch.results[0].result
     assert.equal(nativeRes.isError, false)
     assert.equal(approvalRequests.length, 0)
 
-    const roMcpRes = await ctx.tools.execute({
-      callId: 'c-2',
-      name: 'mcp__ref_srv__search_index',
-      arguments: { q: 'CANARY_DO_NOT_AUDIT' },
+    const roMcpBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'c-2', name: 'mcp__ref_srv__search_index', arguments: JSON.stringify({ q: 'CANARY_DO_NOT_AUDIT' }) }],
       signal: new AbortController().signal,
     })
+    const roMcpRes = roMcpBatch.results[0].result
     assert.equal(roMcpRes.isError, false)
     assert.equal(approvalRequests.length, 0)
 
-    const blockedRes = await ctx.tools.execute({
-      callId: 'c-3',
-      name: 'mcp__ref_srv__drop_index',
-      arguments: {},
+    const blockedBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'c-3', name: 'mcp__ref_srv__drop_index', arguments: '{}' }],
       agent: { id: 'sess-mcp-guard-1' },
       signal: new AbortController().signal,
     })
+    const blockedRes = blockedBatch.results[0].result
     assert.equal(blockedRes.isError, true)
     assert.equal(approvalRequests.length, 1)
 

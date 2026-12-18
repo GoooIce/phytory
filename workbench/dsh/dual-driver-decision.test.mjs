@@ -14,6 +14,7 @@ import {
   normalizeUsage,
   parseModelOverride,
   parseStrictJsonObject,
+  resolveDefaultRoute,
   selectLowestReasoningEffort,
   tryParseJsonObjectFromOutput,
   validateDecisionControlParams,
@@ -976,4 +977,59 @@ test('shared lightweight ctx.llm runner & control-parameter validator enforce gu
   assert.equal(r2.value.ok, false)
   assert.equal(r2.value.reason, 'max_tokens_truncated')
   assert.equal(runner.getActiveCallCount(), 0)
+})
+
+test('resolveDefaultRoute prefers modelController.catalog() in dsh 0.3.0 and falls back to sessionController.modelCatalog() in dsh 0.2.1 (#292)', async () => {
+  const calls = []
+  const llm = { listProviders: async () => ['deepseek', 'openai'] }
+
+  // 1) dsh 0.3.0: only modelController.catalog() exists
+  const route30 = await resolveDefaultRoute({
+    modelController: {
+      catalog: async () => {
+        calls.push('mc-only')
+        return { default: { provider: 'deepseek', model: 'deepseek-chat' }, groups: [] }
+      },
+    },
+    sessionController: {},
+  }, llm)
+  assert.deepEqual(route30, { provider: 'deepseek', model: 'deepseek-chat' })
+
+  // 2) Dual contract: prefers modelController.catalog() over sessionController.modelCatalog()
+  const routeBoth = await resolveDefaultRoute({
+    get(name) {
+      if (name === 'modelController') {
+        return {
+          catalog: async () => {
+            calls.push('mc-prefer')
+            return { default: { provider: 'deepseek', model: 'deepseek-reasoner' }, groups: [] }
+          },
+        }
+      }
+      if (name === 'sessionController') {
+        return {
+          modelCatalog: async () => {
+            calls.push('sc-should-not-run')
+            return { default: { provider: 'openai', model: 'gpt-4o' }, groups: [] }
+          },
+        }
+      }
+      return undefined
+    },
+  }, llm)
+  assert.deepEqual(routeBoth, { provider: 'deepseek', model: 'deepseek-reasoner' })
+
+  // 3) dsh 0.2.1 legacy fallback: modelController absent, uses sessionController.modelCatalog()
+  const route21 = await resolveDefaultRoute({
+    sessionController: {
+      modelCatalog: async () => {
+        calls.push('sc-legacy')
+        return {
+          groups: [{ id: 'openai', models: [{ id: 'gpt-4o-mini' }] }],
+        }
+      },
+    },
+  }, llm)
+  assert.deepEqual(route21, { provider: 'openai', model: 'gpt-4o-mini' })
+  assert.deepEqual(calls, ['mc-only', 'mc-prefer', 'sc-legacy'])
 })

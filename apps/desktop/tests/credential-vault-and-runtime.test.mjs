@@ -299,7 +299,7 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
     ]) {
       assert.ok(disabledIds.includes(id), `Expected ${id} to be disabled`);
     }
-    for (const id of ['deepseek-account', 'llm-deepseek-account', 'account-controller']) {
+    for (const id of ['deepseek-account', 'deepseek-auth', 'llm-deepseek-account']) {
       assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
     }
 
@@ -435,6 +435,12 @@ test('authenticateHostSession and forwardToLoopbackHost inject __DSH_TRANSPORT__
         headers: { 'set-cookie': 'dsh_session=secret-cookie; HttpOnly; Path=/' },
       });
     }
+    if (url.pathname === '/auth-ok-v030') {
+      return new Response(null, {
+        status: 303,
+        headers: { 'set-cookie': 'dsh-auth-abc123_XYZ-=v030-secret-cookie; HttpOnly; Path=/; SameSite=Lax' },
+      });
+    }
     if (url.pathname === '/auth-bad') {
       return new Response('forbidden', { status: 403 });
     }
@@ -453,9 +459,11 @@ test('authenticateHostSession and forwardToLoopbackHost inject __DSH_TRANSPORT__
     });
   };
 
-  // 1. authenticateHostSession extracts cookie pair and rejects non-303
+  // 1. authenticateHostSession extracts legacy and 0.3.0 cookie pairs and rejects non-303
   const cookie = await authenticateHostSession(`${baseUrl}/auth-ok`, { fetchFn });
   assert.equal(cookie, 'dsh_session=secret-cookie');
+  const v030Cookie = await authenticateHostSession(`${baseUrl}/auth-ok-v030`, { fetchFn });
+  assert.equal(v030Cookie, 'dsh-auth-abc123_XYZ-=v030-secret-cookie');
   await assert.rejects(() => authenticateHostSession(`${baseUrl}/auth-bad`, { fetchFn }), /authentication failed/);
 
   // 2. forwardToLoopbackHost injects transport stub without leaking cookie or set-cookie header

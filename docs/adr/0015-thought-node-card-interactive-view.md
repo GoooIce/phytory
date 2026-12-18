@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0037-exploration-stage-single-surface-and-fast-decision-simplification.md
 ---
 
 # 思维节点卡面交互视图、确定性切片纯决策路由与宿主双驱决策引擎边界

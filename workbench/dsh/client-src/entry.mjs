@@ -19,9 +19,11 @@ import {
 } from './model-connection.mjs'
 import {
   BRAND_DOC_TITLE,
+  PHYTORY_LOCALE_KEY,
   WB_NS,
   WORKBENCH_LOCALE_DICTS,
   createSidebarShellComponents,
+  normalizeHostWorkbenchLocale,
   rebrandUpstreamLocaleDicts,
 } from './sidebar-shell.mjs'
 
@@ -140,6 +142,8 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
 
     const hasCordisInject = typeof ctx.inject === 'function'
     const remoteSessionSvc = ctx.remote?.session ?? null
+    let remoteModelsSvc = hasCordisInject ? null : (ctx.remote?.models ?? null)
+    let uiSessionStatusSvc = null
     let remotePresetsSvc = null
     let remoteSkillsSvc = null
     let remoteFileRefsSvc = null
@@ -149,8 +153,47 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     let remoteAccountSvc = hasCordisInject ? null : (ctx.remote?.account ?? null)
     let onRemoteConnectionServicesChanged = null
     let onRemoteAccountServiceReady = null
+    let onSessionStatusChanged = null
 
     if (hasCordisInject) {
+      try {
+        ctx.inject(['remote', 'remote.models'], (rCtx) => {
+          let svc = null
+          try { svc = rCtx.remote?.models ?? null } catch { svc = null }
+          if (!svc && typeof rCtx.get === 'function') {
+            try { svc = rCtx.get('remote.models') ?? null } catch { svc = null }
+          }
+          remoteModelsSvc = svc
+          onRemoteConnectionServicesChanged?.()
+          if (typeof rCtx.effect === 'function') {
+            rCtx.effect(() => () => {
+              if (remoteModelsSvc === svc) {
+                remoteModelsSvc = null
+                onRemoteConnectionServicesChanged?.()
+              }
+            }, 'dsh-thoughtdag: remote.models')
+          }
+        })
+      } catch { /* optional in dsh 0.2.x */ }
+      try {
+        ctx.inject(['uiSession', 'uiSession.sessionStatus'], (sCtx) => {
+          let svc = null
+          try { svc = sCtx.uiSession?.sessionStatus ?? null } catch { svc = null }
+          if (!svc && typeof sCtx.get === 'function') {
+            try { svc = sCtx.get('uiSession.sessionStatus') ?? null } catch { svc = null }
+          }
+          uiSessionStatusSvc = svc
+          onSessionStatusChanged?.()
+          if (typeof sCtx.effect === 'function') {
+            sCtx.effect(() => () => {
+              if (uiSessionStatusSvc === svc) {
+                uiSessionStatusSvc = null
+                onSessionStatusChanged?.()
+              }
+            }, 'dsh-thoughtdag: uiSession.sessionStatus')
+          }
+        })
+      } catch { /* optional in dsh 0.2.x */ }
       try {
         ctx.inject(['remote', 'remote.agentPresets'], (rCtx) => {
           remotePresetsSvc = rCtx.remote?.agentPresets ?? null
@@ -201,7 +244,13 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       uiWorkspace: ctx.uiWorkspace,
       workspaces: ctx.workspaces,
       layout: ctx.layout,
+      locale: ctx.locale,
+      onLocaleChange: typeof ctx.on === 'function'
+        ? (listener) => ctx.on('locale/change', listener)
+        : null,
       getRemoteSession: () => remoteSessionSvc,
+      getRemoteModels: () => remoteModelsSvc,
+      getSessionStatus: () => uiSessionStatusSvc,
       getRemotePresets: () => remotePresetsSvc,
       getRemoteSkills: () => remoteSkillsSvc,
       getRemoteFileRefs: () => remoteFileRefsSvc,
@@ -209,6 +258,23 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,
     })
+
+    onSessionStatusChanged = () => { hostBridge.syncSessionStatus() }
+
+    ctx.effect(() => {
+      let storedLocale = null
+      try {
+        storedLocale = normalizeHostWorkbenchLocale(storage?.getItem?.(PHYTORY_LOCALE_KEY))
+      } catch {
+        storedLocale = null
+      }
+      if (storedLocale) {
+        hostBridge.setLocale(storedLocale)
+      }
+      return hostBridge.subscribeLocale((nextLocale) => {
+        try { storage?.setItem?.(PHYTORY_LOCALE_KEY, nextLocale) } catch { /* ignore */ }
+      })
+    }, 'dsh-thoughtdag: locale synchronization')
 
     const getColorScheme = () => {
       try {
@@ -233,6 +299,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemoteCredentials: () => remoteCredentialsSvc,
       getRemoteLlm: () => remoteLlmSvc,
       getRemoteAccount: () => remoteAccountSvc,
+      getRemoteModels: () => remoteModelsSvc,
       getRemoteSession: () => remoteSessionSvc,
       openRemoteStream: (spec) => {
         try {

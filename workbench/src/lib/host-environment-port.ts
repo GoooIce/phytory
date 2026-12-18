@@ -28,16 +28,6 @@ import type {
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import type { WizardSecretReceipt } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { writeClipboardText } from './browser-compat.ts';
-import {
-  defaultCanvasTitleClient,
-  type TitleAuditFetchResult,
-} from './canvas-title-client.ts';
-import {
-  defaultCardInteractiveViewClient,
-  type CardViewAuditSummary,
-  type CardViewFetchResult,
-  type CardViewModelsSnapshot,
-} from './card-interactive-view-client.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
 import {
@@ -47,6 +37,7 @@ import {
 } from './execution-channel.ts';
 import {
   defaultMaterialsHost,
+  fetchFastDecisionModels,
   getHostModelConnectionSummary,
   hostVersion,
   listModels,
@@ -54,6 +45,8 @@ import {
   openHostModelConnection,
   type DshPresetOption,
   type DshSkillOption,
+  type FastDecisionFetchResult,
+  type FastDecisionModelsSnapshot,
   type HostModel,
   type HostModelCatalog,
   type HostModelConnectionSummary,
@@ -299,24 +292,16 @@ export interface HostDiagnosticsSnapshot {
   readonly error: string | null;
 }
 
-export interface TitleAuditReader {
-  fetchAuditSummary(limit?: number): Promise<TitleAuditFetchResult>;
-}
-
-export interface CardViewDiagnosticsReader {
-  fetchModels(options?: { refresh?: boolean }): Promise<CardViewFetchResult<CardViewModelsSnapshot>>;
-  fetchAudit(options?: { limit?: number }): Promise<CardViewFetchResult<CardViewAuditSummary>>;
+export interface FastDecisionModelsReader {
+  fetchModels(options?: { refresh?: boolean }): Promise<FastDecisionFetchResult<FastDecisionModelsSnapshot>>;
 }
 
 export interface HostEnvironmentRuntimePort {
   readonly storage: StorageLike | null;
   readonly fetch: typeof fetch | null;
   readonly materialsHost: MaterialsHost;
-  readonly titleClient: TitleAuditReader;
-  readonly cardViewClient: CardViewDiagnosticsReader;
-  readonly initialTitleAudit: TitleAuditFetchResult | null;
-  readonly initialCardViewModels: CardViewFetchResult<CardViewModelsSnapshot> | null;
-  readonly initialCardViewAudit: CardViewFetchResult<CardViewAuditSummary> | null;
+  readonly fastDecisionClient: FastDecisionModelsReader;
+  readonly initialFastDecisionModels: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   canSyncHostState(): boolean;
   downloadText(filename: string, text: string, mimeType?: string): void;
   writeClipboard(text: string): Promise<void>;
@@ -808,8 +793,7 @@ export interface BrowserHostEnvironmentOptions {
   }) => Promise<HostSkillsFetchResult>;
   skillCacheTtlMs?: number;
   materialsHost?: MaterialsHost;
-  titleClient?: TitleAuditReader;
-  cardViewClient?: CardViewDiagnosticsReader;
+  fastDecisionClient?: FastDecisionModelsReader;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1129,11 +1113,10 @@ export function createBrowserHostEnvironmentPort(
       return getFetch();
     },
     materialsHost: options.materialsHost ?? defaultMaterialsHost,
-    titleClient: options.titleClient ?? defaultCanvasTitleClient,
-    cardViewClient: options.cardViewClient ?? defaultCardInteractiveViewClient,
-    initialTitleAudit: null,
-    initialCardViewModels: null,
-    initialCardViewAudit: null,
+    fastDecisionClient: options.fastDecisionClient ?? {
+      fetchModels: (probeOptions) => fetchFastDecisionModels(probeOptions, { fetchImpl: getFetch() ?? undefined }),
+    },
+    initialFastDecisionModels: null,
     canSyncHostState() {
       return typeof window !== 'undefined' && typeof document !== 'undefined' && typeof globalThis.fetch === 'function';
     },
@@ -1355,11 +1338,8 @@ export interface InMemoryHostEnvironmentOptions {
   readConnectionSummary?: () => HostModelConnectionSummary | null;
   canOpenModelConnection?: () => boolean;
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
-  titleClient?: TitleAuditReader;
-  cardViewClient?: CardViewDiagnosticsReader;
-  initialTitleAudit?: TitleAuditFetchResult | null;
-  initialCardViewModels?: CardViewFetchResult<CardViewModelsSnapshot> | null;
-  initialCardViewAudit?: CardViewFetchResult<CardViewAuditSummary> | null;
+  fastDecisionClient?: FastDecisionModelsReader;
+  initialFastDecisionModels?: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1473,16 +1453,10 @@ export function createInMemoryHostEnvironmentPort(
     storage: storageInit.storage,
     fetch: options.fetch ?? null,
     materialsHost: options.materialsHost ?? createInMemoryMaterialsHost(),
-    titleClient: options.titleClient ?? {
-      fetchAuditSummary: async () => options.initialTitleAudit ?? { ok: false, offline: true, error: 'offline' },
+    fastDecisionClient: options.fastDecisionClient ?? {
+      fetchModels: async () => options.initialFastDecisionModels ?? { ok: false, offline: true, error: 'offline' },
     },
-    cardViewClient: options.cardViewClient ?? {
-      fetchModels: async () => options.initialCardViewModels ?? { ok: false, offline: true, error: 'offline' },
-      fetchAudit: async () => options.initialCardViewAudit ?? { ok: false, offline: true, error: 'offline' },
-    },
-    initialTitleAudit: options.initialTitleAudit ?? null,
-    initialCardViewModels: options.initialCardViewModels ?? null,
-    initialCardViewAudit: options.initialCardViewAudit ?? null,
+    initialFastDecisionModels: options.initialFastDecisionModels ?? null,
     canSyncHostState() {
       return typeof options.fetch === 'function';
     },
@@ -1650,24 +1624,4 @@ export function useHostModelCatalog(
   }, [env, enabled]);
 
   return snapshot;
-}
-
-export function useHostPresets(
-  locale: WorkbenchLocale,
-  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
-  options: { enabled?: boolean } = {},
-): readonly DshPresetOption[] {
-  const enabled = options.enabled !== false;
-  const presets = useSyncExternalStore(
-    env.catalog.subscribePresets,
-    () => env.catalog.getPresetsSnapshot(locale),
-    () => env.catalog.getPresetsSnapshot(locale),
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void env.catalog.ensurePresetsLoaded(locale);
-  }, [env, locale, enabled]);
-
-  return presets;
 }

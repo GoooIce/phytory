@@ -835,6 +835,36 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
   // Already-unobstructed left-side node produces null (zero camera jump)
   const noShift = computeDrawerRevealPan({ x: 0, y: -20, zoom: 1 }, { x: 80, y: 120, width: 380, height: 240 }, safeDocked);
   assert.equal(noShift, null);
+
+  // 8) #281: 1280x800 narrow screen with 380px right drawer and bottom zoom pill keeps focused draft completely inside safe rect at readable zoom
+  const safeNarrowWithHud = computeCanvasSafeRect({
+    wrapperRect: { left: 240, top: 44, width: 660, height: 756 },
+    bodyRect: { left: 240, width: 1040 },
+    drawerRect: { left: 900, width: 380 },
+    inspectorWidth: 380,
+    toastOpen: false,
+    bottomHudHeight: 48,
+  });
+  assert.equal(safeNarrowWithHud.right, 620);
+  assert.equal(safeNarrowWithHud.bottom, 756 - 64);
+  const draftRect = { x: 100, y: 620, width: 408, height: 340 };
+  const draftVp = computeFocusNodeViewport(draftRect, safeNarrowWithHud, {
+    currentZoom: 1,
+    minZoom: 0.15,
+    maxZoom: 2,
+    exitOverviewZoom: 0.85,
+    composed: false,
+    isFrame: false,
+  });
+  assert.ok(draftVp.zoom >= 0.9, `expected readable zoom >= 0.9, got ${draftVp.zoom}`);
+  const draftLeft = draftRect.x * draftVp.zoom + draftVp.x;
+  const draftRight = (draftRect.x + draftRect.width) * draftVp.zoom + draftVp.x;
+  const draftTop = draftRect.y * draftVp.zoom + draftVp.y;
+  const draftBottom = (draftRect.y + draftRect.height) * draftVp.zoom + draftVp.y;
+  assert.ok(draftLeft >= safeNarrowWithHud.left - 0.5);
+  assert.ok(draftRight <= safeNarrowWithHud.right + 0.5);
+  assert.ok(draftTop >= safeNarrowWithHud.top - 0.5);
+  assert.ok(draftBottom <= safeNarrowWithHud.bottom + 0.5);
 });
 
 test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/post-rebuild opens and post-load applyCanvasViewReplay detects offline rebuilds', async () => {

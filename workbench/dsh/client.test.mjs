@@ -1001,3 +1001,326 @@ test('entry.mjs mounts desktop menu controller persistently and wires openWorkbe
   for (const cleanup of cleanups.reverse()) cleanup?.()
   assert.equal(disposed, true)
 })
+
+test('createHostBridge locale synchronization: getLocale, setLocale, deduplicated subscribeLocale, and graceful no-op without LocaleRuntime (#285)', () => {
+  // 1. Without a host LocaleRuntime, all methods degrade cleanly without throwing
+  const bare = createHostBridge({})
+  assert.equal(bare.hostApi.getLocale(), null)
+  assert.equal(bare.hostApi.setLocale('en'), false)
+  const offBare = bare.hostApi.subscribeLocale(() => {
+    throw new Error('must not fire without locale runtime')
+  })
+  assert.equal(typeof offBare, 'function')
+  offBare()
+
+  // 2. With a real-shaped LocaleRuntime + ctx.on('locale/change'), setLocale propagates and notifications deduplicate
+  let active = 'zh'
+  const changeListeners = new Set()
+  const subscribeListeners = new Set()
+  const setCalls = []
+  const localeRuntime = {
+    getLocale: () => ({ active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 1 }),
+    getSnapshot: () => ({ active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 1 }),
+    setLocale: (id) => {
+      setCalls.push(id)
+      if (id !== active) {
+        active = id
+        const snap = { active, locales: [{ id: 'zh' }, { id: 'en' }], revision: 2 }
+        for (const fn of changeListeners) fn(snap)
+        for (const fn of subscribeListeners) fn()
+      }
+    },
+    subscribe: (fn) => {
+      subscribeListeners.add(fn)
+      return () => subscribeListeners.delete(fn)
+    },
+  }
+  const bridge = createHostBridge({
+    locale: localeRuntime,
+    onLocaleChange: (fn) => {
+      changeListeners.add(fn)
+      return () => changeListeners.delete(fn)
+    },
+  })
+
+  const observed = []
+  const off = bridge.hostApi.subscribeLocale((next) => observed.push(next))
+  assert.equal(bridge.hostApi.getLocale(), 'zh')
+
+  // Dictionary registration bumps subscribeListeners without changing active locale -> ignored
+  for (const fn of subscribeListeners) fn()
+  assert.deepEqual(observed, [])
+
+  // Switching to en fires exactly once even though both locale/change and locale.subscribe fire
+  assert.equal(bridge.hostApi.setLocale('en'), true)
+  assert.deepEqual(setCalls, ['en'])
+  assert.equal(bridge.hostApi.getLocale(), 'en')
+  assert.deepEqual(observed, ['en'])
+
+  // Switching back to zh via host event updates subscriber once
+  localeRuntime.setLocale('zh')
+  assert.deepEqual(observed, ['en', 'zh'])
+
+  // Invalid locale values are rejected cleanly
+  assert.equal(bridge.hostApi.setLocale('fr'), false)
+  assert.equal(bridge.hostApi.setLocale(''), false)
+
+  off()
+  localeRuntime.setLocale('en')
+  assert.deepEqual(observed, ['en', 'zh'], 'unsubscribed listener must not receive further updates')
+})
+
+test('dsh 0.3.0 dual-contract: remote.models.catalog() preference & 0.2.1 remote.session.modelCatalog() fallback (#292)', async () => {
+  assert.equal(DSH_THOUGHTDAG_INJECT.includes('remote.models'), false, 'remote.models must not block 0.2.1 startup')
+  assert.equal(DSH_THOUGHTDAG_INJECT.includes('uiSession.sessionStatus'), false, 'uiSession.sessionStatus must not block 0.2.1 startup')
+
+  const calls = []
+  const selectModelCalls = []
+  const sessionId = 'session-dual-model-1'
+  const session = {
+    projections: { faceOf: () => ({ getSnapshot: () => 'standard' }) },
+    getSnapshot: () => ({ openState: 'ready', running: false, removed: false }),
+    subscribe: () => () => {},
+    beginSubmission: () => ({ requestId: 'req-dual-1', abandon() {} }),
+    prompt: async () => ({ ok: true }),
+  }
+
+  let remoteModels = {
+    async catalog() {
+      calls.push('remote.models.catalog')
+      return {
+        ok: true,
+        value: {
+          groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-r1', name: 'R1' }] }],
+          default: { provider: 'deepseek', model: 'deepseek-r1', reasoningEffort: 'high' },
+        },
+      }
+    },
+  }
+  const remoteSession = {
+    async modelCatalog() {
+      calls.push('remote.session.modelCatalog')
+      return {
+        ok: true,
+        value: {
+          groups: [{ id: 'legacy', name: 'Legacy', models: [{ id: 'legacy-m1', name: 'Legacy M1' }] }],
+          default: { provider: 'legacy', model: 'legacy-m1' },
+        },
+      }
+    },
+    async selectModel(payload) {
+      selectModelCalls.push(structuredClone(payload))
+      return { ok: true }
+    },
+  }
+
+  const bridge = createHostBridge({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+      retain: () => ({ ready: Promise.resolve({ session, eventSource: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} } }), release() {} }),
+    },
+    uiSession: {},
+    layout: {},
+    getRemoteModels: () => remoteModels,
+    getRemoteSession: () => remoteSession,
+  })
+
+  // 1) dsh 0.3.0: prefers remote.models.catalog() over remote.session.modelCatalog()
+  const cat30 = await bridge.canvasExecution.getModelCatalog()
+  assert.deepEqual(cat30.default, { provider: 'deepseek', model: 'deepseek-r1', reasoningEffort: 'high' })
+  const observer = await bridge.canvasExecution.observe(sessionId, () => {})
+  await observer.submit('hi', async () => {}, undefined, [], { model: 'harness/agent', reasoningEffort: 'low', skipPresetCheck: true })
+  assert.deepEqual(selectModelCalls[0], { sessionId, provider: 'deepseek', model: 'deepseek-r1', reasoningEffort: 'low' })
+  assert.deepEqual(calls, ['remote.models.catalog', 'remote.models.catalog'])
+
+  // 2) dsh 0.2.1 fallback: remote.models absent -> falls back to remote.session.modelCatalog()
+  remoteModels = null
+  const cat21 = await bridge.canvasExecution.getModelCatalog()
+  assert.deepEqual(cat21.default, { provider: 'legacy', model: 'legacy-m1' })
+  await observer.submit('hi legacy', async () => {}, undefined, [], { reasoningEffort: 'medium', skipPresetCheck: true })
+  assert.deepEqual(selectModelCalls[1], { sessionId, provider: 'legacy', model: 'legacy-m1', reasoningEffort: 'medium' })
+  assert.deepEqual(calls, [
+    'remote.models.catalog',
+    'remote.models.catalog',
+    'remote.session.modelCatalog',
+    'remote.session.modelCatalog',
+  ])
+  observer.release()
+})
+
+test('entry.mjs non-blocking dual-contract for split uiSession.sessionStatus & remote.models: async mount, zero duplicate subscriptions, zero missed snapshots, dispose & rebind (#292)', async () => {
+  const { createDshThoughtDagPlugin } = await import('./client-src/entry.mjs')
+  const sessionId = 'sess-status-split-1'
+  const injectWaiters = new Map()
+  const cleanups = []
+  const win = { setTimeout() { return 1 }, clearTimeout() {}, addEventListener() {}, removeEventListener() {} }
+
+  const session = {
+    getSnapshot: () => ({ openState: 'ready', running: true, removed: false }),
+    subscribe: () => () => {},
+  }
+
+  // Strict Cordis-like uiSession in dsh 0.3.0: accessing uninjected .sessionStatus throws
+  const strictUiSession = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'sessionStatus') throw new Error('cannot get property "uiSession.sessionStatus" without inject')
+      return undefined
+    },
+  })
+
+  const plugin = createDshThoughtDagPlugin(
+    (name) => {
+      if (name === 'react') return { createElement() {} }
+      if (name === 'react-dom') return { createPortal(node) { return node } }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    {
+      win,
+      doc: { title: 'DeepSeek Harness', head: { querySelector: () => null, querySelectorAll: () => [], append() {} }, createElement: () => ({ setAttribute() {}, getAttribute: () => null }) },
+      storage: { getItem: () => null, setItem() {} },
+      loc: { search: '?tdPanel=off', protocol: 'http:', origin: 'http://127.0.0.1:3080' },
+      importWorkbench: () => new Promise(() => {}),
+    },
+  )
+
+  plugin.apply({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+      retain: () => ({
+        ready: Promise.resolve({
+          session,
+          eventSource: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} },
+        }),
+        release() {},
+      }),
+    },
+    uiSession: strictUiSession,
+    workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [] }) } },
+    uiWorkspace: {},
+    slots: {
+      inject(_name, fn) { cleanups.push(fn()) },
+      register() { return () => {} },
+    },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => (k) => k },
+    remote: { session: {} },
+    effect(fn) { cleanups.push(fn()) },
+    inject(deps, cb) {
+      injectWaiters.set(deps.join('+'), cb)
+    },
+  })
+
+  assert.ok(injectWaiters.has('remote+remote.models'), 'entry.mjs must register optional remote.models inject')
+  assert.ok(injectWaiters.has('uiSession+uiSession.sessionStatus'), 'entry.mjs must register optional uiSession.sessionStatus inject')
+
+  const host = win.__dshThoughtDagHost
+  assert.ok(host, 'host bridge must mount without waiting for 0.3.0 optional services')
+
+  // Observe BEFORE uiSession.sessionStatus is ready
+  const snapshots = []
+  const observer = await host.canvasExecution.observe(sessionId, (snap) => snapshots.push(snap))
+  assert.equal(snapshots.length, 1)
+  assert.equal(snapshots[0].interaction, null)
+
+  // Now dsh 0.3.0 mounts uiSession.sessionStatus asynchronously with an already-pending approval!
+  let subCount1 = 0
+  let unsubCount1 = 0
+  const listeners1 = new Set()
+  const answeredDecisions = []
+  const approval1 = {
+    key: `approval:${sessionId}:call-1`,
+    kind: 'approval',
+    sessionId,
+    toolName: 'bash',
+    callId: 'call-1',
+    reason: 'run build',
+    answerable: true,
+    async answer(decision) { answeredDecisions.push(decision) },
+  }
+  const statusSvc1 = {
+    getSnapshot: () => new Map([[sessionId, { pendingInteraction: approval1 }]]),
+    subscribe(fn) {
+      subCount1 += 1
+      listeners1.add(fn)
+      return () => {
+        unsubCount1 += 1
+        listeners1.delete(fn)
+      }
+    },
+  }
+  let disposeStatus1 = null
+  injectWaiters.get('uiSession+uiSession.sessionStatus')({
+    uiSession: { sessionStatus: statusSvc1 },
+    effect(fn) { disposeStatus1 = fn() },
+  })
+
+  assert.equal(subCount1, 1, 'must subscribe exactly once on async sub-service mount')
+  assert.equal(snapshots.length, 2, 'must immediately publish initial snapshot from late-mounted sessionStatus')
+  assert.equal(snapshots[1].interaction?.callId, 'call-1')
+  assert.equal(snapshots[1].interaction?.answerable, true)
+  await observer.answerApproval(approval1.key, 'call-1', 'allowed-once')
+  assert.deepEqual(answeredDecisions, ['allowed-once'])
+
+  // Re-triggering with the exact same service reference must not create duplicate subscriptions
+  injectWaiters.get('uiSession+uiSession.sessionStatus')({
+    uiSession: { sessionStatus: statusSvc1 },
+  })
+  assert.equal(subCount1, 1, 'same sessionStatus instance must not duplicate subscriptions')
+
+  // Dispose statusSvc1 -> observer cleanly unsubscribes and clears pending interaction
+  disposeStatus1?.()
+  assert.equal(unsubCount1, 1)
+  assert.equal(snapshots.at(-1).interaction, null)
+
+  // Mount replacement statusSvc2 -> observer re-binds cleanly and delivers new snapshot
+  let subCount2 = 0
+  let unsubCount2 = 0
+  const approval2 = {
+    key: `approval:${sessionId}:call-2`,
+    kind: 'approval',
+    sessionId,
+    toolName: 'edit',
+    callId: 'call-2',
+    reason: 'update file',
+    answerable: true,
+    async answer(decision) { answeredDecisions.push(decision) },
+  }
+  const statusSvc2 = {
+    getSnapshot: () => new Map([[sessionId, { pendingInteraction: approval2 }]]),
+    subscribe() {
+      subCount2 += 1
+      return () => { unsubCount2 += 1 }
+    },
+  }
+  injectWaiters.get('uiSession+uiSession.sessionStatus')({
+    uiSession: { sessionStatus: statusSvc2 },
+  })
+  assert.equal(subCount2, 1)
+  assert.equal(snapshots.at(-1).interaction?.callId, 'call-2')
+
+  // Async mount + dispose of remote.models in entry.mjs
+  let disposeModels = null
+  injectWaiters.get('remote+remote.models')({
+    remote: {
+      models: {
+        catalog: async () => ({
+          ok: true,
+          value: {
+            groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'ds-v3', name: 'V3' }] }],
+            default: { provider: 'deepseek', model: 'ds-v3' },
+          },
+        }),
+      },
+    },
+    effect(fn) { disposeModels = fn() },
+  })
+  const cat = await host.canvasExecution.getModelCatalog()
+  assert.deepEqual(cat.default, { provider: 'deepseek', model: 'ds-v3' })
+  disposeModels?.()
+  const catAfterDispose = await host.canvasExecution.getModelCatalog()
+  assert.deepEqual(catAfterDispose, { models: [], default: null, defaultSelection: null })
+
+  observer.release()
+  assert.equal(unsubCount2, 1)
+  for (const cleanup of cleanups.reverse()) cleanup?.()
+})

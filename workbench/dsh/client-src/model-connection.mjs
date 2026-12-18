@@ -15,7 +15,7 @@ export const MAGPIE_PROTOCOLS = Object.freeze(['openai-completions', 'openai-res
 export const MAGPIE_CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 export const MAGPIE_PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/
 export const MAGPIE_ENV_LINE_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
-export const ACCOUNT_CLIENT_VERSION = '0.2.1-rc.2'
+export const ACCOUNT_CLIENT_VERSION = '0.3.0-rc.4'
 export const WAITING_ACCOUNT_PHASES = new Set(['initializing', 'waiting-browser', 'exchanging', 'committing'])
 
 export function describeError(error) {
@@ -190,6 +190,7 @@ export function createModelConnectionController(adapter = {}) {
     getRemoteCredentials = () => null,
     getRemoteLlm = () => null,
     getRemoteAccount = () => null,
+    getRemoteModels = () => null,
     getRemoteSession = () => null,
     openRemoteStream = null,
     getModelCatalog = async () => ({ models: [] }),
@@ -332,9 +333,14 @@ export function createModelConnectionController(adapter = {}) {
     if (newlySucceeded) {
       void (async () => {
         try {
-          const remoteSession = getRemoteSession()
-          if (typeof remoteSession?.initializeDefaultModel === 'function') {
-            await remoteSession.initializeDefaultModel()
+          const remoteModels = getRemoteModels()
+          if (typeof remoteModels?.initializeDefaultModel === 'function') {
+            await remoteModels.initializeDefaultModel()
+          } else {
+            const remoteSession = getRemoteSession()
+            if (typeof remoteSession?.initializeDefaultModel === 'function') {
+              await remoteSession.initializeDefaultModel()
+            }
           }
         } catch { /* best-effort */ }
         await refresh()
@@ -368,7 +374,13 @@ export function createModelConnectionController(adapter = {}) {
         try {
           for await (const frame of stream) {
             if (stopped) break
-            applyAccountView(frame.value, { fromStream: true })
+            const rawValue = frame?.value
+            const view = rawValue && typeof rawValue === 'object' && 'state' in rawValue
+              ? rawValue.state
+              : rawValue
+            if (view) {
+              applyAccountView(view, { fromStream: true })
+            }
             try { frame.accept() } catch { /* ignore */ }
           }
         } catch { /* stream ended or unavailable */ }

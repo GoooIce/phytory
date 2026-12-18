@@ -15,6 +15,11 @@ import type {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import {
+  StageActionOverflowMenu,
+  getStageActionLabels,
+  getStageOverflowItemRole,
+} from '../components/StageActionOverflowMenu.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
 import {
@@ -29,13 +34,17 @@ import {
   GenerativeSurface,
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
-import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
   isIsolatedPanelCard,
   type SelectedVariableRef,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
+import {
+  hasGenerativeLayoutBlock,
+  isDefaultGenerativeExplorationBadge,
+  resolveDefaultGenerativeExplorationBadge,
+} from '../lib/session-stage/stage-badges.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
@@ -52,9 +61,11 @@ import {
 
 interface StageSurfaceRenderContext {
   cardId: string;
+  cardTitle?: string | null;
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
+  isStreaming?: boolean;
   workspaceId: string | null;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
@@ -504,30 +515,7 @@ function StageExtensionBlockRenderer({
   block: ReportStageBlock;
   locale: WorkbenchLocale;
 }) {
-  const registeredBlocks = useDomainComposedViewBlocks();
   const extType = block.extensionType ?? '';
-  const descriptor = registeredBlocks.find((item) => item.extensionType === extType);
-
-  if (descriptor) {
-    const Renderer = descriptor.component;
-    return (
-      <div
-        className="wb-report-extension-block"
-        data-report-extension-type={extType}
-      >
-        <Renderer
-          id={block.id}
-          kind={block.kind}
-          title={block.title}
-          markdown={block.markdown}
-          source={block.source}
-          payload={block.payload}
-          readOnly
-        />
-      </div>
-    );
-  }
-
   const fallbackMarkdown = block.markdown
     || (locale === 'en'
       ? `Extension block "${extType || 'unknown'}" is not registered; safely rendered as text summary.`
@@ -537,6 +525,26 @@ function StageExtensionBlockRenderer({
       <SafeMarkdownView text={fallbackMarkdown} />
     </div>
   );
+}
+
+function normalizeStageHeadingText(title?: string | null): string {
+  return typeof title === 'string' ? title.trim().replace(/\s+/g, ' ') : '';
+}
+
+export function shouldRenderStageBlockTitle(
+  block: Pick<ReportStageBlock, 'kind' | 'title'>,
+  cardTitle?: string | null,
+): boolean {
+  const blockHeading = normalizeStageHeadingText(block.title);
+  if (!blockHeading) return false;
+  if (block.kind === 'chart') return false;
+  if (block.kind === 'generative_layout') {
+    const parentHeading = normalizeStageHeadingText(cardTitle);
+    if (parentHeading && blockHeading === parentHeading) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function StageBlockSurfaceSlot({
@@ -634,7 +642,7 @@ function StageBlockSurfaceSlot({
           : '生成式探索块未通过视图校验，已安全回退。');
       body = (
         <GenerativeSurface
-          source={{ kind: 'phytory-ui', code, isStreaming: false }}
+          source={{ kind: 'phytory-ui', code, isStreaming: ctx.isStreaming === true }}
           locale={ctx.locale}
           readOnly={ctx.readOnly}
           workspaceId={ctx.workspaceId}
@@ -662,7 +670,7 @@ function StageBlockSurfaceSlot({
       data-report-block-id={block.id}
       data-report-block-kind={block.kind}
     >
-      {block.title && block.kind !== 'chart' ? (
+      {shouldRenderStageBlockTitle(block, ctx.cardTitle) ? (
         <h3 className="wb-report-block-title">{block.title}</h3>
       ) : null}
       {body}
@@ -703,10 +711,12 @@ export function dispatchReportStageSurfaceIntent(
  */
 export function ReportStageBlocksSurface({
   cardId,
+  cardTitle = null,
   blocks,
   focused = false,
   locale = 'zh',
   readOnly = false,
+  isStreaming = false,
   workspaceId = null,
   selectedRows = [],
   onToggleRow,
@@ -723,10 +733,12 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent,
 }: {
   cardId: string;
+  cardTitle?: string | null;
   blocks: readonly ReportStageBlock[];
   focused?: boolean;
   locale?: WorkbenchLocale;
   readOnly?: boolean;
+  isStreaming?: boolean;
   workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
@@ -783,9 +795,11 @@ export function ReportStageBlocksSurface({
 
   const surfaceCtx: StageSurfaceRenderContext = {
     cardId,
+    cardTitle,
     focused,
     locale,
     readOnly: stageHostBinding.readOnly,
+    isStreaming,
     workspaceId: stageHostBinding.workspaceId,
     canDispatchIntent: stageHostBinding.canDispatchIntent,
     selectedRows,
@@ -853,7 +867,16 @@ export function resolveCardBlocks(
 
 export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale): string {
   const isEn = locale === 'en';
-  if (card.badge && card.badge.trim()) return card.badge.trim();
+  const trimmed = typeof card.badge === 'string' ? card.badge.trim() : '';
+  if (trimmed) {
+    if (isDefaultGenerativeExplorationBadge(trimmed)) {
+      return resolveDefaultGenerativeExplorationBadge(locale);
+    }
+    return trimmed;
+  }
+  if (hasGenerativeLayoutBlock(card)) {
+    return resolveDefaultGenerativeExplorationBadge(locale);
+  }
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
   if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
@@ -875,6 +898,7 @@ export interface ReportStageCardProps {
   canSendToCanvas?: boolean;
   sentCanvasNodeId?: string | null;
   loading?: boolean;
+  isStreaming?: boolean;
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   sharedFilters?: Record<string, ReportFilterValue>;
@@ -892,6 +916,7 @@ export interface ReportStageCardProps {
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
   onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
+  onEnterPresentation?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
   onTogglePin: (card: ReportStageCard) => void;
@@ -925,6 +950,7 @@ export function ReportStageCard({
   canSendToCanvas = true,
   sentCanvasNodeId = null,
   loading = false,
+  isStreaming = false,
   error = null,
   activeFilters,
   sharedFilters,
@@ -942,6 +968,7 @@ export function ReportStageCard({
   onUndoViewRevision,
   onRedoViewRevision,
   onSaveToWorkspaceViews,
+  onEnterPresentation,
   onFocus,
   onCite,
   onTogglePin,
@@ -955,11 +982,12 @@ export function ReportStageCard({
   onIsolatedPanelReturn,
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
+  const actionLabels = getStageActionLabels(locale);
+  const overflowItemRole = getStageOverflowItemRole();
   const badgeLabel = badgeTextForCard(card, locale);
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
-  const isCompactSpan = resolvedSpan === 'compact';
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -1042,6 +1070,10 @@ export function ReportStageCard({
                 : undefined
           }
           onTogglePresentation={() => {
+            if (onEnterPresentation) {
+              onEnterPresentation(card);
+              return;
+            }
             workbenchPanelCoordinator.toggleStagePresentation(workspaceId, { reportId: card.id });
           }}
         />
@@ -1051,7 +1083,7 @@ export function ReportStageCard({
 
   return (
     <article
-      className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
+      className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}${isStreaming ? ' is-streaming' : ''}`}
       data-report-stage-card={card.id}
       data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
@@ -1059,11 +1091,17 @@ export function ReportStageCard({
       data-report-card-pinned={pinned ? 'true' : 'false'}
       data-report-card-stale={card.stale ? 'true' : 'false'}
       data-report-card-status={card.status}
+      data-report-card-streaming={isStreaming ? 'true' : undefined}
     >
       {/* Band 1: single-line nowrap badge + subtle pin indicator + optional non-blocking stale pill */}
       <div className="wb-report-stage-card-head">
         <div className="wb-report-stage-card-badges">
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {isStreaming ? (
+            <span className="wb-report-streaming-pill" data-report-streaming-pill="">
+              {isEn ? 'Streaming…' : '流式生成中…'}
+            </span>
+          ) : null}
           {card.viewId ? (
             <span
               className="wb-report-stage-chip wb-report-view-version-pill"
@@ -1074,7 +1112,7 @@ export function ReportStageCard({
                   : '1/1'
               }
             >
-              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'}`}
             </span>
           ) : null}
           {pinned ? (
@@ -1092,48 +1130,6 @@ export function ReportStageCard({
                 : (isEn ? 'Raw missing' : '含缺失码')}
             </span>
           ) : null}
-        </div>
-        <div className="wb-report-view-controls">
-          {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
-            <>
-              <button
-                type="button"
-                className="wb-report-foot-btn"
-                data-report-view-undo={card.viewId}
-                disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
-                onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
-              >
-                {isEn ? 'Undo' : '回退上一版'}
-              </button>
-              {viewVersionMeta.canRedo && onRedoViewRevision ? (
-                <button
-                  type="button"
-                  className="wb-report-foot-btn"
-                  data-report-view-redo={card.viewId}
-                  onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
-                >
-                  {isEn ? 'Redo' : '下一版'}
-                </button>
-              ) : null}
-            </>
-          ) : null}
-          {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-            <button
-              type="button"
-              className={`wb-report-foot-btn${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
-              data-report-save-view={card.viewId ?? card.id}
-              disabled={!workspaceId || viewVersionMeta?.saving === true}
-              onClick={() => onSaveToWorkspaceViews(card)}
-            >
-              {viewVersionMeta?.saving
-                ? (isEn ? 'Saving…' : '保存中…')
-                : viewVersionMeta?.isSaved
-                  ? (isEn ? 'Saved View' : '已保存视图')
-                  : viewVersionMeta?.hasSavedBefore
-                    ? (isEn ? 'Update Workspace View' : '更新工作区视图')
-                    : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
-            </button>
-          ) : null}
           {card.stale ? (
             <button
               type="button"
@@ -1145,6 +1141,124 @@ export function ReportStageCard({
               {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
             </button>
           ) : null}
+        </div>
+        <div className="wb-stage-card-actions" data-stage-card-actions={card.id}>
+          <button
+            type="button"
+            className={`wb-report-foot-btn${cited ? ' is-active' : ''}`}
+            data-stage-primary-action="cite"
+            data-report-card-cite={card.id}
+            aria-pressed={cited}
+            onClick={() => onCite(card)}
+          >
+            {actionLabels.cite({ cited })}
+          </button>
+          <button
+            type="button"
+            className="wb-report-foot-btn"
+            data-stage-primary-action="focus"
+            data-report-card-focus={card.id}
+            onClick={() => onFocus(card)}
+          >
+            {actionLabels.focus}
+          </button>
+          <StageActionOverflowMenu
+            menuKey={card.id}
+            locale={locale}
+            triggerDataProps={{ 'data-report-card-more': card.id }}
+          >
+            <button
+              type="button"
+              role={overflowItemRole}
+              className={`wb-stage-overflow-item${pinned ? ' is-active' : ''}`}
+              data-report-card-pin={card.id}
+              aria-pressed={pinned}
+              onClick={() => onTogglePin(card)}
+            >
+              {actionLabels.pin(pinned)}
+            </button>
+            {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+              <button
+                type="button"
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
+                data-report-save-view={card.viewId ?? card.id}
+                disabled={!workspaceId || viewVersionMeta?.saving === true}
+                onClick={() => onSaveToWorkspaceViews(card)}
+              >
+                {actionLabels.saveView({
+                  saving: viewVersionMeta?.saving === true,
+                  isSaved: viewVersionMeta?.isSaved === true,
+                  hasSavedBefore: viewVersionMeta?.hasSavedBefore === true,
+                })}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              role={overflowItemRole}
+              className={`wb-stage-overflow-item${sentCanvasNodeId ? ' is-active' : ''}`}
+              data-report-card-send-canvas={card.id}
+              data-report-card-sent-node={sentCanvasNodeId ?? undefined}
+              disabled={!canSendToCanvas}
+              onClick={() => {
+                if (sentCanvasNodeId && onOpenCanvasNode) {
+                  onOpenCanvasNode(sentCanvasNodeId);
+                  return;
+                }
+                onSendToCanvas(card);
+              }}
+            >
+              {actionLabels.sendToCanvas(Boolean(sentCanvasNodeId))}
+            </button>
+            {card.kind === 'workspace_progress' && onViewInCanvas ? (
+              <button
+                type="button"
+                role={overflowItemRole}
+                className="wb-stage-overflow-item"
+                data-report-card-view-canvas={card.id}
+                onClick={onViewInCanvas}
+              >
+                {actionLabels.viewOnCanvas}
+              </button>
+            ) : null}
+            {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+              <>
+                <button
+                  type="button"
+                  role={overflowItemRole}
+                  className="wb-stage-overflow-item"
+                  data-report-view-undo={card.viewId}
+                  disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
+                  onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                >
+                  {actionLabels.rollback(false)}
+                </button>
+                {viewVersionMeta.canRedo && onRedoViewRevision ? (
+                  <button
+                    type="button"
+                    role={overflowItemRole}
+                    className="wb-stage-overflow-item"
+                    data-report-view-redo={card.viewId}
+                    onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                  >
+                    {actionLabels.redo}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            {onEnterPresentation ? (
+              <button
+                type="button"
+                role={overflowItemRole}
+                className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
+                data-report-card-presentation={card.id}
+                aria-pressed={presentationMode}
+                onClick={() => onEnterPresentation(card)}
+              >
+                {actionLabels.presentation(presentationMode)}
+              </button>
+            ) : null}
+          </StageActionOverflowMenu>
         </div>
       </div>
 
@@ -1179,10 +1293,12 @@ export function ReportStageCard({
         ) : hasContent ? (
           <ReportStageBlocksSurface
             cardId={card.id}
+            cardTitle={card.title}
             blocks={blocks}
             focused={false}
             locale={locale}
-            readOnly={presentationMode}
+            readOnly={presentationMode || isStreaming}
+            isStreaming={isStreaming}
             workspaceId={workspaceId}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}
@@ -1206,125 +1322,6 @@ export function ReportStageCard({
           <p className="wb-report-inline-error" role="alert">{error}</p>
         ) : null}
       </div>
-
-      {/* Band 4: hairline-separated quiet footer action strip (compact 4-col cards fold secondary actions into overflow menu) */}
-      <footer className={`wb-report-stage-card-foot${isCompactSpan ? ' is-compact' : ''}`}>
-        <button
-          type="button"
-          className="wb-report-foot-btn"
-          data-report-card-focus={card.id}
-          onClick={() => onFocus(card)}
-        >
-          {isCompactSpan ? (isEn ? 'Focus' : '聚焦') : (isEn ? 'Focus' : '聚焦展开')}
-        </button>
-        <button
-          type="button"
-          className={`wb-report-foot-btn${cited ? ' is-active' : ''}`}
-          data-report-card-cite={card.id}
-          aria-pressed={cited}
-          onClick={() => onCite(card)}
-        >
-          {cited
-            ? (isEn ? 'Cited' : '已引用')
-            : isCompactSpan
-              ? (isEn ? 'Cite' : '引用')
-              : (isEn ? 'Cite in chat' : '引用到右侧')}
-        </button>
-        {isCompactSpan ? (
-          <details className="wb-report-card-overflow" data-report-card-more={card.id}>
-            <summary
-              className="wb-report-foot-btn wb-report-foot-more"
-              aria-label={isEn ? 'More card actions' : '更多卡片操作'}
-            >
-              ⋯
-            </summary>
-            <div className="wb-report-card-overflow-menu" role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                className={`wb-report-overflow-item${pinned ? ' is-active' : ''}`}
-                data-report-card-pin={card.id}
-                aria-pressed={pinned}
-                onClick={() => onTogglePin(card)}
-              >
-                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin' : '置顶')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={`wb-report-overflow-item${sentCanvasNodeId ? ' is-active' : ''}`}
-                data-report-card-send-canvas={card.id}
-                data-report-card-sent-node={sentCanvasNodeId ?? undefined}
-                disabled={!canSendToCanvas}
-                onClick={() => {
-                  if (sentCanvasNodeId && onOpenCanvasNode) {
-                    onOpenCanvasNode(sentCanvasNodeId);
-                    return;
-                  }
-                  onSendToCanvas(card);
-                }}
-              >
-                {sentCanvasNodeId
-                  ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
-                  : (isEn ? 'Send to Canvas' : '发送到画布')}
-              </button>
-              {card.kind === 'workspace_progress' && onViewInCanvas ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-report-overflow-item"
-                  data-report-card-view-canvas={card.id}
-                  onClick={onViewInCanvas}
-                >
-                  {isEn ? 'View on Canvas' : '在画布查看'}
-                </button>
-              ) : null}
-            </div>
-          </details>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={`wb-report-foot-btn${pinned ? ' is-active' : ''}`}
-              data-report-card-pin={card.id}
-              aria-pressed={pinned}
-              onClick={() => onTogglePin(card)}
-            >
-              {pinned
-                ? (isEn ? 'Unpin' : '取消置顶')
-                : (isEn ? 'Pin' : '置顶')}
-            </button>
-            <button
-              type="button"
-              className={`wb-report-foot-btn${sentCanvasNodeId ? ' is-active' : ''}`}
-              data-report-card-send-canvas={card.id}
-              data-report-card-sent-node={sentCanvasNodeId ?? undefined}
-              disabled={!canSendToCanvas}
-              onClick={() => {
-                if (sentCanvasNodeId && onOpenCanvasNode) {
-                  onOpenCanvasNode(sentCanvasNodeId);
-                  return;
-                }
-                onSendToCanvas(card);
-              }}
-            >
-              {sentCanvasNodeId
-                ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
-                : (isEn ? 'Send to Canvas' : '发送到画布')}
-            </button>
-            {card.kind === 'workspace_progress' && onViewInCanvas ? (
-              <button
-                type="button"
-                className="wb-report-foot-btn wb-report-foot-btn--accent"
-                data-report-card-view-canvas={card.id}
-                onClick={onViewInCanvas}
-              >
-                {isEn ? 'View on Canvas' : '在画布查看'}
-              </button>
-            ) : null}
-          </>
-        )}
-      </footer>
     </article>
   );
 }

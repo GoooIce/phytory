@@ -27,9 +27,6 @@ interface P2Harness {
     auxHeaderZh: string;
     auxHeaderEn: string;
   };
-  runDomainModeScenarios: () => {
-    builtinPopoverHtml: string;
-  };
   runSessionChatScenarios: () => {
     hostTitleSyncedHtml: string;
     unsyncedLocalTitleHtml: string;
@@ -63,7 +60,6 @@ const harnessPromise = (async () => {
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
       import { clampContextMenuPosition } from './context-menu-layout.ts';
-      import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
@@ -212,20 +208,6 @@ const harnessPromise = (async () => {
         });
       }
 
-      export function runDomainModeScenarios() {
-        const builtinPopoverHtml = renderToStaticMarkup(
-          React.createElement(DomainModePresetSelector, {
-            scope: 'toolbar',
-            value: 'standard',
-            presets: [],
-            locale: 'zh',
-            defaultOpen: true,
-            onSelect: () => {},
-          }),
-        );
-        return { builtinPopoverHtml };
-      }
-
       export function runSessionChatScenarios() {
         return withFakeHostEnv({ withDesktop: false }, () => {
           clearDomainExtensions();
@@ -244,7 +226,7 @@ const harnessPromise = (async () => {
               hostSessionMeta: { id: 'sess-persist-1', title: '宿主真实标题' },
               titleSyncStatus: 'synced',
             });
-            hostTitleSyncedHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            hostTitleSyncedHtml = withWorkbenchPatch({}, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -263,7 +245,7 @@ const harnessPromise = (async () => {
               titleSyncStatus: 'local-only',
               titleSyncError: 'host rename unavailable',
             });
-            unsyncedLocalTitleHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            unsyncedLocalTitleHtml = withWorkbenchPatch({}, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -281,7 +263,7 @@ const harnessPromise = (async () => {
               sending: true,
               confirmNewWhileStreaming: true,
             });
-            streamingGuardHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            streamingGuardHtml = withWorkbenchPatch({}, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -293,7 +275,7 @@ const harnessPromise = (async () => {
               ),
             );
 
-            composerStandardHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            composerStandardHtml = withWorkbenchPatch({}, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -443,14 +425,27 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.doesNotMatch(out.allHtml, /data-settings-category-tab="packs"/);
   assert.match(out.allHtml, /data-settings-category-tab="all"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-settings-category-tab="all"/);
   for (const section of [
-    'models', 'auto-titling', 'card-interactive-view', 'workspace-conventions',
-    'roles', 'keys', 'execution-budget', 'notifications', 'appearance',
-    'data', 'tutorial', 'diagnostics', 'desktop-release', 'brand',
+    'models', 'auto-titling', 'fast-decision-engine', 'workspace-conventions',
+    'keys', 'notifications', 'appearance',
+    'data', 'diagnostics', 'desktop-release', 'brand',
   ]) {
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
   }
+  assert.doesNotMatch(out.allHtml, /data-settings-section="card-interactive-view"/);
+  assert.doesNotMatch(out.allHtml, /data-auto-title-audit|data-card-view-audit|data-card-view-toggle|刷新用量|脱敏决策状态|脱敏状态与/);
   assert.doesNotMatch(out.allHtml, /data-settings-section="desktop-domain-packs"/);
   assert.doesNotMatch(out.allHtml, /data-settings-open-tutorial|打开教程导览画布/);
+  // ADR-0037 / #274: retired tutorial, roles, execution-budget cards and duplicate theme <select> are removed
+  for (const retired of ['tutorial', 'roles', 'execution-budget']) {
+    assert.doesNotMatch(
+      out.allHtml,
+      new RegExp(`data-settings-section="${retired}"`),
+      `retired Settings section "${retired}" must be removed`,
+    );
+  }
+  assert.doesNotMatch(out.allHtml, /data-tutorial-toggle|data-role-select|data-budget-max-calls|data-budget-deadline-secs|data-theme-select=/);
+  assert.match(out.allHtml, /data-settings-theme-grid=""/);
+  assert.match(out.allHtml, /class="wb-settings-col"/);
 
   // #252 / F6: Pure navigation jump filler cards holding zero configuration state (演示 / 会话导入) are removed
   for (const [tabLabel, html] of [
@@ -470,26 +465,31 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="models"/);
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="keys"/);
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="workspace-conventions"/);
-  assert.match(out.modelsWorkspaceHtml, /data-settings-section="roles"/);
-  assert.match(out.modelsWorkspaceHtml, /data-settings-section="execution-budget"/);
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="auto-titling"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="roles"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="execution-budget"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="appearance"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="diagnostics"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="desktop-release"/);
 
   assert.match(out.appearanceHtml, /data-settings-section="appearance"/);
-  assert.match(out.appearanceHtml, /data-settings-section="tutorial"/);
+  assert.match(out.appearanceHtml, /data-settings-section="notifications"/);
+  assert.match(out.appearanceHtml, /data-settings-section="data"/);
+  assert.doesNotMatch(out.appearanceHtml, /data-settings-section="tutorial"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="diagnostics"/);
 
-  assert.match(out.advancedHtml, /data-settings-section="card-interactive-view"/);
+  assert.match(out.advancedHtml, /data-settings-section="fast-decision-engine"/);
   assert.match(out.advancedHtml, /data-settings-section="diagnostics"/);
   assert.match(out.advancedHtml, /data-settings-section="desktop-release"/);
+  assert.doesNotMatch(out.advancedHtml, /data-settings-section="card-interactive-view"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="appearance"/);
-  // CardInteractiveViewSettingsCard folds probe & ledger in collapsed <details> by default
-  assert.match(out.advancedHtml, /<details[^>]*data-card-view-advanced-details=""/);
-  assert.doesNotMatch(out.advancedHtml, /<details[^>]*open[^>]*data-card-view-advanced-details=""/);
+  // FastDecisionEngineSettingsCard exposes strategy/model/fallback directly and folds optional standalone LAN endpoint in collapsed <details> by default
+  assert.match(out.advancedHtml, /data-fast-decision-strategy-group=""/);
+  assert.match(out.advancedHtml, /data-fast-decision-fallback-model-select=""/);
+  assert.match(out.advancedHtml, /<details[^>]*data-fast-decision-custom-endpoint-disclosure=""/);
+  assert.doesNotMatch(out.advancedHtml, /<details[^>]*open[^>]*data-fast-decision-custom-endpoint-disclosure=""/);
 
   // 3. openSettingsSection('desktop-release') deep-link state & focused section marker
   assert.deepEqual(out.deepLinkState, {
@@ -503,27 +503,22 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.doesNotMatch(out.allHtml, /data-operation-condense|data-operation-fanout|压缩到 chat|分叉到 chat/);
   assert.doesNotMatch(out.allHtml, /data-release-notes|2026-10-24|W1|W5/);
   assert.doesNotMatch(out.allHtml, /查看只读轨迹/);
-  assert.match(out.allHtml, /工作区报表台/);
-  assert.match(out.allHtml, /线性对话/);
+  assert.doesNotMatch(out.allHtml, /执行模式|PTC 模式|极简模式|创造模式/);
   assert.doesNotMatch(
     out.allHtml,
     /Judge provider|dsh host|harness extraContext|大屏风格|大屏态|ctx\.llm|\/v1\/decisions|\/v1\/systemone|API 模型未用于原生对话/,
   );
 
-  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards,
-  //    and #252 / F6 responsive min(100%, 360px) track + min-width: 0 + narrow container padding
-  //    prevents 375px horizontal overflow
+  // 5. ADR-0037 S4: .wb-settings-grid uses 2 independent .wb-settings-col stacks so tall cards
+  //    never leave vertical row-track holes under short siblings, collapsing cleanly to 1 column at <=760px
   const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
   assert.match(css, /\.wb-settings-grid\s*\{[^}]*align-items:\s*start;/);
-  assert.doesNotMatch(
-    css,
-    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*360px\s*,/,
-    '.wb-settings-grid must not hardcode rigid 360px minimum column width',
-  );
+  assert.match(css, /\.wb-settings-grid\s*\{[^}]*grid-template-columns:\s*repeat\(\s*2\s*,\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\);/);
+  assert.match(css, /\.wb-settings-col\s*\{[^}]*\bflex-col\b/);
   assert.match(
     css,
-    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*360px\s*\)\s*,\s*1fr\s*\)/,
-    '.wb-settings-grid must bound track minimum to min(100%, 360px) for < 420px narrow viewports',
+    /@container\s+wb-settings\s*\(\s*max-width:\s*760px\s*\)\s*\{[\s\S]*?\.wb-settings-grid\s*\{[^}]*grid-template-columns:\s*minmax\(\s*0\s*,\s*1fr\s*\);/,
+    '.wb-settings-grid must collapse to single column inside @container wb-settings (max-width: 760px)',
   );
   assert.match(
     css,
@@ -600,18 +595,12 @@ test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and om
   assert.match(css, /\.wb-agent-activity-label\s*\{[^}]*truncate/);
 });
 
-test('#F11 DomainModePresetSelector renders clean built-in 4-preset group and clamps built-in copy to 1 line', async () => {
-  const harness = await harnessPromise;
-  const out = harness.runDomainModeScenarios();
-
-  assert.match(out.builtinPopoverHtml, /data-domain-mode-group="builtin"/);
-  assert.doesNotMatch(out.builtinPopoverHtml, /data-domain-mode-group="domain"/);
-  assert.match(out.builtinPopoverHtml, /wb-dm-option-desc is-single-line/);
-});
-
-test('#F11 SessionChatPane uses host-truth session titles without dead lock icon, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
+test('#F11 / ADR-0037 SessionChatPane uses host-truth session titles without dead lock icon, omits retired execution mode selector, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
   const harness = await harnessPromise;
   const out = harness.runSessionChatScenarios();
+
+  // ADR-0037 / #274: DomainModePresetSelector & first-turn lock bar must not render in SessionChatPane
+  assert.doesNotMatch(out.composerStandardHtml, /data-domain-mode-trigger|data-session-preset-select|data-session-preset-locked|执行模式|PTC 模式|极简模式|创造模式/);
 
   // 1. Q10=A: Host metadata is the single title source of truth; unconsumed lock icon is removed; unsynced fallback shows explicit status
   assert.match(out.hostTitleSyncedHtml, /宿主真实标题/);
@@ -678,4 +667,48 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   assert.match(menuSrc, /notify\('info',\s*copy\.toastCopied\)/);
   assert.equal(getCanvasCopy('zh').contextMenu.toastCopied, '已复制到剪贴板');
   assert.equal(getCanvasCopy('en').contextMenu.toastCopied, 'Copied to clipboard');
+});
+
+test('S2 (#272 / #275): Fast Decision Engine optional LAN endpoint <details> chevron rotates on [open] via direct > summary', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runSettingsScenarios();
+
+  // Rendered Settings markup contains endpoint disclosure with its own direct <summary> chevron
+  assert.match(
+    out.advancedHtml,
+    /<details[^>]*class="wb-card-view-disclosure"[^>]*><summary class="wb-card-view-disclosure-summary">[\s\S]*?wb-card-view-disclosure-chevron[\s\S]*?<\/summary>/,
+  );
+
+  const rawCss = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
+
+  let rotatesDisclosureDirect = false;
+  const leakyDescendantSelectors: string[] = [];
+
+  for (const match of css.matchAll(leafRuleRe)) {
+    const selectorGroup = match[1].trim();
+    const body = match[2];
+    if (!/transform\s*:\s*rotate\(\s*90deg\s*\)|rotate\s*:\s*90deg\b/i.test(body)) continue;
+
+    for (const rawSel of selectorGroup.split(',')) {
+      const sel = rawSel.trim().replace(/\s+/g, ' ');
+      if (/\.wb-card-view-disclosure\[open\]\s*>\s*summary\b[\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
+        rotatesDisclosureDirect = true;
+      } else if (/\.wb-card-view-disclosure\[open\][\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
+        leakyDescendantSelectors.push(sel);
+      }
+    }
+  }
+
+  assert.equal(
+    rotatesDisclosureDirect,
+    true,
+    'expected .wb-card-view-disclosure[open] > summary .wb-card-view-disclosure-chevron to rotate 90deg',
+  );
+  assert.deepEqual(
+    leakyDescendantSelectors,
+    [],
+    `.wb-card-view-disclosure[open] must scope chevron rotation through direct "> summary": ${leakyDescendantSelectors.join(', ')}`,
+  );
 });

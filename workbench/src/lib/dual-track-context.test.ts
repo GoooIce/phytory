@@ -316,7 +316,7 @@ test('Slice 1B: hasAncestorContext & wireReferenceToFollowUp stop at output-cita
     nodes: [
       { id: 'root', data: { kind: 'thought', question: '最早祖先', response: '最早祖先回答' } },
       { id: 'mid', data: { kind: 'thought', question: '中间节点', response: '中间节点回答' } },
-      { id: 'leaf', data: { kind: 'thought', question: '截断后的下游节点', response: '下游回答' } },
+      { id: 'leaf', data: { kind: 'thought', question: '截断后的下游节点', response: '下游回答', dshSessionId: 'sess-leaf' } },
     ],
     edges: [
       { id: 'e-r-m', source: 'root', target: 'mid', data: { contextPassMode: 'session-carry' } },
@@ -984,10 +984,11 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
         const fanInId = openFanInDraft(['p-normal', 'p-other'], { initialGoal: '综合对比两分支' });
         const fanInDraftHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: fanInId }));
 
-        // 4. Incompatible preset while in session-carry -> explicit blocked banner
-        const mismatchId = openBranchDraft('p-normal', { initialGoal: '切换不兼容模式测试' });
-        useWorkbench.getState().updateNodeData(mismatchId, { dshPreset: 'science-review' }, false);
+        // 4. Legacy non-standard parent session while draft defaults to standard -> explicit blocked banner
+        const mismatchId = openBranchDraft('p-normal', { initialGoal: '历史不兼容父会话测试' });
+        useWorkbench.getState().updateNodeData('p-normal', { dshPreset: 'science-review' }, false);
         const blockedPresetHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: mismatchId }));
+        useWorkbench.getState().updateNodeData('p-normal', { dshPreset: 'standard' }, false);
 
         // 5. Smart Zone >= 150k parent in session-carry -> non-blocking advisory, Send stays enabled
         const overDraftId = openBranchDraft('p-over', { initialGoal: '继续长会话提问' });
@@ -1118,12 +1119,16 @@ test('resolveDraftPassModeState derives canonical carryable-parent and effective
     isPeerFanIn: boolean;
     primaryParentId: string | undefined;
     canSessionCarry: boolean;
+    parentStaticallyMissingSession: boolean;
+    canSelectSessionCarry: boolean;
     effectivePassMode: 'session-carry' | 'output-citation' | null;
   };
 
   const graph = decodeGraph({
     nodes: [
-      { id: 't-live', data: { kind: 'thought', question: '活节点', response: '回答' } },
+      { id: 't-live', data: { kind: 'thought', question: '活节点', response: '回答', dshSessionId: 'sess-live' } },
+      { id: 't-no-session', data: { kind: 'thought', question: '静态无会话节点', response: '回放回答' } },
+      { id: 't-running', data: { kind: 'thought', question: '运行中节点', response: '', dshTurnState: 'running' } },
       { id: 't-archived', data: { kind: 'thought', question: '归档节点', response: '回答', archived: true } },
       { id: 'file-1', data: { kind: 'file', question: 'doc.pdf', workspacePath: 'docs/doc.pdf' } },
       { id: 'exc-1', data: { kind: 'note', question: '摘录', researchExcerpt: { kind: 'pdf-text', sourceNodeId: 'file-1' } } },
@@ -1134,10 +1139,18 @@ test('resolveDraftPassModeState derives canonical carryable-parent and effective
   // Root draft -> null
   assert.deepEqual(
     resolveDraftPassModeState({ intent: 'root', sourceNodeIds: [] }, graph.nodes),
-    { isPeerFanIn: false, primaryParentId: undefined, primaryParent: undefined, canSessionCarry: false, effectivePassMode: null },
+    {
+      isPeerFanIn: false,
+      primaryParentId: undefined,
+      primaryParent: undefined,
+      canSessionCarry: false,
+      parentStaticallyMissingSession: false,
+      canSelectSessionCarry: false,
+      effectivePassMode: null,
+    },
   );
 
-  // Single carryable thought parent -> session-carry by default, respects explicit output-citation
+  // Single carryable thought parent with host session -> session-carry by default, respects explicit output-citation
   const carryState = resolveDraftPassModeState(
     { intent: 'branch', sourceNodeIds: ['t-live', 'file-1'], branchParentNodeId: 't-live' },
     graph.nodes,
@@ -1145,7 +1158,29 @@ test('resolveDraftPassModeState derives canonical carryable-parent and effective
   assert.equal(carryState.isPeerFanIn, false);
   assert.equal(carryState.primaryParentId, 't-live');
   assert.equal(carryState.canSessionCarry, true);
+  assert.equal(carryState.parentStaticallyMissingSession, false);
+  assert.equal(carryState.canSelectSessionCarry, true);
   assert.equal(carryState.effectivePassMode, 'session-carry');
+
+  // Static missing-session thought parent -> shows toggle group (canSessionCarry=true) but disables session-carry & defaults to output-citation
+  const noSessionState = resolveDraftPassModeState(
+    { intent: 'branch', sourceNodeIds: ['t-no-session'], branchParentNodeId: 't-no-session' },
+    graph.nodes,
+  );
+  assert.equal(noSessionState.canSessionCarry, true);
+  assert.equal(noSessionState.parentStaticallyMissingSession, true);
+  assert.equal(noSessionState.canSelectSessionCarry, false);
+  assert.equal(noSessionState.effectivePassMode, 'output-citation');
+
+  // Running thought parent without session yet -> stays session-carry eligible
+  const runningState = resolveDraftPassModeState(
+    { intent: 'branch', sourceNodeIds: ['t-running'], branchParentNodeId: 't-running' },
+    graph.nodes,
+  );
+  assert.equal(runningState.canSessionCarry, true);
+  assert.equal(runningState.parentStaticallyMissingSession, false);
+  assert.equal(runningState.canSelectSessionCarry, true);
+  assert.equal(runningState.effectivePassMode, 'session-carry');
 
   const explicitCite = resolveDraftPassModeState(
     { intent: 'branch', sourceNodeIds: ['t-live'], branchParentNodeId: 't-live', contextPassMode: 'output-citation' },
