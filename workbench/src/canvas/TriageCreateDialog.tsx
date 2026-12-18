@@ -6,6 +6,7 @@ import {
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { intakeTriageApi } from '../lib/phytory-triage-client.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import { buildTriageIntakeThoughtDraft } from '../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { spawnPrefilledWorkItemThoughtDraftOnStore } from '../lib/phytory-writeback.ts';
@@ -63,6 +64,16 @@ export function TriageCreateDialog() {
     setBusy(true);
     setError(null);
     try {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: phytoryWorkspaceId,
+        action: 'triage',
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          setError(initGate.error);
+        }
+        return;
+      }
       const res = await intakeTriageApi(phytoryWorkspaceId, {
         title: cleanTitle,
         body: body.trim(),

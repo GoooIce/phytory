@@ -307,6 +307,7 @@ export interface SaveStageArtifactOverride {
   entry?: string | null;
   revision?: number | null;
   hash?: string | null;
+  sourceScopeId?: string | null;
 }
 
 export interface SaveStageViewResult {

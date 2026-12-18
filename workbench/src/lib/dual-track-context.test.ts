@@ -1412,15 +1412,40 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 
-  // 3) Explicit /handoff on uninitialized workspace MUST still gate on .phytory/
+  // 3) Explicit /handoff and /to-spec on uninitialized external workspace route through unified on-demand `.phytory/` confirmation (cancel aborts with zero disk writes) (#297)
+  const { usePhytoryInitConfirmStore } = await import('./phytory-init-gate.ts');
+  t.after(() => {
+    usePhytoryInitConfirmStore.getState().reset();
+  });
+
   const handoffDraftId = openThoughtDraft();
-  const handoffRes = await executeDraftSubmitWithGates({
+  const handoffPromise = executeDraftSubmitWithGates({
     nodeId: handoffDraftId,
     text: '/handoff 整理阶段交接',
     preset: 'standard',
     effectiveWorkspaceId: 'ws-external-uninit',
   });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null, 'concrete uninitialized workspace uses lightweight confirm, not heavy workspaceInitPrompt');
+  assert.equal(usePhytoryInitConfirmStore.getState().pending?.workspaceId, 'ws-external-uninit');
+  assert.equal(usePhytoryInitConfirmStore.getState().pending?.action, 'handoff');
+  usePhytoryInitConfirmStore.getState().cancelPending();
+  const handoffRes = await handoffPromise;
   assert.equal(handoffRes.status, 'blocked-workspace');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'handoff');
+  assert.equal(createCalls, 2);
+
+  const toSpecDraftId = openThoughtDraft();
+  const toSpecPromise = executeDraftSubmitWithGates({
+    nodeId: toSpecDraftId,
+    text: '/to-spec 冻结最终规格',
+    preset: 'standard',
+    effectiveWorkspaceId: 'ws-external-uninit',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(usePhytoryInitConfirmStore.getState().pending?.workspaceId, 'ws-external-uninit');
+  assert.equal(usePhytoryInitConfirmStore.getState().pending?.action, 'to-spec');
+  usePhytoryInitConfirmStore.getState().cancelPending();
+  const toSpecRes = await toSpecPromise;
+  assert.equal(toSpecRes.status, 'blocked-workspace');
   assert.equal(createCalls, 2);
 });

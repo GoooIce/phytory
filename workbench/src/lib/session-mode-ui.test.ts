@@ -1287,12 +1287,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundNeutralGridHtml, /在画布查看/);
   assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab="pack:/);
 
-  // 3. All workspaces scope banner shows canonical scope guidance + recent session artifact still visible
-  assert.match(unboundWorkspaceHtml, /data-session-unbound-banner=""/);
-  assert.match(unboundWorkspaceHtml, /data-session-scope-banner="all"/);
-  assert.match(unboundWorkspaceHtml, /当前为全部工作区视角/);
+  // 3. Exploration Stage omits retired "Viewing all workspaces" banner while keeping recent session artifacts visible (ADR-0038 Clause 5)
+  assert.doesNotMatch(unboundWorkspaceHtml, /data-session-unbound-banner=""/);
+  assert.doesNotMatch(unboundWorkspaceHtml, /data-session-scope-banner="all"/);
+  assert.doesNotMatch(unboundWorkspaceHtml, /当前为全部工作区视角|Viewing all workspaces/);
   assert.doesNotMatch(unboundWorkspaceHtml, /当前会话模式未绑定工作区/);
-  assert.match(unboundWorkspaceHtml, /data-session-bind-workspace=""/);
   assert.match(unboundWorkspaceHtml, /data-report-stage-card="artifact:recent-chart-1"/);
   assert.match(unboundWorkspaceHtml, /data-report-chart-block="chart-primary"/);
 
@@ -2422,7 +2421,7 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
 
-    // 1. Blank unbound session: 1 unified guidance card (no separate unbound banner box, no redundant chat empty box)
+    // 1. Blank ungrouped session: unified empty exploration card with clickable starters and zero retired "Viewing all workspaces" banner (ADR-0038 Clause 5)
     useWorkbench.setState({
       ready: true,
       readOnly: false,
@@ -2436,9 +2435,9 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
     const blankUnboundHtml = renderLive(React.createElement(SessionModeRoute));
     assert.equal((blankUnboundHtml.match(/data-report-stage-placeholder=""/g) ?? []).length, 1);
     assert.doesNotMatch(blankUnboundHtml, /data-session-chat-empty=/, 'redundant chat empty box must be removed');
-    assert.doesNotMatch(blankUnboundHtml, /class="wb-report-stage-unbound\b/, 'unbound banner must fold inline into unified empty card when stage is empty');
-    assert.match(blankUnboundHtml, /data-session-unbound-banner=""/);
-    assert.match(blankUnboundHtml, /data-session-bind-workspace=""/);
+    assert.doesNotMatch(blankUnboundHtml, /class="wb-report-stage-unbound\b/);
+    assert.doesNotMatch(blankUnboundHtml, /data-session-unbound-banner=""/);
+    assert.doesNotMatch(blankUnboundHtml, /当前为全部工作区视角|Viewing all workspaces/);
     assert.match(blankUnboundHtml, /data-stage-starter-prompts=""/);
     const starterMatches = blankUnboundHtml.match(/data-stage-starter-prompt="[^"]+"/g) ?? [];
     assert.ok(starterMatches.length >= 3, 'unified empty state must expose clickable generative exploration starter chips');

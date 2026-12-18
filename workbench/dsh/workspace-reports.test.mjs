@@ -941,6 +941,72 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
   assert.deepEqual(loadedArtifactCard, expectedFromProtocol)
 })
 
+test('POST /save-view migrates sandbox micro-app artifact (__session__:<sessionId>) into concrete workspace on explicit save while keeping external dir clean beforehand (#297)', async (t) => {
+  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-views-migrate-'))
+  t.after(() => rm(rootDir, { recursive: true, force: true }))
+
+  const stateDir = join(rootDir, 'state')
+  const extDir = join(rootDir, 'external-repo')
+  await mkdir(stateDir, { recursive: true })
+  await mkdir(extDir, { recursive: true })
+  await writeFile(join(extDir, 'main.py'), 'print("hello")\n', 'utf8')
+
+  const ctx = makeCtx({ workspaces: { wsExt: { id: 'wsExt', path: extDir } } })
+  const artifactsService = createGenerativeArtifactsService(ctx, { stateDir })
+  t.after(() => artifactsService.dispose())
+  const handler = createWorkspaceReportsHandler(ctx, {
+    dshHome: join(rootDir, 'dsh'),
+    generativeArtifactsService: artifactsService,
+  })
+
+  // Author micro-app in per-session sandbox
+  const ensured = await artifactsService.ensureSessionSandboxRoot('sess-ext-save-1')
+  const artDir = join(ensured.sandboxRoot, '.phytory', 'artifacts', 'phase-map')
+  await mkdir(artDir, { recursive: true })
+  await writeFile(
+    join(artDir, 'index.html'),
+    '<!doctype html><html><head><title>相图探索器</title></head><body><canvas id="pm"></canvas></body></html>',
+    'utf8',
+  )
+  await writeFile(join(artDir, 'app.js'), 'console.log("phase");\n', 'utf8')
+
+  // Before explicit save: GET /list reads cleanly and leaves external dir untouched
+  const beforeList = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsExt'))
+  assert.equal(beforeList.status, 200)
+  const { readdir } = await import('node:fs/promises')
+  assert.deepEqual(await readdir(extDir), ['main.py'], 'Zero files or .phytory/ created before explicit save')
+
+  // Explicit save with sourceScopeId migrates sandbox files & writes .phytory/views/phase-map-view.json
+  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsExt',
+    viewId: 'phase-map-view',
+    confirmed: true,
+    sourceScopeId: '__session__:sess-ext-save-1',
+    view: {
+      kind: 'generative_artifact',
+      artifactId: 'phase-map',
+      title: '相图探索器',
+      description: '从会话沙箱迁移保存的交互微应用',
+    },
+  }))
+  assert.equal(saved.status, 201, JSON.stringify(saved.json))
+  assert.equal(saved.json.ok, true)
+  assert.equal(saved.json.relativePath, '.phytory/views/phase-map-view.json')
+  assert.equal(
+    await readFile(join(extDir, '.phytory', 'artifacts', 'phase-map', 'app.js'), 'utf8'),
+    'console.log("phase");\n',
+  )
+
+  const afterList = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsExt'))
+  assert.equal(afterList.status, 200)
+  assert.deepEqual(afterList.json.warnings, [])
+  const hydrated = afterList.json.cards.find((c) => c.id === 'phase-map-view')
+  assert.ok(hydrated)
+  assert.equal(hydrated.status, 'ready')
+  assert.equal(hydrated.isolatedPanelUrl, '/workspace-assets/wsExt/.phytory/artifacts/phase-map/index.html?rev=1')
+})
+
 test('hydrateSavedViewStageCard rejects symlinked intermediate entry segments and symlinked .revisions directories', async (t) => {
   const { hydrateSavedViewStageCard } = await import('./workspace-views-persistence.mjs')
   const { symlink } = await import('node:fs/promises')
