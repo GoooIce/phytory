@@ -190,6 +190,7 @@ export function createModelConnectionController(adapter = {}) {
     getRemoteCredentials = () => null,
     getRemoteLlm = () => null,
     getRemoteAccount = () => null,
+    getRemoteModels = () => null,
     getRemoteSession = () => null,
     openRemoteStream = null,
     getModelCatalog = async () => ({ models: [] }),
@@ -332,9 +333,14 @@ export function createModelConnectionController(adapter = {}) {
     if (newlySucceeded) {
       void (async () => {
         try {
-          const remoteSession = getRemoteSession()
-          if (typeof remoteSession?.initializeDefaultModel === 'function') {
-            await remoteSession.initializeDefaultModel()
+          const remoteModels = getRemoteModels()
+          if (typeof remoteModels?.initializeDefaultModel === 'function') {
+            await remoteModels.initializeDefaultModel()
+          } else {
+            const remoteSession = getRemoteSession()
+            if (typeof remoteSession?.initializeDefaultModel === 'function') {
+              await remoteSession.initializeDefaultModel()
+            }
           }
         } catch { /* best-effort */ }
         await refresh()
@@ -368,7 +374,13 @@ export function createModelConnectionController(adapter = {}) {
         try {
           for await (const frame of stream) {
             if (stopped) break
-            applyAccountView(frame.value, { fromStream: true })
+            const rawValue = frame?.value
+            const view = rawValue && typeof rawValue === 'object' && 'state' in rawValue
+              ? rawValue.state
+              : rawValue
+            if (view) {
+              applyAccountView(view, { fromStream: true })
+            }
             try { frame.accept() } catch { /* ignore */ }
           }
         } catch { /* stream ended or unavailable */ }

@@ -83,6 +83,7 @@ function loadAdapter(t, overrides = {}) {
         typeof prop === 'string'
         && prop !== 'effect'
         && prop !== 'inject'
+        && prop !== 'on'
         && prop !== 'then'
         && !declaredInject.has(prop)
       ) {

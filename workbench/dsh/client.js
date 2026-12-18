@@ -1343,6 +1343,8 @@
       locale = null,
       onLocaleChange = null,
       getRemoteSession = () => null,
+      getRemoteModels = () => null,
+      getSessionStatus = () => null,
       getRemotePresets = () => null,
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
@@ -1356,6 +1358,48 @@
       return formatWorkbenchText(() => template, key, params);
     };
     const selectedPresetBySession = /* @__PURE__ */ new Map();
+    const activeStatusObservers = /* @__PURE__ */ new Set();
+    const normalizeSessionStatusSource = (candidate) => {
+      if (!candidate || typeof candidate !== "object") return null;
+      if (typeof candidate.getSnapshot === "function" && typeof candidate.subscribe === "function") {
+        return candidate;
+      }
+      if (candidate.sessionStatus && typeof candidate.sessionStatus.getSnapshot === "function" && typeof candidate.sessionStatus.subscribe === "function") {
+        return candidate.sessionStatus;
+      }
+      return null;
+    };
+    const resolveSessionStatusSource = () => {
+      try {
+        const injected = normalizeSessionStatusSource(getSessionStatus());
+        if (injected) return injected;
+      } catch {
+      }
+      try {
+        return normalizeSessionStatusSource(uiSession?.sessionStatus);
+      } catch {
+        return null;
+      }
+    };
+    const syncSessionStatus = () => {
+      for (const rebind of [...activeStatusObservers]) {
+        try {
+          rebind();
+        } catch {
+        }
+      }
+    };
+    const fetchRemoteModelCatalog = async () => {
+      const remoteModels = getRemoteModels();
+      if (remoteModels && typeof remoteModels.catalog === "function") {
+        return remoteModels.catalog();
+      }
+      const remoteSession = getRemoteSession();
+      if (remoteSession && typeof remoteSession.modelCatalog === "function") {
+        return remoteSession.modelCatalog();
+      }
+      return null;
+    };
     let openModelConnectionImpl = () => false;
     let readModelConnectionSummaryImpl = () => ({
       ...DEFAULT_MODEL_CONNECTION_SUMMARY,
@@ -1414,12 +1458,9 @@
       },
       getModelCatalog: async () => {
         try {
-          const remoteSession = getRemoteSession();
-          if (remoteSession && typeof remoteSession.modelCatalog === "function") {
-            const res = await remoteSession.modelCatalog();
-            if (res?.ok && Array.isArray(res.value?.groups)) {
-              return normalizeModelCatalogResponse(res.value);
-            }
+          const res = await fetchRemoteModelCatalog();
+          if (res?.ok && Array.isArray(res.value?.groups)) {
+            return normalizeModelCatalogResponse(res.value);
           }
         } catch {
         }
@@ -1523,10 +1564,22 @@
       observe: async (sessionId, listener) => {
         if (!sessions.list.getSnapshot().byId[sessionId]) await sessions.refresh();
         const reference = sessions.retain(sessionId, { source: "controllerOperation" });
+        let offStatus = null;
+        let rebindStatus = null;
         try {
           const binding = await reference.ready;
           const session = binding.session;
-          const pending = () => uiSession.sessionStatus.getSnapshot().get(sessionId)?.pendingInteraction;
+          let currentStatusSource = null;
+          let released = false;
+          const pending = () => {
+            const source = currentStatusSource ?? resolveSessionStatusSource();
+            if (!source || typeof source.getSnapshot !== "function") return void 0;
+            try {
+              return source.getSnapshot()?.get?.(sessionId)?.pendingInteraction;
+            } catch {
+              return void 0;
+            }
+          };
           let watchedInteraction;
           let offInteraction;
           const answeredQuestions = /* @__PURE__ */ new Set();
@@ -1561,17 +1614,33 @@
               } : null
             });
           };
+          const bindStatusSource = ({ emitIfChanged = false } = {}) => {
+            if (released) return;
+            const nextSource = resolveSessionStatusSource();
+            if (nextSource === currentStatusSource) return;
+            offStatus?.();
+            offStatus = null;
+            currentStatusSource = nextSource;
+            if (currentStatusSource) {
+              offStatus = currentStatusSource.subscribe(publish);
+            }
+            if (emitIfChanged) publish();
+          };
           const offSession = session.subscribe(publish);
-          const offStatus = uiSession.sessionStatus.subscribe(publish);
+          bindStatusSource({ emitIfChanged: false });
           const offEvents = binding.eventSource?.subscribe(publish);
-          let released = false;
+          rebindStatus = () => bindStatusSource({ emitIfChanged: true });
+          activeStatusObservers.add(rebindStatus);
           publish();
           return {
             release: () => {
               if (released) return;
               released = true;
+              if (rebindStatus) activeStatusObservers.delete(rebindStatus);
               offSession();
-              offStatus();
+              offStatus?.();
+              offStatus = null;
+              currentStatusSource = null;
               offEvents?.();
               offInteraction?.();
               reference.release();
@@ -1620,14 +1689,11 @@
               let provider = explicitTarget?.provider ?? "";
               let modelId = explicitTarget?.modelId ?? "";
               if (!explicitTarget && requestedEffort) {
-                const remoteSession2 = getRemoteSession();
-                if (remoteSession2 && typeof remoteSession2.modelCatalog === "function") {
-                  const catalogRes = await remoteSession2.modelCatalog();
-                  const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null);
-                  if (def) {
-                    provider = def.provider;
-                    modelId = def.model;
-                  }
+                const catalogRes = await fetchRemoteModelCatalog();
+                const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null);
+                if (def) {
+                  provider = def.provider;
+                  modelId = def.model;
                 }
               }
               const remoteSession = getRemoteSession();
@@ -1728,6 +1794,8 @@
             }
           };
         } catch (error) {
+          if (rebindStatus) activeStatusObservers.delete(rebindStatus);
+          offStatus?.();
           reference.release();
           throw error;
         }
@@ -1976,7 +2044,8 @@
       canvasExecution,
       researchMaterials,
       hostApi,
-      bindModelConnection
+      bindModelConnection,
+      syncSessionStatus
     };
   }
 
@@ -2138,6 +2207,7 @@
       getRemoteCredentials = () => null,
       getRemoteLlm = () => null,
       getRemoteAccount = () => null,
+      getRemoteModels = () => null,
       getRemoteSession = () => null,
       openRemoteStream = null,
       getModelCatalog = async () => ({ models: [] }),
@@ -2285,9 +2355,14 @@
       if (newlySucceeded) {
         void (async () => {
           try {
-            const remoteSession = getRemoteSession();
-            if (typeof remoteSession?.initializeDefaultModel === "function") {
-              await remoteSession.initializeDefaultModel();
+            const remoteModels = getRemoteModels();
+            if (typeof remoteModels?.initializeDefaultModel === "function") {
+              await remoteModels.initializeDefaultModel();
+            } else {
+              const remoteSession = getRemoteSession();
+              if (typeof remoteSession?.initializeDefaultModel === "function") {
+                await remoteSession.initializeDefaultModel();
+              }
             }
           } catch {
           }
@@ -2323,7 +2398,11 @@
           try {
             for await (const frame of stream) {
               if (stopped) break;
-              applyAccountView(frame.value, { fromStream: true });
+              const rawValue = frame?.value;
+              const view = rawValue && typeof rawValue === "object" && "state" in rawValue ? rawValue.state : rawValue;
+              if (view) {
+                applyAccountView(view, { fromStream: true });
+              }
               try {
                 frame.accept();
               } catch {
@@ -6996,6 +7075,8 @@
       });
       const hasCordisInject = typeof ctx.inject === "function";
       const remoteSessionSvc = ctx.remote?.session ?? null;
+      let remoteModelsSvc = hasCordisInject ? null : ctx.remote?.models ?? null;
+      let uiSessionStatusSvc = null;
       let remotePresetsSvc = null;
       let remoteSkillsSvc = null;
       let remoteFileRefsSvc = null;
@@ -7005,7 +7086,64 @@
       let remoteAccountSvc = hasCordisInject ? null : ctx.remote?.account ?? null;
       let onRemoteConnectionServicesChanged = null;
       let onRemoteAccountServiceReady = null;
+      let onSessionStatusChanged = null;
       if (hasCordisInject) {
+        try {
+          ctx.inject(["remote", "remote.models"], (rCtx) => {
+            let svc = null;
+            try {
+              svc = rCtx.remote?.models ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof rCtx.get === "function") {
+              try {
+                svc = rCtx.get("remote.models") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            remoteModelsSvc = svc;
+            onRemoteConnectionServicesChanged?.();
+            if (typeof rCtx.effect === "function") {
+              rCtx.effect(() => () => {
+                if (remoteModelsSvc === svc) {
+                  remoteModelsSvc = null;
+                  onRemoteConnectionServicesChanged?.();
+                }
+              }, "dsh-thoughtdag: remote.models");
+            }
+          });
+        } catch {
+        }
+        try {
+          ctx.inject(["uiSession", "uiSession.sessionStatus"], (sCtx) => {
+            let svc = null;
+            try {
+              svc = sCtx.uiSession?.sessionStatus ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof sCtx.get === "function") {
+              try {
+                svc = sCtx.get("uiSession.sessionStatus") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            uiSessionStatusSvc = svc;
+            onSessionStatusChanged?.();
+            if (typeof sCtx.effect === "function") {
+              sCtx.effect(() => () => {
+                if (uiSessionStatusSvc === svc) {
+                  uiSessionStatusSvc = null;
+                  onSessionStatusChanged?.();
+                }
+              }, "dsh-thoughtdag: uiSession.sessionStatus");
+            }
+          });
+        } catch {
+        }
         try {
           ctx.inject(["remote", "remote.agentPresets"], (rCtx) => {
             remotePresetsSvc = rCtx.remote?.agentPresets ?? null;
@@ -7064,6 +7202,8 @@
         locale: ctx.locale,
         onLocaleChange: typeof ctx.on === "function" ? (listener) => ctx.on("locale/change", listener) : null,
         getRemoteSession: () => remoteSessionSvc,
+        getRemoteModels: () => remoteModelsSvc,
+        getSessionStatus: () => uiSessionStatusSvc,
         getRemotePresets: () => remotePresetsSvc,
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
@@ -7071,6 +7211,9 @@
         tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID
       });
+      onSessionStatusChanged = () => {
+        hostBridge.syncSessionStatus();
+      };
       ctx.effect(() => {
         let storedLocale = null;
         try {
@@ -7110,6 +7253,7 @@
         getRemoteCredentials: () => remoteCredentialsSvc,
         getRemoteLlm: () => remoteLlmSvc,
         getRemoteAccount: () => remoteAccountSvc,
+        getRemoteModels: () => remoteModelsSvc,
         getRemoteSession: () => remoteSessionSvc,
         openRemoteStream: (spec) => {
           try {

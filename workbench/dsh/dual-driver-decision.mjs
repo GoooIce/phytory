@@ -978,10 +978,16 @@ export async function resolveDefaultRoute(ctx, llm, config = {}) {
     } catch { /* fall through */ }
   }
 
+  const modelController = safeService(ctx, 'modelController')
   const sessionController = safeService(ctx, 'sessionController')
-  if (sessionController && typeof sessionController.modelCatalog === 'function') {
+  const fetchCatalog = (modelController && typeof modelController.catalog === 'function')
+    ? () => modelController.catalog()
+    : (sessionController && typeof sessionController.modelCatalog === 'function')
+      ? () => sessionController.modelCatalog()
+      : null
+  if (fetchCatalog) {
     try {
-      const catalog = await sessionController.modelCatalog()
+      const catalog = await fetchCatalog()
       const catDef = catalog?.default
       if (
         catDef
