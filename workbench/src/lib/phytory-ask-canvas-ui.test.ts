@@ -57,16 +57,26 @@ type AskCanvasUiHarness = Record<string, unknown> & {
     mode: 'save-only' | 'save-and-execute';
     workspaceId: string | null;
     initialized: boolean;
+    confirmChoice?: 'cancel' | 'confirm';
+    isDefaultWorkspace?: boolean;
   }) => Promise<{
     gated: boolean;
     committedModes: Array<'save-only' | 'save-and-execute'>;
     closedCount: number;
+    initCalls: string[];
     workspaceInitPrompt: {
       mode?: 'onboarding' | 'bind';
       command: string;
       reason: string;
       pendingText?: string;
       sourceNodeId?: string;
+    } | null;
+    phytoryInitConfirm: {
+      workspaceId: string;
+      workspacePath: string;
+      action: string;
+      actionLabel: string;
+      reason: string;
     } | null;
   }>;
   renderRouterCard: (nodeId: string, card: unknown, variant?: 'compact' | 'drawer') => string;
@@ -134,7 +144,8 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import { CanvasEmptyOverlay, EmptyCanvasTipsCarousel } from '../canvas/EmptyCanvasTipsCarousel.tsx';
     import { commitComposerWithWorkspaceGate } from '../canvas/CanvasQuestionComposer.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
-    import { usePhytoryInitConfirmStore } from './phytory-init-gate.ts';
+    import { ensureWorkspacePhytoryInitialized, usePhytoryInitConfirmStore } from './phytory-init-gate.ts';
+    import { createInMemoryMaterialsHost } from './materials/host.ts';
     import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { executeDraftSubmitWithGates, stopCanvasTurnForDeletion } from './canvas-turn/index.ts';
     import { createTestCanvasTurnEnv } from './test-adapters.ts';
@@ -418,12 +429,19 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
       }
     }
 
-    export async function runComposerSaveGate({ text, mode, workspaceId, initialized }) {
+    export async function runComposerSaveGate({
+      text,
+      mode,
+      workspaceId,
+      initialized,
+      confirmChoice = 'cancel',
+      isDefaultWorkspace = false,
+    }) {
       const snapshot = workspaceId
         ? {
             schemaVersion: 1,
             workspaceId,
-            workspacePath: '/tmp/' + workspaceId,
+            workspacePath: isDefaultWorkspace ? '/tmp/default-workspace' : '/tmp/' + workspaceId,
             initialized,
             isGitRepo: true,
             gitHead: 'abc1234',
@@ -446,6 +464,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         projectId: 'proj-composer-gate',
         projectName: '结构化草稿门禁画布',
         readOnly: false,
+        ungroupedReadOnly: false,
         recordPresentation: false,
         switchingProject: false,
         phytoryWorkspaceId: workspaceId,
@@ -456,7 +475,34 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         history: emptyHistory(),
       });
       const committedModes = [];
+      const initCalls = [];
       let closedCount = 0;
+      let phytoryInitConfirm = null;
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('/phytory/init') || (init && init.method === 'POST' && url.includes('init'))) {
+          initCalls.push(workspaceId ?? '');
+          return new Response(JSON.stringify({
+            ok: true,
+            snapshot: { ...(snapshot ?? {}), workspaceId, initialized: true },
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, snapshot }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+      const host = createInMemoryMaterialsHost({
+        workspaces: workspaceId
+          ? [{
+              workspaceId,
+              title: isDefaultWorkspace ? 'default-workspace' : workspaceId,
+              path: isDefaultWorkspace ? '/tmp/default-workspace' : '/tmp/' + workspaceId,
+            }]
+          : [],
+        defaultWorkspaceId: isDefaultWorkspace && workspaceId ? workspaceId : null,
+      });
       const candidate = {
         version: 1,
         requestId: 'req-composer-1',
@@ -471,23 +517,61 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         updatedAt: '2026-12-01T00:00:00Z',
         ...(workspaceId ? { workspaceId } : {}),
       };
-      const result = await commitComposerWithWorkspaceGate({
-        candidate,
-        mode,
-        expectedText: text,
-        hypothesisScope: false,
-        onClose: () => { closedCount += 1; },
-        commit: async (opts) => {
-          committedModes.push(opts.mode);
-          return { draft: opts.candidate, dispatched: opts.mode === 'save-and-execute' };
-        },
-      });
-      return {
-        gated: result.gated,
-        committedModes,
-        closedCount,
-        workspaceInitPrompt: useWorkbench.getState().workspaceInitPrompt,
-      };
+      try {
+        const promise = commitComposerWithWorkspaceGate({
+          candidate,
+          mode,
+          expectedText: text,
+          hypothesisScope: false,
+          onClose: () => { closedCount += 1; },
+          commit: async (opts) => {
+            committedModes.push(opts.mode);
+            return { draft: opts.candidate, dispatched: opts.mode === 'save-and-execute' };
+          },
+          ensurePhytoryInitialized: (opts) => ensureWorkspacePhytoryInitialized({
+            ...opts,
+            host,
+          }),
+        });
+        if (
+          mode === 'save-and-execute'
+          && workspaceId
+          && !initialized
+          && !isDefaultWorkspace
+          && /^\\/(handoff|to-spec|triage|wayfinder|init-workspace)\\b/i.test(text.trim())
+        ) {
+          for (let i = 0; i < 25 && !usePhytoryInitConfirmStore.getState().pending; i += 1) {
+            await new Promise((r) => setTimeout(r, 5));
+          }
+          const pending = usePhytoryInitConfirmStore.getState().pending;
+          if (pending) {
+            phytoryInitConfirm = {
+              workspaceId: pending.workspaceId,
+              workspacePath: pending.workspacePath,
+              action: pending.action,
+              actionLabel: pending.actionLabel,
+              reason: pending.reason,
+            };
+            if (confirmChoice === 'confirm') {
+              await usePhytoryInitConfirmStore.getState().confirmPending();
+            } else {
+              usePhytoryInitConfirmStore.getState().cancelPending();
+            }
+          }
+        }
+        const result = await promise;
+        return {
+          gated: result.gated,
+          committedModes,
+          closedCount,
+          initCalls,
+          workspaceInitPrompt: useWorkbench.getState().workspaceInitPrompt,
+          phytoryInitConfirm,
+        };
+      } finally {
+        usePhytoryInitConfirmStore.getState().reset();
+        globalThis.fetch = origFetch;
+      }
     }
 
     export function renderRouterCard(nodeId, card, variant = 'compact') {
@@ -958,7 +1042,7 @@ test('executeDraftSubmitWithGates never blocks ordinary draft sends with workspa
   assert.equal(unboundHandoff.status, 'blocked-workspace');
   assert.equal(unboundHandoff.workspaceInitPrompt?.command, 'handoff');
   assert.equal(unboundHandoff.workspaceInitPrompt?.pendingText, '/handoff 准备进入规格冻结');
-  assert.match(unboundHandoff.workspaceInitPrompt?.reason ?? '', /绑定/);
+  assert.match(unboundHandoff.workspaceInitPrompt?.reason ?? '', /所属工作区|归属工作区/);
   assert.equal(unboundHandoff.draftTextPreserved, '/handoff 准备进入规格冻结');
 
   const boundHandoff = await harness.runDraftSubmitGate({
@@ -975,36 +1059,96 @@ test('executeDraftSubmitWithGates never blocks ordinary draft sends with workspa
   assert.equal(boundHandoff.draftTextPreserved, '/handoff 准备进入规格冻结');
 });
 
-test('CanvasQuestionComposer save-and-execute gates unbound canvas by downgrading to save-only and opening workspaceInitPrompt', async () => {
+test('CanvasQuestionComposer honors ADR-0038 on-demand .phytory/ gate: ordinary prompts execute without modal; explicit .phytory/ commands route through ensureWorkspacePhytoryInitialized', async () => {
   const harness = await harnessPromise;
 
-  const unboundExec = await harness.runComposerSaveGate({
+  // 1. Ordinary prompt executes directly without opening workspaceInitPrompt or phytoryInitConfirm (even when unbound or uninitialized)
+  const ordinaryUnbound = await harness.runComposerSaveGate({
     text: '结构化研究问题：比较两组特征稳定性',
     mode: 'save-and-execute',
     workspaceId: null,
     initialized: false,
   });
-  assert.equal(unboundExec.gated, true);
-  assert.deepEqual(unboundExec.committedModes, ['save-only']);
-  assert.equal(unboundExec.closedCount, 1);
-  assert.equal(unboundExec.workspaceInitPrompt?.command, 'thought-send');
-  assert.equal(unboundExec.workspaceInitPrompt?.pendingText, '结构化研究问题：比较两组特征稳定性');
-  assert.equal(unboundExec.workspaceInitPrompt?.sourceNodeId, 'req-composer-1');
-  assert.match(unboundExec.workspaceInitPrompt?.reason ?? '', /绑定/);
+  assert.equal(ordinaryUnbound.gated, false);
+  assert.deepEqual(ordinaryUnbound.committedModes, ['save-and-execute']);
+  assert.equal(ordinaryUnbound.closedCount, 1);
+  assert.equal(ordinaryUnbound.workspaceInitPrompt, null);
+  assert.equal(ordinaryUnbound.phytoryInitConfirm, null);
+  assert.deepEqual(ordinaryUnbound.initCalls, []);
 
-  // Save-only never opens the init prompt even when unbound
-  const unboundSaveOnly = await harness.runComposerSaveGate({
-    text: '仅存草稿问题',
-    mode: 'save-only',
-    workspaceId: null,
+  const ordinaryUninitialized = await harness.runComposerSaveGate({
+    text: '帮我梳理当前实验变量的统计显著性',
+    mode: 'save-and-execute',
+    workspaceId: 'ws-ext-composer',
     initialized: false,
   });
-  assert.equal(unboundSaveOnly.gated, false);
-  assert.deepEqual(unboundSaveOnly.committedModes, ['save-only']);
-  assert.equal(unboundSaveOnly.closedCount, 1);
-  assert.equal(unboundSaveOnly.workspaceInitPrompt, null);
+  assert.equal(ordinaryUninitialized.gated, false);
+  assert.deepEqual(ordinaryUninitialized.committedModes, ['save-and-execute']);
+  assert.equal(ordinaryUninitialized.closedCount, 1);
+  assert.equal(ordinaryUninitialized.workspaceInitPrompt, null);
+  assert.equal(ordinaryUninitialized.phytoryInitConfirm, null);
+  assert.deepEqual(ordinaryUninitialized.initCalls, []);
 
-  // Bound and initialized executes directly
+  // 2. Save-only never gates even on explicit .phytory/ command
+  const saveOnlyTruth = await harness.runComposerSaveGate({
+    text: '/to-spec 冻结结构化方案',
+    mode: 'save-only',
+    workspaceId: 'ws-ext-composer',
+    initialized: false,
+  });
+  assert.equal(saveOnlyTruth.gated, false);
+  assert.deepEqual(saveOnlyTruth.committedModes, ['save-only']);
+  assert.equal(saveOnlyTruth.closedCount, 1);
+  assert.equal(saveOnlyTruth.workspaceInitPrompt, null);
+  assert.equal(saveOnlyTruth.phytoryInitConfirm, null);
+
+  // 3. Explicit .phytory/ command on uninitialized external directory routes through lightweight confirmation; cancel aborts cleanly with zero writes
+  const cancelledToSpec = await harness.runComposerSaveGate({
+    text: '/to-spec 冻结结构化方案',
+    mode: 'save-and-execute',
+    workspaceId: 'ws-ext-composer',
+    initialized: false,
+    confirmChoice: 'cancel',
+  });
+  assert.equal(cancelledToSpec.gated, true);
+  assert.deepEqual(cancelledToSpec.committedModes, []);
+  assert.equal(cancelledToSpec.closedCount, 0);
+  assert.equal(cancelledToSpec.workspaceInitPrompt, null);
+  assert.equal(cancelledToSpec.phytoryInitConfirm?.workspaceId, 'ws-ext-composer');
+  assert.equal(cancelledToSpec.phytoryInitConfirm?.action, 'to-spec');
+  assert.deepEqual(cancelledToSpec.initCalls, []);
+
+  // 4. Confirming lightweight confirmation initializes .phytory/ and executes
+  const confirmedTriage = await harness.runComposerSaveGate({
+    text: '/triage 新建实验接诊单',
+    mode: 'save-and-execute',
+    workspaceId: 'ws-ext-composer',
+    initialized: false,
+    confirmChoice: 'confirm',
+  });
+  assert.equal(confirmedTriage.gated, false);
+  assert.deepEqual(confirmedTriage.committedModes, ['save-and-execute']);
+  assert.equal(confirmedTriage.closedCount, 1);
+  assert.equal(confirmedTriage.workspaceInitPrompt, null);
+  assert.equal(confirmedTriage.phytoryInitConfirm?.action, 'triage');
+  assert.deepEqual(confirmedTriage.initCalls, ['ws-ext-composer']);
+
+  // 5. Explicit .phytory/ command on dsh default-workspace initializes silently without confirmation modal
+  const silentDefaultHandoff = await harness.runComposerSaveGate({
+    text: '/handoff 整理交接包',
+    mode: 'save-and-execute',
+    workspaceId: 'ws-default-composer',
+    initialized: false,
+    isDefaultWorkspace: true,
+  });
+  assert.equal(silentDefaultHandoff.gated, false);
+  assert.deepEqual(silentDefaultHandoff.committedModes, ['save-and-execute']);
+  assert.equal(silentDefaultHandoff.closedCount, 1);
+  assert.equal(silentDefaultHandoff.workspaceInitPrompt, null);
+  assert.equal(silentDefaultHandoff.phytoryInitConfirm, null);
+  assert.deepEqual(silentDefaultHandoff.initCalls, ['ws-default-composer']);
+
+  // 6. Bound and initialized executes directly
   const boundExec = await harness.runComposerSaveGate({
     text: '/wayfinder 拆解探索路径',
     mode: 'save-and-execute',
@@ -1015,6 +1159,8 @@ test('CanvasQuestionComposer save-and-execute gates unbound canvas by downgradin
   assert.deepEqual(boundExec.committedModes, ['save-and-execute']);
   assert.equal(boundExec.closedCount, 1);
   assert.equal(boundExec.workspaceInitPrompt, null);
+  assert.equal(boundExec.phytoryInitConfirm, null);
+  assert.deepEqual(boundExec.initCalls, []);
 });
 
 test('WorkspaceInitDialog checks .phytory/ initialization by default when opened for unbound canvas', async () => {

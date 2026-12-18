@@ -45,7 +45,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
 ): Promise<string | null> {
   const live = useWorkbench.getState();
   const copy = getWorkspaceDialogCopy(live.locale).init;
-  if (!canWriteGraph(live, 'graph-edit').ok) return null;
+  if (!canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return null;
   if (!defaultMaterialsHost.canCreateWorkspace()) {
     throw new Error(copy.errorCannotCreate);
   }
@@ -102,7 +102,7 @@ export async function executeWorkspaceInitBindExisting(
 ): Promise<boolean> {
   const live = useWorkbench.getState();
   const copy = getWorkspaceDialogCopy(live.locale).init;
-  if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit').ok) return false;
+  if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
 
   if (preserveCanvasBinding) {
@@ -143,7 +143,7 @@ export function WorkspaceInitDialog() {
   const copy = getWorkspaceDialogCopy(locale).init;
   const prompt = useWorkbench(state => state.workspaceInitPrompt);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
-  const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
+  const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok);
   const closeWorkspaceInitPrompt = useWorkbench(state => state.closeWorkspaceInitPrompt);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -233,7 +233,7 @@ export function WorkspaceInitDialog() {
 
   const handleCreateOrAdoptWorkspace = async () => {
     const live = useWorkbench.getState();
-    if (busy || !canWriteGraph(live, 'graph-edit').ok) return;
+    if (busy || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -254,7 +254,7 @@ export function WorkspaceInitDialog() {
 
   const handleBindExisting = async () => {
     const live = useWorkbench.getState();
-    if (!selectedWs || busy || !canWriteGraph(live, 'graph-edit').ok) return;
+    if (!selectedWs || busy || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return;
     setBusy(true);
     setError(null);
     try {

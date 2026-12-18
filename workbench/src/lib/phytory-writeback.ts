@@ -990,8 +990,8 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     }
     const wsId = state.phytoryWorkspaceId;
     if (!wsId) {
-      state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
-      return { ok: false, error: '未绑定本地工作区' };
+      state.notify('error', '当前画布尚未归属工作区，无法回写磁盘真源');
+      return { ok: false, error: '尚未归属工作区' };
     }
     const outcome = await deps.getCoordinator().runWorkItemWrite({
       workspaceId: wsId,
@@ -1135,7 +1135,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     const wsId = state.phytoryWorkspaceId;
     if (!wsId) {
       revertNodePosition();
-      deps.getState().notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      deps.getState().notify('error', '当前画布尚未归属工作区，无法回写磁盘真源');
       return;
     }
 
@@ -1202,7 +1202,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     }
     const wsId = state.phytoryWorkspaceId;
     if ((tier === 'close' || tier === 'physical') && !wsId) {
-      deps.getState().notify('error', '当前画布尚未绑定本地工作区');
+      deps.getState().notify('error', '当前画布尚未归属工作区');
       deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
       return;
     }
@@ -1328,7 +1328,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     if (!state.phytoryWorkspaceId) {
       state.openWorkspaceInitPrompt({
         command: 'init-workspace',
-        reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
+        reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先为当前画布选择所属工作区并完成初始化。',
         sourceNodeId,
       });
       return;
@@ -1366,7 +1366,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     if (!state.phytoryWorkspaceId) {
       state.openWorkspaceInitPrompt({
         command: 'triage',
-        reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先绑定本地工作区目录并完成初始化。',
+        reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先为当前画布选择所属工作区并完成初始化。',
       });
       return;
     }
@@ -1495,7 +1495,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     const wsId = state.phytoryWorkspaceId;
     const sourceNode = state.nodes.find((node) => node.id === input.sourceNodeId);
     if (!wsId || !sourceNode) {
-      return { ok: false, error: '未绑定工作区或原思维节点不存在' };
+      return { ok: false, error: '尚未归属工作区或原思维节点不存在' };
     }
     if (sourceNode.data.archived) {
       return { ok: false, error: '已归档节点只读' };
@@ -1656,7 +1656,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
     }
     const wsId = state.phytoryWorkspaceId;
     if (!wsId) {
-      state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      state.notify('error', '当前画布尚未归属工作区，无法回写磁盘真源');
       return false;
     }
     let activePlan = initialPlan;
@@ -1696,7 +1696,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
         continue;
       }
       if (!wsId) {
-        state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+        state.notify('error', '当前画布尚未归属工作区，无法回写磁盘真源');
         continue;
       }
       let activePlan = initialPlan;

@@ -28,11 +28,11 @@ import { readSessionAssociationViews, referenceCanvasSession,
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import {
-  UNBOUND_WORKSPACE_SENTINEL,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
   resolveCanvasWorkspaceBinding,
   resolveCreationWorkspaceId,
+  resolveOrInitializeCreationWorkspaceId,
 } from './canvas-workspace-selection.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
@@ -310,42 +310,24 @@ export async function createSidebarCanvas(
   const trimmed = typeof name === 'string' ? name.trim() : '';
   const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
   const state = useWorkbench.getState();
-  const rawExplicit = typeof options?.workspaceId === 'string' && options.workspaceId.trim()
-    ? options.workspaceId.trim()
-    : null;
-  const explicitWorkspaceId = rawExplicit && rawExplicit !== UNBOUND_WORKSPACE_SENTINEL ? rawExplicit : null;
-  const activeWorkspaceId = state.route === 'session'
-    ? (state.sessionModeWorkspaceId?.trim() || state.phytoryWorkspaceId?.trim() || null)
-    : (state.phytoryWorkspaceId?.trim() || state.sessionModeWorkspaceId?.trim() || null);
-  const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
-  let resolvedWorkspaceId = resolveCreationWorkspaceId(
-    wsState?.phase === 'ready' ? wsState.items : null,
-    {
-      explicitWorkspaceId,
-      activeWorkspaceId,
-      defaultWorkspaceId: wsState?.defaultWorkspaceId ?? null,
-    },
-  );
-  if (
-    !resolvedWorkspaceId
-    && wsState?.phase === 'ready'
-    && wsState.items.length === 0
-    && !state.recordPresentation
-    && typeof defaultMaterialsHost.initializeDefault === 'function'
-  ) {
-    const initialized = await defaultMaterialsHost.initializeDefault().catch(() => null);
-    resolvedWorkspaceId = initialized?.workspaceId ?? null;
-  }
-  const createOptions = {
-    ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
-    ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
-  };
   if (state.ready) {
-    const id = await state.createCanvas(name, createOptions);
+    const id = await state.createCanvas(name, {
+      ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
+      ...(options?.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+    });
     if (id !== null) openSidebarCanvas();
     return id;
   }
-  const id = await createWorkbenchProject(name, createOptions);
+  const { workspaceId: resolvedWorkspaceId } = await resolveOrInitializeCreationWorkspaceId({
+    explicitWorkspaceId: options?.workspaceId,
+    route: state.route,
+    phytoryWorkspaceId: state.phytoryWorkspaceId,
+    sessionModeWorkspaceId: state.sessionModeWorkspaceId,
+    recordPresentation: state.recordPresentation,
+  });
+  const id = await createWorkbenchProject(name, {
+    ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
+  });
   if (resolvedWorkspaceId) {
     rememberCanvasWorkspace(id, resolvedWorkspaceId);
   }

@@ -58,7 +58,6 @@ import {
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import {
   formatWorkspaceDisplayTitle,
-  isCanvasUngroupedReadOnly,
   readHostWorkspacesState,
   type HostWorkspacesState,
 } from '../lib/canvas-workspace-selection.ts';
@@ -390,34 +389,24 @@ function CanvasSurface() {
       unsubscribeHost?.();
     };
   }, []);
-  const ungroupedCanvas = isCanvasUngroupedReadOnly(
-    {
-      source,
-      projectId,
-      phytoryWorkspaceId,
-      readOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      ungroupedReadOnly,
-      nodes,
-    },
-    hostWorkspacesState,
-  );
-  const effectiveReadOnly = readOnly || ungroupedCanvas;
-  const canvasWritable = canWriteGraph(
-    {
-      ready,
-      source,
-      projectId,
-      readOnly: effectiveReadOnly,
-      ungroupedReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-    },
-    'graph-edit',
-  ).ok;
+  const graphLockState = {
+    ready,
+    source,
+    projectId,
+    readOnly,
+    ungroupedReadOnly,
+    recordPresentation,
+    switchingProject,
+    projectRecovery,
+  };
+  const canvasWriteDecision = canWriteGraph(graphLockState, 'graph-edit');
+  const canvasWritable = canvasWriteDecision.ok;
+  const isUngroupedCanvas = !canvasWriteDecision.ok
+    && canvasWriteDecision.reason === 'ungrouped-canvas'
+    && canWriteGraph(graphLockState, 'graph-edit', { allowUngrouped: true }).ok
+    && source === 'project'
+    && Boolean(projectId);
+  const canvasReadOnlySurface = !canWriteGraph({ readOnly, ungroupedReadOnly }, 'graph-edit').ok;
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
   const theme = useWorkbench((state) => state.theme);
@@ -468,7 +457,7 @@ function CanvasSurface() {
     wireGesture.current = null;
     setWiring(false);
   }, [flowStore]);
-  useEffect(() => { cancelWire(); }, [projectId, source, effectiveReadOnly, recordPresentation, switchingProject, cancelWire]);
+  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, cancelWire]);
   useEffect(() => {
     const cancelOnBlur = () => cancelWire();
     const cancelTouchWire = (event: TouchEvent) => {
@@ -626,15 +615,15 @@ function CanvasSurface() {
       event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
       ctrlLeftOnly = false,
     ) => {
-      if (!canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery })) return false;
+      if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return false;
       if (!(target instanceof Element) || !target.matches('.react-flow__pane')) return false;
       return ctrlLeftOnly ? isRadialWheelCtrlLeftClick(event) : isRadialWheelTriggerEvent(event);
     },
-    [recordPresentation, effectiveReadOnly, switchingProject, projectRecovery],
+    [recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery],
   );
   useEffect(() => {
     closeRadialWheel();
-  }, [projectId, source, effectiveReadOnly, recordPresentation, switchingProject, closeRadialWheel]);
+  }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, closeRadialWheel]);
   useEffect(() => {
     if (menu !== null) closeRadialWheel();
   }, [menu, closeRadialWheel]);
@@ -1325,7 +1314,7 @@ function CanvasSurface() {
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
-    if (!canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+    if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
     if (action === 'root') {
       launchInlineNode({ position });
     } else if (action === 'note') {
@@ -1335,7 +1324,7 @@ function CanvasSurface() {
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, effectiveReadOnly, switchingProject, projectRecovery]);
+  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery]);
 
   const handleAssignUngroupedWorkspace = useCallback(async (targetWorkspaceId: string, displayTitle: string) => {
     if (!projectId || !targetWorkspaceId || assigningWorkspaceId !== null) return;
@@ -1485,7 +1474,7 @@ function CanvasSurface() {
       data-workbench-camera={cameraReady ? 'ready' : 'pending'}
       data-workbench-zoom-tier={tier}
       data-workbench-surface-width={Math.round(surfaceWidth)}
-      data-canvas-ungrouped={ungroupedCanvas ? 'on' : 'off'}
+      data-canvas-ungrouped={isUngroupedCanvas ? 'on' : 'off'}
       onPointerDownCapture={() => {
         contextMenuGuard.clear();
       }}
@@ -1497,7 +1486,7 @@ function CanvasSurface() {
       }}
     >
       <EdgeArrowDefs />
-      {ungroupedCanvas && projectId ? (
+      {isUngroupedCanvas && projectId ? (
         <section
           className="wb-ungrouped-canvas-bar nodrag nopan"
           role="region"
@@ -1550,7 +1539,7 @@ function CanvasSurface() {
             </button>
           </div>
         </section>
-      ) : !effectiveReadOnly ? (
+      ) : !canvasReadOnlySurface ? (
         <CanvasToolbar
           lineageActive={lineageActive}
           onToggleLineage={() => setLineageActive(prev => !prev)}
@@ -1574,7 +1563,7 @@ function CanvasSurface() {
         data-workbench-inspector-mode={inspectorMode}
         data-workbench-inspector-overlay={inspectorOverlay ? 'on' : 'off'}
         data-workbench-inspector-width={inspectorWidth}
-        data-workbench-readonly={effectiveReadOnly ? 'on' : 'off'}
+        data-workbench-readonly={canvasReadOnlySurface ? 'on' : 'off'}
         style={{ '--wb-inspector-width': `${inspectorWidth}px` } as CSSProperties}
       >
       <div
@@ -1582,7 +1571,7 @@ function CanvasSurface() {
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
         onPointerDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent)) return;
           const wrapper = wrapperRef.current;
           if (!wrapper) return;
@@ -1605,7 +1594,7 @@ function CanvasSurface() {
           }));
         }}
         onMouseDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent, true)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1639,7 +1628,7 @@ function CanvasSurface() {
           void handleStageFileDrop(captured, event.clientX, event.clientY);
         }}
         onKeyDown={event => {
-          if (!canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
           if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
             closeMenu();
@@ -1982,7 +1971,7 @@ function CanvasSurface() {
           </button>
         ) : null}
         {canvasWritable ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
-        {canOpenRadialWheel({ readOnly: effectiveReadOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
+        {canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}

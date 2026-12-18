@@ -140,8 +140,6 @@ const harnessPromise = (async () => {
       import { useSessionStageStore } from './session-stage-store.ts';
       import {
         rememberCanvasWorkspace,
-        resetWorkspaceOnboardingCache,
-        setDefaultWorkspaceId,
       } from './canvas-workspace-selection.ts';
       import { referenceCanvasSession } from './session-associations.ts';
       import {
@@ -153,14 +151,11 @@ const harnessPromise = (async () => {
       import { workbenchPanelCoordinator } from './isolated-panel-coordinator.ts';
 
       function setupBrowserMock(workspaces) {
-        const mock = setupSsrBrowserMock({
+        return setupSsrBrowserMock({
           workspaces,
           fetch: true,
           syncSetTimeout: true,
-          onCleanup: resetWorkspaceOnboardingCache,
         });
-        resetWorkspaceOnboardingCache();
-        return mock;
       }
 
       function withBrowserMock(workspaces, fn) {
@@ -220,7 +215,6 @@ const harnessPromise = (async () => {
             history: emptyHistory(),
           });
 
-          await setDefaultWorkspaceId('ws-perf');
           rememberCanvasWorkspace('proj-bound', 'ws-perf');
           rememberCanvasWorkspace('proj-unbound', '');
           referenceCanvasSession('proj-bound', '延迟突增排查｜根因定位', 'sess-associated-1');

@@ -151,12 +151,12 @@ import {
   subscribeHostLocale,
 } from './lib/host-bridge.ts';
 import {
-  UNBOUND_WORKSPACE_SENTINEL,
   hydrateCanvasWorkspaceBindingsFromHost,
   inheritedCanvasWorkspace,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
   resolveCreationWorkspaceId,
+  resolveOrInitializeCreationWorkspaceId,
   type HostWorkspacesState,
 } from './lib/canvas-workspace-selection.ts';
 import type {
@@ -2752,44 +2752,19 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         ...(options?.locked !== undefined ? { locked: options.locked } : {}),
         ...(options?.titleAutoState !== undefined ? { titleAutoState: options.titleAutoState } : {}),
       });
-      const rawExplicitWorkspace = normalizeOptionalId(options?.workspaceId);
-      const explicitWorkspaceId = rawExplicitWorkspace && rawExplicitWorkspace !== UNBOUND_WORKSPACE_SENTINEL
-        ? rawExplicitWorkspace
-        : null;
       const beforeState = get();
-      const activeWorkspaceId = beforeState.route === 'session'
-        ? (normalizeOptionalId(beforeState.sessionModeWorkspaceId) ?? normalizeOptionalId(beforeState.phytoryWorkspaceId))
-        : (normalizeOptionalId(beforeState.phytoryWorkspaceId) ?? normalizeOptionalId(beforeState.sessionModeWorkspaceId));
-
-      const hostAvailable = hasMaterialsHostBridge();
-      const wsState = hostAvailable ? readHostWorkspacesState(defaultMaterialsHost) : null;
-      let resolvedWorkspaceId: string | null = null;
-      let waitForReadyHost = false;
-
-      if (wsState?.phase === 'ready') {
-        resolvedWorkspaceId = resolveCreationWorkspaceId(wsState.items, {
-          explicitWorkspaceId,
-          activeWorkspaceId,
-          defaultWorkspaceId: wsState.defaultWorkspaceId,
-        });
-        if (
-          !resolvedWorkspaceId
-          && wsState.items.length === 0
-          && !beforeState.recordPresentation
-          && typeof defaultMaterialsHost.initializeDefault === 'function'
-        ) {
-          const initialized = await defaultMaterialsHost.initializeDefault().catch(() => null);
-          resolvedWorkspaceId = normalizeOptionalId(initialized?.workspaceId);
-        }
-      } else if (wsState?.phase === 'loading') {
-        if (explicitWorkspaceId) {
-          resolvedWorkspaceId = explicitWorkspaceId;
-        } else {
-          waitForReadyHost = true;
-        }
-      } else {
-        resolvedWorkspaceId = explicitWorkspaceId ?? activeWorkspaceId;
-      }
+      const {
+        workspaceId: resolvedWorkspaceId,
+        waitForReadyHost,
+        explicitWorkspaceId,
+        activeWorkspaceId,
+      } = await resolveOrInitializeCreationWorkspaceId({
+        explicitWorkspaceId: options?.workspaceId,
+        route: beforeState.route,
+        phytoryWorkspaceId: beforeState.phytoryWorkspaceId,
+        sessionModeWorkspaceId: beforeState.sessionModeWorkspaceId,
+        recordPresentation: beforeState.recordPresentation,
+      });
 
       if (resolvedWorkspaceId) {
         rememberCanvasWorkspace(id, resolvedWorkspaceId);

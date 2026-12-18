@@ -786,27 +786,27 @@ export function detectWorkspaceInitGateTrigger(
       return {
         required: true,
         command,
-        reason: '请先绑定本地工作区目录并初始化 .phytory/，再开始结构化工作项协作。',
+        reason: '请先选择所属工作区目录并初始化 .phytory/，再开始结构化工作项协作。',
       };
     }
     if (command && METHODOLOGY_TRUTH_COMMANDS.has(command)) {
       return {
         required: true,
         command,
-        reason: `/${command} 会读写本地 .phytory/ 真源。请先为当前画布绑定本地工作区目录并完成初始化。`,
+        reason: `/${command} 会读写本地 .phytory/ 真源。请先为当前画布选择所属工作区目录并完成初始化。`,
       };
     }
     if (command) {
       return {
         required: true,
         command,
-        reason: `当前画布尚未绑定本地工作区目录。请先绑定工作区目录，再发送 /${command}。`,
+        reason: `当前画布尚未归属工作区。请先选择所属工作区，再发送 /${command}。`,
       };
     }
     return {
       required: true,
       command: null,
-      reason: '当前画布尚未绑定本地工作区目录。请先绑定工作区目录，再发送提问。',
+      reason: '当前画布尚未归属工作区。请先选择所属工作区，再发送提问。',
     };
   }
 

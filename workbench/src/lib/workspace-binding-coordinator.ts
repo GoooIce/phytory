@@ -341,6 +341,7 @@ function lingeringPendingNodesKey(nodes: readonly WorkbenchNode[]): string {
       && typeof excerpt === 'object'
       && !(typeof excerpt.persistedPath === 'string' && excerpt.persistedPath)
       && excerpt.persistenceStatus !== 'persisted'
+      && excerpt.persistenceStatus !== 'cancelled'
     ) {
       ids.push(`exc:${node.id}`);
     }
@@ -566,6 +567,22 @@ export function createWorkspaceBindingCoordinator(config: {
     }
   }
 
+  async function isWorkspacePhytoryInitializedForAutoFlush(
+    targetWorkspaceId: string,
+    deps: WorkspaceBindingCoordinatorDeps,
+  ): Promise<boolean> {
+    const cached = store.getState().phytorySnapshot;
+    if (cached && cached.workspaceId === targetWorkspaceId) {
+      return cached.initialized === true;
+    }
+    try {
+      const live = await deps.fetchSnapshot(targetWorkspaceId);
+      return live?.initialized === true;
+    } catch {
+      return false;
+    }
+  }
+
   async function runPostBindPipeline(
     projectId: string,
     workspaceId: string,
@@ -604,21 +621,28 @@ export function createWorkspaceBindingCoordinator(config: {
         await commitDiskWriteBack(target);
       };
 
-      const flushedExcerpts = await handlers.flushExcerpts(projectId, workspaceId, {
-        ...(initialNodes ? { nodes: initialNodes } : {}),
-        host: deps.host,
-        shouldContinue,
-        commitPatch,
-      }).catch(() => new Map<string, string>());
+      // ADR-0038 zero-pollution guard: background auto-flush never writes `.phytory/`
+      // into an uninitialized external workspace without explicit confirmation.
+      const canAutoFlushToDisk = await isWorkspacePhytoryInitializedForAutoFlush(workspaceId, deps);
+      const flushedExcerpts = canAutoFlushToDisk
+        ? await handlers.flushExcerpts(projectId, workspaceId, {
+            ...(initialNodes ? { nodes: initialNodes } : {}),
+            host: deps.host,
+            shouldContinue,
+            commitPatch,
+          }).catch(() => new Map<string, string>())
+        : new Map<string, string>();
 
-      const flushedImports = await handlers.flushImportedCopies(projectId, workspaceId, {
-        ...(isActiveAtStart && isBindingCurrent(projectId, workspaceId, capturedEpoch)
-          ? { nodes: store.getState().nodes }
-          : initialNodes ? { nodes: initialNodes } : {}),
-        host: deps.host,
-        shouldContinue,
-        commitPatch,
-      }).catch(() => new Map<string, string>());
+      const flushedImports = canAutoFlushToDisk
+        ? await handlers.flushImportedCopies(projectId, workspaceId, {
+            ...(isActiveAtStart && isBindingCurrent(projectId, workspaceId, capturedEpoch)
+              ? { nodes: store.getState().nodes }
+              : initialNodes ? { nodes: initialNodes } : {}),
+            host: deps.host,
+            shouldContinue,
+            commitPatch,
+          }).catch(() => new Map<string, string>())
+        : new Map<string, string>();
 
       if (
         options.notifyOnImportFlush !== false
@@ -1037,10 +1061,14 @@ export function createWorkspaceBindingCoordinator(config: {
     const lingeringKey = lingeringPendingNodesKey(state.nodes);
     const probeKey = `${projectId}:${workspaceId}:${epoch}`;
 
+    const knownUninitialized = state.phytorySnapshot?.workspaceId === workspaceId
+      && state.phytorySnapshot.initialized === false;
     const pendingKeys = lingeringKey ? lingeringKey.split(',').filter(Boolean) : [];
-    const unattempted = pendingKeys.filter(
-      (token) => !attemptedAutoFlushKeys.has(`${projectId}:${workspaceId}:${token}`),
-    );
+    const unattempted = knownUninitialized
+      ? []
+      : pendingKeys.filter(
+          (token) => !attemptedAutoFlushKeys.has(`${projectId}:${workspaceId}:${token}`),
+        );
 
     if (unattempted.length > 0) {
       for (const token of unattempted) {

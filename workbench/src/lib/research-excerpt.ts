@@ -193,7 +193,11 @@ export async function persistSourceExcerptWithPhytoryGate(
     if (gate.status === 'error' && gate.error) {
       useWorkbench.getState().notify('error', gate.error);
     }
-    patchExcerptNodePersistence(record.excerptId, { persistenceStatus: 'unbound' }, { projectId });
+    patchExcerptNodePersistence(
+      record.excerptId,
+      { persistenceStatus: gate.status === 'no-workspace' ? 'unbound' : 'cancelled' },
+      { projectId },
+    );
     return { status: 'cancelled' };
   }
   const persistFn = options?.persistExcerpt ?? persistExcerptToHost;

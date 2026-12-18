@@ -160,7 +160,7 @@ export async function executeDraftSubmitWithGates(
       const handoffInitGate = detectWorkspaceInitGateTrigger(text, undefined, false);
       wbState.openWorkspaceInitPrompt({
         command: handoffInitGate.command ?? 'handoff',
-        reason: handoffInitGate.reason ?? '/handoff 需要先绑定本地工作区目录。',
+        reason: handoffInitGate.reason ?? '/handoff 需要先选择所属工作区目录。',
         pendingText: text,
         sourceNodeId: nodeId,
       });

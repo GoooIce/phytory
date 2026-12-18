@@ -16,6 +16,21 @@ import type {
   WorkspaceTreeResult,
 } from '../host-bridge.ts';
 
+export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace';
+
+export function isDefaultWorkspaceSummary(
+  item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
+): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  if (typeof item.path === 'string' && item.path.trim()) {
+    const normalized = item.path.replaceAll('\\', '/').replace(/\/+$/, '');
+    const leaf = normalized.split('/').pop();
+    if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  }
+  return false;
+}
+
 export type HostStagingMaterialKind = 'markdown' | 'png';
 
 export interface StagingMaterialInput {
@@ -542,7 +557,7 @@ export function createInMemoryMaterialsHost(seed: InMemoryMaterialsHostSeed = {}
       const resolveDefault = (items: HostWorkspaceSummary[], explicit?: string | null): string | null => {
         const candidate = explicit ?? defaultWorkspaceId;
         if (candidate && items.some((item) => item.workspaceId === candidate)) return candidate;
-        const match = items.find((item) => item.title === 'default-workspace' || item.path?.endsWith('/default-workspace'));
+        const match = items.find(isDefaultWorkspaceSummary);
         return match?.workspaceId ?? null;
       };
       if (customWorkspacesState) {

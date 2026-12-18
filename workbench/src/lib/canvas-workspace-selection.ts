@@ -1,22 +1,22 @@
 import type { WorkbenchNode } from './model.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
-import type { HostWorkspacesState, HostWorkspaceSummary } from './materials/host.ts';
+import {
+  DEFAULT_WORKSPACE_DIRECTORY,
+  isDefaultWorkspaceSummary,
+  type HostWorkspacesState,
+  type HostWorkspaceSummary,
+} from './materials/host.ts';
 import {
   WORKBENCH_STATE_PATHS,
   WORKBENCH_STATE_SCHEMA_VERSION,
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 
 const WORKSPACE_PREFIX = 'phytory.canvas-workspace.v1:';
-export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace';
+export { DEFAULT_WORKSPACE_DIRECTORY, isDefaultWorkspaceSummary };
 export const UNBOUND_WORKSPACE_SENTINEL = '__unbound__';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.workspaceBindings;
 const DIRECTORY_API_PATH = WORKBENCH_STATE_PATHS.workspaceDirectory;
-
-export interface WorkspaceOnboardingState {
-  defaultWorkspaceId: string | null;
-  onboardingDismissed: boolean;
-}
 
 export interface WorkspaceDirectorySuggestion {
   defaultParentDir: string;
@@ -39,19 +39,6 @@ function normalizeConcreteWorkspaceId(value: unknown): string | null {
   return trimmed;
 }
 
-export function isDefaultWorkspaceSummary(
-  item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
-): boolean {
-  if (!item || typeof item !== 'object') return false;
-  if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true;
-  if (typeof item.path === 'string' && item.path.trim()) {
-    const normalized = item.path.replaceAll('\\', '/').replace(/\/+$/, '');
-    const leaf = normalized.split('/').pop();
-    if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true;
-  }
-  return false;
-}
-
 /** Localize `dsh`'s built-in `default-workspace` directory title while preserving custom titles. */
 export function formatWorkspaceDisplayTitle(
   item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
@@ -65,18 +52,6 @@ export function formatWorkspaceDisplayTitle(
   return trimmedTitle || (typeof item.workspaceId === 'string' ? item.workspaceId.trim() : '');
 }
 
-/**
- * Compatibility hydration entry point (ADR-0038): `dsh` owns the canonical
- * `defaultWorkspaceId` and custom Phytory workspace onboarding is retired, so
- * this reads live host default state without touching legacy onboarding keys.
- */
-export async function hydrateWorkspaceOnboardingFromHost(): Promise<WorkspaceOnboardingState> {
-  return {
-    defaultWorkspaceId: getDefaultWorkspaceId(),
-    onboardingDismissed: true,
-  };
-}
-
 export function getDefaultWorkspaceId(): string | null {
   if (!hasMaterialsHostBridge()) return null;
   return readHostDefaultWorkspaceId(defaultMaterialsHost);
@@ -84,21 +59,6 @@ export function getDefaultWorkspaceId(): string | null {
 
 export function isWorkspaceOnboardingDismissed(): boolean {
   return true;
-}
-
-/** Retired no-op (ADR-0038): default workspace ownership belongs solely to `dsh`. */
-export async function setDefaultWorkspaceId(_workspaceId: string | null): Promise<void> {
-  // Intentionally do not write `phytory.default-workspace.v1` or PUT `/workspace-onboarding`.
-}
-
-/** Retired no-op (ADR-0038): custom workspace onboarding modal is retired. */
-export async function setWorkspaceOnboardingDismissed(_dismissed: boolean): Promise<void> {
-  // Intentionally do not write `phytory.workspace-onboarding-dismissed.v1` or PUT `/workspace-onboarding`.
-}
-
-/** Reset module cache (used in tests). */
-export function resetWorkspaceOnboardingCache(): void {
-  // No module-level onboarding cache retained after ADR-0038.
 }
 
 export function resolveAvailableDefaultWorkspaceId(
@@ -220,21 +180,71 @@ export function readHostDefaultWorkspaceId(
     : null;
 }
 
-/**
- * Resolve `dsh`'s active default workspace against available host workspaces
- * without writing any legacy Phytory default/onboarding state.
- */
-export function syncDefaultWorkspaceFromItems(
-  items: ReadonlyArray<{ workspaceId: string; title?: string; path?: string }>,
-  explicitHostDefaultWorkspaceId?: string | null,
-): {
+export interface ResolveOrInitializeCreationWorkspaceOptions {
+  explicitWorkspaceId?: string | null;
+  route?: 'canvas' | 'session' | 'aux';
+  phytoryWorkspaceId?: string | null;
+  sessionModeWorkspaceId?: string | null;
+  recordPresentation?: boolean;
+  host?: HostResearchMaterialsReader | null;
+  hasHostBridge?: boolean;
+}
+
+export interface ResolveOrInitializeCreationWorkspaceResult {
   workspaceId: string | null;
-  fellBack: boolean;
-  clearedStale: boolean;
-  notice: string | null;
-} {
-  const resolution = resolveAvailableDefaultWorkspaceId(items, explicitHostDefaultWorkspaceId);
-  return { ...resolution, notice: null };
+  waitForReadyHost: boolean;
+  explicitWorkspaceId: string | null;
+  activeWorkspaceId: string | null;
+}
+
+/**
+ * Shared canvas-creation workspace resolver used by `store.ts` (`createCanvas`) and
+ * `sidebar-bridge.ts` (`createSidebarCanvas`). Resolves a concrete owning workspace
+ * or invokes `dsh`'s `initializeDefault()` when the host workspace list is empty.
+ */
+export async function resolveOrInitializeCreationWorkspaceId(
+  options: ResolveOrInitializeCreationWorkspaceOptions = {},
+): Promise<ResolveOrInitializeCreationWorkspaceResult> {
+  const explicitWorkspaceId = normalizeConcreteWorkspaceId(options.explicitWorkspaceId);
+  const activeWorkspaceId = options.route === 'session'
+    ? (normalizeConcreteWorkspaceId(options.sessionModeWorkspaceId) ?? normalizeConcreteWorkspaceId(options.phytoryWorkspaceId))
+    : (normalizeConcreteWorkspaceId(options.phytoryWorkspaceId) ?? normalizeConcreteWorkspaceId(options.sessionModeWorkspaceId));
+
+  const hostAvailable = options.hasHostBridge ?? hasMaterialsHostBridge();
+  const host = options.host ?? (hostAvailable ? defaultMaterialsHost : null);
+  const wsState = host ? readHostWorkspacesState(host) : null;
+
+  if (wsState?.phase === 'ready') {
+    let workspaceId = resolveCreationWorkspaceId(wsState.items, {
+      explicitWorkspaceId,
+      activeWorkspaceId,
+      defaultWorkspaceId: wsState.defaultWorkspaceId,
+    });
+    if (
+      !workspaceId
+      && wsState.items.length === 0
+      && !options.recordPresentation
+      && typeof host?.initializeDefault === 'function'
+    ) {
+      const initialized = await host.initializeDefault().catch(() => null);
+      workspaceId = normalizeConcreteWorkspaceId(initialized?.workspaceId);
+    }
+    return { workspaceId, waitForReadyHost: false, explicitWorkspaceId, activeWorkspaceId };
+  }
+
+  if (wsState?.phase === 'loading') {
+    if (explicitWorkspaceId) {
+      return { workspaceId: explicitWorkspaceId, waitForReadyHost: false, explicitWorkspaceId, activeWorkspaceId };
+    }
+    return { workspaceId: null, waitForReadyHost: true, explicitWorkspaceId, activeWorkspaceId };
+  }
+
+  return {
+    workspaceId: explicitWorkspaceId ?? activeWorkspaceId,
+    waitForReadyHost: false,
+    explicitWorkspaceId,
+    activeWorkspaceId,
+  };
 }
 
 export async function fetchDefaultWorkspaceDirectory(): Promise<WorkspaceDirectorySuggestion | null> {
@@ -441,49 +451,4 @@ export function resolveCanvasWorkspaceBinding(
 
 export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {
   return resolveCanvasWorkspaceBinding(projectId, sourceIds, nodes).workspaceId;
-}
-
-/**
- * Determine whether an open project canvas is currently in Ungrouped (`未分组`) safe read-only mode
- * (legacy `__unbound__`, missing ownership with registered host workspaces, or removed workspace).
- */
-export function isCanvasUngroupedReadOnly(
-  state: {
-    source?: 'project' | 'corpus' | 'share' | null;
-    projectId?: string | null;
-    phytoryWorkspaceId?: string | null;
-    readOnly?: boolean;
-    recordPresentation?: boolean;
-    switchingProject?: boolean;
-    projectRecovery?: 'missing' | 'unreadable' | null;
-    ungroupedReadOnly?: boolean;
-    nodes?: WorkbenchNode[];
-  },
-  hostState?: HostWorkspacesState | null,
-): boolean {
-  if (
-    state.source !== 'project'
-    || !state.projectId
-    || state.readOnly
-    || state.recordPresentation
-    || state.switchingProject
-    || (state.projectRecovery !== null && state.projectRecovery !== undefined)
-  ) {
-    return false;
-  }
-  const activeWsId = normalizeConcreteWorkspaceId(state.phytoryWorkspaceId);
-  if (activeWsId) {
-    if (hostState?.phase === 'ready' && !hostState.items.some((item) => item.workspaceId === activeWsId)) {
-      return true;
-    }
-    return false;
-  }
-  if (state.ungroupedReadOnly) return true;
-  const resolved = resolveCanvasWorkspaceBinding(state.projectId, [], state.nodes ?? []);
-  if (resolved.workspaceId) return false;
-  if (resolved.explicitlyUnbound) return true;
-  const effectiveHostState = hostState !== undefined
-    ? hostState
-    : (hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null);
-  return Boolean(effectiveHostState?.phase === 'ready' && effectiveHostState.items.length > 0);
 }

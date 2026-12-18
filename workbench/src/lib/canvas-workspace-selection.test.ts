@@ -1,23 +1,22 @@
 import assert from 'node:assert/strict';
-import test, { afterEach } from 'node:test';
+import test from 'node:test';
 import {
   UNBOUND_WORKSPACE_SENTINEL,
   ensureWorkspaceDirectory,
   fetchDefaultWorkspaceDirectory,
   getDefaultWorkspaceId,
   hydrateCanvasWorkspaceBindingsFromHost,
-  hydrateWorkspaceOnboardingFromHost,
   inheritedCanvasWorkspace,
+  isDefaultWorkspaceSummary,
   isExplicitlyUnboundCanvasWorkspace,
   isWorkspaceOnboardingDismissed,
   rememberCanvasWorkspace,
-  resetWorkspaceOnboardingCache,
   resolveAvailableDefaultWorkspaceId,
   resolveCanvasWorkspaceBinding,
   resolveCreationWorkspaceId,
-  setDefaultWorkspaceId,
-  setWorkspaceOnboardingDismissed,
+  resolveOrInitializeCreationWorkspaceId,
 } from './canvas-workspace-selection.ts';
+import { createInMemoryMaterialsHost } from './materials/host.ts';
 import {
   createInMemoryHostEnvironmentPort,
   withHostEnvironmentPort,
@@ -63,10 +62,6 @@ function withMockHostWorkspaces<T>(
     throw err;
   }
 }
-
-afterEach(() => {
-  resetWorkspaceOnboardingCache();
-});
 
 test('rememberCanvasWorkspace writes phytory.canvas-workspace.v1 and ignores retired genieyumi keys', () => {
   const env = createInMemoryHostEnvironmentPort({
@@ -163,18 +158,10 @@ test('dsh native defaultWorkspaceId is sole default truth; stale phytory default
         defaultWorkspaceId: 'ws-dsh-def',
       },
       async () => {
-        const hydrated = await hydrateWorkspaceOnboardingFromHost();
-        assert.deepEqual(hydrated, { defaultWorkspaceId: 'ws-dsh-def', onboardingDismissed: true });
         assert.equal(getDefaultWorkspaceId(), 'ws-dsh-def');
         assert.equal(isWorkspaceOnboardingDismissed(), true);
-
-        // Compatibility setters never overwrite localStorage or PUT /workspace-onboarding
-        await setDefaultWorkspaceId('ws-other');
-        await setWorkspaceOnboardingDismissed(false);
         assert.equal(env.storageMap.get('phytory.default-workspace.v1'), 'ws-stale-local');
         assert.equal(env.storageMap.get('phytory.workspace-onboarding-dismissed.v1'), '0');
-        assert.equal(getDefaultWorkspaceId(), 'ws-dsh-def');
-        assert.equal(isWorkspaceOnboardingDismissed(), true);
         assert.equal(
           requests.some((r) => r.url.includes('/workspace-onboarding')),
           false,
@@ -290,7 +277,6 @@ test('legacy __unbound__ canvases, unbound legacy canvases, and deleted-workspac
 
         // 4. Simulate reload: clear storage, hydrate from host, confirm legacy __unbound__ still stays ungrouped
         env.storageMap.clear();
-        resetWorkspaceOnboardingCache();
         const hydrated = await hydrateCanvasWorkspaceBindingsFromHost();
         assert.equal(hydrated['proj-unbound-explicit'], UNBOUND_WORKSPACE_SENTINEL);
         assert.equal(isExplicitlyUnboundCanvasWorkspace('proj-unbound-explicit'), true);
@@ -308,4 +294,59 @@ test('legacy __unbound__ canvases, unbound legacy canvases, and deleted-workspac
       },
     );
   });
+});
+
+test('isDefaultWorkspaceSummary and createInMemoryMaterialsHost normalize Windows backslashes and resolveOrInitializeCreationWorkspaceId shares creation logic', async () => {
+  assert.equal(
+    isDefaultWorkspaceSummary({
+      workspaceId: 'ws-win',
+      title: 'Workspace',
+      path: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace\\',
+    }),
+    true,
+  );
+  const winHost = createInMemoryMaterialsHost({
+    workspaces: [
+      {
+        workspaceId: 'ws-win-def',
+        title: 'Custom Title',
+        path: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+      },
+      { workspaceId: 'ws-other', title: 'Other', path: 'C:\\Users\\demo\\other' },
+    ],
+  });
+  assert.equal(winHost.getWorkspacesState().defaultWorkspaceId, 'ws-win-def');
+
+  // Shared helper initializes default workspace on empty ready list
+  let initCalls = 0;
+  const emptyHost = createInMemoryMaterialsHost({
+    workspaces: [],
+    initializeDefault: async () => {
+      initCalls += 1;
+      return {
+        workspaceId: 'ws-auto-init',
+        title: 'default-workspace',
+        path: '/tmp/default-workspace',
+        sessionIds: [],
+      };
+    },
+  });
+  const initRes = await resolveOrInitializeCreationWorkspaceId({
+    host: emptyHost,
+    hasHostBridge: true,
+    route: 'canvas',
+  });
+  assert.equal(initCalls, 1);
+  assert.equal(initRes.workspaceId, 'ws-auto-init');
+  assert.equal(initRes.waitForReadyHost, false);
+
+  // Loading phase without explicit target defers via waitForReadyHost
+  emptyHost.setWorkspacesState({ phase: 'loading', items: [], defaultWorkspaceId: null });
+  const loadingRes = await resolveOrInitializeCreationWorkspaceId({
+    host: emptyHost,
+    hasHostBridge: true,
+    route: 'canvas',
+  });
+  assert.equal(loadingRes.workspaceId, null);
+  assert.equal(loadingRes.waitForReadyHost, true);
 });

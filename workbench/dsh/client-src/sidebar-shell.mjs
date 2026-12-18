@@ -1624,7 +1624,7 @@ export function createSidebarShellComponents({
       try {
         const result = await callBridge('moveCanvasToWorkspace', canvas.id, targetWorkspace.workspaceId)
         if (result && typeof result === 'object' && result.ok === false) {
-          throw new Error(result.reason || tWorkbench('operationIncomplete'))
+          throw new Error(result.error || result.reason || tWorkbench('operationIncomplete'))
         }
         setGroupExpanded(targetWorkspace.workspaceId, true)
         const targetLabel = workspaceDisplayTitle(targetWorkspace.title || targetWorkspace.workspaceId, defaultWorkspaceTitle)

@@ -351,9 +351,11 @@ test('resolveRadialWheelKeyDown handles navigation, Enter/Space confirmation, ca
   assert.deepEqual(resolveRadialWheelKeyDown(dragging, { key: 'ArrowRight', shiftKey: false }), { type: 'ignore' });
 });
 
-test('canOpenRadialWheel blocks readOnly and presentation modes and isRadialWheelCtrlLeftClick isolates macOS Ctrl+left-click', () => {
+test('canOpenRadialWheel blocks readOnly, ungroupedReadOnly, and presentation modes and isRadialWheelCtrlLeftClick isolates macOS Ctrl+left-click', () => {
   assert.equal(canOpenRadialWheel({ readOnly: false, presentation: false }), true);
   assert.equal(canOpenRadialWheel({ readOnly: true, presentation: false }), false);
+  assert.equal(canOpenRadialWheel({ readOnly: false, ungroupedReadOnly: true, presentation: false }), false);
+  assert.equal(canOpenRadialWheel({ readOnly: false, ungroupedReadOnly: false, presentation: false }), true);
   assert.equal(canOpenRadialWheel({ readOnly: false, presentation: true }), false);
   assert.equal(canOpenRadialWheel({ readOnly: true, presentation: true }), false);
 

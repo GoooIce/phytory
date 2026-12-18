@@ -570,6 +570,28 @@ test('workspace group tree replaces top Workspace Scope switcher: light layering
   const bioAfterMove = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-bio')
   assert.ok(findOne(bioAfterMove, n => n.props?.['data-td-project'] === 'c-1'), 'moved canvas must appear inside target workspace group')
 
+  // 7b. Canvas move error surfaces MoveCanvasWorkspaceResult.error (not only legacy result.reason)
+  const moveFail = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Alpha', path: '/tmp/alpha', sessionIds: [] },
+      { workspaceId: 'ws-b', title: 'Beta', path: '/tmp/beta', sessionIds: [] },
+    ],
+    projects: [
+      { id: 'c-fail', name: '待移动画布', updatedAt: 100, archived: false, workspaceId: 'ws-a' },
+    ],
+    moveCanvasToWorkspace: async () => ({ ok: false, error: '目标工作区不存在或已移除登记' }),
+  })
+  findOne(moveFail.tree(), n => n.props?.['data-td-canvas-more'] === 'c-fail').props.onClick()
+  await moveFail.flush()
+  findOne(moveFail.tree(), n => n.props?.['data-td-action'] === 'canvas-move-workspace').props.onClick()
+  await moveFail.flush()
+  findOne(moveFail.tree(), n => n.props?.['data-td-move-canvas-target'] === 'ws-b').props.onClick()
+  await moveFail.flush()
+  assert.match(textOf(moveFail.tree()), /目标工作区不存在或已移除登记/, 'sidebar move error must surface result.error')
+
   // 8. Removing workspace registration moves BOTH its canvases AND its sessions into bottom 未分组 without deleting them
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-bio').props.onClick()
   await s.flush()

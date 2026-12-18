@@ -1150,3 +1150,257 @@ test('ungrouped canvas enters safe read-only mode and immediately restores full 
     instance.dispose();
   }
 });
+
+test('canceling source excerpt persistence on an uninitialized external directory does not trigger coordinator background auto-flush into .phytory/ (ADR-0038)', async () => {
+  const { persistSourceExcerptWithPhytoryGate } = await import('./research-excerpt.ts');
+  const { flushPendingExcerptsForProject } = await import('./pending-excerpts.ts');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { createWorkspaceBindingCoordinator } = await import('./workspace-binding-coordinator.ts');
+  const { createProjectionRefreshAuthority } = await import('./canvas-graph-transaction.ts');
+  type StorePort = import('./workspace-binding-coordinator.ts').CoordinatorStorePort;
+
+  const host = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-ext-uninit', title: 'External Repo', path: '/mem/external-repo' },
+    ],
+  });
+  const envPort = createInMemoryHostEnvironmentPort();
+  const excerptNode = decodeGraph({
+    nodes: [{
+      id: 'exc-cancel-1',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'note',
+        question: 'Quoted external excerpt',
+        researchExcerpt: {
+          version: 1,
+          kind: 'md-text',
+          sourceNodeId: 'src-1',
+          snapshotText: 'Quoted external excerpt',
+        },
+      },
+    }],
+    edges: [],
+  })!.nodes;
+
+  let excerptFlushCalls = 0;
+  let importFlushCalls = 0;
+  let probeCalls = 0;
+  const uninitializedSnap: PhytoryWorkspaceSnapshot = {
+    ...makeSnapshot('ws-ext-uninit', []),
+    initialized: false,
+  };
+
+  const coordinator = createWorkspaceBindingCoordinator({
+    store: useWorkbench as unknown as StorePort,
+    projectionToken: createProjectionRefreshAuthority().token,
+    updateCanvasProject: async () => false,
+    deps: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: () => 'ws-ext-uninit',
+      rememberWorkspace: () => {},
+      fetchSnapshot: async () => uninitializedSnap,
+      subscribeEvents: () => () => {},
+      getFlushHandlers: async () => ({
+        flushExcerpts: async (projectId, workspaceId, opts) => {
+          excerptFlushCalls += 1;
+          return flushPendingExcerptsForProject(projectId, workspaceId, opts);
+        },
+        flushImportedCopies: async () => {
+          importFlushCalls += 1;
+          return new Map();
+        },
+        probeReferences: async () => {
+          probeCalls += 1;
+        },
+      }),
+    },
+  });
+
+  try {
+    resetWorkbenchStore({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-cancel-exc',
+      phytoryWorkspaceId: 'ws-ext-uninit',
+      phytorySnapshot: uninitializedSnap,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      nodes: excerptNode,
+      edges: [],
+    });
+
+    coordinator.start();
+    await flushMicrotasks(10);
+
+    const cancelResult = await persistSourceExcerptWithPhytoryGate(
+      'proj-cancel-exc',
+      'ws-ext-uninit',
+      {
+        excerptId: 'exc-cancel-1',
+        projectId: 'proj-cancel-exc',
+        sourceNodeId: 'src-1',
+        kind: 'text',
+        content: 'Quoted external excerpt',
+        provenance: { kind: 'md-text', sourceNodeId: 'src-1' },
+        createdAt: new Date().toISOString(),
+      },
+      {
+        ensurePhytoryInitialized: async () => ({ ok: false, status: 'cancelled' }),
+      },
+    );
+    await flushMicrotasks(12);
+
+    assert.equal(cancelResult.status, 'cancelled');
+    assert.equal(excerptFlushCalls, 0, 'coordinator auto-flush must NOT run flushExcerpts on uninitialized external directory after cancel');
+    assert.equal(importFlushCalls, 0, 'coordinator auto-flush must NOT run flushImportedCopies on uninitialized external directory');
+    assert.equal(host.calls.persistExcerpt, 0, 'zero excerpts may be written to disk after cancel');
+    assert.ok(probeCalls >= 1, 'read-only reference probe may still run safely');
+
+    // Even if flushPendingExcerptsForProject is invoked later on an initialized workspace, a cancelled excerpt must not silently flush.
+    const laterFlushed = await flushPendingExcerptsForProject('proj-cancel-exc', 'ws-ext-uninit', {
+      nodes: useWorkbench.getState().nodes,
+      host,
+    });
+    assert.equal(laterFlushed.size, 0, 'cancelled excerpt must not be re-flushed automatically');
+    assert.equal(host.calls.persistExcerpt, 0);
+  } finally {
+    coordinator.dispose();
+    resetWorkbenchStore();
+  }
+});
+
+test('moveCanvasToWorkspace to an uninitialized external directory probes references read-only without flushing pending excerpts or imported copies into .phytory/ (ADR-0038)', async () => {
+  const { probeWorkspaceReferencePaths } = await import('./materials/workspace-reference.ts');
+  const host = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-origin-init', title: 'Origin Workspace', path: '/mem/origin' },
+      { workspaceId: 'ws-target-uninit', title: 'External Uninit Repo', path: '/mem/target-uninit' },
+    ],
+  });
+  host.seedFile('ws-target-uninit', 'data/sample.csv', 'a,b\n1,2\n');
+
+  const envPort = createInMemoryHostEnvironmentPort();
+  const bindings: Record<string, string | null> = { 'proj-move-uninit': 'ws-origin-init' };
+  let excerptFlushCalls = 0;
+  let importFlushCalls = 0;
+
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'n-ref',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'file',
+          question: 'sample.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/sample.csv',
+          workspacePathStatus: 'missing',
+        },
+      },
+      {
+        id: 'n-pending-import',
+        position: { x: 240, y: 0 },
+        data: {
+          kind: 'file',
+          question: 'external-drop.pdf',
+          sourceOrigin: 'local-preview',
+          workspacePathStatus: 'unmatched',
+        },
+      },
+      {
+        id: 'n-pending-excerpt',
+        position: { x: 480, y: 0 },
+        data: {
+          kind: 'note',
+          question: 'Pending excerpt',
+          researchExcerpt: {
+            version: 1,
+            kind: 'md-text',
+            sourceNodeId: 'n-ref',
+            snapshotText: 'Pending excerpt',
+            persistenceStatus: 'unbound',
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const instance = createWorkbenchStore({
+    coordinator: {
+      host,
+      hasHostBridge: () => true,
+      env: envPort,
+      resolveBoundWorkspace: (projectId) => bindings[projectId] ?? null,
+      rememberWorkspace: (projectId, workspaceId) => {
+        bindings[projectId] = workspaceId;
+        envPort.events.emitWorkspaceBound({ projectId, workspaceId });
+      },
+      fetchSnapshot: async (workspaceId) => ({
+        ...makeSnapshot(workspaceId, []),
+        initialized: workspaceId === 'ws-origin-init',
+      }),
+      subscribeEvents: () => () => {},
+      getFlushHandlers: async () => ({
+        flushExcerpts: async () => {
+          excerptFlushCalls += 1;
+          return new Map([['n-pending-excerpt', '.phytory/runtime/excerpts/n-pending-excerpt.md']]);
+        },
+        flushImportedCopies: async () => {
+          importFlushCalls += 1;
+          return new Map([['n-pending-import', '.phytory/runtime/imports/external-drop.pdf']]);
+        },
+        probeReferences: (projectId, workspaceId, opts) => probeWorkspaceReferencePaths(projectId, workspaceId, {
+          ...opts,
+          nodes: instance.store.getState().nodes,
+          host,
+        }),
+      }),
+    },
+  });
+
+  try {
+    instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-move-uninit',
+      phytoryWorkspaceId: 'ws-origin-init',
+      phytorySnapshot: makeSnapshot('ws-origin-init', []),
+      readOnly: false,
+      recordPresentation: false,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+
+    instance.coordinator.start();
+    await flushMicrotasks(10);
+    // Reset counters from initial ws-origin-init mount
+    excerptFlushCalls = 0;
+    importFlushCalls = 0;
+
+    const moveRes = await instance.coordinator.moveCanvasToWorkspace('proj-move-uninit', 'ws-target-uninit');
+    await flushMicrotasks(10);
+
+    assert.equal(moveRes.ok, true);
+    assert.equal(moveRes.changed, true);
+    assert.equal(moveRes.probed, true, 'read-only reference probe must still run on target workspace');
+    assert.equal(excerptFlushCalls, 0, 'move to uninitialized external workspace must NOT flush excerpts to .phytory/');
+    assert.equal(importFlushCalls, 0, 'move to uninitialized external workspace must NOT flush imported copies to .phytory/');
+    assert.equal(host.calls.persistExcerpt, 0);
+    assert.equal(host.calls.importExternalFile, 0);
+    assert.equal(
+      instance.store.getState().nodes.find((n) => n.id === 'n-ref')?.data.workspacePathStatus,
+      'matched',
+      'read-only reference probe must update matched status without touching disk',
+    );
+  } finally {
+    instance.dispose();
+  }
+});

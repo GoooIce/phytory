@@ -102,12 +102,10 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
     UNBOUND_WORKSPACE_SENTINEL,
     isExplicitlyUnboundCanvasWorkspace,
     rememberCanvasWorkspace,
-    resetWorkspaceOnboardingCache,
     resolveCanvasWorkspaceBinding,
   } = await import('./canvas-workspace-selection.ts');
 
   t.after(() => {
-    resetWorkspaceOnboardingCache();
     useWorkbench.setState({
       workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
@@ -320,16 +318,13 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   });
 
   const { hydrateWorkbench, resetWorkbenchStore, useWorkbench } = await import('../store.ts');
-  const { resetWorkspaceOnboardingCache } = await import('./canvas-workspace-selection.ts');
 
   t.after(() => {
-    resetWorkspaceOnboardingCache();
     resetWorkbenchStore();
   });
 
   // 1. Ready host workspaces with dsh defaultWorkspaceId (even with stale localStorage key) -> adopts dsh default, zero /workspace-onboarding requests
   storageEntries.set('phytory.default-workspace.v1', 'ws-stale-legacy');
-  resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
@@ -344,7 +339,6 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   initCalls = 0;
   nextInitWorkspace = { workspaceId: 'ws-created-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] };
   storageEntries.clear();
-  resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -360,7 +354,6 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   hostDefaultWorkspaceId = null;
   nextInitWorkspace = null;
   storageEntries.clear();
-  resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);

@@ -69,7 +69,7 @@ interface PhytoryInitConfirmStoreState {
 
 let activeConfirmSession: ActiveConfirmSession | null = null;
 
-export const usePhytoryInitConfirmStore = create<PhytoryInitConfirmStoreState>((set) => ({
+export const usePhytoryInitConfirmStore = create<PhytoryInitConfirmStoreState>((set, get) => ({
   pending: null,
 
   async confirmPending() {
@@ -97,10 +97,7 @@ export const usePhytoryInitConfirmStore = create<PhytoryInitConfirmStoreState>((
   },
 
   reset() {
-    const session = activeConfirmSession;
-    activeConfirmSession = null;
-    set({ pending: null });
-    session?.resolve({ confirmed: false });
+    get().cancelPending();
   },
 }));
 
