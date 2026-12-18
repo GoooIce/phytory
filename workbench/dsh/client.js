@@ -2057,7 +2057,7 @@
   var MAGPIE_CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
   var MAGPIE_PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/;
   var MAGPIE_ENV_LINE_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-  var ACCOUNT_CLIENT_VERSION = "0.2.1-rc.2";
+  var ACCOUNT_CLIENT_VERSION = "0.3.0-rc.4";
   var WAITING_ACCOUNT_PHASES = /* @__PURE__ */ new Set(["initializing", "waiting-browser", "exchanging", "committing"]);
   function describeError(error) {
     if (error instanceof Error) return error.message;

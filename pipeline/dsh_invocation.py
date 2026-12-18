@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Sequence
 
-DSH_VERSION = "0.2.1-rc.2"
+DSH_VERSION = "0.3.0-rc.4"
 DSH_PACKAGE = f"@deepseek-ai/dsh@{DSH_VERSION}"
 DEFAULT_HOME = Path(os.environ.get("PHYTORY_DSH_HOME") or (Path.home() / ".phytory" / "dsh-home"))
 

@@ -80,6 +80,12 @@ test(
 
     // Register BEFORE SystemPrompt plugin mounts to prove ctx.inject(['systemPrompt'], ...) defers cleanly
     const disposePrompt = registerPhytoryUiPrompt(ctx);
+    ctx.provide('sessionProjections');
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} };
+      },
+    });
     await ctx.plugin(SystemPrompt);
 
     const standardKey = {};
@@ -192,6 +198,12 @@ test(
       await ctx.fiber.dispose();
     });
 
+    ctx.provide('sessionProjections');
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} };
+      },
+    });
     await ctx.plugin(SystemPrompt);
     ctx.webServer = { register: () => () => {} };
     ctx.sessions = { list: () => [] };

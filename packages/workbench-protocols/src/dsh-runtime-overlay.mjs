@@ -5,10 +5,12 @@
  * Single source of truth for Desktop runtime (`apps/desktop/src/runtime-overlay.mjs`).
  *
  * Enforces runtime security and telemetry invariants:
- *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, and `product-analytics`
+ *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, `product-analytics`,
+ *     `session-telemetry-otel`, `ui-brand-official`, `preset-chat`, `deepseek-chat-import`,
+ *     `remote-connection`, recommendation/action-card plugins, and CUA (`ui-cua`, `cua-runtime`)
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
- *     `llm-deepseek-account`, `account-controller`).
+ *     `deepseek-auth`, `llm-deepseek-account`).
  *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`) and `safeMode`
  *     gating (omitting `extraPatches` when `safeMode` is active).
  *   - Persists overlay and `desktop-profile/` (`package.json`, `cordis.patch.yml`)
@@ -41,12 +43,25 @@ export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'ui-sidebar',
   'desktop-product-telemetry',
   'product-analytics',
+  'session-telemetry-otel',
+  'ui-brand-official',
+  'preset-chat',
+  'action-cards',
+  'client-ui-action-cards',
+  'creation-recommendations',
+  'client-ui-creation-recommendations',
+  'plugin-recommendations',
+  'client-ui-plugin-recommendations',
+  'deepseek-chat-import',
+  'ui-cua',
+  'cua-runtime',
+  'remote-connection',
 ]);
 export const HMR_PLUGIN_IDS = Object.freeze(['hmr', 'client-hmr']);
 export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
   'deepseek-account',
+  'deepseek-auth',
   'llm-deepseek-account',
-  'account-controller',
 ]);
 export const AGENT_DEFAULT_MODEL_PLUGIN_ID = 'agent-default-model';
 export const AGENT_DEFAULT_MODEL_PLUGIN_NAME = '@deepseek-ai/dsh-agent-default-model';

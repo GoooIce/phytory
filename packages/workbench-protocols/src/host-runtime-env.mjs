@@ -22,7 +22,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { DESKTOP_PYTHON_MINOR } from './desktop-ipc-contract.mjs';
 
-export const DEFAULT_DSH_PACKAGE_FALLBACK = '@deepseek-ai/dsh@0.2.1-rc.2';
+export const DEFAULT_DSH_PACKAGE_FALLBACK = '@deepseek-ai/dsh@0.3.0-rc.4';
 
 /**
  * Authoritative exact secret env keys scrubbed from spawned host, Python, and tool

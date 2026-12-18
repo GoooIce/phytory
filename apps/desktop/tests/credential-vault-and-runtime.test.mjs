@@ -294,12 +294,25 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
       'ui-sidebar',
       'desktop-product-telemetry',
       'product-analytics',
+      'session-telemetry-otel',
+      'ui-brand-official',
+      'preset-chat',
+      'action-cards',
+      'client-ui-action-cards',
+      'creation-recommendations',
+      'client-ui-creation-recommendations',
+      'plugin-recommendations',
+      'client-ui-plugin-recommendations',
+      'deepseek-chat-import',
+      'ui-cua',
+      'cua-runtime',
+      'remote-connection',
       'credentials',
       'hmr',
     ]) {
       assert.ok(disabledIds.includes(id), `Expected ${id} to be disabled`);
     }
-    for (const id of ['deepseek-account', 'llm-deepseek-account', 'account-controller']) {
+    for (const id of ['deepseek-account', 'deepseek-auth', 'llm-deepseek-account']) {
       assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
     }
 

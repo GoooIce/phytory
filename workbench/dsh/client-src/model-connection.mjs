@@ -15,7 +15,7 @@ export const MAGPIE_PROTOCOLS = Object.freeze(['openai-completions', 'openai-res
 export const MAGPIE_CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 export const MAGPIE_PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/
 export const MAGPIE_ENV_LINE_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
-export const ACCOUNT_CLIENT_VERSION = '0.2.1-rc.2'
+export const ACCOUNT_CLIENT_VERSION = '0.3.0-rc.4'
 export const WAITING_ACCOUNT_PHASES = new Set(['initializing', 'waiting-browser', 'exchanging', 'committing'])
 
 export function describeError(error) {

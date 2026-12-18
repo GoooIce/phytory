@@ -167,6 +167,12 @@ test(
     t.after(async () => {
       await ctx.fiber.dispose()
     })
+    ctx.provide('sessionProjections')
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} }
+      },
+    })
     await ctx.plugin(SystemPrompt)
     const mockSettingsCtx = createMockCtx({ magpieBaseUrl: mock.baseOrigin })
     ctx.provide('settings')

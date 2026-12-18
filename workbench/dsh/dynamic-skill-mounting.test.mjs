@@ -973,10 +973,19 @@ test(
     ctx.provide('workingDirectory')
     ctx.set('workingDirectory', {
       defaultDirectory: wsDir,
+      host() { return undefined },
       async ensure() { return wsDir },
+    })
+    const NativeToolRegistryPlugin = await import(require.resolve('@deepseek-ai/dsh-tool-registry-native'))
+    ctx.provide('sessionProjections')
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} }
+      },
     })
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistryPlugin)
     await ctx.plugin(SkillRegistry)
     await ctx.plugin(SkillFilesystem, {
       includeDefaultRoots: true,
@@ -1194,23 +1203,21 @@ test(
       ],
     })
 
-    const allowDeclared = await ctx.tools.execute({
-      callId: 'seam-call-1',
-      name: 'mcp__seam_srv__seam_lookup',
-      arguments: { q: 'x' },
+    const allowDeclaredBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'seam-call-1', name: 'mcp__seam_srv__seam_lookup', arguments: JSON.stringify({ q: 'x' }) }],
       agent: agentObj,
       signal: new AbortController().signal,
     })
+    const allowDeclared = allowDeclaredBatch.results[0].result
     assert.equal(allowDeclared.isError, false)
     assert.equal(approvalRequests.length, 0)
 
-    const blockUndeclared = await ctx.tools.execute({
-      callId: 'seam-call-2',
-      name: 'mcp__seam_srv__undeclared_dynamic_tool',
-      arguments: {},
+    const blockUndeclaredBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'seam-call-2', name: 'mcp__seam_srv__undeclared_dynamic_tool', arguments: '{}' }],
       agent: agentObj,
       signal: new AbortController().signal,
     })
+    const blockUndeclared = blockUndeclaredBatch.results[0].result
     assert.equal(blockUndeclared.isError, true)
     assert.equal(approvalRequests.length, 1)
   },
