@@ -360,7 +360,7 @@ test('handlePopoverOutsidePointerDown ignores clicks inside panel/trigger and re
   assert.equal(restorePopoverTriggerFocus(null), false);
 });
 
-test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <select>, zero Close button, and optional footer', async () => {
+test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <select>, zero Close button, optional empty option, sectionLabel, and optional footer', async () => {
   const triggerRef = { current: null };
   const htmlZh = await renderTsxToStaticMarkup(
     React.createElement(WorkspaceListPopover, {
@@ -369,16 +369,16 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
       triggerRef,
       id: 'ws-popover-test',
       popoverDataAttr: 'binding',
-      title: '画布工作区绑定',
-      description: '仅作用于当前画布。',
-      listAriaLabel: '绑定工作区列表',
-      emptyOptionLabel: '未绑定工作区',
+      title: '所属工作区',
+      description: '当前画布归属于单一工作区。选择其他工作区可显式迁移归属，不会搬运磁盘文件。',
+      sectionLabel: '移动到其他工作区',
+      listAriaLabel: '移动到其他工作区',
       activeValue: 'ws-rice',
       workspaces: [
         { workspaceId: 'ws-rice', title: '水稻耐盐工作区', sessionIds: [] },
         { workspaceId: 'ws-perf', title: '实验性能分析', sessionIds: [] },
       ],
-      createLabel: '+ 建立或选择本地工作区',
+      createLabel: '+ 添加本地工作区',
       createDataAttr: 'binding',
       footer: React.createElement(
         'button',
@@ -402,13 +402,14 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
   assert.match(htmlZh, /data-workspace-binding-popover=""/);
   assert.doesNotMatch(htmlZh, /<select\b/i, 'must not render native <select>');
   assert.doesNotMatch(htmlZh, />关闭<\/button>|>Close<\/button>/, 'must not render redundant Close button');
-  assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option=""/);
-  assert.match(htmlZh, /未绑定工作区/);
+  assert.doesNotMatch(htmlZh, /data-workspace-option=""/, 'canvas ownership popover must NOT render an unbind empty option');
+  assert.doesNotMatch(htmlZh, /未绑定工作区|画布工作区绑定/, 'retired binding/unbind copy must not appear');
+  assert.match(htmlZh, /移动到其他工作区/);
   assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option="ws-rice"/);
   assert.match(htmlZh, /水稻耐盐工作区/);
   assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option="ws-perf"/);
   assert.match(htmlZh, /<hr[^>]*aria-hidden="true"/);
-  assert.match(htmlZh, /data-workspace-binding-create=""[^>]*>\+ 建立或选择本地工作区<\/button>/);
+  assert.match(htmlZh, /data-workspace-binding-create=""[^>]*>\+ 添加本地工作区<\/button>/);
   assert.match(htmlZh, /data-workspace-open-convention=""/);
   assert.match(htmlZh, /data-workspace-convention-version="3"[^>]*>v3<\/span>/);
 

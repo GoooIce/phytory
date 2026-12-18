@@ -81,6 +81,19 @@ interface SidebarScopeHarness {
     allScopeCanvasBinding: string | undefined;
     createdSessionWorkspaceId: string | null;
   }>;
+  runMoveCanvasToWorkspaceScenario: () => Promise<{
+    rejectEmptyOk: boolean;
+    rejectUnregisteredOk: boolean;
+    moveActiveOk: boolean;
+    moveActiveChanged: boolean;
+    liveWsAfterMove: string | null;
+    epochBumped: boolean;
+    moveInactiveOk: boolean;
+    epochStableOnInactive: boolean;
+    notifyCount: number;
+    activeSnapWs: string | null | undefined;
+    inactiveSnapWs: string | null | undefined;
+  }>;
   runBridgeExtensionsAndSettingsScenario: () => Promise<{
     openedInCanvas: boolean;
     promptInCanvas: { mode?: string; command: string; reason: string; preserveActiveCanvasBinding?: boolean } | null;
@@ -483,6 +496,69 @@ const harnessPromise = (async () => {
           Object.defineProperty(globalThis, 'fetch', { configurable: true, value: origFetch });
           mock.restore();
           rmSync(tempRoot, { recursive: true, force: true });
+        }
+      }
+
+      export async function runMoveCanvasToWorkspaceScenario() {
+        const workspaces = [
+          { workspaceId: 'ws-perf', title: '实验性能分析', path: '/tmp/ws-perf', sessionIds: [] },
+          { workspaceId: 'ws-cache', title: '缓存预热对照', path: '/tmp/ws-cache', sessionIds: [] },
+        ];
+        const mock = setupBrowserMock(workspaces);
+        try {
+          rememberCanvasWorkspace('proj-active', 'ws-perf');
+          rememberCanvasWorkspace('proj-inactive', 'ws-perf');
+          resetWorkbenchStore({
+            ready: true,
+            source: 'project',
+            readOnly: false,
+            projectId: 'proj-active',
+            projectName: '活跃画布',
+            phytoryWorkspaceId: 'ws-perf',
+            route: 'canvas',
+            projects: [
+              { id: 'proj-active', name: '活跃画布', archived: false, updatedAt: 200 },
+              { id: 'proj-inactive', name: '非活跃画布', archived: false, updatedAt: 100 },
+            ],
+            history: emptyHistory(),
+          });
+
+          let notifyCount = 0;
+          const off = sidebarBridge.subscribe(() => { notifyCount += 1; });
+
+          // Reject unbind attempts
+          const rejectEmpty = await sidebarBridge.moveCanvasToWorkspace('proj-active', '');
+          const rejectUnregistered = await sidebarBridge.moveCanvasToWorkspace('proj-active', 'ws-missing');
+
+          // Move active canvas to ws-cache
+          const epochBefore = useWorkbench.getState().bindingEpoch;
+          const moveActive = await sidebarBridge.moveCanvasToWorkspace('proj-active', 'ws-cache');
+          const liveWsAfterMove = useWorkbench.getState().phytoryWorkspaceId;
+          const epochAfter = useWorkbench.getState().bindingEpoch;
+
+          // Move inactive canvas to ws-cache without altering active canvas epoch
+          const moveInactive = await sidebarBridge.moveCanvasToWorkspace('proj-inactive', 'ws-cache');
+          const epochAfterInactive = useWorkbench.getState().bindingEpoch;
+
+          const snap = await sidebarBridge.snapshot();
+          off();
+          resetWorkbenchStore();
+
+          return {
+            rejectEmptyOk: rejectEmpty.ok,
+            rejectUnregisteredOk: rejectUnregistered.ok,
+            moveActiveOk: moveActive.ok,
+            moveActiveChanged: moveActive.changed,
+            liveWsAfterMove,
+            epochBumped: epochAfter > epochBefore,
+            moveInactiveOk: moveInactive.ok,
+            epochStableOnInactive: epochAfterInactive === epochAfter,
+            notifyCount,
+            activeSnapWs: snap.projects.find((p) => p.id === 'proj-active')?.workspaceId,
+            inactiveSnapWs: snap.projects.find((p) => p.id === 'proj-inactive')?.workspaceId,
+          };
+        } finally {
+          mock.restore();
         }
       }
 
@@ -1010,4 +1086,21 @@ test('sidebarBridge exposes reactive sidebar collapsed state synced with useWork
   assert.equal(res.expandedStore, false);
   assert.deepEqual(res.afterUnsubscribeObserved, [true, false]);
   assert.equal(res.finalCollapsed, true);
+});
+
+test('sidebarBridge.moveCanvasToWorkspace migrates active and inactive canvases and rejects unbind/missing targets (#296)', async () => {
+  const harness = await harnessPromise;
+  const res = await harness.runMoveCanvasToWorkspaceScenario();
+
+  assert.equal(res.rejectEmptyOk, false);
+  assert.equal(res.rejectUnregisteredOk, false);
+  assert.equal(res.moveActiveOk, true);
+  assert.equal(res.moveActiveChanged, true);
+  assert.equal(res.liveWsAfterMove, 'ws-cache');
+  assert.equal(res.epochBumped, true);
+  assert.equal(res.moveInactiveOk, true);
+  assert.equal(res.epochStableOnInactive, true);
+  assert.ok(res.notifyCount >= 2, 'sidebar subscribers must be notified on canvas workspace moves');
+  assert.equal(res.activeSnapWs, 'ws-cache');
+  assert.equal(res.inactiveSnapWs, 'ws-cache');
 });

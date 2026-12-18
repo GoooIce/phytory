@@ -405,6 +405,8 @@ export interface WorkbenchState {
   /** Spec #33: Frontier Spotlight default ('frontier') with one-click 'all' ("全量共存") toggle. */
   canvasLens: CanvasLens;
   phytoryWorkspaceId: string | null;
+  /** True when an open project canvas has no registered owning workspace (`未分组` safe read-only mode, ADR-0038). */
+  ungroupedReadOnly: boolean;
   /** Monotonic generation incremented on every `(projectId, workspaceId)` resolution or switch. */
   bindingEpoch: number;
   phytorySnapshot: PhytoryWorkspaceSnapshot | null;
@@ -1048,6 +1050,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   menu: null,
   canvasLens: 'frontier',
   phytoryWorkspaceId: null,
+  ungroupedReadOnly: false,
   bindingEpoch: 0,
   phytorySnapshot: null,
   hiddenWorkItemIds: [],
@@ -1077,8 +1080,12 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   })),
   setPhytoryWorkspaceId: (phytoryWorkspaceId) => set((state) => (
     state.phytoryWorkspaceId === phytoryWorkspaceId
-      ? state
-      : { phytoryWorkspaceId, bindingEpoch: state.bindingEpoch + 1 }
+      ? (phytoryWorkspaceId && state.ungroupedReadOnly ? { ungroupedReadOnly: false } : state)
+      : {
+          phytoryWorkspaceId,
+          ...(phytoryWorkspaceId ? { ungroupedReadOnly: false } : {}),
+          bindingEpoch: state.bindingEpoch + 1,
+        }
   )),
   hideWorkItemsInView: (workItemIds) => workItemWriteback.hideWorkItemsInView(workItemIds),
   restoreHiddenWorkItems: () => workItemWriteback.restoreHiddenWorkItems(),
@@ -1096,6 +1103,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   pinArtifactToCanvas: (artifact, ownerNodeId) => workItemWriteback.pinArtifactToCanvas(artifact, ownerNodeId),
   openWorkspaceInitPrompt: (workspaceInitPrompt) => set((state) => {
     if (!canWriteGraph(state, 'graph-edit', {
+      allowUngrouped: true,
       targetNodeIds: workspaceInitPrompt.sourceNodeId ? [workspaceInitPrompt.sourceNodeId] : undefined,
     }).ok) {
       return {};
@@ -2637,6 +2645,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       saveError: null,
       phytorySnapshot: null,
       phytoryWorkspaceId: null,
+      ungroupedReadOnly: false,
       workItemConflicts: {},
       bindingEpoch: state.bindingEpoch + 1,
     });
@@ -2673,6 +2682,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
           hiddenWorkItemIds: readHiddenWorkItemIds(projectId),
           phytorySnapshot: null,
           phytoryWorkspaceId: null,
+          ungroupedReadOnly: false,
           workItemDeleteConfirm: null,
           workItemConflicts: {},
           promotionPrompt: null,

@@ -9,7 +9,10 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../canvas/icons.tsx';
-import type { HostWorkspaceSummary } from '../lib/canvas-workspace-selection.ts';
+import {
+  formatWorkspaceDisplayTitle,
+  type HostWorkspaceSummary,
+} from '../lib/canvas-workspace-selection.ts';
 import {
   computePopoverPosition,
   focusPopoverItemOnOpen,
@@ -90,8 +93,9 @@ export interface WorkspaceListPopoverProps {
   popoverDataAttr?: 'binding' | 'session';
   title: string;
   description: string;
+  sectionLabel?: string;
   listAriaLabel: string;
-  emptyOptionLabel: string;
+  emptyOptionLabel?: string;
   activeValue: string;
   workspaces: readonly HostWorkspaceSummary[];
   fallbackActiveLabel?: string;
@@ -115,6 +119,7 @@ export function WorkspaceListPopover({
   popoverDataAttr,
   title,
   description,
+  sectionLabel,
   listAriaLabel,
   emptyOptionLabel,
   activeValue,
@@ -282,38 +287,50 @@ export function WorkspaceListPopover({
         </p>
       </div>
 
+      {sectionLabel ? (
+        <div className="wb-workspace-popover-section" data-workspace-popover-section="">
+          {sectionLabel}
+        </div>
+      ) : null}
+
       <div
         className="wb-workspace-popover-list"
         role="group"
         aria-label={listAriaLabel}
         data-workspace-popover-list=""
       >
-        <button
-          type="button"
-          role="menuitemradio"
-          aria-checked={activeValue === ''}
-          className={`wb-workspace-popover-option${activeValue === '' ? ' is-active' : ''}`}
-          data-workspace-option=""
-          onClick={() => handleOptionClick('')}
-        >
-          <Icon name="folder" size={14} className="wb-workspace-popover-option-icon" />
-          <span className="wb-workspace-popover-option-label">{emptyOptionLabel}</span>
-          <span className="wb-workspace-popover-check-slot" aria-hidden="true">
-            {activeValue === '' ? <Icon name="check" size={14} /> : null}
-          </span>
-        </button>
+        {emptyOptionLabel ? (
+          <>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={activeValue === ''}
+              className={`wb-workspace-popover-option${activeValue === '' ? ' is-active' : ''}`}
+              data-workspace-option=""
+              onClick={() => handleOptionClick('')}
+            >
+              <Icon name="folder" size={14} className="wb-workspace-popover-option-icon" />
+              <span className="wb-workspace-popover-option-label">{emptyOptionLabel}</span>
+              <span className="wb-workspace-popover-check-slot" aria-hidden="true">
+                {activeValue === '' ? <Icon name="check" size={14} /> : null}
+              </span>
+            </button>
 
-        {renderedWorkspaces.length > 0 ? (
-          <hr className="wb-workspace-popover-sep" aria-hidden="true" />
-        ) : (
+            {renderedWorkspaces.length > 0 ? (
+              <hr className="wb-workspace-popover-sep" aria-hidden="true" />
+            ) : null}
+          </>
+        ) : null}
+
+        {renderedWorkspaces.length === 0 ? (
           <div className="wb-workspace-popover-empty">
             {isEn ? 'No local workspaces yet' : '暂无本地工作区'}
           </div>
-        )}
+        ) : null}
 
         {renderedWorkspaces.map((ws) => {
           const isActive = activeValue === ws.workspaceId;
-          const label = ws.title?.trim() || ws.workspaceId;
+          const label = formatWorkspaceDisplayTitle(ws, locale) || ws.workspaceId;
           return (
             <button
               key={ws.workspaceId}

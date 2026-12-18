@@ -1154,5 +1154,27 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
         retryRead: en ? 'Retry' : '重试读取',
       },
     },
+    ungrouped: {
+      barAria: en ? 'Ungrouped canvas workspace assignment' : '未分组画布工作区归属',
+      badge: en ? 'Ungrouped · Read-only' : '未分组 · 只读',
+      description: en
+        ? 'This canvas has no owning workspace (or its workspace registration was removed) and is in safe read-only mode. Assign a workspace to restore editing, projection sync, and reference probing.'
+        : '此画布尚未归属工作区（或原工作区已移除登记），当前为安全只读模式。选择工作区即可一键恢复编辑、投影同步与引用路径探活。',
+      assignAria: en ? 'Assign canvas to a workspace' : '一键归属到工作区',
+      assignButton: (title: string) => (en ? `Assign to ${title}` : `归属到 ${title}`),
+      addWorkspace: en ? '+ Add workspace' : '+ 添加工作区',
+      addWorkspaceReason: en
+        ? 'Add a local folder as a workspace to restore editing for this canvas.'
+        : '添加一个本地工作区目录以恢复当前画布的编辑与引用探活。',
+      noWorkspacesHint: en
+        ? 'No registered workspaces yet. Add a local workspace to restore editing.'
+        : '当前暂无已登记工作区，请先添加本地工作区以恢复编辑。',
+      assignedNotice: (title: string) => (
+        en
+          ? `Assigned canvas to workspace "${title}". Editing restored.`
+          : `已将画布归属到工作区「${title}」，已恢复编辑。`
+      ),
+      assignFailed: en ? 'Failed to assign canvas to workspace.' : '归属画布到工作区失败。',
+    },
   };
 }

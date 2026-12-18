@@ -33,6 +33,7 @@ export type GraphWriteIntent = 'graph-edit' | 'projection-refresh' | 'persist';
 export type GraphWriteRejectionReason =
   | 'not-ready'
   | 'read-only'
+  | 'ungrouped-canvas'
   | 'record-presentation'
   | 'switching-project'
   | 'project-recovery'
@@ -74,6 +75,8 @@ export interface GraphWriteExpectation {
 export interface GraphWriteLockState {
   ready?: boolean;
   readOnly: boolean;
+  /** True when an open project canvas has no registered owning workspace (`未分组` / `Ungrouped`, ADR-0038). */
+  ungroupedReadOnly?: boolean;
   recordPresentation?: boolean;
   /** Temporary deprecated alias during Q17 migration; read only when `recordPresentation` is absent. */
   presentation?: boolean;
@@ -93,6 +96,8 @@ export type GraphWriteDecision =
 export interface CanWriteGraphOptions {
   requireReady?: boolean;
   requireProject?: boolean;
+  /** Permit workspace-assignment / setup actions while an ungrouped canvas is in safe read-only mode. */
+  allowUngrouped?: boolean;
   targetNodeIds?: readonly string[];
   targetArchived?: boolean;
   expect?: GraphWriteExpectation;
@@ -124,15 +129,16 @@ export function isRecordPresentationActive(
 const REJECTION_MESSAGES: Record<GraphWriteRejectionReason, string> = {
   'not-ready': '画布尚未就绪，暂不允许写入',
   'read-only': '当前画布处于只读状态',
+  'ungrouped-canvas': '当前画布处于「未分组」只读状态，请先归属到工作区后再编辑',
   'record-presentation': '当前处于证据记录单卡展示状态，暂不允许修改画布',
   'switching-project': '正在切换画布，请稍后重试',
   'project-recovery': '当前画布处于恢复态，请先完成恢复或重试读取',
-  'unbindable-source': '当前画布来源不支持绑定或写入目标操作',
+  'unbindable-source': '当前画布来源不支持写入目标操作',
   'archived-node': '已归档节点处于只读状态',
   'project-mismatch': '画布已切换，已取消过期写入',
-  'workspace-mismatch': '画布绑定的本地工作区已变化，已取消过期写入',
-  'epoch-mismatch': '画布工作区绑定纪元已变化，已丢弃过期写入',
-  'unauthorized-projection-caller': '工作项投影刷新必须经由工作区绑定协调器发起',
+  'workspace-mismatch': '画布所属工作区已变化，已取消过期写入',
+  'epoch-mismatch': '画布工作区归属纪元已变化，已丢弃过期写入',
+  'unauthorized-projection-caller': '工作项投影刷新必须经由工作区协调器发起',
   aborted: '事务未产生有效变更',
 };
 
@@ -182,6 +188,7 @@ export function canWriteGraph(
   if (intent === 'persist') {
     if (!state.ready) return reject('not-ready');
     if (state.readOnly) return reject('read-only');
+    if (state.ungroupedReadOnly) return reject('ungrouped-canvas');
     if (state.switchingProject) return reject('switching-project');
     if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
       return reject('project-recovery');
@@ -210,6 +217,7 @@ export function canWriteGraph(
   // intent === 'graph-edit'
   if (requireReady && !state.ready) return reject('not-ready');
   if (state.readOnly) return reject('read-only');
+  if (state.ungroupedReadOnly && !options?.allowUngrouped) return reject('ungrouped-canvas');
   if (isRecordPresentationActive(state)) return reject('record-presentation');
   if (state.switchingProject) return reject('switching-project');
   if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
