@@ -5,9 +5,7 @@
  * Single source of truth for Desktop runtime (`apps/desktop/src/runtime-overlay.mjs`).
  *
  * Enforces runtime security and telemetry invariants:
- *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, `product-analytics`,
- *     `session-telemetry-otel`, `ui-brand-official`, `preset-chat`, `deepseek-chat-import`,
- *     `remote-connection`, recommendation/action-card plugins, and CUA (`ui-cua`, `cua-runtime`)
+ *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, and `product-analytics`
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
  *     `deepseek-auth`, `llm-deepseek-account`).
@@ -43,19 +41,6 @@ export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'ui-sidebar',
   'desktop-product-telemetry',
   'product-analytics',
-  'session-telemetry-otel',
-  'ui-brand-official',
-  'preset-chat',
-  'action-cards',
-  'client-ui-action-cards',
-  'creation-recommendations',
-  'client-ui-creation-recommendations',
-  'plugin-recommendations',
-  'client-ui-plugin-recommendations',
-  'deepseek-chat-import',
-  'ui-cua',
-  'cua-runtime',
-  'remote-connection',
 ]);
 export const HMR_PLUGIN_IDS = Object.freeze(['hmr', 'client-hmr']);
 export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
