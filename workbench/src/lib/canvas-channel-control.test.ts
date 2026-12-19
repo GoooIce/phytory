@@ -339,11 +339,12 @@ test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without 
     assert.equal(/\btitle=/.test(tag), false, `element with data-tooltip must not duplicate native title: ${tag}`);
   }
 
-  // More menu exposes New triage item even on an unbound canvas when writable
+  // ADR-0039 / #303: clean wide unbound canvas omits More trigger and menu completely (no triage/retro/wizard shortcuts)
   const moreOpenHtml = harness.renderToolbarMoreOpen();
-  assert.match(moreOpenHtml, /data-toolbar-more-menu=""/);
-  assert.match(moreOpenHtml, /role="menuitem"[^>]*data-canvas-new-triage=""/);
-  assert.match(moreOpenHtml, /新建接诊单/);
+  assert.doesNotMatch(moreOpenHtml, /data-toolbar-more-trigger=""/);
+  assert.doesNotMatch(moreOpenHtml, /data-toolbar-more-menu=""/);
+  assert.doesNotMatch(moreOpenHtml, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard/);
+  assert.doesNotMatch(moreOpenHtml, /新建接诊单|复盘提案|人工向导|更多工作区工具/);
 
   // Removed legacy toolbar entries
   assert.doesNotMatch(html, /合并提问/);
@@ -355,8 +356,8 @@ test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without 
   assert.match(html, /data-toolbar-channel-trigger=""/);
   assert.match(html, /deepseek-chat · 高/);
 
-  // More menu trigger with hidden work items badge
-  assert.match(html, /data-toolbar-more-trigger=""/);
+  // More menu trigger renders on demand with hidden work items badge and "更多画布操作" label
+  assert.match(html, /data-toolbar-more-trigger=""[^>]*aria-label="更多画布操作"|aria-label="更多画布操作"[^>]*data-toolbar-more-trigger=""/);
   assert.match(html, /<span class="wb-toolbar-badge">2<\/span>/);
 });
 

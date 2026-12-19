@@ -52,10 +52,12 @@ interface ChromeHarness {
       withHostDrift840: boolean;
     };
     wideUnboundHtml: string;
+    wideBoundInitializedHtml: string;
+    wideWithHiddenOpenHtml: string;
     narrowUnboundClosedHtml: string;
     narrowUnboundOpenHtml: string;
     narrowActiveLensOpenHtml: string;
-    narrowWithWorkspaceToolsOpenHtml: string;
+    narrowWithHiddenOpenHtml: string;
     wideEnWithDriftHtml: string;
     narrowEnClosedWithDriftHtml: string;
     narrowEnOpenAllToolsHtml: string;
@@ -506,8 +508,29 @@ const harnessPromise = loadPortalAwareTsxHarness(`
 
     return withBrowserMock([], () => {
       const wideUnboundHtml = withWorkbenchSsrState(baseState, () => renderToStaticMarkup(
-        React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 1024 }),
+        React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 1024, defaultMoreOpen: true }),
       ));
+      const wideBoundInitializedHtml = withWorkbenchSsrState(
+        {
+          ...baseState,
+          phytoryWorkspaceId: 'ws-wide',
+          phytorySnapshot: { initialized: true },
+        },
+        () => renderToStaticMarkup(
+          React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 1024, defaultMoreOpen: true }),
+        ),
+      );
+      const wideWithHiddenOpenHtml = withWorkbenchSsrState(
+        {
+          ...baseState,
+          phytoryWorkspaceId: 'ws-wide',
+          phytorySnapshot: { initialized: true },
+          hiddenWorkItemIds: ['wi-1'],
+        },
+        () => renderToStaticMarkup(
+          React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 1024, defaultMoreOpen: true }),
+        ),
+      );
       const narrowUnboundClosedHtml = withWorkbenchSsrState(baseState, () => renderToStaticMarkup(
         React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 624 }),
       ));
@@ -525,7 +548,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
           }),
         ),
       );
-      const narrowWithWorkspaceToolsOpenHtml = withWorkbenchSsrState(
+      const narrowWithHiddenOpenHtml = withWorkbenchSsrState(
         {
           ...baseState,
           phytoryWorkspaceId: 'ws-narrow',
@@ -592,10 +615,12 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       return {
         helperDecisions,
         wideUnboundHtml,
+        wideBoundInitializedHtml,
+        wideWithHiddenOpenHtml,
         narrowUnboundClosedHtml,
         narrowUnboundOpenHtml,
         narrowActiveLensOpenHtml,
-        narrowWithWorkspaceToolsOpenHtml,
+        narrowWithHiddenOpenHtml,
         wideEnWithDriftHtml,
         narrowEnClosedWithDriftHtml,
         narrowEnOpenAllToolsHtml,
@@ -725,10 +750,12 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   const {
     helperDecisions,
     wideUnboundHtml,
+    wideBoundInitializedHtml,
+    wideWithHiddenOpenHtml,
     narrowUnboundClosedHtml,
     narrowUnboundOpenHtml,
     narrowActiveLensOpenHtml,
-    narrowWithWorkspaceToolsOpenHtml,
+    narrowWithHiddenOpenHtml,
     wideEnWithDriftHtml,
     narrowEnClosedWithDriftHtml,
     narrowEnOpenAllToolsHtml,
@@ -741,42 +768,63 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.equal(helperDecisions.narrow624, true, '680px viewport with 56px sidebar (~624px) must collapse view helpers');
   assert.equal(helperDecisions.withHostDrift840, true, 'host drift notice widens threshold cleanly');
 
-  // Wide unbound toolbar renders view helpers inline and keeps More trigger for relocated New triage item (ADR-0037 / #274)
-  assert.match(wideUnboundHtml, /data-toolbar-overflow-collapsed="false"/);
-  assert.match(wideUnboundHtml, /data-workbench-action="layout"/);
-  assert.match(wideUnboundHtml, /data-canvas-lens-toggle=""/);
-  assert.match(wideUnboundHtml, /data-highlight-lineage=""/);
-  assert.doesNotMatch(wideUnboundHtml, /data-canvas-new-triage=""/);
-  assert.match(wideUnboundHtml, /data-toolbar-more-trigger=""/);
+  // Wide clean toolbar (both unbound and initialized .phytory/) renders view helpers inline and omits More trigger (ADR-0039 / #303)
+  for (const [label, html] of [
+    ['wide unbound', wideUnboundHtml],
+    ['wide initialized', wideBoundInitializedHtml],
+  ] as const) {
+    assert.match(html, /data-toolbar-overflow-collapsed="false"/, label);
+    assert.match(html, /data-workbench-action="layout"/, label);
+    assert.match(html, /data-canvas-lens-toggle=""/, label);
+    assert.match(html, /data-highlight-lineage=""/, label);
+    assert.doesNotMatch(html, /data-toolbar-more-trigger=""/, `${label} must omit empty-shell More trigger`);
+    assert.doesNotMatch(html, /data-toolbar-more-menu=""/, `${label} must omit More menu even when defaultMoreOpen=true`);
+    assert.doesNotMatch(html, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard/, label);
+    assert.doesNotMatch(html, /新建接诊单|复盘提案|人工向导|更多工作区工具|更多画布与工作区工具/, label);
+  }
 
-  // Narrow unbound toolbar folds view helpers out of inline row and surfaces More trigger even with 0 hidden items
+  // Wide toolbar with hidden work items renders More trigger strictly on demand as "更多画布操作" with no dangling separator
+  assert.match(wideWithHiddenOpenHtml, /data-toolbar-more-trigger=""[^>]*aria-label="更多画布操作"|aria-label="更多画布操作"[^>]*data-toolbar-more-trigger=""/);
+  assert.match(wideWithHiddenOpenHtml, /<span class="wb-toolbar-badge">1<\/span>/);
+  const wideHiddenMenu = wideWithHiddenOpenHtml.match(/<div[^>]*data-toolbar-more-menu=""[^>]*>([\s\S]*)$/)?.[0] ?? '';
+  assert.match(wideHiddenMenu, /aria-label="更多画布操作"/);
+  assert.match(wideHiddenMenu, /data-restore-hidden-work-items=""/);
+  assert.doesNotMatch(wideHiddenMenu, /role="separator"/);
+  assert.doesNotMatch(wideHiddenMenu, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard|更多工作区工具/);
+
+  // Narrow unbound toolbar folds view helpers out of inline row and surfaces "更多画布操作" trigger even with 0 hidden items
   assert.match(narrowUnboundClosedHtml, /data-toolbar-overflow-collapsed="true"/);
   assert.doesNotMatch(narrowUnboundClosedHtml, /data-workbench-action="layout"/);
   assert.doesNotMatch(narrowUnboundClosedHtml, /data-canvas-lens-toggle=""/);
   assert.doesNotMatch(narrowUnboundClosedHtml, /data-highlight-lineage=""/);
-  assert.match(narrowUnboundClosedHtml, /data-toolbar-more-trigger=""/);
+  assert.match(narrowUnboundClosedHtml, /data-toolbar-more-trigger=""[^>]*aria-label="更多画布操作"|aria-label="更多画布操作"[^>]*data-toolbar-more-trigger=""/);
   assert.match(narrowUnboundClosedHtml, /data-canvas-new-question=""/);
   assert.match(narrowUnboundClosedHtml, /data-canvas-default-channel-group=""/);
   assert.match(narrowUnboundClosedHtml, /data-canvas-quick-search-trigger=""/);
 
-  // Opening More menu exposes all 3 folded view helpers with preserved disabled/checked ARIA state
+  // Opening More menu exposes all 3 folded view helpers with preserved disabled/checked ARIA state and no dangling separator or workspace tools
   const openMenu = narrowUnboundOpenHtml.match(/<div[^>]*data-toolbar-more-menu=""[^>]*>([\s\S]*)$/)?.[0] ?? '';
   assert.ok(openMenu.length > 0, 'narrow More menu must render when opened');
+  assert.match(openMenu, /aria-label="更多画布操作"/);
   assert.match(openMenu, /role="menuitem"[^>]*data-workbench-action="layout"|data-workbench-action="layout"[^>]*role="menuitem"/);
   assert.match(openMenu, /role="menuitemcheckbox"[^>]*aria-checked="false"[^>]*data-canvas-lens-toggle=""|data-canvas-lens-toggle=""[^>]*aria-checked="false"/);
   assert.match(openMenu, /role="menuitemcheckbox"[^>]*aria-checked="false"[^>]*disabled=""[^>]*data-highlight-lineage=""|disabled=""[^>]*data-highlight-lineage=""/);
+  assert.doesNotMatch(openMenu, /role="separator"/, 'narrow menu with only view helpers must not render a trailing separator');
+  assert.doesNotMatch(openMenu, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard/);
+  assert.doesNotMatch(openMenu, /新建接诊单|复盘提案|人工向导|更多工作区工具|更多画布与工作区工具/);
 
   // Active overflow toggles surface an active indicator on the More trigger and aria-checked="true" inside the menu
   assert.match(narrowActiveLensOpenHtml, /data-toolbar-overflow-active=""/);
   assert.match(narrowActiveLensOpenHtml, /aria-checked="true"[^>]*data-canvas-lens-toggle=""|data-canvas-lens-toggle=""[^>]*aria-checked="true"/);
   assert.match(narrowActiveLensOpenHtml, /aria-checked="true"[^>]*data-highlight-lineage=""|data-highlight-lineage=""[^>]*aria-checked="true"/);
 
-  // When workspace tools + hidden items also exist, More menu separates view helpers from workspace tools and keeps count badge
-  assert.match(narrowWithWorkspaceToolsOpenHtml, /<span class="wb-toolbar-badge">1<\/span>/);
-  assert.match(narrowWithWorkspaceToolsOpenHtml, /data-workbench-action="layout"/);
-  assert.match(narrowWithWorkspaceToolsOpenHtml, /role="separator"/);
-  assert.match(narrowWithWorkspaceToolsOpenHtml, /data-canvas-open-retro=""/);
-  assert.match(narrowWithWorkspaceToolsOpenHtml, /data-restore-hidden-work-items=""/);
+  // When hidden items also exist, More menu separates view helpers from restore action and never renders retired workspace tools
+  assert.match(narrowWithHiddenOpenHtml, /<span class="wb-toolbar-badge">1<\/span>/);
+  assert.match(narrowWithHiddenOpenHtml, /data-workbench-action="layout"/);
+  assert.match(narrowWithHiddenOpenHtml, /role="separator"/);
+  assert.match(narrowWithHiddenOpenHtml, /data-restore-hidden-work-items=""/);
+  assert.doesNotMatch(narrowWithHiddenOpenHtml, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard/);
+  assert.doesNotMatch(narrowWithHiddenOpenHtml, /新建接诊单|复盘提案|人工向导|更多工作区工具|更多画布与工作区工具/);
 
   // CSS contract: strictly single-row nowrap on .wb-canvas-toolbar and .wb-toolbar-channel-group
   const css = readFileSync(resolve(workbenchSrcDir, 'styles/workbench.css'), 'utf8');
@@ -794,17 +842,18 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   // Full English localization + zero CJK + zero native title= across CanvasToolbar (wide + host drift + narrow More menu)
   assert.match(wideEnWithDriftHtml, /aria-label="Canvas tools"/);
   assert.match(wideEnWithDriftHtml, /<span>New chat<\/span>/);
+  assert.match(wideEnWithDriftHtml, /aria-label="More canvas actions"/);
   assert.match(wideEnWithDriftHtml, /data-host-drift-notice=""/);
+  assert.doesNotMatch(wideEnWithDriftHtml, /More workspace tools|More canvas & workspace tools/);
   assert.doesNotMatch(wideEnWithDriftHtml, /[\u4e00-\u9fff]/, 'en wide CanvasToolbar + host drift pill must contain zero CJK');
   assert.doesNotMatch(wideEnWithDriftHtml, /\stitle=/, 'CanvasToolbar must use unified data-tooltip with zero native title=');
 
-  assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-more-menu=""[\s\S]*?data-canvas-new-triage=""/);
+  assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-more-menu=""[^>]*aria-label="More canvas actions"|aria-label="More canvas actions"[^>]*data-toolbar-more-menu=""/);
   assert.match(narrowEnOpenAllToolsHtml, /Auto-layout/);
   assert.match(narrowEnOpenAllToolsHtml, /Lineage path/);
-  assert.match(narrowEnOpenAllToolsHtml, /New triage item/);
-  assert.match(narrowEnOpenAllToolsHtml, /Retro proposal/);
-  assert.match(narrowEnOpenAllToolsHtml, /Human wizard/);
   assert.match(narrowEnOpenAllToolsHtml, /Restore hidden \(1\)/);
+  assert.doesNotMatch(narrowEnOpenAllToolsHtml, /New triage item|Retro proposal|Human wizard|More workspace tools|More canvas & workspace tools/);
+  assert.doesNotMatch(narrowEnOpenAllToolsHtml, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard/);
   assert.doesNotMatch(narrowEnOpenAllToolsHtml, /class="wb-host-drift-pill"/, 'narrow toolbar must fold host drift into More menu instead of inline pill');
   assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-overflow-drift=""/, 'narrow More trigger must expose warning drift indicator');
   assert.match(narrowEnOpenAllToolsHtml, /wb-toolbar-badge--warn/, 'narrow More trigger must style warning badge when host drift is folded');

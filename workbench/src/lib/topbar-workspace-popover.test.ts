@@ -700,16 +700,10 @@ test('TopBar popover deduplication: shared folder icon, single popover-menu help
   assert.doesNotMatch(bindingChipSrc, /\banchorCoords\b|\bportalTarget\b/);
   assert.doesNotMatch(sessionHeaderSrc, /\banchorCoords\b|\bportalTarget\b/);
 
-  // CanvasToolbar focus lifecycle: Retro & RestoreHidden restore focus to moreTriggerRef, Wizard & Triage dialog do NOT
-  const retroBody = toolbarSrc.match(/const handleOpenRetro = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
+  // CanvasToolbar focus lifecycle: RestoreHidden restores focus to moreTriggerRef; retired workspace tools are gone (ADR-0039 / #303)
   const restoreBody = toolbarSrc.match(/const handleRestoreHidden = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
-  const wizardBody = toolbarSrc.match(/const handleOpenWizard = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
-  const triageBody = toolbarSrc.match(/const handleOpenTriage = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
-  assert.match(retroBody, /closeMoreAndFocusTrigger\(\)/);
   assert.match(restoreBody, /closeMoreAndFocusTrigger\(\)/);
-  assert.doesNotMatch(wizardBody, /closeMoreAndFocusTrigger|restorePopoverTriggerFocus|moreTriggerRef/);
-  assert.match(triageBody, /openTriageCreatePrompt\(\)/);
-  assert.doesNotMatch(triageBody, /closeMoreAndFocusTrigger|restorePopoverTriggerFocus|moreTriggerRef/);
+  assert.doesNotMatch(toolbarSrc, /handleOpenRetro|handleOpenWizard|handleOpenTriage/);
 
   // CanvasTitlePill focuses first enabled menuitem consistently on open (not gated by event.detail === 0)
   assert.doesNotMatch(titlePillSrc, /focusMenuOnOpenRef/);
