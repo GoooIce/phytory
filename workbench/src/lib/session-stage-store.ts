@@ -1224,9 +1224,17 @@ export function createSessionStageStore(
           card: existingCard,
         };
       }
+      const existingArtifactRef = !input.scopeId
+        ? (slice.cards
+            .map((c) => extractGenerativeArtifactRefFromCard(c))
+            .find((ref) => ref?.artifactId === input.artifactId) ?? null)
+        : null;
+      const inheritedSandboxScope = existingArtifactRef && isSessionArtifactScopeId(existingArtifactRef.scopeId)
+        ? existingArtifactRef.scopeId
+        : null;
       const resolvedScope = typeof input.scopeId === 'string' && input.scopeId.trim()
         ? resolveArtifactScopeId({ workspaceId: input.scopeId.trim(), sessionId: input.sessionId ?? null })
-        : resolveArtifactScopeId({ workspaceId, sessionId: input.sessionId ?? null });
+        : (inheritedSandboxScope ?? resolveArtifactScopeId({ workspaceId, sessionId: input.sessionId ?? null }));
       const knownRev = get().getArtifactRevision(resolvedScope, input.artifactId);
       const effectiveRevision = (
         typeof input.revision === 'number'
@@ -1322,7 +1330,7 @@ export function createSessionStageStore(
       for (const touch of touches) {
         const effectiveScopeId = touch.scopeId ?? scopeId;
         const effectiveSessionId = touch.sessionId ?? options.sessionId ?? null;
-        const effectiveWorkspaceId = touch.scopeId ? null : workspaceId;
+        const effectiveWorkspaceId = workspaceId;
         const eventId = options.eventIdPrefix
           ? `${options.eventIdPrefix}:${touch.artifactId}`
           : undefined;
@@ -1716,15 +1724,25 @@ export function createSessionStageStore(
       }));
 
       const nowIso = new Date(nowFn()).toISOString();
+      const sourceScopeId = artifactRef
+        ? (() => {
+            const candidate = (typeof artifactOverride?.sourceScopeId === 'string' && artifactOverride.sourceScopeId.trim())
+              ? artifactOverride.sourceScopeId.trim()
+              : (extractedArtifactRef?.isSessionSandbox ? extractedArtifactRef.scopeId : '');
+            return candidate && isSessionArtifactScopeId(candidate) ? candidate : undefined;
+          })()
+        : undefined;
       let viewDefinition: Record<string, unknown>;
       if (artifactRef) {
+        const lookupScope = sourceScopeId ?? wsTrimmed;
         const knownInspection: GenerativeArtifactInspection | null = get().getArtifactInspection(
-          wsTrimmed,
+          lookupScope,
           artifactRef.artifactId,
-        );
+        ) ?? (lookupScope !== wsTrimmed ? get().getArtifactInspection(wsTrimmed, artifactRef.artifactId) : null);
         const effectiveRevision = artifactOverride?.revision
           ?? knownInspection?.revision
-          ?? get().getArtifactRevision(wsTrimmed, artifactRef.artifactId)
+          ?? get().getArtifactRevision(lookupScope, artifactRef.artifactId)
+          ?? (lookupScope !== wsTrimmed ? get().getArtifactRevision(wsTrimmed, artifactRef.artifactId) : undefined)
           ?? artifactRef.revision;
         const effectiveHash = artifactOverride?.hash ?? knownInspection?.hash;
         const effectiveTitle = (artifactOverride?.title && artifactOverride.title.trim()) || card.title;
@@ -1769,6 +1787,7 @@ export function createSessionStageStore(
         viewId: resolvedViewId,
         view: viewDefinition,
         confirmed: true,
+        ...(sourceScopeId ? { sourceScopeId } : {}),
       });
 
       if (!res.ok) {

@@ -5,6 +5,10 @@ import {
   useMemo,
   useState,
 } from 'react';
+import {
+  parsePhytoryUi,
+  type PhytoryUiParsedNode,
+} from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import type {
   FocusedEntityRef,
   ReportCardSpan,
@@ -83,11 +87,97 @@ interface StageSurfaceRenderContext {
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }
 
-export function resolveCardSpan(card: Pick<ReportStageCard, 'span'>): ReportCardSpan {
+export interface ResolveCardSpanOptions {
+  /** Number of visible cards rendered in the Exploration Stage overview grid. */
+  visibleCardCount?: number;
+}
+
+export type ResolveCardSpanInput = Pick<ReportStageCard, 'span'>
+  & Partial<Pick<ReportStageCard, 'blocks' | 'table' | 'filters'>>;
+
+function collectReachablePhytoryUiNodes(code: string): PhytoryUiParsedNode[] {
+  if (!code.trim()) return [];
+  const parsed = parsePhytoryUi(code, { isStreaming: true });
+  if (!parsed.ok || parsed.securityRejected || parsed.nodes.size === 0) {
+    return [];
+  }
+  if (!parsed.nodes.has('root')) {
+    return Array.from(parsed.nodes.values());
+  }
+  const visited = new Set<string>();
+  const out: PhytoryUiParsedNode[] = [];
+  const visit = (id: string) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const node = parsed.nodes.get(id);
+    if (!node) return;
+    out.push(node);
+    for (const childId of node.childRefs) {
+      visit(childId);
+    }
+  };
+  visit('root');
+  return out;
+}
+
+const AUTO_WIDE_INTERACTIVE_CONTROL_BLOCKS = new Set([
+  'Slider',
+  'SearchInput',
+  'Switch',
+  'FilterSelect',
+  'Select',
+  'ToggleGroup',
+]);
+
+const AUTO_WIDE_MIN_INTERACTIVE_CONTROLS = 2;
+
+function shouldAutoWidenStageCard(card: ResolveCardSpanInput): boolean {
+  if (card.table && Array.isArray(card.table.columns) && card.table.columns.length > 0) {
+    return true;
+  }
+  let interactiveControlCount = Array.isArray(card.filters) ? card.filters.length : 0;
+  if (interactiveControlCount >= AUTO_WIDE_MIN_INTERACTIVE_CONTROLS) {
+    return true;
+  }
+  const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+  for (const block of blocks) {
+    if (!block) continue;
+    if (block.kind === 'table') {
+      return true;
+    }
+    if (block.kind === 'generative_layout') {
+      const payloadRec = asRecord(block.payload);
+      const code = typeof payloadRec?.code === 'string' ? payloadRec.code : '';
+      if (!code) continue;
+      const nodes = collectReachablePhytoryUiNodes(code);
+      for (const node of nodes) {
+        if (node.kind !== 'block') continue;
+        if (node.blockName === 'DataTable') {
+          return true;
+        }
+        if (AUTO_WIDE_INTERACTIVE_CONTROL_BLOCKS.has(node.blockName)) {
+          interactiveControlCount += 1;
+          if (interactiveControlCount >= AUTO_WIDE_MIN_INTERACTIVE_CONTROLS) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function resolveCardSpan(
+  card: ResolveCardSpanInput,
+  options?: ResolveCardSpanOptions,
+): ReportCardSpan {
+  if (options?.visibleCardCount === 1) {
+    return 'full';
+  }
   if (card.span === 'full' || card.span === 'wide' || card.span === 'half' || card.span === 'compact') {
     return card.span;
   }
-  return 'half';
+  return shouldAutoWidenStageCard(card) ? 'wide' : 'half';
 }
 
 function resolveEntityFromDatum(
@@ -893,6 +983,7 @@ export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
 
 export interface ReportStageCardProps {
   card: ReportStageCard;
+  visibleCardCount?: number;
   pinned: boolean;
   cited: boolean;
   canSendToCanvas?: boolean;
@@ -945,6 +1036,7 @@ const EMPTY_STAGE_FILTER_MAP: Record<string, unknown> = Object.freeze({});
 
 export function ReportStageCard({
   card,
+  visibleCardCount,
   pinned,
   cited,
   canSendToCanvas = true,
@@ -987,7 +1079,10 @@ export function ReportStageCard({
   const badgeLabel = badgeTextForCard(card, locale);
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
-  const resolvedSpan = resolveCardSpan(card);
+  const resolvedSpan = useMemo(
+    () => resolveCardSpan(card, { visibleCardCount }),
+    [card, visibleCardCount],
+  );
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -1184,6 +1279,7 @@ export function ReportStageCard({
                 className={`wb-stage-overflow-item${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
                 data-report-save-view={card.viewId ?? card.id}
                 disabled={!workspaceId || viewVersionMeta?.saving === true}
+                title={!workspaceId ? (isEn ? 'Assign a workspace to save this view' : '先归属工作区后即可保存为工作区视图') : undefined}
                 onClick={() => onSaveToWorkspaceViews(card)}
               >
                 {actionLabels.saveView({

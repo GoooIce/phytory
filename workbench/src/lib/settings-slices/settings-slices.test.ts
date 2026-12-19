@@ -12,7 +12,7 @@ import {
 import { renderTsxToStaticMarkup } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from '../materials/host.ts';
 import { PROJECT_KEY_PREFIX, type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
-import { rememberCanvasWorkspace, resetWorkspaceOnboardingCache } from '../canvas-workspace-selection.ts';
+import { rememberCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import type { WorkspaceConvention } from '../workspace-conventions.ts';
 import {
   copyCanvasReadOnlyLink,
@@ -147,7 +147,6 @@ test('ModelChannelSlice derives canonical model IDs, reconciles reasoning effort
 // ── 3. Workspace Conventions Slice ───────────────────────────────────────────
 
 test('WorkspaceConventionsController loads bound workspace convention, persists drafts, guards stale switches, and syncs events without self-echo', async () => {
-  resetWorkspaceOnboardingCache();
   const conventions = new Map<string, WorkspaceConvention>([
     ['ws-a', { workspaceId: 'ws-a', version: 2, text: 'Alpha convention' }],
     ['ws-b', { workspaceId: 'ws-b', version: 1, text: 'Beta convention' }],

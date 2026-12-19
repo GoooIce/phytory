@@ -216,6 +216,7 @@ test('resolveFormaBinary follows ADR-0021 priority (configured -> .build/runtime
     assert.deepEqual(
       resolveFormaBinary({
         repoRoot: root,
+        env: {},
         whichFn: () => '/usr/local/bin/forma-mcp',
       }),
       { executable: null, binaryMode: 'unavailable' },
@@ -224,6 +225,7 @@ test('resolveFormaBinary follows ADR-0021 priority (configured -> .build/runtime
       resolveFormaBinary({
         platform: 'win32',
         repoRoot: root,
+        env: {},
         whichFn: () => 'C:\\tools\\forma.cmd',
       }),
       { executable: null, binaryMode: 'unavailable' },

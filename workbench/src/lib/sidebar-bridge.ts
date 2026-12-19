@@ -11,7 +11,8 @@ import {
 } from './graph-storage.ts';
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
 import { executeCanvasTitleRegeneration } from './title-actions.ts';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import type { MoveCanvasWorkspaceResult } from './workspace-binding-coordinator.ts';
 import {
   defaultPresentationModeStore,
   isPresentationActiveForContext,
@@ -26,7 +27,14 @@ import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
-import { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import {
+  readHostWorkspacesState,
+  rememberCanvasWorkspace,
+  resolveCanvasWorkspaceBinding,
+  resolveCreationWorkspaceId,
+  resolveOrInitializeCreationWorkspaceId,
+} from './canvas-workspace-selection.ts';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { SettingsCategory, WorkbenchRoute } from './ui-slice.ts';
@@ -65,7 +73,6 @@ export interface WorkbenchModeSnapshot {
   route: WorkbenchRoute;
   sessionId: string | null;
   workspaceId: string | null;
-  workspaceFilter: string;
   stagePresentation: boolean;
   settingsCategory: SettingsCategory | null;
   settingsSection: string | null;
@@ -168,16 +175,23 @@ export function openSidebarSessionMode(
 
 /** Convenience entry point to start a fresh session directly in Session Mode. */
 export function createSessionInMode(workspaceId?: string | null): void {
+  const state = useWorkbench.getState();
+  const wsState = hasMaterialsHostBridge() ? readHostWorkspacesState(defaultMaterialsHost) : null;
+  const activeWorkspaceId = state.route === 'canvas'
+    ? (state.phytoryWorkspaceId || state.sessionModeWorkspaceId || null)
+    : (state.sessionModeWorkspaceId || state.phytoryWorkspaceId || null);
+  const resolvedWorkspace = resolveCreationWorkspaceId(
+    wsState?.phase === 'ready' ? wsState.items : null,
+    {
+      explicitWorkspaceId: workspaceId,
+      activeWorkspaceId,
+      defaultWorkspaceId: wsState?.defaultWorkspaceId ?? null,
+    },
+  );
   openSidebarSessionMode(null, {
-    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    ...(resolvedWorkspace ? { workspaceId: resolvedWorkspace } : {}),
     createNew: true,
   });
-}
-
-/** Synchronize the shared sidebar Workspace Scope and live Session Mode workspace. */
-export function setSidebarWorkspaceFilter(workspaceId: string): void {
-  const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-  useWorkbench.getState().setSidebarWorkspaceFilter(normalized);
 }
 
 function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
@@ -190,7 +204,7 @@ function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getSt
 /** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
 export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
   const state = useWorkbench.getState();
-  if (!canWriteGraph(state, 'graph-edit').ok) return false;
+  if (!canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
     ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
@@ -236,11 +250,15 @@ export async function notifySidebarSessionRenamed(sessionId: string, title?: str
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
   const state = useWorkbench.getState();
   const onSettings = state.route === 'aux';
+  const derivedWorkspaceId = state.route === 'canvas'
+    ? (state.phytoryWorkspaceId ?? state.sessionModeWorkspaceId)
+    : state.route === 'session'
+      ? state.sessionModeWorkspaceId
+      : (state.sessionModeWorkspaceId ?? state.phytoryWorkspaceId);
   return {
     route: state.route,
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
-    workspaceId: state.sessionModeWorkspaceId,
-    workspaceFilter: state.sidebarWorkspaceFilter,
+    workspaceId: derivedWorkspaceId,
     stagePresentation: readStagePresentationActive(state),
     settingsCategory: onSettings ? state.settingsCategory : null,
     settingsSection: onSettings ? (state.settingsActiveSection ?? state.settingsFocusSection ?? null) : null,
@@ -261,7 +279,7 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       state.route !== previous.route
       || state.sessionModeSessionId !== previous.sessionModeSessionId
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
-      || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
+      || state.phytoryWorkspaceId !== previous.phytoryWorkspaceId
       || state.reading.session?.id !== previous.reading.session?.id
       || settingsChanged
       || nextStagePresentation !== lastStagePresentation
@@ -292,22 +310,24 @@ export async function createSidebarCanvas(
   const trimmed = typeof name === 'string' ? name.trim() : '';
   const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
   const state = useWorkbench.getState();
-  const hasExplicitWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
-  const resolvedWorkspaceId = hasExplicitWorkspace
-    ? (typeof options?.workspaceId === 'string' && options.workspaceId.trim() ? options.workspaceId.trim() : null)
-    : (state.sidebarWorkspaceFilter.trim() || null);
-  const createOptions = {
-    ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
-    ...(hasExplicitWorkspace
-      ? { workspaceId: resolvedWorkspaceId }
-      : (resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})),
-  };
   if (state.ready) {
-    const id = await state.createCanvas(name, createOptions);
+    const id = await state.createCanvas(name, {
+      ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
+      ...(options?.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+    });
     if (id !== null) openSidebarCanvas();
     return id;
   }
-  const id = await createWorkbenchProject(name, createOptions);
+  const { workspaceId: resolvedWorkspaceId } = await resolveOrInitializeCreationWorkspaceId({
+    explicitWorkspaceId: options?.workspaceId,
+    route: state.route,
+    phytoryWorkspaceId: state.phytoryWorkspaceId,
+    sessionModeWorkspaceId: state.sessionModeWorkspaceId,
+    recordPresentation: state.recordPresentation,
+  });
+  const id = await createWorkbenchProject(name, {
+    ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
+  });
   if (resolvedWorkspaceId) {
     rememberCanvasWorkspace(id, resolvedWorkspaceId);
   }
@@ -359,6 +379,13 @@ export async function deleteSidebarCanvas(projectId: string): Promise<boolean> {
   if (state.ready) return state.deleteCanvas(projectId);
   await deleteWorkbenchProject(projectId);
   return true;
+}
+
+export async function moveSidebarCanvasToWorkspace(
+  projectId: string,
+  workspaceId: string,
+): Promise<MoveCanvasWorkspaceResult> {
+  return defaultWorkspaceBindingCoordinator.moveCanvasToWorkspace(projectId, workspaceId);
 }
 
 export function subscribeSidebarProjects(listener: () => void): () => void {
@@ -535,7 +562,6 @@ export const sidebarBridge = {
   openCanvas: openSidebarCanvas,
   openSessionMode: openSidebarSessionMode,
   createSessionInMode,
-  setWorkspaceFilter: setSidebarWorkspaceFilter,
   openWorkspaceInitDialog,
   openSettingsSection,
   focusSidebarSearch,
@@ -558,6 +584,7 @@ export const sidebarBridge = {
   regenerateProjectTitle: regenerateSidebarCanvasTitle,
   archiveProject: archiveSidebarCanvas,
   deleteProject: deleteSidebarCanvas,
+  moveCanvasToWorkspace: moveSidebarCanvasToWorkspace,
   sessionAssociations: readSidebarSessionAssociations,
   subscribeSessionAssociations: subscribeSidebarSessionAssociations,
   referenceSession: referenceSidebarSession,

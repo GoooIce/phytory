@@ -111,6 +111,13 @@ test('canWriteGraph matrix covers all 3 intents across every lock flag, source, 
   assert.equal((canWriteGraph(base, 'graph-edit', { expect: { bindingEpoch: 99 } }) as { reason?: string }).reason, 'epoch-mismatch');
   assert.equal((canWriteGraph(base, 'projection-refresh', { expect: { bindingEpoch: 2 } }) as { reason?: string }).reason, 'epoch-mismatch');
   assert.equal(canWriteGraph(base, 'projection-refresh', { expect: { projectId: 'proj-1', workspaceId: 'ws-1', bindingEpoch: 3 } }).ok, true);
+
+  // ungroupedReadOnly: blocks graph-edit & persist with 'ungrouped-canvas', allows allowUngrouped & projection-refresh (#296)
+  const ungroupedState = makeWritableState({ phytoryWorkspaceId: null, ungroupedReadOnly: true });
+  assert.equal((canWriteGraph(ungroupedState, 'graph-edit') as { reason?: string }).reason, 'ungrouped-canvas');
+  assert.equal((canWriteGraph(ungroupedState, 'persist') as { reason?: string }).reason, 'ungrouped-canvas');
+  assert.equal(canWriteGraph(ungroupedState, 'graph-edit', { allowUngrouped: true }).ok, true);
+  assert.equal(canWriteGraph(ungroupedState, 'projection-refresh').ok, true);
 });
 
 test('node-action-policy derives editability flags from canWriteGraph without divergent lock checks', () => {

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canWriteGraph, defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
-import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
+import {
+  nodeDisplayTitle,
+  type ContextPassMode,
+  type WorkbenchEdge,
+  type WorkbenchNode,
+} from '../lib/model.ts';
 import { canvasCitedEntityDedupeKey } from '../lib/execution-context.ts';
 import {
   inspectCanvasDraft,
@@ -9,6 +14,7 @@ import {
   laterBranchAnswers,
   resolveDraftPassModeState,
   supportsBranchFollowUp,
+  type CanvasQuestionDraft,
 } from '../lib/canvas-drafts.ts';
 import {
   cancelBranchSend,
@@ -23,6 +29,7 @@ import {
   subscribeSessionCarryBlock,
   useBranchSendState,
   type SessionCarryBlockedInfo,
+  type TurnSessionStrategy,
 } from '../lib/canvas-turn/index.ts';
 import {
   addBranchReference,
@@ -76,6 +83,145 @@ function compactParentLabel(parent: WorkbenchNode | undefined): string {
     .trim();
   if (!raw) return '';
   return raw.length > 20 ? `${raw.slice(0, 19)}…` : raw;
+}
+
+/**
+ * Unified pre-dispatch submission gate state shared by the Send button,
+ * keyboard submission (`Enter` / `Cmd+Enter` / `Ctrl+Enter`), and Output Citation fallback.
+ */
+export interface DraftSubmitGateSnapshot {
+  readonly canSubmit: boolean;
+  readonly activeCarryBlock: SessionCarryBlockedInfo | null;
+  readonly hasBlockingReference: boolean;
+}
+
+/**
+ * Single source of truth for whether a canvas draft submission is blocked before dispatch.
+ * - Standard submit (`forceOutputCitation: false`): blocks on `!canSubmit`, `activeCarryBlock`
+ *   (both static and runtime), or `hasBlockingReference`.
+ * - Output Citation fallback (`forceOutputCitation: true`): bypasses `activeCarryBlock`
+ *   while still honoring `canSubmit` and `hasBlockingReference`.
+ */
+export function isDraftSubmitBlocked(
+  gate: DraftSubmitGateSnapshot,
+  options: { readonly forceOutputCitation?: boolean } = {},
+): boolean {
+  if (!gate.canSubmit) return true;
+  if (gate.hasBlockingReference) return true;
+  if (!options.forceOutputCitation && gate.activeCarryBlock !== null) return true;
+  return false;
+}
+
+export interface ResolveDraftSubmitGateInput {
+  readonly nodeId: string;
+  readonly projectId?: string;
+  readonly draft: CanvasQuestionDraft;
+  readonly nodes: WorkbenchNode[];
+  readonly edges: WorkbenchEdge[];
+  readonly activePreset: string;
+  readonly canSubmit: boolean;
+  readonly hasBlockingReference: boolean;
+  readonly forceFork?: boolean;
+  readonly strategy?: TurnSessionStrategy;
+  readonly effectivePassMode?: ContextPassMode | null;
+  readonly parentWaiting?: boolean;
+  readonly runtimeCarryBlock?: SessionCarryBlockedInfo | null;
+}
+
+export interface ResolvedDraftSubmitGate extends DraftSubmitGateSnapshot {
+  readonly staticCarryBlock: SessionCarryBlockedInfo | null;
+  readonly standardSubmitBlocked: boolean;
+  readonly fallbackSubmitBlocked: boolean;
+}
+
+/**
+ * Derive unified static + runtime carry block and standard/fallback submit block predicates
+ * for `ResearchCanvasDraftInput`.
+ */
+export function resolveDraftSubmitGateState(
+  input: ResolveDraftSubmitGateInput,
+): ResolvedDraftSubmitGate {
+  const passModeState = input.effectivePassMode !== undefined && input.parentWaiting !== undefined
+    ? null
+    : resolveDraftPassModeState(input.draft, input.nodes);
+  const effectivePassMode = input.effectivePassMode !== undefined
+    ? input.effectivePassMode
+    : (passModeState?.effectivePassMode ?? null);
+  const parentId = passModeState?.primaryParentId;
+  const parentWaiting = input.parentWaiting !== undefined
+    ? input.parentWaiting
+    : (parentId ? classifySourceStatus(parentId, input.nodes) === 'waiting' : false);
+  const strategy = input.strategy ?? resolveTurnSessionStrategy({
+    nodeId: input.nodeId,
+    targetPreset: input.activePreset,
+    sourceNodeIds: input.draft.sourceNodeIds,
+    nodes: input.nodes,
+    edges: input.edges,
+    forceFork: input.forceFork,
+    branchParentNodeId: input.draft.branchParentNodeId,
+    contextPassMode: input.draft.contextPassMode,
+  });
+  const runtimeCarryBlock = input.runtimeCarryBlock !== undefined
+    ? input.runtimeCarryBlock
+    : getSessionCarryBlock(input.nodeId, input.projectId);
+
+  const staticCarryBlock: SessionCarryBlockedInfo | null =
+    strategy.kind === 'blocked' && !(parentWaiting && strategy.reasonCode === 'parent-session-missing')
+      ? {
+          reasonCode: strategy.reasonCode,
+          reason: strategy.reason,
+          carryParentId: strategy.carryParentId,
+          canFallbackToOutputCitation: true,
+        }
+      : null;
+  const activeCarryBlock: SessionCarryBlockedInfo | null = staticCarryBlock
+    ?? (effectivePassMode === 'session-carry' ? runtimeCarryBlock : null);
+  const gate: DraftSubmitGateSnapshot = {
+    canSubmit: input.canSubmit,
+    activeCarryBlock,
+    hasBlockingReference: input.hasBlockingReference,
+  };
+  return {
+    ...gate,
+    staticCarryBlock,
+    standardSubmitBlocked: isDraftSubmitBlocked(gate, { forceOutputCitation: false }),
+    fallbackSubmitBlocked: isDraftSubmitBlocked(gate, { forceOutputCitation: true }),
+  };
+}
+
+export interface RunDraftSubmitWithPrecheckInput {
+  readonly gate: DraftSubmitGateSnapshot;
+  readonly inFlight: boolean;
+  readonly forceOutputCitation: boolean;
+  readonly text: string;
+  readonly validateSlashInvocation: (draftText: string) => string | null;
+  readonly onSlashError: (message: string) => void;
+  readonly dispatch: (input: { submitText: string; forceOutputCitation: boolean }) => Promise<void>;
+}
+
+/**
+ * Unified pre-dispatch submission runner shared by Send button clicks, keyboard submission
+ * (`Enter` / `Cmd+Enter` / `Ctrl+Enter`), and Output Citation fallback submission.
+ */
+export async function runDraftSubmitWithPrecheck(
+  input: RunDraftSubmitWithPrecheckInput,
+): Promise<'blocked' | 'slash-error' | 'dispatched'> {
+  if (
+    input.inFlight
+    || isDraftSubmitBlocked(input.gate, { forceOutputCitation: input.forceOutputCitation })
+  ) {
+    return 'blocked';
+  }
+  const invocationError = input.validateSlashInvocation(input.text);
+  if (invocationError) {
+    input.onSlashError(invocationError);
+    return 'slash-error';
+  }
+  await input.dispatch({
+    submitText: input.text,
+    forceOutputCitation: input.forceOutputCitation,
+  });
+  return 'dispatched';
 }
 
 /** Focus a draft textarea and place the caret at the end of its current value. */
@@ -137,8 +283,8 @@ export function ResearchCanvasDraftInput({
   const carryBlockBannerId = useId();
   const runtimeCarryBlock = useSyncExternalStore(
     subscribeSessionCarryBlock,
-    () => getSessionCarryBlock(nodeId),
-    () => null,
+    () => getSessionCarryBlock(nodeId, projectId ?? undefined),
+    () => getSessionCarryBlock(nodeId, projectId ?? undefined),
   );
 
   const example = researchCanvasExample(node);
@@ -372,17 +518,26 @@ export function ResearchCanvasDraftInput({
     locale,
   });
 
-  const staticCarryBlock: SessionCarryBlockedInfo | null =
-    strategy.kind === 'blocked' && !(parentWaiting && strategy.reasonCode === 'parent-session-missing')
-      ? {
-          reasonCode: strategy.reasonCode,
-          reason: strategy.reason,
-          carryParentId: strategy.carryParentId,
-          canFallbackToOutputCitation: true,
-        }
-      : null;
-  const activeCarryBlock: SessionCarryBlockedInfo | null = staticCarryBlock
-    ?? (effectivePassMode === 'session-carry' ? runtimeCarryBlock : null);
+  const submitGate = resolveDraftSubmitGateState({
+    nodeId,
+    ...(projectId ? { projectId } : {}),
+    draft,
+    nodes,
+    edges,
+    activePreset,
+    canSubmit,
+    hasBlockingReference: referenceGate.hasBlocking,
+    forceFork,
+    strategy,
+    effectivePassMode,
+    parentWaiting,
+    runtimeCarryBlock,
+  });
+  const {
+    activeCarryBlock,
+    standardSubmitBlocked,
+    fallbackSubmitBlocked,
+  } = submitGate;
   const parentTokenCount = parent?.data.tokenCount ?? 0;
   const parentSmartZoneOver = Boolean(
     effectivePassMode === 'session-carry'
@@ -516,16 +671,14 @@ export function ResearchCanvasDraftInput({
   };
 
   const runSubmit = async (forceOutputCitation: boolean) => {
-    if (!canSubmit || flight.current) return;
-    const invocationError = composer.validateSlashInvocation(text);
-    if (invocationError) {
-      setError(invocationError);
-      return;
-    }
-
-    await dispatchDraftSubmit({
-      submitText: text,
+    await runDraftSubmitWithPrecheck({
+      gate: submitGate,
+      inFlight: flight.current,
       forceOutputCitation,
+      text,
+      validateSlashInvocation: composer.validateSlashInvocation,
+      onSlashError: setError,
+      dispatch: dispatchDraftSubmit,
     });
   };
 
@@ -1018,7 +1171,7 @@ export function ResearchCanvasDraftInput({
             <button
               type="button"
               className="wb-toolbar-btn wb-toolbar-btn--primary"
-              disabled={wireLocked || !text.trim()}
+              disabled={wireLocked || fallbackSubmitBlocked}
               data-session-carry-fallback-send={nodeId}
               onClick={() => void fallbackToOutputCitationAndSend()}
             >
@@ -1116,7 +1269,7 @@ export function ResearchCanvasDraftInput({
           <button
             type="button"
             className={`wb-toolbar-btn ${anySourceWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
-            disabled={!canSubmit || referenceGate.hasBlocking || Boolean(staticCarryBlock)}
+            disabled={standardSubmitBlocked}
             aria-describedby={referenceGate.hasBlocking ? gateBannerId : activeCarryBlock ? carryBlockBannerId : undefined}
             data-branch-send={nodeId}
             data-queue-submit={anySourceWaiting ? nodeId : undefined}

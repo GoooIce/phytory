@@ -1571,3 +1571,102 @@ test('ADR-0037 T2 (#277): buildReportCitationChip populates structured viewId/su
   store.getState().removeCitedReport(wsId, uiCard.id);
   assert.equal(resolvePrimaryCitedStageViewId(store.getState().getWorkspaceSlice(wsId)), null);
 });
+
+test('sandbox micro-app on uninitialized concrete workspace stays visible on that workspace stage with __session__ scope and forwards sourceScopeId on save (#297)', async () => {
+  const savedRequests: Array<{ workspaceId: string; viewId: string; sourceScopeId?: string }> = [];
+  const mockTransport: WorkspaceReportsTransport = {
+    async fetchList(workspaceId) {
+      return {
+        ok: true,
+        schemaVersion: 'workspace-report-stage/1',
+        workspaceId,
+        workspaceBound: Boolean(workspaceId),
+        cards: [],
+        savedViews: { count: 0 },
+        stageViews: [],
+        defaultStageViewId: null,
+        sharedFilters: [],
+        focusEntityKey: null,
+        excludeSemanticMissingDefault: false,
+        analysisIndexFingerprint: null,
+        analysisIndex: null,
+        analysisIndexes: [],
+        variableDictionary: null,
+        variableDictionaries: [],
+        warnings: [],
+        cached: false,
+      };
+    },
+    async fetchDataSlice() {
+      return {
+        ok: true,
+        fingerprint: null,
+        columns: [],
+        schema: [],
+        rows: [],
+        totalRows: 0,
+        returnedRows: 0,
+        offset: 0,
+        limit: 200,
+        truncated: false,
+        warnings: [],
+      };
+    },
+    async saveView(req) {
+      savedRequests.push({
+        workspaceId: req.workspaceId,
+        viewId: req.viewId,
+        sourceScopeId: req.sourceScopeId,
+      });
+      return {
+        ok: true,
+        viewId: req.viewId,
+        relativePath: `.phytory/views/${req.viewId}.json`,
+        view: {
+          viewId: req.viewId,
+          kind: 'generative_artifact',
+          artifactId: String(req.view.artifactId ?? ''),
+          title: String(req.view.title ?? req.viewId),
+          entry: 'index.html',
+          savedRevision: 1,
+        } as unknown as NonNullable<Awaited<ReturnType<NonNullable<WorkspaceReportsTransport['saveView']>>>['view']>,
+      };
+    },
+  };
+
+  const store = createSessionStageStore(mockTransport);
+  const wsId = 'ws-ext-uninit';
+  const sessionId = 'sess-ext-99';
+
+  // 1. Tool touch in per-session sandbox projects onto the active concrete workspace slice (NOT null)
+  // while preserving `__session__:sess-ext-99` scopeId for confined preview!
+  store.getState().syncArtifactTouchPaths(
+    wsId,
+    [`/tmp/state/generative-session-sandboxes/${sessionId}/.phytory/artifacts/phase-lab/index.html`],
+    { sessionId, eventIdPrefix: 'turn:1' },
+  );
+  const wsSliceAfterTouch = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(wsSliceAfterTouch.cards.length, 1, 'sandbox artifact touch must appear on active concrete workspace stage');
+  assert.equal(wsSliceAfterTouch.cards[0]?.isolatedPanelUrl, `/workspace-assets/${encodeURIComponent(`__session__:${sessionId}`)}/.phytory/artifacts/phase-lab/index.html?rev=1001`);
+
+  // 2. Subsequent phytory-artifact descriptor in the same session preserves the __session__ sandbox scopeId
+  store.getState().upsertGenerativeArtifactCard(wsId, {
+    sessionId,
+    artifactId: 'phase-lab',
+    viewId: 'artifact-phase-lab',
+    title: '相空间实验台',
+    entry: 'index.html',
+  });
+  const afterDesc = store.getState().getWorkspaceSlice(wsId).cards[0]!;
+  assert.match(afterDesc.isolatedPanelUrl ?? '', /__session__%3Asess-ext-99/);
+
+  // 3. Explicit save forwards sourceScopeId: '__session__:sess-ext-99' and transitions saved card to workspace scope
+  const saved = await store.getState().saveStageViewToWorkspace(wsId, 'artifact-phase-lab');
+  assert.equal(saved.ok, true, saved.error);
+  assert.equal(savedRequests.length, 1);
+  assert.equal(savedRequests[0]?.workspaceId, wsId);
+  assert.equal(savedRequests[0]?.sourceScopeId, `__session__:${sessionId}`);
+  const afterSave = store.getState().getWorkspaceSlice(wsId).cards[0]!;
+  assert.equal(afterSave.source, 'workspace_view');
+  assert.match(afterSave.isolatedPanelUrl ?? '', /\/workspace-assets\/ws-ext-uninit\//);
+});

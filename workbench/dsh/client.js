@@ -5,7 +5,7 @@
 // Rebuild: npm --prefix workbench run build:client
 (() => {
   // dsh/client-src/client.css
-  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws,\n.dsh-td-floating-popover {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-warn: #9a5b13;\n  --td-danger: #a62626;\n  --td-danger-bg: #a62626;\n  --td-on-danger: #ffffff;\n  --td-danger-tint: #fdf2f2;\n  --td-danger-line: #e5b4b4;\n  --td-danger-text: #7f1d1d;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws,\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-warn: #e5a93c;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-warn: #e5a93c;\n  --td-danger: #ef6b6b;\n  --td-danger-bg: #e55353;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-warn: #f5b82e;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #050c17;\n  --td-danger-tint: #2e1419;\n  --td-danger-line: #632630;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  height: 52px;\n  min-height: 52px;\n  margin: 0 -12px;\n  padding: 0 12px;\n  border-bottom: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-brand-btn,\n.dsh-td-sidebar-brand-identity {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n}\n\n.dsh-td-sidebar-brand-btn {\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark {\n  --td-mark-bg: #faf9f6;\n  --td-mark-border: #e4e2da;\n  --td-mark-ink: #1f5e4b;\n  position: relative;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n}\n\n.dsh-td-brand-mark-light {\n  position: absolute;\n  inset: 0;\n  display: block;\n  object-fit: contain;\n  opacity: 0;\n}\n\n.dsh-td-brand-mark-dark {\n  display: block;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-light {\n  opacity: 1;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-dark {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark {\n  --td-mark-bg: #1f2e29;\n  --td-mark-border: #2d4a40;\n  --td-mark-ink: #7ec4ac;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #122a24;\n  --td-mark-border: #1f4f41;\n  --td-mark-ink: #22c58b;\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #0c2b26;\n  --td-mark-border: #1d5e4b;\n  --td-mark-ink: #2ee68a;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-light,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-light,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-light {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-dark,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-dark,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-dark {\n  display: block;\n}\n\n.dsh-td-brand-mark-frame {\n  fill: var(--td-mark-bg);\n  stroke: var(--td-mark-border);\n  stroke-width: 1.2;\n}\n\n.dsh-td-brand-mark-glyph {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 2.5;\n  stroke-linecap: square;\n  stroke-linejoin: miter;\n}\n\n.dsh-td-brand-mark-twig {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 1.3;\n  stroke-linecap: round;\n}\n\n.dsh-td-brand-mark-leaf {\n  fill: var(--td-mark-ink);\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 8px 0 4px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-panel[aria-current="page"] {\n  background: var(--td-selection);\n  color: var(--td-accent);\n  font-weight: 600;\n}\n\n.dsh-td-sidebar-panel-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * > *,\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account [class*="triggerRow"] {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-account {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  height: auto;\n  min-height: 0;\n  margin: 0;\n  padding: 14px 0;\n  border-bottom: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-sidebar-rail-actions {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 2px;\n  width: 100%;\n  padding-top: 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-switcher {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-trigger {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-width: 0;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger:hover,\n.dsh-td-ws-trigger[aria-expanded="true"] {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-trigger > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-trigger > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-trigger-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-trigger-chevron {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  color: var(--td-muted);\n  transform: rotate(90deg);\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger[aria-expanded="true"] .dsh-td-ws-trigger-chevron {\n  transform: rotate(-90deg);\n}\n\n.dsh-td-floating-popover.dsh-td-ws-popover {\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n  width: min(272px, calc(100vw - 16px));\n  max-width: min(320px, calc(100vw - 16px));\n  max-height: min(440px, calc(100vh - 24px));\n  padding: 0;\n}\n\n.dsh-td-ws-popover-banner {\n  flex: none;\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 10px;\n  border-bottom: 1px solid var(--td-line);\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n\n.dsh-td-ws-popover-banner.is-error {\n  border-bottom-color: var(--td-danger-line);\n  background: var(--td-danger-tint);\n  color: var(--td-danger-text);\n}\n\n.dsh-td-ws-popover-banner-text {\n  flex: 1;\n  min-width: 0;\n}\n\n.dsh-td-ws-popover-banner-close {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: inherit;\n  font-size: 14px;\n  line-height: 1;\n  opacity: 0.75;\n}\n\n.dsh-td-ws-popover-banner-close:hover {\n  background: var(--td-hover);\n  opacity: 1;\n}\n\n.dsh-td-ws-popover-list {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-item.is-single {\n  grid-template-columns: minmax(0, 1fr);\n}\n\n.dsh-td-ws-popover-foot {\n  flex: none;\n  padding: 6px;\n  border-top: 1px solid var(--td-line);\n  background: var(--td-surface);\n}\n\n.dsh-td-ws-create-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 34px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-create-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 4px;\n}\n\n.dsh-td-ws-title {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 38px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\ninput[type="search"].dsh-td-ws-search::-webkit-search-cancel-button,\ninput[type="search"].dsh-td-ws-search::-webkit-search-decoration {\n  -webkit-appearance: none;\n  appearance: none;\n}\n\n.dsh-td-sidebar input.dsh-td-ws-search:focus,\n.dsh-td-sidebar input.dsh-td-ws-search:focus-visible,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus-visible,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: -1px;\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-search-kbd {\n  position: absolute;\n  right: 8px;\n  pointer-events: none;\n  padding: 1px 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 4px;\n  background: var(--td-surface);\n  color: var(--td-faint);\n  font: 500 10.5px/15px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-ws-search-clear {\n  position: absolute;\n  right: 5px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-search-clear:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 0 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip > span {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-filter-chip button {\n  white-space: nowrap;\n  flex-shrink: 0;\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  margin: 0 -2px;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  scrollbar-color: var(--td-border-strong) transparent;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n@supports not (scrollbar-color: auto) {\n  .dsh-td-ws-scroll,\n  .dsh-td-ws-popover-list {\n    scrollbar-width: auto;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar,\n  .dsh-td-ws-popover-list::-webkit-scrollbar {\n    width: 6px;\n    height: 6px;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-thumb,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-thumb {\n    border-radius: 999px;\n    background: var(--td-border-strong);\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-track,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-track {\n    background: transparent;\n  }\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  min-block-size: 28px;\n  padding: 4px 6px 4px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-activity-badge {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 0 5px;\n  border-radius: 999px;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1.6;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-activity-badge.is-running {\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n}\n\n.dsh-td-ws-activity-badge.is-approval {\n  background: var(--td-card);\n  color: var(--td-warn);\n  border: 1px solid var(--td-warn);\n}\n\n.dsh-td-ws-activity-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: currentColor;\n  animation: dsh-td-activity-pulse 1.6s ease-in-out infinite;\n}\n\n@keyframes dsh-td-activity-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.dsh-td-ws-session-title {\n  display: block;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.35;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n  opacity: 0;\n  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-item:hover .dsh-td-ws-more,\n.dsh-td-ws-item:focus-within .dsh-td-ws-more,\n.dsh-td-ws-more:focus-visible,\n.dsh-td-ws-more[aria-expanded="true"] {\n  opacity: 1;\n}\n\n@media (hover: none) {\n  .dsh-td-ws-more {\n    opacity: 1;\n  }\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  min-width: 176px;\n  max-width: min(260px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 30px;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button.is-danger {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-menu button.is-danger:hover:not(:disabled) {\n  background: var(--td-danger-tint);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  border: 0;\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-note.is-toast {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-load-more {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  min-height: 28px;\n  min-block-size: 28px;\n  margin-top: 2px;\n  padding: 4px 8px;\n  border: 1px dashed var(--td-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-load-more:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-search-degraded {\n  padding: 4px 8px;\n  color: var(--td-faint);\n  font-size: 11px;\n  line-height: 1.4;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-empty-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin: 4px 0 6px;\n  padding: 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-empty-text {\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-empty-cta {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 32px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-empty-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-subgroup {\n  margin-top: 4px;\n  padding-top: 4px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws-subgroup-toggle {\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-subgroup-body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  margin-top: 2px;\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n/* Native <dialog>.showModal() boundary confirmations (replaces legacy unmodal .dsh-td-ws-dialog) */\ndialog.dsh-td-confirm-dialog {\n  width: min(420px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 20px 22px;\n  border: 1px solid var(--td-line);\n  border-radius: 12px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  box-shadow: var(--td-shadow);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-confirm-dialog[open] {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\ndialog.dsh-td-confirm-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.dsh-td-confirm-dialog::backdrop {\n  overflow: hidden;\n  overscroll-behavior: contain;\n  background: rgba(24, 24, 27, 0.34);\n  backdrop-filter: blur(2px);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\ndialog.dsh-td-confirm-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-confirm-dialog :is(button, input):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-confirm-title {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 600;\n  line-height: 1.35;\n  letter-spacing: -0.015em;\n  color: var(--td-ink);\n}\n\n.dsh-td-confirm-body {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 13px;\n  line-height: 1.55;\n  word-break: break-word;\n}\n\n.dsh-td-confirm-list {\n  margin: 0;\n  padding: 8px 12px 8px 26px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-surface);\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.55;\n}\n\n.dsh-td-confirm-actions {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 8px;\n  margin-top: 6px;\n}\n\n.dsh-td-confirm-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 34px;\n  padding: 0 14px;\n  border: 1px solid var(--td-border-strong);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-confirm-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-confirm-btn.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-confirm-btn.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-confirm-btn.is-danger {\n  border-color: var(--td-danger-bg);\n  background: var(--td-danger-bg);\n  color: var(--td-on-danger);\n}\n\n.dsh-td-confirm-btn.is-danger:hover {\n  border-color: var(--td-danger);\n  background: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-trigger,\n  .dsh-td-ws-trigger-chevron,\n  .dsh-td-ws-create-cta,\n  .dsh-td-ws-empty-cta,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-menu button,\n  .dsh-td-ws-more,\n  .dsh-td-ws-load-more,\n  .dsh-td-ws-search-clear,\n  .dsh-td-confirm-btn,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n  .dsh-td-ws-activity-dot {\n    animation: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n/* Shared viewport-aware floating popover surface (portaled outside sidebar clipping columns;\n * theme --td-* tokens are shared via Section 2 blocks above) */\n.dsh-td-floating-popover {\n  position: fixed;\n  inset: auto;\n  margin: 0;\n  z-index: 1000;\n  box-sizing: border-box;\n  overflow: auto;\n  color: var(--td-ink);\n  background: var(--td-card);\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  box-shadow: var(--td-shadow);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n}\n\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  color-scheme: dark;\n}\n\n.dsh-td-floating-popover * {\n  box-sizing: border-box;\n}\n\n.dsh-td-floating-popover button,\n.dsh-td-floating-popover input {\n  font: inherit;\n}\n\n.dsh-td-floating-popover button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-floating-popover :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-menu {\n  min-width: 224px;\n  max-width: min(280px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
+  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws,\n.dsh-td-floating-popover {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-warn: #9a5b13;\n  --td-danger: #a62626;\n  --td-danger-bg: #a62626;\n  --td-on-danger: #ffffff;\n  --td-danger-tint: #fdf2f2;\n  --td-danger-line: #e5b4b4;\n  --td-danger-text: #7f1d1d;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws,\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-warn: #e5a93c;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-warn: #e5a93c;\n  --td-danger: #ef6b6b;\n  --td-danger-bg: #e55353;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-warn: #f5b82e;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #050c17;\n  --td-danger-tint: #2e1419;\n  --td-danger-line: #632630;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  height: 52px;\n  min-height: 52px;\n  margin: 0 -12px;\n  padding: 0 12px;\n  border-bottom: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-brand-btn,\n.dsh-td-sidebar-brand-identity {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n}\n\n.dsh-td-sidebar-brand-btn {\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark {\n  --td-mark-bg: #faf9f6;\n  --td-mark-border: #e4e2da;\n  --td-mark-ink: #1f5e4b;\n  position: relative;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n}\n\n.dsh-td-brand-mark-light {\n  position: absolute;\n  inset: 0;\n  display: block;\n  object-fit: contain;\n  opacity: 0;\n}\n\n.dsh-td-brand-mark-dark {\n  display: block;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-light {\n  opacity: 1;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-dark {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark {\n  --td-mark-bg: #1f2e29;\n  --td-mark-border: #2d4a40;\n  --td-mark-ink: #7ec4ac;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #122a24;\n  --td-mark-border: #1f4f41;\n  --td-mark-ink: #22c58b;\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #0c2b26;\n  --td-mark-border: #1d5e4b;\n  --td-mark-ink: #2ee68a;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-light,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-light,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-light {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-dark,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-dark,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-dark {\n  display: block;\n}\n\n.dsh-td-brand-mark-frame {\n  fill: var(--td-mark-bg);\n  stroke: var(--td-mark-border);\n  stroke-width: 1.2;\n}\n\n.dsh-td-brand-mark-glyph {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 2.5;\n  stroke-linecap: square;\n  stroke-linejoin: miter;\n}\n\n.dsh-td-brand-mark-twig {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 1.3;\n  stroke-linecap: round;\n}\n\n.dsh-td-brand-mark-leaf {\n  fill: var(--td-mark-ink);\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 8px 0 4px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-panel[aria-current="page"] {\n  background: var(--td-selection);\n  color: var(--td-accent);\n  font-weight: 600;\n}\n\n.dsh-td-sidebar-panel-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * > *,\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account [class*="triggerRow"] {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-account {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  height: auto;\n  min-height: 0;\n  margin: 0;\n  padding: 14px 0;\n  border-bottom: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-sidebar-rail-actions {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 2px;\n  width: 100%;\n  padding-top: 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-head {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-height: 28px;\n  padding: 0 2px;\n}\n\n.dsh-td-ws-title {\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-add-btn {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  min-height: 26px;\n  padding: 2px 8px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  white-space: nowrap;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-add-btn:hover:not(:disabled) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-banner {\n  flex: none;\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 9px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 7px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11.5px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n\n.dsh-td-ws-banner.is-error {\n  border-color: var(--td-danger-line);\n  background: var(--td-danger-tint);\n  color: var(--td-danger-text);\n}\n\n.dsh-td-ws-banner-text {\n  flex: 1;\n  min-width: 0;\n}\n\n.dsh-td-ws-banner-close {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: inherit;\n  font-size: 14px;\n  line-height: 1;\n  opacity: 0.75;\n}\n\n.dsh-td-ws-banner-close:hover {\n  background: var(--td-hover);\n  opacity: 1;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 38px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\ninput[type="search"].dsh-td-ws-search::-webkit-search-cancel-button,\ninput[type="search"].dsh-td-ws-search::-webkit-search-decoration {\n  -webkit-appearance: none;\n  appearance: none;\n}\n\n.dsh-td-sidebar input.dsh-td-ws-search:focus,\n.dsh-td-sidebar input.dsh-td-ws-search:focus-visible,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus-visible,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: -1px;\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-search-kbd {\n  position: absolute;\n  right: 8px;\n  pointer-events: none;\n  padding: 1px 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 4px;\n  background: var(--td-surface);\n  color: var(--td-faint);\n  font: 500 10.5px/15px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-ws-search-clear {\n  position: absolute;\n  right: 5px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-search-clear:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 0 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip > span {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-filter-chip button {\n  white-space: nowrap;\n  flex-shrink: 0;\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  margin: 0 -2px;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  scrollbar-color: var(--td-border-strong) transparent;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n@supports not (scrollbar-color: auto) {\n  .dsh-td-ws-scroll,\n  .dsh-td-ws-popover-list {\n    scrollbar-width: auto;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar,\n  .dsh-td-ws-popover-list::-webkit-scrollbar {\n    width: 6px;\n    height: 6px;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-thumb,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-thumb {\n    border-radius: 999px;\n    background: var(--td-border-strong);\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-track,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-track {\n    background: transparent;\n  }\n}\n\n.dsh-td-ws-tree {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-group.is-ungrouped {\n  margin-top: 4px;\n  padding-top: 6px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws-group-head {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 2px;\n  min-height: 30px;\n  border-radius: 6px;\n}\n\n.dsh-td-ws-group-head:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-group-head.is-current .dsh-td-ws-group-toggle > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-group-toggle {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  min-height: 28px;\n  min-block-size: 28px;\n  padding: 3px 6px 3px 4px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-group.is-ungrouped .dsh-td-ws-group-toggle {\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-group-toggle > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-group-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-group-title {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-group-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  padding-right: 2px;\n}\n\n.dsh-td-ws-group-action {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  cursor: pointer;\n  opacity: 0;\n  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-group-head:hover .dsh-td-ws-group-action,\n.dsh-td-ws-group-head:focus-within .dsh-td-ws-group-action,\n.dsh-td-ws-group-action:focus-visible,\n.dsh-td-ws-group-action[aria-expanded="true"] {\n  opacity: 1;\n}\n\n@media (hover: none) {\n  .dsh-td-ws-group-action {\n    opacity: 1;\n  }\n}\n\n.dsh-td-ws-group-action:hover,\n.dsh-td-ws-group-action[aria-expanded="true"] {\n  background: var(--td-card);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-group-body {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  margin-left: 9px;\n  padding-left: 8px;\n  border-left: 1px solid var(--td-line);\n}\n\n.dsh-td-ws-subgroup {\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n\n.dsh-td-ws-subgroup-label {\n  padding: 4px 6px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-menu-header {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 2px 4px 4px;\n}\n\n.dsh-td-ws-menu-back {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px !important;\n  min-height: 24px !important;\n  padding: 0 !important;\n  flex: none;\n  border-radius: 5px;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-menu-title {\n  flex: 1;\n  min-width: 0;\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-move-option {\n  gap: 7px;\n}\n\n.dsh-td-ws-move-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  min-block-size: 28px;\n  padding: 4px 6px 4px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-activity-badge {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 0 5px;\n  border-radius: 999px;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1.6;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-activity-badge.is-running {\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n}\n\n.dsh-td-ws-activity-badge.is-approval {\n  background: var(--td-card);\n  color: var(--td-warn);\n  border: 1px solid var(--td-warn);\n}\n\n.dsh-td-ws-activity-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: currentColor;\n  animation: dsh-td-activity-pulse 1.6s ease-in-out infinite;\n}\n\n@keyframes dsh-td-activity-pulse {\n  0%, 100% { opacity: 1; }\n  50% { opacity: 0.35; }\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.dsh-td-ws-session-title {\n  display: block;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.35;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n  opacity: 0;\n  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-item:hover .dsh-td-ws-more,\n.dsh-td-ws-item:focus-within .dsh-td-ws-more,\n.dsh-td-ws-more:focus-visible,\n.dsh-td-ws-more[aria-expanded="true"] {\n  opacity: 1;\n}\n\n@media (hover: none) {\n  .dsh-td-ws-more {\n    opacity: 1;\n  }\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  min-width: 176px;\n  max-width: min(260px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 30px;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button.is-danger {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-menu button.is-danger:hover:not(:disabled) {\n  background: var(--td-danger-tint);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  border: 0;\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-note.is-toast {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-load-more {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  min-height: 28px;\n  min-block-size: 28px;\n  margin-top: 2px;\n  padding: 4px 8px;\n  border: 1px dashed var(--td-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-load-more:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-search-degraded {\n  padding: 4px 8px;\n  color: var(--td-faint);\n  font-size: 11px;\n  line-height: 1.4;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-empty-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin: 4px 0 6px;\n  padding: 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-empty-text {\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-empty-cta {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 32px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-empty-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n/* Native <dialog>.showModal() boundary confirmations (replaces legacy unmodal .dsh-td-ws-dialog) */\ndialog.dsh-td-confirm-dialog {\n  width: min(420px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 20px 22px;\n  border: 1px solid var(--td-line);\n  border-radius: 12px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  box-shadow: var(--td-shadow);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-confirm-dialog[open] {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\ndialog.dsh-td-confirm-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.dsh-td-confirm-dialog::backdrop {\n  overflow: hidden;\n  overscroll-behavior: contain;\n  background: rgba(24, 24, 27, 0.34);\n  backdrop-filter: blur(2px);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\ndialog.dsh-td-confirm-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-confirm-dialog :is(button, input):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-confirm-title {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 600;\n  line-height: 1.35;\n  letter-spacing: -0.015em;\n  color: var(--td-ink);\n}\n\n.dsh-td-confirm-body {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 13px;\n  line-height: 1.55;\n  word-break: break-word;\n}\n\n.dsh-td-confirm-list {\n  margin: 0;\n  padding: 8px 12px 8px 26px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-surface);\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.55;\n}\n\n.dsh-td-confirm-actions {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 8px;\n  margin-top: 6px;\n}\n\n.dsh-td-confirm-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 34px;\n  padding: 0 14px;\n  border: 1px solid var(--td-border-strong);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-confirm-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-confirm-btn.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-confirm-btn.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-confirm-btn.is-danger {\n  border-color: var(--td-danger-bg);\n  background: var(--td-danger-bg);\n  color: var(--td-on-danger);\n}\n\n.dsh-td-confirm-btn.is-danger:hover {\n  border-color: var(--td-danger);\n  background: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-trigger,\n  .dsh-td-ws-trigger-chevron,\n  .dsh-td-ws-create-cta,\n  .dsh-td-ws-empty-cta,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-menu button,\n  .dsh-td-ws-more,\n  .dsh-td-ws-load-more,\n  .dsh-td-ws-search-clear,\n  .dsh-td-confirm-btn,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n  .dsh-td-ws-activity-dot {\n    animation: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n/* Shared viewport-aware floating popover surface (portaled outside sidebar clipping columns;\n * theme --td-* tokens are shared via Section 2 blocks above) */\n.dsh-td-floating-popover {\n  position: fixed;\n  inset: auto;\n  margin: 0;\n  z-index: 1000;\n  box-sizing: border-box;\n  overflow: auto;\n  color: var(--td-ink);\n  background: var(--td-card);\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  box-shadow: var(--td-shadow);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n}\n\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  color-scheme: dark;\n}\n\n.dsh-td-floating-popover * {\n  box-sizing: border-box;\n}\n\n.dsh-td-floating-popover button,\n.dsh-td-floating-popover input {\n  font: inherit;\n}\n\n.dsh-td-floating-popover button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-floating-popover :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-menu {\n  min-width: 224px;\n  max-width: min(280px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
 
   // dsh/client-src/floating-popover.mjs
   var DEFAULT_POPOVER_OFFSET = 6;
@@ -398,9 +398,11 @@
   var WB_NS = "dsh-thoughtdag-workbench";
   var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
   var PHYTORY_LOCALE_KEY = "thoughtdag.workbench.locale";
-  var SIDEBAR_SECTIONS_KEY = "thoughtdag.sidebar.sections.v1";
-  var CANVAS_FOLD_LIMIT = 6;
-  var SESSION_PAGE_SIZE = 40;
+  var SIDEBAR_GROUP_EXPANSION_KEY = "thoughtdag.sidebar.group-expansion.v1";
+  var DEFAULT_WORKSPACE_DIRECTORY = "default-workspace";
+  var UNGROUPED_WORKSPACE_KEY = "";
+  var TREE_WATERMARK_BASE = 5;
+  var TREE_WATERMARK_AUTO_MAX = 50;
   var SIDEBAR_NOTE_DISMISS_MS = 3500;
   var WELCOME_NOTICE_SETTINGS_NS = "ui-settings-general";
   var WELCOME_NOTICE_ACK_FIELD = "welcomeNoticeVersion";
@@ -441,9 +443,27 @@
       manage: "工作区管理",
       manageShort: "管理",
       defaultBadge: "默认",
-      allWorkspaces: "全部工作区",
-      workspaceScope: "工作区视角",
-      workspaceFilter: "按工作区筛选",
+      defaultWorkspaceName: "默认工作区",
+      ungroupedWorkspace: "未分组",
+      addWorkspace: "添加工作区",
+      addWorkspaceAria: "添加本地工作区",
+      workspaceTreeAria: "工作区导航树",
+      workspaceQuickNewCanvasAria: "在「{title}」新建画布",
+      workspaceQuickNewSessionAria: "在「{title}」新建会话",
+      workspaceAddedOk: "已添加工作区「{title}」。",
+      workspaceAddFailed: "添加工作区失败：{error}",
+      actionRenameWorkspace: "重命名工作区",
+      actionMoveCanvasToWorkspace: "移动到其他工作区…",
+      moveCanvasMenuHeading: "移动到工作区",
+      moveCanvasBack: "返回",
+      moveCanvasCurrentBadge: "当前",
+      moveCanvasNoOtherWorkspaces: "暂无其他工作区",
+      canvasMovedOk: "已移动到「{title}」。",
+      canvasMoveFailed: "移动画布失败：{error}",
+      showMoreItemsTemplate: "显示更多（剩余 {count} 条）",
+      showLessItems: "收起",
+      noTreeMatch: "没有匹配的画布或会话。",
+      noWorkspacesEmpty: "尚未登记本地工作区。",
       createOrSelectWorkspace: "建立或选择本地工作区",
       noWorkspacesYet: "尚未登记本地工作区，点击下方按钮建立或选择。",
       closeNotice: "关闭提示",
@@ -578,7 +598,7 @@
       workspaceCreateFailed: "无法打开本地工作区创建窗口：{error}。请确认工作台已加载后重试。",
       workspaceRenamedOk: "工作区已重命名为「{title}」。",
       workspaceRenameFailed: "重命名工作区失败：{error}",
-      workspaceRemovedOk: "已移除工作区登记；本地目录、文件与历史会话均已保留。",
+      workspaceRemovedOk: "已移除工作区登记；本地目录、文件、画布与历史会话均已保留，原条目已移入「未分组」。",
       workspaceRemoveFailed: "移除工作区失败：{error}",
       workspaceSetDefaultOk: "已将「{title}」设为默认工作区。",
       workspaceSetDefaultFailed: "设置默认工作区失败：{error}。请确认本地服务正常后重试。",
@@ -587,13 +607,13 @@
       workspaceActionsAria: "{title} 的操作",
       workspaceIsDefault: "已是默认工作区",
       workspaceSetDefault: "设为默认工作区",
-      workspaceRemoveMenu: "移除工作区…",
+      workspaceRemoveMenu: "移除工作区登记…",
       confirmCancel: "取消",
       confirmArchiveSessionTitle: "归档运行中的会话？",
       confirmArchiveSessionBody: "「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。",
       confirmArchiveSessionConfirm: "停止任务并归档",
       confirmRemoveWorkspaceTitle: "移除工作区登记？",
-      confirmRemoveWorkspaceBody: "仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。",
+      confirmRemoveWorkspaceBody: "仅将「{title}」从工作区列表移除，不会删除本地目录、文件、画布或历史会话；原画布与会话将保留在底部「未分组」中。",
       confirmRemoveWorkspaceConfirm: "移除登记",
       confirmDeleteCanvasTitle: "删除画布？",
       confirmDeleteCanvasBody: "删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。",
@@ -723,9 +743,27 @@
       manage: "Workspace management",
       manageShort: "Manage",
       defaultBadge: "Default",
-      allWorkspaces: "All workspaces",
-      workspaceScope: "Workspace scope",
-      workspaceFilter: "Filter by workspace",
+      defaultWorkspaceName: "Default Workspace",
+      ungroupedWorkspace: "Ungrouped",
+      addWorkspace: "Add workspace",
+      addWorkspaceAria: "Add local workspace",
+      workspaceTreeAria: "Workspace navigation tree",
+      workspaceQuickNewCanvasAria: 'New canvas in "{title}"',
+      workspaceQuickNewSessionAria: 'New session in "{title}"',
+      workspaceAddedOk: 'Added workspace "{title}".',
+      workspaceAddFailed: "Failed to add workspace: {error}",
+      actionRenameWorkspace: "Rename workspace",
+      actionMoveCanvasToWorkspace: "Move to another workspace…",
+      moveCanvasMenuHeading: "Move to workspace",
+      moveCanvasBack: "Back",
+      moveCanvasCurrentBadge: "Current",
+      moveCanvasNoOtherWorkspaces: "No other workspaces",
+      canvasMovedOk: 'Moved to "{title}".',
+      canvasMoveFailed: "Failed to move canvas: {error}",
+      showMoreItemsTemplate: "Show more ({count} remaining)",
+      showLessItems: "Show less",
+      noTreeMatch: "No matching canvases or sessions.",
+      noWorkspacesEmpty: "No local workspaces registered yet.",
       createOrSelectWorkspace: "Create or select local workspace",
       noWorkspacesYet: "No local workspaces registered yet. Use the button below to add one.",
       closeNotice: "Dismiss notice",
@@ -860,7 +898,7 @@
       workspaceCreateFailed: "Unable to open workspace creation dialog: {error}. Verify the workbench is loaded and retry.",
       workspaceRenamedOk: 'Workspace renamed to "{title}".',
       workspaceRenameFailed: "Failed to rename workspace: {error}",
-      workspaceRemovedOk: "Workspace removed from list. Local folders, files, and session history are preserved.",
+      workspaceRemovedOk: "Workspace registration removed. Local folders, files, canvases, and sessions are preserved under Ungrouped.",
       workspaceRemoveFailed: "Failed to remove workspace: {error}",
       workspaceSetDefaultOk: 'Set "{title}" as the default workspace.',
       workspaceSetDefaultFailed: "Failed to set default workspace: {error}. Verify the local service is running and retry.",
@@ -869,13 +907,13 @@
       workspaceActionsAria: "Actions for {title}",
       workspaceIsDefault: "Default workspace",
       workspaceSetDefault: "Set as default workspace",
-      workspaceRemoveMenu: "Remove workspace…",
+      workspaceRemoveMenu: "Remove workspace registration…",
       confirmCancel: "Cancel",
       confirmArchiveSessionTitle: "Archive active session?",
       confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
       confirmArchiveSessionConfirm: "Stop tasks and archive",
       confirmRemoveWorkspaceTitle: "Remove workspace?",
-      confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
+      confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, canvases, and session history are preserved under Ungrouped.',
       confirmRemoveWorkspaceConfirm: "Remove workspace",
       confirmDeleteCanvasTitle: "Delete canvas?",
       confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
@@ -993,6 +1031,10 @@
       mcDsSignOutConfirmCta: "Sign out"
     })
   });
+  function workspaceDisplayTitle(title, localizedDefault = WORKBENCH_LOCALE_DICTS.zh.defaultWorkspaceName) {
+    const raw = typeof title === "string" ? title.trim() : "";
+    return raw === DEFAULT_WORKSPACE_DIRECTORY ? localizedDefault : raw;
+  }
   function normalizeHostWorkbenchLocale(value) {
     if (typeof value !== "string") return null;
     const normalized = value.trim().toLowerCase();
@@ -1078,7 +1120,8 @@
     const datePart = formatLocalYmd(timestamp);
     const workspaceItems = Array.isArray(workspaces) ? workspaces : [];
     const matchedWorkspace = workspaceItems.find((ws) => ws && (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(session.id) || session.cwd && cwdMatchesWorkspace(session.cwd, ws.path)));
-    const workspaceTitle = typeof matchedWorkspace?.title === "string" ? matchedWorkspace.title.trim() : "";
+    const rawWorkspaceTitle = typeof matchedWorkspace?.title === "string" ? matchedWorkspace.title.trim() : "";
+    const workspaceTitle = rawWorkspaceTitle ? workspaceDisplayTitle(rawWorkspaceTitle, WORKBENCH_LOCALE_DICTS.zh.defaultWorkspaceName) : "";
     const cwdBasename = typeof session.cwd === "string" && !isSidebarSystemPath(session.cwd) ? normalizeFsPath(session.cwd).split("/").filter(Boolean).at(-1) ?? "" : "";
     const contextPart = workspaceTitle || cwdBasename;
     return [datePart, contextPart].filter(Boolean).join(" · ");
@@ -1086,6 +1129,17 @@
 
   // dsh/client-src/host-bridge.mjs
   var WORKBENCH_PANEL_ID = "native-workbench";
+  var DEFAULT_WORKSPACE_DIRECTORY2 = "default-workspace";
+  function isDefaultWorkspaceEntry(item) {
+    if (!item || typeof item !== "object") return false;
+    if (item.title === DEFAULT_WORKSPACE_DIRECTORY2) return true;
+    if (typeof item.path === "string" && item.path.trim()) {
+      const normalized = item.path.replaceAll("\\", "/").replace(/\/+$/, "");
+      const leaf = normalized.split("/").pop();
+      if (leaf === DEFAULT_WORKSPACE_DIRECTORY2) return true;
+    }
+    return false;
+  }
   var FALLBACK_PRESETS = Object.freeze([
     Object.freeze({
       id: "standard",
@@ -1348,6 +1402,7 @@
       getRemotePresets = () => null,
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
+      getRemoteWorkspace = () => null,
       fetchImpl = typeof fetch === "function" ? fetch : null,
       tWorkbench: tWorkbench2 = null,
       workbenchPanelId = WORKBENCH_PANEL_ID
@@ -1848,37 +1903,103 @@
         }
       }
     };
+    let nativeDefaultWorkspaceId = null;
+    let inFlightInitializeDefault = null;
+    const localWorkspaceListeners = /* @__PURE__ */ new Set();
+    const notifyLocalWorkspaceListeners = () => {
+      for (const listener of [...localWorkspaceListeners]) {
+        try {
+          listener();
+        } catch {
+        }
+      }
+    };
+    const normalizeWorkspaceSummary = (item) => ({
+      workspaceId: item.workspaceId,
+      title: item.title,
+      ...typeof item.path === "string" ? { path: item.path } : {},
+      sessionIds: [...item.sessionIds ?? []]
+    });
+    const resolveDefaultWorkspaceIdFromSnapshot = (snapshot) => {
+      if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") return null;
+      const items = Array.isArray(snapshot.items) ? snapshot.items : [];
+      const hasWorkspace = (id) => typeof id === "string" && id.trim() !== "" && items.some((item) => item?.workspaceId === id.trim());
+      if (typeof snapshot.defaultWorkspaceId === "string" && hasWorkspace(snapshot.defaultWorkspaceId)) {
+        return snapshot.defaultWorkspaceId.trim();
+      }
+      if (nativeDefaultWorkspaceId && hasWorkspace(nativeDefaultWorkspaceId)) {
+        return nativeDefaultWorkspaceId;
+      }
+      const byDefaultDir = items.find(isDefaultWorkspaceEntry);
+      if (byDefaultDir && typeof byDefaultDir.workspaceId === "string" && byDefaultDir.workspaceId.trim()) {
+        return byDefaultDir.workspaceId.trim();
+      }
+      return null;
+    };
     const researchMaterials = {
       listWorkspaces: () => {
         const snapshot = workspaces?.list?.getSnapshot?.();
         if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") throw new Error(translate("hbErrWorkspacesUnavailable"));
-        return snapshot.items.map((item) => ({
-          workspaceId: item.workspaceId,
-          title: item.title,
-          ...typeof item.path === "string" ? { path: item.path } : {},
-          sessionIds: [...item.sessionIds]
-        }));
+        return snapshot.items.map(normalizeWorkspaceSummary);
       },
       getWorkspacesState: () => {
         const snapshot = workspaces?.list?.getSnapshot?.();
-        if (!snapshot) return { phase: "unavailable", items: [] };
-        if (snapshot.state === "error") return { phase: "error", items: [] };
-        if (snapshot.phase !== "ready") return { phase: "loading", items: [] };
+        if (!snapshot) return { phase: "unavailable", items: [], defaultWorkspaceId: null };
+        if (snapshot.state === "error") return { phase: "error", items: [], defaultWorkspaceId: null };
+        if (snapshot.phase !== "ready") return { phase: "loading", items: [], defaultWorkspaceId: null };
         return {
           phase: "ready",
-          items: (snapshot.items ?? []).map((item) => ({
-            workspaceId: item.workspaceId,
-            title: item.title,
-            ...typeof item.path === "string" ? { path: item.path } : {},
-            sessionIds: [...item.sessionIds ?? []]
-          }))
+          items: (snapshot.items ?? []).map(normalizeWorkspaceSummary),
+          defaultWorkspaceId: resolveDefaultWorkspaceIdFromSnapshot(snapshot)
         };
+      },
+      getDefaultWorkspaceId: () => researchMaterials.getWorkspacesState().defaultWorkspaceId ?? null,
+      initializeDefault: async (signal) => {
+        if (inFlightInitializeDefault) {
+          return inFlightInitializeDefault;
+        }
+        const invoke = async () => {
+          let raw = null;
+          if (typeof workspaces?.initializeDefault === "function") {
+            raw = await Promise.resolve(workspaces.initializeDefault(signal));
+          } else {
+            const remoteWorkspace = getRemoteWorkspace();
+            if (remoteWorkspace && typeof remoteWorkspace.initializeDefault === "function") {
+              const res = await Promise.resolve(remoteWorkspace.initializeDefault(signal));
+              if (res && typeof res === "object" && "ok" in res) {
+                if (!res.ok) return null;
+                raw = res.value ?? null;
+              } else {
+                raw = res ?? null;
+              }
+            }
+          }
+          const ws = raw && typeof raw === "object" && "workspace" in raw ? raw.workspace : raw;
+          if (!ws || typeof ws.workspaceId !== "string" || !ws.workspaceId.trim()) {
+            return null;
+          }
+          const normalized = normalizeWorkspaceSummary(ws);
+          const changed = nativeDefaultWorkspaceId !== normalized.workspaceId;
+          nativeDefaultWorkspaceId = normalized.workspaceId;
+          if (changed) notifyLocalWorkspaceListeners();
+          return normalized;
+        };
+        const task = invoke().finally(() => {
+          if (inFlightInitializeDefault === task) inFlightInitializeDefault = null;
+        });
+        inFlightInitializeDefault = task;
+        return task;
       },
       subscribeWorkspaces: (listener) => {
         if (typeof listener !== "function") return () => {
         };
+        localWorkspaceListeners.add(listener);
         const sub = workspaces?.list?.subscribe;
-        return typeof sub === "function" ? sub.call(workspaces.list, listener) : () => {
+        const unsubHost = typeof sub === "function" ? sub.call(workspaces.list, listener) : () => {
+        };
+        return () => {
+          localWorkspaceListeners.delete(listener);
+          if (typeof unsubHost === "function") unsubHost();
         };
       },
       pickDirectory: async () => {
@@ -3725,30 +3846,29 @@
   function normalizePhytoryTheme(raw) {
     return raw === "precision-dark" || raw === "command-dark" || raw === "archival-light" ? raw : "archival-light";
   }
-  function readSidebarSectionsState(storage) {
-    const defaults = { canvasesOpen: true, sessionsOpen: true };
+  function readSidebarGroupExpansion(storage) {
     try {
-      const raw = storage?.getItem?.(SIDEBAR_SECTIONS_KEY);
-      if (typeof raw !== "string" || raw.trim() === "") return defaults;
+      const raw = storage?.getItem?.(SIDEBAR_GROUP_EXPANSION_KEY);
+      if (typeof raw !== "string" || raw.trim() === "") return {};
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return defaults;
-      return {
-        canvasesOpen: parsed.canvasesOpen !== false,
-        sessionsOpen: parsed.sessionsOpen !== false
-      };
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "boolean") out[key] = value;
+      }
+      return out;
     } catch {
-      return defaults;
+      return {};
     }
   }
-  function writeSidebarSectionsState(storage, state) {
+  function writeSidebarGroupExpansion(storage, state) {
     try {
-      storage?.setItem?.(
-        SIDEBAR_SECTIONS_KEY,
-        JSON.stringify({
-          canvasesOpen: state?.canvasesOpen !== false,
-          sessionsOpen: state?.sessionsOpen !== false
-        })
-      );
+      if (!state || typeof state !== "object") return;
+      const clean = {};
+      for (const [key, value] of Object.entries(state)) {
+        if (typeof value === "boolean") clean[key] = value;
+      }
+      storage?.setItem?.(SIDEBAR_GROUP_EXPANSION_KEY, JSON.stringify(clean));
     } catch {
     }
   }
@@ -3907,16 +4027,6 @@
       suppressFocus: false
     };
   }
-  function resolveSessionTimeBucket(updatedAt, now = Date.now(), { t = null } = {}) {
-    const lookup = typeof t === "function" ? t : (key) => WORKBENCH_LOCALE_DICTS.zh[key];
-    const day = 24 * 60 * 60 * 1e3;
-    const at = updatedAt ?? 0;
-    if (at <= 0) return lookup("timeBucketEarlier");
-    const age = now - at;
-    if (age < day) return lookup("timeBucketToday");
-    if (age < 2 * day) return lookup("timeBucketYesterday");
-    return lookup("timeBucketEarlier");
-  }
   function isSessionContentSearchDisabledError(error) {
     if (error === null || error === void 0) return false;
     const codes = [error?.code, error?.rpcError?.code].filter((value) => typeof value === "string");
@@ -3969,99 +4079,282 @@
       isWorkbenchActive && route === "session" && activeSessionModeId !== null && sessionId === activeSessionModeId
     );
   }
-  function filterSidebarProjectsAndSessions({
+  var UNBOUND_WORKSPACE_SENTINEL = "__unbound__";
+  function normalizeCanvasWorkspaceId(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === UNBOUND_WORKSPACE_SENTINEL) return null;
+    return trimmed;
+  }
+  function requiredCanvasWatermark(canvases, activeProjectId, needle) {
+    if (needle !== "") return canvases.length;
+    if (!activeProjectId) return TREE_WATERMARK_BASE;
+    const idx = canvases.findIndex((project) => project.id === activeProjectId);
+    if (idx < 0) return TREE_WATERMARK_BASE;
+    return Math.max(TREE_WATERMARK_BASE, idx + 1);
+  }
+  function requiredSessionWatermark(sessions, { activeSessionModeId = null, sessionActivities = null, needle = "" } = {}) {
+    if (needle !== "") return sessions.length;
+    let index = 0;
+    let required = TREE_WATERMARK_BASE;
+    const activities = sessionActivities && typeof sessionActivities === "object" ? sessionActivities : {};
+    for (const session of sessions) {
+      if (session.blank === true) continue;
+      index += 1;
+      const activity = activities[session.id];
+      const attention = index <= TREE_WATERMARK_AUTO_MAX && (session.running === true || activity === "running" || activity === "approval" || activeSessionModeId !== null && session.id === activeSessionModeId);
+      if (attention || activeSessionModeId !== null && session.id === activeSessionModeId) {
+        required = Math.max(required, index);
+      }
+    }
+    return required;
+  }
+  function watermarkSessionRows(sessions, watermark) {
+    let count = 0;
+    const visible = sessions.filter((session) => {
+      if (session.blank === true) return true;
+      count += 1;
+      return count <= watermark;
+    });
+    return {
+      visible,
+      hiddenCount: Math.max(0, sessions.length - visible.length)
+    };
+  }
+  function matchWorkspaceByLongestCwd(cwd, workspaceItems) {
+    let best = null;
+    let bestLen = -1;
+    for (const ws of workspaceItems) {
+      const normWs = normalizeFsPath(ws?.path);
+      if (!normWs || !cwdMatchesWorkspace(cwd, normWs)) continue;
+      if (normWs.length > bestLen) {
+        best = ws.workspaceId;
+        bestLen = normWs.length;
+      }
+    }
+    return best;
+  }
+  function deriveWorkspaceTreeGroups({
+    workspaces = [],
     projects = [],
     sessions = { ids: [], byId: {} },
-    workspaces = [],
-    defaultWorkspaceId = null,
-    workspaceFilter = "",
-    userSelectedWorkspaceFilter = false,
     searchQuery = "",
     sessionFilter = "",
     associations = { status: "loading", items: [] },
     pinnedSessionIds = [],
     archivedSessionIds = [],
     currentSessionId = null,
+    activeProjectId = null,
     activeSessionModeId = null,
-    sessionLimit = SESSION_PAGE_SIZE,
-    archivedSessionLimit = SESSION_PAGE_SIZE,
-    sessionLabel = (session) => session.title || session.id
-  }) {
-    const workspaceItems = Array.isArray(workspaces) ? workspaces : [];
-    const defaultWorkspace = defaultWorkspaceId ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null : null;
-    const rawFilter = userSelectedWorkspaceFilter ? workspaceFilter : defaultWorkspace ? defaultWorkspace.workspaceId : "";
-    const effectiveWorkspaceFilter = rawFilter && workspaceItems.some((ws) => ws.workspaceId === rawFilter) ? rawFilter : "";
-    const selectedWorkspace = effectiveWorkspaceFilter ? workspaceItems.find((ws) => ws.workspaceId === effectiveWorkspaceFilter) ?? null : null;
-    const needle = searchQuery.trim().toLowerCase();
-    const matchesCanvasNeedle = (project) => needle === "" || project.name.toLowerCase().includes(needle);
-    const canvasMatchesSelectedWorkspace = (project) => !selectedWorkspace || project.workspaceId === selectedWorkspace.workspaceId;
+    isWorkbenchActive = true,
+    route = "canvas",
+    sessionActivities = {},
+    groupExpansion = {},
+    canvasWatermarks = {},
+    sessionWatermarks = {},
+    sessionLabel = (session) => session.title || session.id,
+    localizedDefaultWorkspaceTitle = WORKBENCH_LOCALE_DICTS.zh.defaultWorkspaceName,
+    ungroupedTitle = WORKBENCH_LOCALE_DICTS.zh.ungroupedWorkspace
+  } = {}) {
+    const workspaceItems = (Array.isArray(workspaces) ? workspaces : []).filter(
+      (ws) => ws && typeof ws.workspaceId === "string" && ws.workspaceId.trim() !== ""
+    );
+    const registeredIds = new Set(workspaceItems.map((ws) => ws.workspaceId));
+    const needle = String(searchQuery ?? "").trim().toLowerCase();
     const projectList = Array.isArray(projects) ? projects : [];
-    const projectRows = projectList.filter((project) => project.archived !== true).filter(canvasMatchesSelectedWorkspace).filter(matchesCanvasNeedle);
-    const unboundProjectRows = selectedWorkspace ? projectList.filter((project) => project.archived !== true).filter((project) => !project.workspaceId).filter(matchesCanvasNeedle) : [];
-    const archivedCanvasRows = projectList.filter((project) => project.archived === true).filter(canvasMatchesSelectedWorkspace).filter(matchesCanvasNeedle);
-    const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : []);
+    const archivedSessionSet = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : []);
+    const pinnedOrder = (Array.isArray(pinnedSessionIds) ? pinnedSessionIds : []).filter((id) => typeof id === "string");
+    const pinned = new Set(pinnedOrder);
     const assocItems = Array.isArray(associations?.items) ? associations.items : [];
     const assocReady = associations?.status === "ready";
     const allAssociatedIds = new Set(assocReady ? assocItems.map((item) => item.sessionId) : []);
     const scopedAssociations = assocReady ? assocItems.filter((item) => sessionFilter === "" || item.projectId === sessionFilter) : [];
     const associatedIds = new Set(scopedAssociations.map((item) => item.sessionId));
-    const selectedWsSessionIds = new Set(selectedWorkspace?.sessionIds ?? []);
-    const selectedWsCanvasIds = new Set(
-      projectList.filter((project) => selectedWorkspace && project.workspaceId === selectedWorkspace.workspaceId).map((project) => project.id)
-    );
-    const sessionMatchesWorkspace = (id, row) => {
-      if (!selectedWorkspace) return true;
-      if (selectedWsSessionIds.has(id)) return true;
-      if (row && cwdMatchesWorkspace(row.cwd, selectedWorkspace.path)) return true;
-      if (assocReady && assocItems.some((item) => item.sessionId === id && selectedWsCanvasIds.has(item.projectId))) {
-        return true;
-      }
-      return false;
-    };
-    const inScope = (id, row = sessions?.byId?.[id]) => sessionMatchesWorkspace(id, row) && (sessionFilter === "" || assocReady && associatedIds.has(id));
-    const pinnedOrder = (Array.isArray(pinnedSessionIds) ? pinnedSessionIds : []).filter((id) => typeof id === "string");
-    const pinned = new Set(pinnedOrder);
-    const sessionRows = [];
-    const archivedRows = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const id of sessions?.ids ?? []) {
-      if (seen.has(id)) continue;
-      const row = sessions?.byId?.[id];
-      if (row === void 0 || row === null || row.origin === "subagent") continue;
-      if (!inScope(id, row)) continue;
-      if (row.blank === true && row.id !== currentSessionId && row.id !== activeSessionModeId && !associatedIds.has(id)) continue;
-      seen.add(id);
-      if (archived.has(id)) archivedRows.push(row);
-      else sessionRows.push(row);
+    const canvasesByGroup = /* @__PURE__ */ new Map();
+    const archivedCanvasesByGroup = /* @__PURE__ */ new Map();
+    const canvasWorkspaceById = /* @__PURE__ */ new Map();
+    for (const ws of workspaceItems) {
+      canvasesByGroup.set(ws.workspaceId, []);
+      archivedCanvasesByGroup.set(ws.workspaceId, []);
     }
-    sessionRows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    const matches = (row) => needle === "" || sessionLabel(row).toLowerCase().includes(needle) || !row.title?.trim() && formatSidebarUntitledSessionMeta(row, { workspaces: workspaceItems }).toLowerCase().includes(needle);
-    const pinnedRows = pinnedOrder.map((id) => sessionRows.find((row) => row.id === id)).filter((row) => row !== void 0 && matches(row));
-    const restRows = sessionRows.filter((row) => !pinned.has(row.id) && matches(row));
-    const normalizedSessionLimit = typeof sessionLimit === "number" && Number.isFinite(sessionLimit) && sessionLimit > 0 ? sessionLimit : SESSION_PAGE_SIZE;
-    const normalizedArchivedLimit = typeof archivedSessionLimit === "number" && Number.isFinite(archivedSessionLimit) && archivedSessionLimit > 0 ? archivedSessionLimit : SESSION_PAGE_SIZE;
-    const visibleRest = restRows.slice(0, normalizedSessionLimit);
-    const visibleArchived = archivedRows.filter(matches).slice(0, normalizedArchivedLimit);
+    canvasesByGroup.set(UNGROUPED_WORKSPACE_KEY, []);
+    archivedCanvasesByGroup.set(UNGROUPED_WORKSPACE_KEY, []);
+    const matchesCanvasNeedle = (project) => needle === "" || String(project?.name ?? "").toLowerCase().includes(needle);
+    for (const project of projectList) {
+      if (!project || typeof project.id !== "string") continue;
+      const rawWsId = normalizeCanvasWorkspaceId(project.workspaceId);
+      const ownerKey = rawWsId && registeredIds.has(rawWsId) ? rawWsId : UNGROUPED_WORKSPACE_KEY;
+      canvasWorkspaceById.set(project.id, ownerKey);
+      if (!matchesCanvasNeedle(project)) continue;
+      if (project.archived === true) {
+        archivedCanvasesByGroup.get(ownerKey).push(project);
+      } else {
+        canvasesByGroup.get(ownerKey).push(project);
+      }
+    }
+    const sessionOwnerById = /* @__PURE__ */ new Map();
+    for (const ws of workspaceItems) {
+      for (const sid of ws.sessionIds ?? []) {
+        if (typeof sid === "string" && !sessionOwnerById.has(sid)) {
+          sessionOwnerById.set(sid, ws.workspaceId);
+        }
+      }
+    }
+    const sessionsByGroup = /* @__PURE__ */ new Map();
+    const archivedSessionsByGroup = /* @__PURE__ */ new Map();
+    for (const ws of workspaceItems) {
+      sessionsByGroup.set(ws.workspaceId, []);
+      archivedSessionsByGroup.set(ws.workspaceId, []);
+    }
+    sessionsByGroup.set(UNGROUPED_WORKSPACE_KEY, []);
+    archivedSessionsByGroup.set(UNGROUPED_WORKSPACE_KEY, []);
+    const inScope = (id) => sessionFilter === "" || assocReady && associatedIds.has(id);
+    const matchesSessionNeedle = (row) => needle === "" || String(sessionLabel(row) ?? "").toLowerCase().includes(needle) || !row.title?.trim() && formatSidebarUntitledSessionMeta(row, { workspaces: workspaceItems }).toLowerCase().includes(needle);
+    const seenSessions = /* @__PURE__ */ new Set();
+    const orderedSessionIds = [];
+    for (const ws of workspaceItems) {
+      for (const id of ws.sessionIds ?? []) {
+        if (typeof id === "string" && !seenSessions.has(id)) {
+          seenSessions.add(id);
+          orderedSessionIds.push(id);
+        }
+      }
+    }
+    for (const id of sessions?.ids ?? []) {
+      if (typeof id === "string" && !seenSessions.has(id)) {
+        seenSessions.add(id);
+        orderedSessionIds.push(id);
+      }
+    }
+    for (const id of orderedSessionIds) {
+      const row = sessions?.byId?.[id];
+      if (!row || row.origin === "subagent" || row.origin === "side") continue;
+      if (!inScope(id)) continue;
+      if (row.blank === true && row.id !== currentSessionId && row.id !== activeSessionModeId && !associatedIds.has(id)) {
+        continue;
+      }
+      if (!matchesSessionNeedle(row)) continue;
+      let ownerKey = sessionOwnerById.get(id);
+      if (ownerKey === void 0) {
+        ownerKey = matchWorkspaceByLongestCwd(row.cwd, workspaceItems) ?? UNGROUPED_WORKSPACE_KEY;
+        sessionOwnerById.set(id, ownerKey);
+      }
+      if (archivedSessionSet.has(id)) {
+        archivedSessionsByGroup.get(ownerKey).push(row);
+      } else {
+        sessionsByGroup.get(ownerKey).push(row);
+      }
+    }
+    const orderActiveSessions = (list) => {
+      const sorted = [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const blanks = sorted.filter((row) => row.blank === true);
+      const pinnedRows = pinnedOrder.map((id) => sorted.find((row) => row.id === id && row.blank !== true)).filter((row) => row !== void 0);
+      const pinnedIds = new Set(pinnedRows.map((row) => row.id));
+      const rest = sorted.filter((row) => row.blank !== true && !pinnedIds.has(row.id));
+      return [...blanks, ...pinnedRows, ...rest];
+    };
+    const buildGroup = ({ key, workspace, title, isUngrouped }) => {
+      const canvases = canvasesByGroup.get(key) ?? [];
+      const archivedCanvases = archivedCanvasesByGroup.get(key) ?? [];
+      const activeSessions = orderActiveSessions(sessionsByGroup.get(key) ?? []);
+      const archivedSessions = [...archivedSessionsByGroup.get(key) ?? []].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const containsActiveCanvas = Boolean(
+        isWorkbenchActive && route === "canvas" && activeProjectId && canvases.some((project) => project.id === activeProjectId)
+      );
+      const containsActiveSession = Boolean(
+        isWorkbenchActive && route === "session" && activeSessionModeId && activeSessions.some((session) => session.id === activeSessionModeId)
+      );
+      const containsCurrent = containsActiveCanvas || containsActiveSession;
+      const canvasBaseline = requiredCanvasWatermark(canvases, activeProjectId, needle);
+      const storedCanvasMark = canvasWatermarks[key];
+      const effectiveCanvasMark = Math.max(
+        typeof storedCanvasMark === "number" && storedCanvasMark > 0 ? storedCanvasMark : TREE_WATERMARK_BASE,
+        canvasBaseline
+      );
+      const visibleCanvases = canvases.slice(0, effectiveCanvasMark);
+      const hiddenCanvasCount = Math.max(0, canvases.length - visibleCanvases.length);
+      const canvasesCanCollapse = needle === "" && hiddenCanvasCount === 0 && canvases.length > canvasBaseline;
+      const sessionBaseline = requiredSessionWatermark(activeSessions, {
+        activeSessionModeId,
+        sessionActivities,
+        needle
+      });
+      const storedSessionMark = sessionWatermarks[key];
+      const effectiveSessionMark = Math.max(
+        typeof storedSessionMark === "number" && storedSessionMark > 0 ? storedSessionMark : TREE_WATERMARK_BASE,
+        sessionBaseline
+      );
+      const sessionSlice = watermarkSessionRows(activeSessions, effectiveSessionMark);
+      const sessionsCanCollapse = needle === "" && sessionSlice.hiddenCount === 0 && watermarkSessionRows(activeSessions, sessionBaseline).hiddenCount > 0;
+      const hasOwnItems = canvases.length > 0 || activeSessions.length > 0 || archivedCanvases.length > 0 || archivedSessions.length > 0;
+      const explicitExpanded = Object.prototype.hasOwnProperty.call(groupExpansion, key) ? Boolean(groupExpansion[key]) : void 0;
+      const expanded = needle !== "" ? true : sessionFilter !== "" && activeSessions.length > 0 ? true : explicitExpanded !== void 0 ? explicitExpanded : true;
+      return {
+        key,
+        workspaceId: workspace?.workspaceId ?? null,
+        workspace: workspace ?? null,
+        path: workspace?.path ?? null,
+        title,
+        isUngrouped,
+        expanded,
+        containsCurrent,
+        hasOwnItems,
+        canvases,
+        visibleCanvases,
+        hiddenCanvasCount,
+        canvasWatermark: effectiveCanvasMark,
+        canvasBaseline,
+        canvasesCanCollapse,
+        archivedCanvases,
+        sessions: activeSessions,
+        visibleSessions: sessionSlice.visible,
+        hiddenSessionCount: sessionSlice.hiddenCount,
+        sessionWatermark: effectiveSessionMark,
+        sessionBaseline,
+        sessionsCanCollapse,
+        archivedSessions
+      };
+    };
+    const groups = [];
+    for (const ws of workspaceItems) {
+      const title = workspaceDisplayTitle(ws.title || ws.workspaceId, localizedDefaultWorkspaceTitle);
+      const group = buildGroup({
+        key: ws.workspaceId,
+        workspace: ws,
+        title,
+        isUngrouped: false
+      });
+      if (needle !== "" && !group.hasOwnItems) continue;
+      if (sessionFilter !== "" && group.sessions.length === 0 && group.archivedSessions.length === 0) continue;
+      groups.push(group);
+    }
+    const ungrouped = buildGroup({
+      key: UNGROUPED_WORKSPACE_KEY,
+      workspace: null,
+      title: ungroupedTitle,
+      isUngrouped: true
+    });
+    if (ungrouped.hasOwnItems) {
+      if (sessionFilter === "" || ungrouped.sessions.length > 0 || ungrouped.archivedSessions.length > 0) {
+        groups.push(ungrouped);
+      }
+    }
     const unavailableAssociations = sessionFilter === "" ? [] : scopedAssociations.filter((item) => !sessions?.byId?.[item.sessionId]).filter((item, index, items) => items.findIndex((other) => other.sessionId === item.sessionId) === index);
+    const totalVisibleCanvases = groups.reduce((acc, g) => acc + g.canvases.length, 0);
+    const totalVisibleSessions = groups.reduce((acc, g) => acc + g.sessions.length, 0);
+    const totalArchivedSessions = groups.reduce((acc, g) => acc + g.archivedSessions.length, 0);
     return {
       workspaceItems,
-      defaultWorkspace,
-      effectiveWorkspaceFilter,
-      selectedWorkspace,
       needle,
-      projectRows,
-      unboundProjectRows,
-      archivedCanvasRows,
+      groups,
+      pinned,
       allAssociatedIds,
       scopedAssociations,
-      pinned,
-      pinnedRows,
-      restRows,
-      visibleRest,
-      archivedRows,
-      visibleArchived,
       unavailableAssociations,
-      inScope
+      inScope,
+      totalVisibleCanvases,
+      totalVisibleSessions,
+      totalArchivedSessions
     };
   }
 
@@ -4341,7 +4634,6 @@
       doc = null,
       storage = null,
       ReactDOM = null,
-      fetchImpl = typeof fetch === "function" ? fetch : null,
       CustomEventCtor = typeof CustomEvent === "function" ? CustomEvent : null,
       AbortControllerCtor = typeof AbortController === "function" ? AbortController : null,
       requestAnimationFrameFn = typeof globalThis.requestAnimationFrame === "function" ? globalThis.requestAnimationFrame.bind(globalThis) : null,
@@ -4498,21 +4790,6 @@
         onError?.(describeError(error));
       });
     };
-    const syncWorkspaceFilterToWorkbench = (workspaceId, bridge = null) => {
-      if (typeof bridge?.setWorkspaceFilter === "function") {
-        try {
-          bridge.setWorkspaceFilter(workspaceId);
-        } catch {
-        }
-        return;
-      }
-      void loadWorkbench().then(({ sidebarBridge }) => {
-        if (typeof sidebarBridge?.setWorkspaceFilter === "function") {
-          sidebarBridge.setWorkspaceFilter(workspaceId);
-        }
-      }).catch(() => {
-      });
-    };
     const createNewSessionInScope = async ({
       workspace = null,
       workspaceId = null,
@@ -4520,8 +4797,14 @@
       onError = null
     } = {}) => {
       const explicitWsId = typeof workspace?.workspaceId === "string" && workspace.workspaceId.trim() ? workspace.workspaceId.trim() : typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
-      const resolvedWorkspace = workspace ?? (explicitWsId ? (ctx.workspaces?.list?.getSnapshot?.()?.items ?? []).find((ws) => ws?.workspaceId === explicitWsId) ?? null : null);
-      const resolvedWsId = typeof resolvedWorkspace?.workspaceId === "string" && resolvedWorkspace.workspaceId.trim() ? resolvedWorkspace.workspaceId.trim() : explicitWsId;
+      const wsSnapshot = ctx.workspaces?.list?.getSnapshot?.();
+      const wsItems = Array.isArray(wsSnapshot?.items) ? wsSnapshot.items : [];
+      const fallbackDefaultId = typeof hostBridge?.researchMaterials?.getDefaultWorkspaceId === "function" ? hostBridge.researchMaterials.getDefaultWorkspaceId() : null;
+      let resolvedWorkspace = workspace ?? (explicitWsId ? wsItems.find((ws) => ws?.workspaceId === explicitWsId) ?? null : fallbackDefaultId ? wsItems.find((ws) => ws?.workspaceId === fallbackDefaultId) ?? null : wsItems[0] ?? null);
+      if (!resolvedWorkspace && !explicitWsId && wsSnapshot?.phase === "ready" && wsItems.length === 0 && typeof hostBridge?.researchMaterials?.initializeDefault === "function") {
+        resolvedWorkspace = await hostBridge.researchMaterials.initializeDefault().catch(() => null);
+      }
+      const resolvedWsId = typeof resolvedWorkspace?.workspaceId === "string" && resolvedWorkspace.workspaceId.trim() ? resolvedWorkspace.workspaceId.trim() : explicitWsId ?? fallbackDefaultId;
       const resolvedCwd = typeof resolvedWorkspace?.path === "string" && resolvedWorkspace.path.trim() ? resolvedWorkspace.path : null;
       let newSessionId = null;
       if (typeof ctx.sessions?.create === "function") {
@@ -4560,7 +4843,6 @@
       const [railMode, setRailMode] = React.useState({
         route: "canvas",
         workspaceId: null,
-        workspaceFilter: "",
         settingsCategory: null,
         settingsSection: null
       });
@@ -4665,7 +4947,6 @@
                 setRailMode({
                   route: typeof mode.route === "string" && mode.route ? mode.route : "canvas",
                   workspaceId: typeof mode.workspaceId === "string" ? mode.workspaceId : null,
-                  workspaceFilter: typeof mode.workspaceFilter === "string" ? mode.workspaceFilter : "",
                   settingsCategory: typeof mode.settingsCategory === "string" ? mode.settingsCategory : null,
                   settingsSection: typeof mode.settingsSection === "string" ? mode.settingsSection : null
                 });
@@ -4836,10 +5117,13 @@
         try {
           const bridge = await bridgeReady;
           const liveMode = typeof bridge?.readWorkbenchMode === "function" ? bridge.readWorkbenchMode() : railMode;
+          const wsSnapshot = ctx.workspaces?.list?.getSnapshot?.();
+          const wsItems = Array.isArray(wsSnapshot?.items) ? wsSnapshot.items : [];
+          const fallbackWsId = (typeof hostBridge?.researchMaterials?.getDefaultWorkspaceId === "function" ? hostBridge.researchMaterials.getDefaultWorkspaceId() : null) ?? wsItems[0]?.workspaceId ?? null;
+          const activeWsId = typeof liveMode?.workspaceId === "string" && liveMode.workspaceId.trim() || fallbackWsId || null;
           if (liveMode?.route === "session") {
-            const rawWsId = typeof liveMode.workspaceFilter === "string" && liveMode.workspaceFilter.trim() || typeof liveMode.workspaceId === "string" && liveMode.workspaceId.trim() || null;
             await createNewSessionInScope({
-              workspaceId: rawWsId,
+              workspaceId: activeWsId,
               bridge,
               onError: setHomeError
             });
@@ -4847,9 +5131,8 @@
             if (typeof bridge?.createProject !== "function") {
               throw new Error("Workbench canvas bridge unavailable");
             }
-            const rawWsId = typeof liveMode?.workspaceFilter === "string" && liveMode.workspaceFilter.trim() || "";
             const createdId = await Promise.resolve(
-              rawWsId ? bridge.createProject(void 0, { workspaceId: rawWsId }) : bridge.createProject()
+              activeWsId ? bridge.createProject(void 0, { workspaceId: activeWsId }) : bridge.createProject()
             );
             if (typeof createdId === "string" && createdId !== "") {
               selectWorkbenchPanel();
@@ -4970,6 +5253,12 @@
             wide: true,
             expandSidebar: toggle,
             isWorkbenchActive
+          }, {
+            hookContext: {
+              useSectionScroller: () => ({ ref: () => {
+              }, scrollToTop: () => {
+              } })
+            }
           })
         ),
         h(
@@ -5031,58 +5320,58 @@
         )
       );
     };
+    const handleMenuKeyDown = (event) => {
+      const key = event?.key;
+      if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+      const container = event?.currentTarget;
+      if (!container || typeof container.querySelectorAll !== "function") return;
+      const items = [...container.querySelectorAll('button[role^="menuitem"]')].filter((item) => !item.disabled && item.getAttribute?.("aria-disabled") !== "true");
+      if (items.length === 0) return;
+      const active = doc?.activeElement;
+      const current = items.indexOf(active);
+      const nextIndex = key === "Home" ? 0 : key === "End" ? items.length - 1 : current < 0 ? key === "ArrowUp" ? items.length - 1 : 0 : (current + (key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      event.preventDefault?.();
+      items[nextIndex]?.focus?.();
+    };
     const WorkbenchWorkspaces = (props) => {
       const {
         wide,
         expandSidebar,
         useSessions,
         useWorkspaces,
+        renderSlot,
+        renderFactorySlot,
         projects: projectBridge,
         openSession: openHostSession,
         currentSession: readCurrentSession,
-        isWorkbenchActive = true,
-        workspaceManagementOpen,
-        onWorkspaceManagementOpenChange
+        isWorkbenchActive = true
       } = props;
       const sessionState = useSessions((state) => state);
       const workspaceState = useWorkspaces((state) => state);
       const [searchQuery, setSearchQuery] = React.useState("");
-      const initialSectionsRef = React.useRef(null);
-      if (initialSectionsRef.current === null) {
-        initialSectionsRef.current = readSidebarSectionsState(storage);
+      const initialExpansionRef = React.useRef(null);
+      if (initialExpansionRef.current === null) {
+        initialExpansionRef.current = readSidebarGroupExpansion(storage);
       }
-      const [canvasesOpen, setCanvasesOpen] = React.useState(initialSectionsRef.current.canvasesOpen);
-      const [sessionsOpen, setSessionsOpen] = React.useState(initialSectionsRef.current.sessionsOpen);
-      const canvasesOpenRef = React.useRef(canvasesOpen);
-      canvasesOpenRef.current = canvasesOpen;
-      const sessionsOpenRef = React.useRef(sessionsOpen);
-      sessionsOpenRef.current = sessionsOpen;
-      const updateCanvasesOpen = (updater) => {
-        setCanvasesOpen((prev) => {
-          const next = typeof updater === "function" ? updater(prev) : Boolean(updater);
-          canvasesOpenRef.current = next;
-          writeSidebarSectionsState(storage, { canvasesOpen: next, sessionsOpen: sessionsOpenRef.current });
+      const [groupExpansion, setGroupExpansion] = React.useState(initialExpansionRef.current);
+      const groupExpansionRef = React.useRef(groupExpansion);
+      groupExpansionRef.current = groupExpansion;
+      const setGroupExpanded = (key, expanded) => {
+        setGroupExpansion((prev) => {
+          const next = { ...prev, [key]: Boolean(expanded) };
+          groupExpansionRef.current = next;
+          writeSidebarGroupExpansion(storage, next);
           return next;
         });
       };
-      const updateSessionsOpen = (updater) => {
-        setSessionsOpen((prev) => {
-          const next = typeof updater === "function" ? updater(prev) : Boolean(updater);
-          sessionsOpenRef.current = next;
-          writeSidebarSectionsState(storage, { canvasesOpen: canvasesOpenRef.current, sessionsOpen: next });
-          return next;
-        });
-      };
-      const [canvasesExpanded, setCanvasesExpanded] = React.useState(false);
-      const [sessionLimit, setSessionLimit] = React.useState(SESSION_PAGE_SIZE);
-      const [workspaceFilter, setWorkspaceFilter] = React.useState("");
-      const userSelectedWorkspaceFilterRef = React.useRef(false);
-      const lastBridgeFilterRef = React.useRef("");
+      const [canvasWatermarks, setCanvasWatermarks] = React.useState({});
+      const [sessionWatermarks, setSessionWatermarks] = React.useState({});
+      const [showArchivedCanvasesByGroup, setShowArchivedCanvasesByGroup] = React.useState({});
+      const [showArchivedSessionsByGroup, setShowArchivedSessionsByGroup] = React.useState({});
       const [workbenchMode, setWorkbenchMode] = React.useState({
         route: "canvas",
         sessionId: null,
-        workspaceId: null,
-        workspaceFilter: ""
+        workspaceId: null
       });
       const [sessionActivities, setSessionActivities] = React.useState({});
       const [sessionError, setSessionError] = React.useState(null);
@@ -5099,21 +5388,18 @@
       const canvasRenameLock = React.useRef(false);
       const [canvasAskDelete, setCanvasAskDelete] = React.useState(null);
       const [canvasNote, setCanvasNote] = React.useState(null);
-      const [unboundCanvasesOpen, setUnboundCanvasesOpen] = React.useState(false);
-      const [showArchivedCanvases, setShowArchivedCanvases] = React.useState(false);
       const [menuId, setMenuId] = React.useState(null);
+      const [moveCanvasMenuId, setMoveCanvasMenuId] = React.useState(null);
       const [renaming, setRenaming] = React.useState(null);
       const [busyId, setBusyId] = React.useState(null);
       const [rowNote, setRowNote] = React.useState(null);
       const [archiveAsk, setArchiveAsk] = React.useState(null);
-      const [showArchived, setShowArchived] = React.useState(false);
       const [content, setContent] = React.useState({ status: "idle", items: [], hasMore: false, error: null });
       const [wsRenaming, setWsRenaming] = React.useState(null);
       const [wsAskDelete, setWsAskDelete] = React.useState(null);
       const [wsNote, setWsNote] = React.useState(null);
-      const [wsManageOpen, setWsManageOpen] = React.useState(false);
-      const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null);
-      const wsSwitcherTriggerRef = React.useRef(null);
+      const [dirFlowOpen, setDirFlowOpen] = React.useState(false);
+      const [dirFlowBusy, setDirFlowBusy] = React.useState(false);
       const searchInputRef = React.useRef(null);
       const menuAnchorRefs = React.useRef(/* @__PURE__ */ new Map());
       const getMenuAnchorRef = (key) => {
@@ -5124,40 +5410,10 @@
         }
         return refObj;
       };
-      React.useEffect(() => {
-        let alive = true;
-        const loadDefault = () => {
-          if (typeof fetchImpl !== "function") return;
-          void fetchImpl("/thoughtdag/api/workbench/state/workspace-onboarding", { credentials: "same-origin", cache: "no-store" }).then((res) => res.ok ? res.json() : null).then((data) => {
-            if (!alive || !data || typeof data !== "object") return;
-            setDefaultWorkspaceId(typeof data.defaultWorkspaceId === "string" && data.defaultWorkspaceId ? data.defaultWorkspaceId : null);
-          }).catch(() => {
-          });
-        };
-        loadDefault();
-        const onChanged = (event) => {
-          const nextId = event?.detail?.defaultWorkspaceId;
-          const normalized = typeof nextId === "string" && nextId ? nextId : null;
-          setDefaultWorkspaceId(normalized);
-          if (!userSelectedWorkspaceFilterRef.current) {
-            const nextFilter = normalized ?? "";
-            lastBridgeFilterRef.current = nextFilter;
-            setWorkspaceFilter(nextFilter);
-            if (bridgeApiRef.current) {
-              syncWorkspaceFilterToWorkbench(nextFilter, bridgeApiRef.current);
-            }
-          }
-        };
-        if (typeof win?.addEventListener === "function") {
-          win.addEventListener("wb-default-workspace-changed", onChanged);
-        }
-        return () => {
-          alive = false;
-          if (typeof win?.removeEventListener === "function") {
-            win.removeEventListener("wb-default-workspace-changed", onChanged);
-          }
-        };
-      }, []);
+      const closeAllMenus = () => {
+        setMenuId(null);
+        setMoveCanvasMenuId(null);
+      };
       React.useEffect(() => {
         if (canvasNote?.kind !== "ok") return void 0;
         const timer = setTimer(() => setCanvasNote(null), SIDEBAR_NOTE_DISMISS_MS);
@@ -5211,12 +5467,6 @@
             const next = bridgeApi.readWorkbenchMode();
             if (!next || typeof next !== "object") return;
             setWorkbenchMode(next);
-            const nextFilter = typeof next.workspaceFilter === "string" ? next.workspaceFilter : "";
-            if (nextFilter !== lastBridgeFilterRef.current) {
-              lastBridgeFilterRef.current = nextFilter;
-              userSelectedWorkspaceFilterRef.current = true;
-              setWorkspaceFilter(nextFilter);
-            }
           } catch {
           }
         };
@@ -5239,15 +5489,6 @@
           offSessionActivities?.();
         };
       }, [bridgeApi]);
-      const workspaceItemsForDefault = Array.isArray(workspaceState?.items) ? workspaceState.items : [];
-      const resolvedDefaultWorkspaceId = defaultWorkspaceId && workspaceItemsForDefault.some((ws) => ws?.workspaceId === defaultWorkspaceId) ? defaultWorkspaceId : "";
-      React.useEffect(() => {
-        if (!bridgeApi || userSelectedWorkspaceFilterRef.current) return;
-        if (!resolvedDefaultWorkspaceId) return;
-        if (lastBridgeFilterRef.current === resolvedDefaultWorkspaceId) return;
-        lastBridgeFilterRef.current = resolvedDefaultWorkspaceId;
-        syncWorkspaceFilterToWorkbench(resolvedDefaultWorkspaceId, bridgeApi);
-      }, [bridgeApi, resolvedDefaultWorkspaceId]);
       React.useEffect(() => {
         if (!bridgeApi) return void 0;
         let alive = true;
@@ -5358,12 +5599,6 @@
           controller.abort();
         };
       }, [searchQuery]);
-      React.useEffect(() => {
-        setSessionLimit(SESSION_PAGE_SIZE);
-      }, [workspaceFilter, defaultWorkspaceId, searchQuery, sessionFilter]);
-      React.useEffect(() => {
-        setCanvasesExpanded(false);
-      }, [workspaceFilter, defaultWorkspaceId]);
       if (wide === false) {
         return h(
           "button",
@@ -5395,42 +5630,41 @@
         route: workbenchMode.route,
         workbenchSessionId: workbenchMode.sessionId
       });
-      const filtered = filterSidebarProjectsAndSessions({
+      const activeStatusMap = workbenchMode.sessionActivities && typeof workbenchMode.sessionActivities === "object" ? workbenchMode.sessionActivities : sessionActivities;
+      const defaultWorkspaceTitle = tWorkbench2("defaultWorkspaceName");
+      const ungroupedTitle = tWorkbench2("ungroupedWorkspace");
+      const tree = deriveWorkspaceTreeGroups({
+        workspaces: workspaceState?.items ?? [],
         projects: projectState.projects ?? [],
         sessions: sessionState,
-        workspaces: workspaceState?.items ?? [],
-        defaultWorkspaceId,
-        workspaceFilter,
-        userSelectedWorkspaceFilter: userSelectedWorkspaceFilterRef.current,
         searchQuery,
         sessionFilter,
         associations,
         pinnedSessionIds: workspaceState?.pinnedSessionIds ?? [],
         archivedSessionIds: workspaceState?.archivedSessionIds ?? [],
         currentSessionId: currentId,
+        activeProjectId: projectState.activeId,
         activeSessionModeId,
-        sessionLimit,
-        sessionLabel
+        isWorkbenchActive,
+        route: workbenchMode.route,
+        sessionActivities: activeStatusMap,
+        groupExpansion,
+        canvasWatermarks,
+        sessionWatermarks,
+        sessionLabel,
+        localizedDefaultWorkspaceTitle: defaultWorkspaceTitle,
+        ungroupedTitle
       });
       const {
         workspaceItems,
-        effectiveWorkspaceFilter,
-        selectedWorkspace,
         needle,
-        projectRows,
-        unboundProjectRows,
-        archivedCanvasRows,
+        groups,
+        pinned,
         allAssociatedIds,
         scopedAssociations,
-        pinned,
-        pinnedRows,
-        restRows,
-        visibleRest,
-        archivedRows,
-        visibleArchived,
         unavailableAssociations,
         inScope
-      } = filtered;
+      } = tree;
       const filterProjects = new Map((projectState.projects ?? []).map((project) => [project.id, { ...project, lifecycle: project.archived ? "archived" : "active" }]));
       for (const association of associations.items) {
         if (!filterProjects.has(association.projectId)) {
@@ -5448,9 +5682,7 @@
       const resolveWorkspaceForSession = (sessionId) => {
         const row = sessionState?.byId?.[sessionId];
         const matched = workspaceItems.find((ws) => (ws.sessionIds ?? []).includes(sessionId) || row && cwdMatchesWorkspace(row.cwd, ws.path));
-        if (matched) return matched.workspaceId;
-        if (selectedWorkspace) return selectedWorkspace.workspaceId;
-        return void 0;
+        return matched ? matched.workspaceId : void 0;
       };
       const openSessionInMode = (sessionId) => {
         setSessionError(null);
@@ -5462,22 +5694,13 @@
           { bridge: bridgeApi, onError: setSessionError }
         );
       };
-      const selectWorkspaceFilter = (nextId, { openHost = false } = {}) => {
-        const normalized = typeof nextId === "string" ? nextId.trim() : "";
-        userSelectedWorkspaceFilterRef.current = true;
-        lastBridgeFilterRef.current = normalized;
-        setWorkspaceFilter(normalized);
-        syncWorkspaceFilterToWorkbench(normalized, bridgeApi);
-        if (openHost && normalized) {
-          void hostBridge.openWorkspacePreservingPanel(normalized).catch((error) => setWsNote({ kind: "error", text: formatText("workspaceOpenFailed", { error: describeError(error) }) }));
-        }
-      };
-      const createSessionAndOpenInMode = async () => {
+      const createSessionInWorkspace = async (workspace) => {
         setSessionError(null);
         setSessionFilter("");
+        if (workspace?.workspaceId) setGroupExpanded(workspace.workspaceId, true);
         try {
           await createNewSessionInScope({
-            workspace: selectedWorkspace,
+            workspace,
             bridge: bridgeApi,
             onError: setSessionError
           });
@@ -5633,9 +5856,9 @@
         if (typeof fn !== "function") return Promise.reject(new Error(formatText("hostMissingMethod", { name })));
         return Promise.resolve(fn.apply(service, args));
       };
-      const openWorkspaceCreateDialog = async () => {
+      const openWorkspaceCreateDialogFallback = async () => {
         setWsNote(null);
-        setMenuId(null);
+        closeAllMenus();
         selectWorkbenchPanel();
         try {
           const bridge = typeof bridgeApi?.openWorkspaceInitDialog === "function" ? bridgeApi : (await loadWorkbench())?.sidebarBridge ?? null;
@@ -5649,12 +5872,65 @@
           }));
           if (opened === false) {
             setWsNote({ kind: "error", text: tWorkbench2("workspaceCreateReadOnly") });
-            return;
           }
-          setWsSwitcherOpen(false);
         } catch (error) {
           setWsNote({ kind: "error", text: formatText("workspaceCreateFailed", { error: describeError(error) }) });
         }
+      };
+      const adoptWorkspacePath = async (rawPath) => {
+        const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+        if (!trimmed) return null;
+        setDirFlowBusy(true);
+        setWsNote(null);
+        try {
+          let adopted = null;
+          if (typeof hostBridge?.researchMaterials?.createWorkspace === "function") {
+            adopted = await hostBridge.researchMaterials.createWorkspace({ path: trimmed });
+          } else {
+            adopted = await callWorkspaces("create", { path: trimmed });
+          }
+          setDirFlowOpen(false);
+          if (adopted?.workspaceId) {
+            setGroupExpanded(adopted.workspaceId, true);
+          }
+          const displayTitle = workspaceDisplayTitle(
+            adopted?.title || trimmed.replaceAll("\\", "/").replace(/\/+$/, "").split("/").pop() || trimmed,
+            defaultWorkspaceTitle
+          );
+          setWsNote({ kind: "ok", text: formatText("workspaceAddedOk", { title: displayTitle }) });
+          return adopted;
+        } catch (error) {
+          setDirFlowOpen(false);
+          setWsNote({ kind: "error", text: formatText("workspaceAddFailed", { error: describeError(error) }) });
+          return null;
+        } finally {
+          setDirFlowBusy(false);
+        }
+      };
+      const hasDirectoryFlowSlot = () => {
+        if (typeof renderFactorySlot !== "function" && typeof renderSlot !== "function") return false;
+        const entries = typeof ctx.slots?.entries === "function" ? ctx.slots.entries("sidebar.workspaces.directoryFlow") : typeof ctx.slots?.entriesOfSlot === "function" ? ctx.slots.entriesOfSlot("sidebar.workspaces.directoryFlow") : [];
+        return Array.isArray(entries) && entries.length > 0;
+      };
+      const handleAddWorkspace = async () => {
+        if (dirFlowBusy) return;
+        setWsNote(null);
+        closeAllMenus();
+        if (hasDirectoryFlowSlot()) {
+          setDirFlowOpen(true);
+          return;
+        }
+        if (typeof ctx.uiWorkspace?.pickDirectory === "function") {
+          try {
+            const picked = typeof hostBridge?.researchMaterials?.pickDirectory === "function" ? await hostBridge.researchMaterials.pickDirectory() : await ctx.uiWorkspace.pickDirectory();
+            if (typeof picked === "string" && picked.trim() !== "") {
+              await adoptWorkspacePath(picked);
+            }
+            return;
+          } catch {
+          }
+        }
+        await openWorkspaceCreateDialogFallback();
       };
       const commitWorkspaceRename = async () => {
         const draft = wsRenaming;
@@ -5674,12 +5950,7 @@
         if (target === null) return;
         try {
           await callWorkspaces("delete", target.workspaceId);
-          if (target.workspaceId === defaultWorkspaceId) {
-            setDefaultWorkspaceId(null);
-          }
-          if (target.workspaceId === effectiveWorkspaceFilter) {
-            selectWorkspaceFilter("");
-          }
+          setGroupExpanded(UNGROUPED_WORKSPACE_KEY, true);
           setWsNote({ kind: "ok", text: tWorkbench2("workspaceRemovedOk") });
         } catch (error) {
           setWsNote({ kind: "error", text: formatText("workspaceRemoveFailed", { error: describeError(error) }) });
@@ -5690,9 +5961,11 @@
         {
           key,
           type: "button",
-          role: "menuitem",
-          className: options.danger ? "is-danger" : void 0,
-          "data-td-action": key,
+          role: options.role ?? "menuitem",
+          ...options.checked !== void 0 ? { "aria-checked": options.checked ? "true" : "false" } : {},
+          className: options.danger ? "is-danger" : options.className || void 0,
+          "data-td-action": options.dataAction !== void 0 ? options.dataAction : key,
+          ...options.extraProps ?? {},
           disabled: disabled === true,
           onClick
         },
@@ -5713,27 +5986,28 @@
           role: "menu",
           className: "dsh-td-ws-menu",
           ariaLabel: formatText("sessionActionsAria", { label: sessionLabel(session) }),
+          onKeyDown: handleMenuKeyDown,
           "data-td-menu-root": "",
           "data-td-session-menu": session.id
         },
         isArchived ? menuItem("unarchive", tWorkbench2("actionUnarchive"), () => {
-          setMenuId(null);
+          closeAllMenus();
           void unarchiveSession(session);
         }, busyId === session.id) : menuItem(
           pinned.has(session.id) ? "unpin" : "pin",
           tWorkbench2(pinned.has(session.id) ? "actionUnpin" : "actionPin"),
           () => {
-            setMenuId(null);
+            closeAllMenus();
             void togglePin(session);
           },
           busyId === session.id
         ),
         isArchived ? null : menuItem("rename", tWorkbench2("actionRename"), () => {
-          setMenuId(null);
+          closeAllMenus();
           setRenaming({ id: session.id, draft: session.title ?? "" });
         }, busyId === session.id),
         menuItem("fork", tWorkbench2("actionFork"), () => {
-          setMenuId(null);
+          closeAllMenus();
           void forkSession(session);
         }, busyId === session.id),
         menuItem(
@@ -5741,13 +6015,13 @@
           canReference ? formatText("actionLinkToCanvas", { name: projectState.activeName ?? tWorkbench2("currentCanvasFallback") }) : tWorkbench2("actionOpenEditableCanvasToLink"),
           () => {
             const projectId = projectState.activeId;
-            setMenuId(null);
+            closeAllMenus();
             void referenceSession(session, projectId);
           },
           !canReference || associations.status !== "ready" || busyId === session.id
         ),
         menuItem("open-in-host", tWorkbench2("openInHostSession"), () => {
-          setMenuId(null);
+          closeAllMenus();
           try {
             openHostSession?.(session.id);
           } catch (error) {
@@ -5756,26 +6030,44 @@
         }, busyId === session.id),
         isArchived ? null : h("hr", { key: "sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
         isArchived ? null : menuItem("archive", tWorkbench2("actionArchive"), () => {
-          setMenuId(null);
+          closeAllMenus();
           void archiveSession(session);
         }, busyId === session.id),
         menuItem("copy", tWorkbench2("actionCopySessionId"), () => {
-          setMenuId(null);
+          closeAllMenus();
           void copySessionId(session);
         }, false)
       );
-      const addCanvas = async () => {
+      const addCanvas = async (targetWorkspaceId = null) => {
         setCanvasNote(null);
         setCanvasRenaming(null);
+        const explicitWsId = typeof targetWorkspaceId === "string" && targetWorkspaceId.trim() ? targetWorkspaceId.trim() : null;
+        if (explicitWsId) setGroupExpanded(explicitWsId, true);
         try {
-          const createArgs = selectedWorkspace ? [void 0, { workspaceId: selectedWorkspace.workspaceId }] : [];
+          const createArgs = explicitWsId ? [void 0, { workspaceId: explicitWsId }] : [];
           const id = await callBridge("createProject", ...createArgs);
           if (typeof id === "string" && id !== "") {
             selectWorkbenchPanel();
-            setMenuId(null);
+            closeAllMenus();
           }
         } catch (error) {
           setCanvasNote({ kind: "error", text: formatText("canvasCreateFailed", { error: describeError(error) }) });
+        }
+      };
+      const moveCanvasToWorkspace = async (canvas, targetWorkspace) => {
+        if (!canvas?.id || !targetWorkspace?.workspaceId) return;
+        closeAllMenus();
+        setCanvasNote(null);
+        try {
+          const result = await callBridge("moveCanvasToWorkspace", canvas.id, targetWorkspace.workspaceId);
+          if (result && typeof result === "object" && result.ok === false) {
+            throw new Error(result.error || result.reason || tWorkbench2("operationIncomplete"));
+          }
+          setGroupExpanded(targetWorkspace.workspaceId, true);
+          const targetLabel = workspaceDisplayTitle(targetWorkspace.title || targetWorkspace.workspaceId, defaultWorkspaceTitle);
+          setCanvasNote({ kind: "ok", text: formatText("canvasMovedOk", { title: targetLabel }) });
+        } catch (error) {
+          setCanvasNote({ kind: "error", text: formatText("canvasMoveFailed", { error: describeError(error) }) });
         }
       };
       const closeCanvasRename = (id) => {
@@ -5860,7 +6152,7 @@
           setCanvasNote({ kind: "error", text: formatText("canvasDeleteFailed", { error: describeError(error) }) });
         }
       };
-      const renderCanvas = (canvas, isArchived, { hideUnboundTag = false } = {}) => {
+      const renderCanvas = (canvas, isArchived) => {
         const menuKey = `cv:${canvas.id}`;
         const canvasAnchorRef = getMenuAnchorRef(menuKey);
         const isRenaming = canvasRenaming !== null && canvasRenaming.id === canvas.id;
@@ -5873,7 +6165,7 @@
         };
         const isTitleLocked = canvas.titleLocked === true;
         const isCanvasActive = isWorkbenchActive && workbenchMode.route === "canvas" && !isArchived && canvas.id === projectState.activeId;
-        const isUnbound = canvas.workspaceId === null || workspaceItems.length > 0 && !canvas.workspaceId;
+        const isMoveView = moveCanvasMenuId === canvas.id;
         return h(
           "div",
           {
@@ -5935,14 +6227,13 @@
               onClick: open,
               onDoubleClick: isArchived ? void 0 : (event) => {
                 event.stopPropagation();
-                setMenuId(null);
+                closeAllMenus();
                 setCanvasNote(null);
                 setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? "", created: false });
               }
             },
             h(SidebarIcon, { name: "canvas", size: 15 }),
             h("span", { className: "dsh-td-ws-label" }, canvas.name),
-            !isArchived && isUnbound && !hideUnboundTag ? h("span", { className: "dsh-td-ws-unbound-tag", "data-td-canvas-unbound": canvas.id }, tWorkbench2("unboundBadge")) : null,
             isArchived ? h("span", { className: "dsh-td-ws-badge", "data-td-canvas-archived-badge": "" }, tWorkbench2("archivedBadge")) : null
           ),
           h(
@@ -5957,7 +6248,10 @@
               "aria-expanded": menuId === menuKey ? "true" : "false",
               "aria-label": formatText("canvasMoreActionsAria", { name: canvas.name }),
               "data-td-canvas-more": canvas.id,
-              onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
+              onClick: () => {
+                setMoveCanvasMenuId(null);
+                setMenuId(menuId === menuKey ? null : menuKey);
+              }
             },
             "⋯"
           ),
@@ -5966,205 +6260,106 @@
             {
               open: true,
               anchorRef: canvasAnchorRef,
-              onClose: () => setMenuId((cur) => cur === menuKey ? null : cur),
+              onClose: () => {
+                setMoveCanvasMenuId((cur) => cur === canvas.id ? null : cur);
+                setMenuId((cur) => cur === menuKey ? null : cur);
+              },
               placement: "bottom-end",
               offset: 4,
-              minWidth: 184,
-              estimatedWidth: 196,
-              estimatedHeight: 220,
+              minWidth: 196,
+              estimatedWidth: 210,
+              estimatedHeight: 248,
               scrollBehavior: "close",
               role: "menu",
               className: "dsh-td-ws-menu",
               ariaLabel: formatText("canvasActionsAria", { name: canvas.name }),
+              onKeyDown: handleMenuKeyDown,
               "data-td-menu-root": "",
               "data-td-canvas-menu": canvas.id
             },
-            !isArchived && isTitleLocked ? h(
-              "div",
-              { className: "dsh-td-ws-menu-status", "data-td-canvas-lock-status": canvas.id },
-              h(SidebarIcon, { name: "lock", size: 12 }),
-              tWorkbench2("canvasTitleLockedStatus")
-            ) : null,
-            menuItem("canvas-sessions", tWorkbench2("actionCanvasSessions"), () => {
-              setMenuId(null);
-              setSessionFilter(canvas.id);
-              updateSessionsOpen(true);
-              setShowArchived(true);
-            }),
-            isArchived ? null : menuItem("canvas-rename", tWorkbench2("actionRenameCanvas"), () => {
-              setMenuId(null);
-              setCanvasNote(null);
-              setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? "", created: false });
-            }),
-            isArchived ? null : menuItem("canvas-regenerate-title", tWorkbench2("actionRegenerateTitle"), () => {
-              setMenuId(null);
-              void regenerateCanvasTitle(canvas);
-            }),
-            !isArchived && isTitleLocked ? menuItem("canvas-unlock-title", tWorkbench2("actionUnlockTitle"), () => {
-              setMenuId(null);
-              void unlockCanvasTitle(canvas);
-            }) : null,
-            isArchived ? menuItem("canvas-unarchive", tWorkbench2("actionUnarchive"), () => {
-              setMenuId(null);
-              void archiveCanvas(canvas, false);
-            }) : menuItem("canvas-archive", tWorkbench2("actionArchive"), () => {
-              setMenuId(null);
-              void archiveCanvas(canvas, true);
-            }),
-            h("hr", { key: "canvas-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
-            menuItem("canvas-delete", tWorkbench2("actionDeleteEllipsis"), () => {
-              setMenuId(null);
-              setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id });
-            }, false, { danger: true })
-          ) : null
-        );
-      };
-      const setAsDefaultWorkspace = async (workspace) => {
-        if (!workspace?.workspaceId) return;
-        try {
-          const response = await fetchImpl("/thoughtdag/api/workbench/state/workspace-onboarding", {
-            method: "PUT",
-            credentials: "same-origin",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              schemaVersion: 1,
-              defaultWorkspaceId: workspace.workspaceId,
-              onboardingDismissed: true
-            })
-          });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          setDefaultWorkspaceId(workspace.workspaceId);
-          userSelectedWorkspaceFilterRef.current = false;
-          lastBridgeFilterRef.current = workspace.workspaceId;
-          setWorkspaceFilter(workspace.workspaceId);
-          syncWorkspaceFilterToWorkbench(workspace.workspaceId, bridgeApi);
-          try {
-            storage?.setItem?.("phytory.default-workspace.v1", workspace.workspaceId);
-          } catch {
-          }
-          if (typeof win?.dispatchEvent === "function" && typeof CustomEventCtor === "function") {
-            win.dispatchEvent(new CustomEventCtor("wb-default-workspace-changed", {
-              detail: { defaultWorkspaceId: workspace.workspaceId }
-            }));
-          }
-          await hostBridge.openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {
-          });
-          setWsNote({ kind: "ok", text: formatText("workspaceSetDefaultOk", { title: workspace.title || workspace.workspaceId }) });
-        } catch (error) {
-          setWsNote({ kind: "error", text: formatText("workspaceSetDefaultFailed", { error: describeError(error) }) });
-        }
-      };
-      const effectiveWsSwitcherOpen = typeof workspaceManagementOpen === "boolean" ? workspaceManagementOpen : wsManageOpen;
-      const setWsSwitcherOpen = (nextOpen) => {
-        if (typeof workspaceManagementOpen !== "boolean") setWsManageOpen(nextOpen);
-        onWorkspaceManagementOpenChange?.(nextOpen);
-      };
-      const toggleWsSwitcher = () => {
-        const nextOpen = !effectiveWsSwitcherOpen;
-        if (!nextOpen) {
-          setMenuId((cur) => typeof cur === "string" && cur.startsWith("ws:") ? null : cur);
-          setWsRenaming(null);
-        }
-        setWsSwitcherOpen(nextOpen);
-      };
-      const renderWorkspace = (workspace) => {
-        const menuKey = `ws:${workspace.workspaceId}`;
-        const isRenaming = wsRenaming !== null && wsRenaming.workspaceId === workspace.workspaceId;
-        const isDefault = defaultWorkspaceId === workspace.workspaceId;
-        const isSelectedWs = effectiveWorkspaceFilter === workspace.workspaceId;
-        const wsAnchorRef = getMenuAnchorRef(menuKey);
-        return h(
-          "div",
-          { key: menuKey, className: "dsh-td-ws-item", "data-td-workspace-item": workspace.workspaceId },
-          isRenaming ? h("input", {
-            className: "dsh-td-ws-rename",
-            value: wsRenaming.draft,
-            autoFocus: true,
-            "aria-label": tWorkbench2("renameWorkspaceAria"),
-            "data-td-workspace-rename": "",
-            onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
-            onKeyDown: (event) => {
-              const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229);
-              if (isIme) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void commitWorkspaceRename();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation?.();
-                setWsRenaming(null);
-              }
-            }
-          }) : h(
-            "button",
-            {
-              type: "button",
-              className: "dsh-td-ws-row" + (isSelectedWs ? " is-active" : ""),
-              title: workspace.path ? `${workspace.title} (${workspace.path})` : workspace.title,
-              "aria-current": isSelectedWs ? "true" : void 0,
-              "data-td-workspace": workspace.workspaceId,
-              "data-td-workspace-option": workspace.workspaceId,
-              onClick: () => {
-                selectWorkspaceFilter(workspace.workspaceId, { openHost: true });
-                setWsSwitcherOpen(false);
-              }
-            },
-            h(SidebarIcon, { name: "folder", size: 15 }),
-            h("span", { className: "dsh-td-ws-label" }, workspace.title),
-            isDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-default": "" }, tWorkbench2("defaultBadge")) : null,
-            h("span", { className: "dsh-td-ws-badge", "data-td-workspace-count": "" }, String((workspace.sessionIds ?? []).length))
-          ),
-          h(
-            "button",
-            {
-              ref: wsAnchorRef,
-              type: "button",
-              className: "dsh-td-ws-more",
-              hidden: isRenaming,
-              "aria-haspopup": "menu",
-              "aria-expanded": menuId === menuKey ? "true" : "false",
-              "aria-label": formatText("workspaceMoreActionsAria", { title: workspace.title }),
-              "data-td-workspace-more": workspace.workspaceId,
-              onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
-            },
-            "⋯"
-          ),
-          menuId === menuKey ? h(
-            FloatingPopover,
-            {
-              open: true,
-              anchorRef: wsAnchorRef,
-              onClose: () => setMenuId((cur) => cur === menuKey ? null : cur),
-              placement: "bottom-end",
-              offset: 4,
-              minWidth: 176,
-              estimatedWidth: 184,
-              estimatedHeight: 132,
-              scrollBehavior: "close",
-              role: "menu",
-              className: "dsh-td-ws-menu",
-              ariaLabel: formatText("workspaceActionsAria", { title: workspace.title }),
-              "data-td-menu-root": "",
-              "data-td-workspace-menu": workspace.workspaceId
-            },
-            menuItem(
-              "ws-set-default",
-              tWorkbench2(isDefault ? "workspaceIsDefault" : "workspaceSetDefault"),
-              () => {
-                setMenuId(null);
-                void setAsDefaultWorkspace(workspace);
-              },
-              isDefault
-            ),
-            menuItem("ws-rename", tWorkbench2("actionRename"), () => {
-              setMenuId(null);
-              setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title });
-            }),
-            h("hr", { key: "ws-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
-            menuItem("ws-delete", tWorkbench2("workspaceRemoveMenu"), () => {
-              setMenuId(null);
-              setWsAskDelete({ workspaceId: workspace.workspaceId, title: workspace.title });
-            }, false, { danger: true })
+            isMoveView ? [
+              h(
+                "div",
+                { key: "move-head", className: "dsh-td-ws-menu-header" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsh-td-ws-menu-back",
+                    "data-td-move-canvas-back": "",
+                    "aria-label": tWorkbench2("moveCanvasBack"),
+                    onClick: () => setMoveCanvasMenuId(null)
+                  },
+                  h(SidebarIcon, { name: "arrowLeft", size: 13 })
+                ),
+                h("span", { className: "dsh-td-ws-menu-title" }, tWorkbench2("moveCanvasMenuHeading"))
+              ),
+              h("hr", { key: "move-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
+              workspaceItems.length === 0 ? h("div", { key: "move-empty", className: "dsh-td-ws-menu-status" }, tWorkbench2("moveCanvasNoOtherWorkspaces")) : workspaceItems.map((ws) => {
+                const isCurrent = canvas.workspaceId === ws.workspaceId;
+                const wsLabel = workspaceDisplayTitle(ws.title || ws.workspaceId, defaultWorkspaceTitle);
+                return h(
+                  "button",
+                  {
+                    key: `move-ws:${ws.workspaceId}`,
+                    type: "button",
+                    role: "menuitemradio",
+                    "aria-checked": isCurrent ? "true" : "false",
+                    disabled: isCurrent,
+                    className: "dsh-td-ws-move-option" + (isCurrent ? " is-current" : ""),
+                    "data-td-move-canvas-target": ws.workspaceId,
+                    onClick: () => {
+                      void moveCanvasToWorkspace(canvas, ws);
+                    }
+                  },
+                  h(SidebarIcon, { name: "folder", size: 14 }),
+                  h("span", { className: "dsh-td-ws-move-label" }, wsLabel),
+                  isCurrent ? h("span", { className: "dsh-td-ws-badge" }, tWorkbench2("moveCanvasCurrentBadge")) : null
+                );
+              })
+            ] : [
+              !isArchived && isTitleLocked ? h(
+                "div",
+                { key: "lock-status", className: "dsh-td-ws-menu-status", "data-td-canvas-lock-status": canvas.id },
+                h(SidebarIcon, { name: "lock", size: 12 }),
+                tWorkbench2("canvasTitleLockedStatus")
+              ) : null,
+              menuItem("canvas-sessions", tWorkbench2("actionCanvasSessions"), () => {
+                closeAllMenus();
+                setSessionFilter(canvas.id);
+              }),
+              isArchived ? null : menuItem("canvas-rename", tWorkbench2("actionRenameCanvas"), () => {
+                closeAllMenus();
+                setCanvasNote(null);
+                setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? "", created: false });
+              }),
+              isArchived ? null : menuItem(
+                "canvas-move-workspace",
+                tWorkbench2("actionMoveCanvasToWorkspace"),
+                () => setMoveCanvasMenuId(canvas.id),
+                workspaceItems.length === 0
+              ),
+              isArchived ? null : menuItem("canvas-regenerate-title", tWorkbench2("actionRegenerateTitle"), () => {
+                closeAllMenus();
+                void regenerateCanvasTitle(canvas);
+              }),
+              !isArchived && isTitleLocked ? menuItem("canvas-unlock-title", tWorkbench2("actionUnlockTitle"), () => {
+                closeAllMenus();
+                void unlockCanvasTitle(canvas);
+              }) : null,
+              isArchived ? menuItem("canvas-unarchive", tWorkbench2("actionUnarchive"), () => {
+                closeAllMenus();
+                void archiveCanvas(canvas, false);
+              }) : menuItem("canvas-archive", tWorkbench2("actionArchive"), () => {
+                closeAllMenus();
+                void archiveCanvas(canvas, true);
+              }),
+              h("hr", { key: "canvas-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
+              menuItem("canvas-delete", tWorkbench2("actionDeleteEllipsis"), () => {
+                closeAllMenus();
+                setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id });
+              }, false, { danger: true })
+            ]
           ) : null
         );
       };
@@ -6227,7 +6422,6 @@
           sessionId: session.id
         });
         const isCanvasLinked = allAssociatedIds.has(session.id);
-        const activeStatusMap = workbenchMode.sessionActivities && typeof workbenchMode.sessionActivities === "object" ? workbenchMode.sessionActivities : sessionActivities;
         const rawActivity = !isArchived && activeStatusMap && typeof activeStatusMap === "object" ? activeStatusMap[session.id] : null;
         const activityStatus = rawActivity === "approval" || rawActivity === "running" ? rawActivity : null;
         return h(
@@ -6300,7 +6494,10 @@
               "aria-label": formatText("sessionMoreActionsAria", { label }),
               disabled: busyId === session.id,
               "data-td-session-more": session.id,
-              onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
+              onClick: () => {
+                setMoveCanvasMenuId(null);
+                setMenuId(menuId === menuKey ? null : menuKey);
+              }
             },
             "⋯"
           ),
@@ -6317,125 +6514,345 @@
           )
         );
       };
-      const selectedWorkspaceIsDefault = selectedWorkspace !== null && defaultWorkspaceId === selectedWorkspace.workspaceId;
-      const selectedWorkspaceDisplay = selectedWorkspace ? selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId : tWorkbench2("allWorkspaces");
+      const renderWorkspaceGroup = (group) => {
+        const wsId = group.workspaceId;
+        const menuKey = wsId ? `ws:${wsId}` : null;
+        const wsAnchorRef = menuKey ? getMenuAnchorRef(menuKey) : null;
+        const isRenaming = wsId !== null && wsRenaming !== null && wsRenaming.workspaceId === wsId;
+        const quickMode = workbenchMode.route === "session" ? "session" : "canvas";
+        const quickCreateLabel = formatText(
+          quickMode === "session" ? "workspaceQuickNewSessionAria" : "workspaceQuickNewCanvasAria",
+          { title: group.title }
+        );
+        const showArchivedCanvases = Boolean(showArchivedCanvasesByGroup[group.key]);
+        const showArchivedSessions = Boolean(showArchivedSessionsByGroup[group.key]);
+        const toggleGroup = () => {
+          if (group.expanded) {
+            setCanvasWatermarks((prev) => {
+              if (!Object.prototype.hasOwnProperty.call(prev, group.key)) return prev;
+              const next = { ...prev };
+              delete next[group.key];
+              return next;
+            });
+            setSessionWatermarks((prev) => {
+              if (!Object.prototype.hasOwnProperty.call(prev, group.key)) return prev;
+              const next = { ...prev };
+              delete next[group.key];
+              return next;
+            });
+          }
+          setGroupExpanded(group.key, !group.expanded);
+        };
+        const hasCanvasSubgroup = group.canvases.length > 0 || group.archivedCanvases.length > 0;
+        const hasSessionSubgroup = group.sessions.length > 0 || group.archivedSessions.length > 0;
+        return h(
+          "div",
+          {
+            key: group.isUngrouped ? "__ungrouped__" : group.key,
+            className: "dsh-td-ws-group" + (group.isUngrouped ? " is-ungrouped" : ""),
+            role: "treeitem",
+            "aria-expanded": group.expanded ? "true" : "false",
+            "data-td-workspace-group": group.key,
+            ...group.isUngrouped ? { "data-td-ungrouped-group": "" } : {}
+          },
+          h(
+            "div",
+            {
+              className: "dsh-td-ws-group-head" + (group.containsCurrent ? " is-current" : ""),
+              "data-td-workspace-header": group.key
+            },
+            isRenaming ? h("input", {
+              className: "dsh-td-ws-rename",
+              value: wsRenaming.draft,
+              autoFocus: true,
+              "aria-label": tWorkbench2("renameWorkspaceAria"),
+              "data-td-workspace-rename": "",
+              onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
+              onKeyDown: (event) => {
+                const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229);
+                if (isIme) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commitWorkspaceRename();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation?.();
+                  setWsRenaming(null);
+                }
+              }
+            }) : h(
+              "button",
+              {
+                type: "button",
+                className: "dsh-td-ws-group-toggle",
+                "aria-expanded": group.expanded ? "true" : "false",
+                "data-td-workspace-toggle": group.key,
+                title: group.path ? `${group.title} (${group.path})` : group.title,
+                onClick: toggleGroup
+              },
+              h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
+              group.isUngrouped ? null : h(SidebarIcon, { name: "folder", size: 14 }),
+              h("span", { className: "dsh-td-ws-group-title" }, group.title)
+            ),
+            !group.isUngrouped && !isRenaming ? h(
+              "div",
+              { className: "dsh-td-ws-group-actions" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "dsh-td-ws-group-action",
+                  "data-td-workspace-quick-create": wsId,
+                  "data-td-quick-create-mode": quickMode,
+                  "aria-label": quickCreateLabel,
+                  title: quickCreateLabel,
+                  onClick: () => {
+                    if (quickMode === "session") {
+                      void createSessionInWorkspace(group.workspace);
+                    } else {
+                      void addCanvas(wsId);
+                    }
+                  }
+                },
+                h(SidebarIcon, { name: "plus", size: 14 })
+              ),
+              h(
+                "button",
+                {
+                  ref: wsAnchorRef,
+                  type: "button",
+                  className: "dsh-td-ws-more dsh-td-ws-group-action",
+                  "aria-haspopup": "menu",
+                  "aria-expanded": menuId === menuKey ? "true" : "false",
+                  "aria-label": formatText("workspaceMoreActionsAria", { title: group.title }),
+                  "data-td-workspace-more": wsId,
+                  onClick: () => {
+                    setMoveCanvasMenuId(null);
+                    setMenuId(menuId === menuKey ? null : menuKey);
+                  }
+                },
+                "⋯"
+              )
+            ) : null,
+            menuKey && menuId === menuKey ? h(
+              FloatingPopover,
+              {
+                open: true,
+                anchorRef: wsAnchorRef,
+                onClose: () => setMenuId((cur) => cur === menuKey ? null : cur),
+                placement: "bottom-end",
+                offset: 4,
+                minWidth: 188,
+                estimatedWidth: 200,
+                estimatedHeight: 168,
+                scrollBehavior: "close",
+                role: "menu",
+                className: "dsh-td-ws-menu",
+                ariaLabel: formatText("workspaceActionsAria", { title: group.title }),
+                onKeyDown: handleMenuKeyDown,
+                "data-td-menu-root": "",
+                "data-td-workspace-menu": wsId
+              },
+              menuItem("ws-new-canvas", tWorkbench2("newCanvas"), () => {
+                closeAllMenus();
+                void addCanvas(wsId);
+              }),
+              menuItem("ws-new-session", tWorkbench2("newSession"), () => {
+                closeAllMenus();
+                void createSessionInWorkspace(group.workspace);
+              }),
+              menuItem("ws-rename", tWorkbench2("actionRenameWorkspace"), () => {
+                closeAllMenus();
+                setWsRenaming({ workspaceId: wsId, title: group.workspace?.title ?? group.title, draft: group.title });
+              }),
+              h("hr", { key: "ws-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
+              menuItem("ws-delete", tWorkbench2("workspaceRemoveMenu"), () => {
+                closeAllMenus();
+                setWsAskDelete({ workspaceId: wsId, title: group.title });
+              }, false, { danger: true })
+            ) : null
+          ),
+          group.expanded && (hasCanvasSubgroup || hasSessionSubgroup) ? h(
+            "div",
+            {
+              className: "dsh-td-ws-group-body",
+              role: "group",
+              "data-td-workspace-body": group.key
+            },
+            hasCanvasSubgroup ? h(
+              "div",
+              { className: "dsh-td-ws-subgroup", "data-td-subgroup": "canvases" },
+              group.canvases.length > 0 ? [
+                h(
+                  "div",
+                  {
+                    key: "cv-heading",
+                    className: "dsh-td-ws-subgroup-label",
+                    "data-td-subgroup-heading": "canvases"
+                  },
+                  tWorkbench2("canvases")
+                ),
+                ...group.visibleCanvases.map((project) => renderCanvas(project, false)),
+                group.hiddenCanvasCount > 0 ? h(
+                  "button",
+                  {
+                    key: "cv-more",
+                    type: "button",
+                    className: "dsh-td-ws-load-more",
+                    "aria-expanded": "false",
+                    "data-td-canvases-show-more": group.key,
+                    onClick: () => setCanvasWatermarks((prev) => ({
+                      ...prev,
+                      [group.key]: group.hiddenCanvasCount <= TREE_WATERMARK_BASE ? Infinity : group.canvasWatermark + TREE_WATERMARK_BASE
+                    }))
+                  },
+                  formatText("showMoreItemsTemplate", { count: group.hiddenCanvasCount })
+                ) : group.canvasesCanCollapse ? h(
+                  "button",
+                  {
+                    key: "cv-less",
+                    type: "button",
+                    className: "dsh-td-ws-load-more",
+                    "aria-expanded": "true",
+                    "data-td-canvases-show-less": group.key,
+                    onClick: () => setCanvasWatermarks((prev) => {
+                      const next = { ...prev };
+                      delete next[group.key];
+                      return next;
+                    })
+                  },
+                  tWorkbench2("showLessItems")
+                ) : null
+              ] : null,
+              group.archivedCanvases.length > 0 ? h(
+                "div",
+                { className: "dsh-td-ws-section" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsh-td-ws-section-toggle",
+                    "aria-expanded": showArchivedCanvases ? "true" : "false",
+                    "data-td-canvas-archived-toggle": group.key,
+                    onClick: () => setShowArchivedCanvasesByGroup((prev) => ({
+                      ...prev,
+                      [group.key]: !prev[group.key]
+                    }))
+                  },
+                  h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
+                  formatText("archivedCanvasesCount", { count: group.archivedCanvases.length })
+                )
+              ) : null,
+              showArchivedCanvases ? group.archivedCanvases.map((canvas) => renderCanvas(canvas, true)) : null
+            ) : null,
+            hasSessionSubgroup ? h(
+              "div",
+              { className: "dsh-td-ws-subgroup", "data-td-subgroup": "sessions" },
+              group.sessions.length > 0 ? [
+                h(
+                  "div",
+                  {
+                    key: "sn-heading",
+                    className: "dsh-td-ws-subgroup-label",
+                    "data-td-subgroup-heading": "sessions"
+                  },
+                  tWorkbench2("sessions")
+                ),
+                ...group.visibleSessions.map((session) => renderSession(session, false)),
+                group.hiddenSessionCount > 0 ? h(
+                  "button",
+                  {
+                    key: "sn-more",
+                    type: "button",
+                    className: "dsh-td-ws-load-more",
+                    "aria-expanded": "false",
+                    "data-td-sessions-show-more": group.key,
+                    onClick: () => setSessionWatermarks((prev) => ({
+                      ...prev,
+                      [group.key]: group.hiddenSessionCount <= TREE_WATERMARK_BASE ? Infinity : group.sessionWatermark + TREE_WATERMARK_BASE
+                    }))
+                  },
+                  formatText("showMoreItemsTemplate", { count: group.hiddenSessionCount })
+                ) : group.sessionsCanCollapse ? h(
+                  "button",
+                  {
+                    key: "sn-less",
+                    type: "button",
+                    className: "dsh-td-ws-load-more",
+                    "aria-expanded": "true",
+                    "data-td-sessions-show-less": group.key,
+                    onClick: () => setSessionWatermarks((prev) => {
+                      const next = { ...prev };
+                      delete next[group.key];
+                      return next;
+                    })
+                  },
+                  tWorkbench2("showLessItems")
+                ) : null
+              ] : null,
+              group.archivedSessions.length > 0 ? h(
+                "div",
+                { className: "dsh-td-ws-section" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dsh-td-ws-section-toggle",
+                    "aria-expanded": showArchivedSessions ? "true" : "false",
+                    "data-td-archived-toggle": group.key,
+                    onClick: () => setShowArchivedSessionsByGroup((prev) => ({
+                      ...prev,
+                      [group.key]: !prev[group.key]
+                    }))
+                  },
+                  h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
+                  formatText("archivedSectionCount", { count: group.archivedSessions.length })
+                )
+              ) : null,
+              showArchivedSessions ? group.archivedSessions.map((session) => renderSession(session, true)) : null
+            ) : null
+          ) : null
+        );
+      };
+      const directoryFlowProps = {
+        open: dirFlowOpen,
+        busy: dirFlowBusy,
+        onPicked: (path) => {
+          void adoptWorkspacePath(path);
+        },
+        onCancel: () => setDirFlowOpen(false),
+        onError: (message) => {
+          setDirFlowOpen(false);
+          setWsNote({ kind: "error", text: String(message || tWorkbench2("workspaceAddFailed").replace("{error}", "")) });
+        }
+      };
+      const directoryFlowNode = hasDirectoryFlowSlot() ? typeof renderFactorySlot === "function" ? renderFactorySlot("directory.browser", directoryFlowProps, { fallback: null }) : renderSlot("sidebar.workspaces.directoryFlow", directoryFlowProps) : null;
       return h(
         "section",
         {
           className: "dsh-td-ws",
           "data-td-workspaces": "",
-          "data-td-workspace-filter-active": effectiveWorkspaceFilter,
           "data-td-workbench-route": workbenchMode.route
         },
         h(
           "div",
-          {
-            className: "dsh-td-ws-switcher",
-            "data-td-workspace-switcher": "",
-            "data-has-default": selectedWorkspaceIsDefault ? "true" : "false"
-          },
+          { className: "dsh-td-ws-head", "data-td-workspaces-header": "" },
+          h("span", { className: "dsh-td-ws-title" }, tWorkbench2("workspaces")),
           h(
             "button",
             {
-              ref: wsSwitcherTriggerRef,
               type: "button",
-              className: "dsh-td-ws-trigger",
-              "data-td-workspace-switcher-trigger": "",
-              "aria-haspopup": "dialog",
-              "aria-expanded": effectiveWsSwitcherOpen ? "true" : "false",
-              "aria-controls": "td-ws-switcher-popover",
-              title: selectedWorkspaceDisplay,
-              onClick: toggleWsSwitcher
+              className: "dsh-td-ws-add-btn",
+              "data-td-workspace-add": "",
+              "aria-label": tWorkbench2("addWorkspaceAria"),
+              title: tWorkbench2("addWorkspace"),
+              disabled: dirFlowBusy,
+              onClick: () => {
+                void handleAddWorkspace();
+              }
             },
-            h(SidebarIcon, { name: "folder", size: 15 }),
-            h("span", { className: "dsh-td-ws-trigger-label" }, selectedWorkspaceDisplay),
-            selectedWorkspaceIsDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-summary-default": "" }, tWorkbench2("defaultBadge")) : null,
-            h("span", { className: "dsh-td-ws-trigger-chevron", "aria-hidden": "true" }, h(SidebarIcon, { name: "chevron", size: 13 }))
-          ),
-          h(
-            FloatingPopover,
-            {
-              open: effectiveWsSwitcherOpen,
-              anchorRef: wsSwitcherTriggerRef,
-              onClose: () => {
-                setMenuId((cur) => typeof cur === "string" && cur.startsWith("ws:") ? null : cur);
-                setWsRenaming(null);
-                setWsSwitcherOpen(false);
-              },
-              placement: "bottom-start",
-              offset: 6,
-              matchAnchorWidth: true,
-              minWidth: 256,
-              estimatedWidth: 256,
-              estimatedHeight: 280,
-              scrollBehavior: "reposition",
-              role: "dialog",
-              ariaLabel: tWorkbench2("workspaceScope"),
-              id: "td-ws-switcher-popover",
-              className: "dsh-td-ws-popover",
-              "data-td-workspace-popover": ""
-            },
-            wsNote === null ? null : h(
-              "div",
-              {
-                className: "dsh-td-ws-popover-banner" + (wsNote.kind === "error" ? " is-error" : " is-ok"),
-                role: wsNote.kind === "error" ? "alert" : "status",
-                "data-td-workspace-note": ""
-              },
-              h("span", { className: "dsh-td-ws-popover-banner-text" }, wsNote.text),
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-popover-banner-close",
-                  "aria-label": tWorkbench2("closeNotice"),
-                  onClick: () => setWsNote(null)
-                },
-                "×"
-              )
-            ),
-            h(
-              "div",
-              { className: "dsh-td-ws-popover-list", "data-td-workspace-list": "" },
-              h(
-                "div",
-                { className: "dsh-td-ws-item is-single", "data-td-workspace-item": "" },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsh-td-ws-row" + (effectiveWorkspaceFilter === "" ? " is-active" : ""),
-                    "aria-current": effectiveWorkspaceFilter === "" ? "true" : void 0,
-                    "data-td-workspace-option": "",
-                    onClick: () => {
-                      selectWorkspaceFilter("");
-                      setWsSwitcherOpen(false);
-                    }
-                  },
-                  h(SidebarIcon, { name: "folder", size: 15 }),
-                  h("span", { className: "dsh-td-ws-label" }, tWorkbench2("allWorkspaces"))
-                )
-              ),
-              workspaceItems.length > 0 ? h("hr", { className: "dsh-td-ws-sep", "aria-hidden": "true" }) : null,
-              workspaceItems.length === 0 ? h("div", { className: "dsh-td-ws-empty" }, tWorkbench2("noWorkspacesYet")) : workspaceItems.map((workspace) => renderWorkspace(workspace))
-            ),
-            h(
-              "div",
-              { className: "dsh-td-ws-popover-foot" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-create-cta",
-                  "data-td-workspace-create-cta": "",
-                  onClick: () => {
-                    void openWorkspaceCreateDialog();
-                  }
-                },
-                h(SidebarIcon, { name: "plus", size: 14 }),
-                tWorkbench2("createOrSelectWorkspace")
-              )
-            )
+            h(SidebarIcon, { name: "plus", size: 13 }),
+            h("span", null, tWorkbench2("addWorkspace"))
           )
         ),
         h(
@@ -6475,286 +6892,104 @@
             h(SidebarIcon, { name: "close", size: 13 })
           ) : h("kbd", { className: "dsh-td-ws-search-kbd", "aria-hidden": "true" }, "⌘K")
         ),
+        wsNote === null ? null : h(
+          "div",
+          {
+            className: "dsh-td-ws-banner" + (wsNote.kind === "error" ? " is-error" : " is-ok"),
+            role: wsNote.kind === "error" ? "alert" : "status",
+            "data-td-workspace-note": ""
+          },
+          h("span", { className: "dsh-td-ws-banner-text" }, wsNote.text),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "dsh-td-ws-banner-close",
+              "aria-label": tWorkbench2("closeNotice"),
+              onClick: () => setWsNote(null)
+            },
+            "×"
+          )
+        ),
         h(
           "div",
           { className: "dsh-td-ws-scroll" },
-          h(
-            "div",
-            { className: "dsh-td-ws-group", id: "td-browser-canvas", "data-td-section": "canvases" },
-            h(
+          sessionFilter !== "" ? (() => {
+            const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ""}`;
+            const chipText = formatText("filterChipCanvasOnly", { label: chipLabel });
+            return h(
               "div",
-              { className: "dsh-td-ws-section" },
+              { className: "dsh-td-ws-filter-chip", "data-td-session-filter-chip": sessionFilter },
+              h("span", { title: chipText }, chipText),
               h(
                 "button",
                 {
                   type: "button",
-                  className: "dsh-td-ws-section-toggle",
-                  "aria-expanded": canvasesOpen ? "true" : "false",
-                  "data-td-section-toggle": "canvases",
-                  onClick: () => updateCanvasesOpen((open) => !open)
+                  "data-td-session-filter-clear": "",
+                  onClick: () => setSessionFilter("")
                 },
-                h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                `${tWorkbench2("canvases")} (${projectRows.length})`
-              ),
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-section-add",
-                  "data-td-canvas-add": "",
-                  title: tWorkbench2("newCanvas"),
-                  onClick: () => {
-                    void addCanvas();
-                  }
-                },
-                h(SidebarIcon, { name: "plus", size: 13 }),
-                tWorkbench2("newCanvas")
+                tWorkbench2("clearAction")
               )
-            ),
-            h(
-              "div",
-              { hidden: !canvasesOpen, "data-td-section-body": "canvases" },
-              projectRows.length === 0 ? needle !== "" ? unboundProjectRows.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-canvases-empty": "" }, tWorkbench2("noCanvasMatch")) : null : h(
-                "div",
-                { className: "dsh-td-ws-empty-card", "data-td-canvases-empty": "" },
-                h(
-                  "div",
-                  { className: "dsh-td-ws-empty-text" },
-                  tWorkbench2(selectedWorkspace ? "noWorkspaceCanvases" : "noCanvases")
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsh-td-ws-empty-cta",
-                    "data-td-canvases-empty-add": "",
-                    onClick: () => {
-                      void addCanvas();
-                    }
-                  },
-                  h(SidebarIcon, { name: "plus", size: 14 }),
-                  tWorkbench2(!selectedWorkspace && unboundProjectRows.length === 0 ? "createFirstCanvas" : "newCanvas")
-                )
-              ) : (() => {
-                const shouldFoldCanvases = needle === "" && projectRows.length > CANVAS_FOLD_LIMIT;
-                const visibleCanvases = !shouldFoldCanvases || canvasesExpanded ? projectRows : (() => {
-                  const sliced = projectRows.slice(0, CANVAS_FOLD_LIMIT);
-                  const activeIdx = projectState.activeId ? projectRows.findIndex((project) => project.id === projectState.activeId) : -1;
-                  return activeIdx >= CANVAS_FOLD_LIMIT ? [...sliced, projectRows[activeIdx]] : sliced;
-                })();
-                return [
-                  ...visibleCanvases.map((project) => renderCanvas(project, false)),
-                  shouldFoldCanvases ? h(
-                    "button",
-                    {
-                      key: "canvases-expand-toggle",
-                      type: "button",
-                      className: "dsh-td-ws-load-more",
-                      "aria-expanded": canvasesExpanded ? "true" : "false",
-                      "data-td-canvases-expand-toggle": "",
-                      onClick: () => setCanvasesExpanded((value) => !value)
-                    },
-                    canvasesExpanded ? tWorkbench2("collapseList") : `${tWorkbench2("expandAll")} (${projectRows.length})`
-                  ) : null
-                ];
-              })(),
-              selectedWorkspace !== null && unboundProjectRows.length > 0 ? (() => {
-                const isUnboundExpanded = unboundCanvasesOpen || needle !== "";
-                return h(
-                  "div",
-                  { className: "dsh-td-ws-subgroup", "data-td-unbound-canvases": "" },
-                  h(
-                    "div",
-                    { className: "dsh-td-ws-section" },
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "dsh-td-ws-section-toggle dsh-td-ws-subgroup-toggle",
-                        "aria-expanded": isUnboundExpanded ? "true" : "false",
-                        "aria-controls": "td-unbound-canvases-body",
-                        "data-td-unbound-canvases-toggle": "",
-                        onClick: () => setUnboundCanvasesOpen((value) => !value)
-                      },
-                      h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                      `${tWorkbench2("unboundCanvases")} (${unboundProjectRows.length})`
-                    )
-                  ),
-                  isUnboundExpanded ? h(
-                    "div",
-                    {
-                      id: "td-unbound-canvases-body",
-                      className: "dsh-td-ws-subgroup-body",
-                      "data-td-unbound-canvases-body": ""
-                    },
-                    unboundProjectRows.map((canvas) => renderCanvas(canvas, false, { hideUnboundTag: true }))
-                  ) : null
-                );
-              })() : null,
-              archivedCanvasRows.length === 0 ? null : h(
-                "div",
-                { className: "dsh-td-ws-section" },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsh-td-ws-section-toggle",
-                    "aria-expanded": showArchivedCanvases ? "true" : "false",
-                    "data-td-canvas-archived-toggle": "",
-                    onClick: () => setShowArchivedCanvases((value) => !value)
-                  },
-                  h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                  formatText("archivedCanvasesCount", { count: archivedCanvasRows.length })
-                )
-              ),
-              showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
-              canvasNote === null ? null : h(
-                "div",
-                {
-                  className: "dsh-td-ws-note" + (canvasNote.kind === "error" ? " is-error" : " is-toast"),
-                  role: canvasNote.kind === "error" ? "alert" : "status",
-                  "data-td-canvas-note": ""
-                },
-                canvasNote.text
-              ),
-              bridgeError === null ? null : h("div", { className: "dsh-td-ws-note is-error", role: "alert" }, bridgeError)
-            )
-          ),
-          h(
+            );
+          })() : null,
+          associations.status === "error" ? h(
             "div",
-            { className: "dsh-td-ws-group", id: "td-browser-sessions", "data-td-section": "sessions" },
+            { className: "dsh-td-ws-note is-error", role: "alert", "data-td-association-error": "" },
+            formatText("associationsLoadFailed", { error: associations.error ?? tWorkbench2("canvasBridgeNotReady") }),
+            h("button", { type: "button", onClick: () => setAssociationReload((value) => value + 1) }, tWorkbench2("reloadAction"))
+          ) : null,
+          sessionFilter && associations.status === "loading" ? h("div", { className: "dsh-td-ws-note", role: "status" }, tWorkbench2("associationsLoading")) : null,
+          sessionFilter && associations.status === "ready" && scopedAssociations.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-associations-empty": "" }, tWorkbench2("associationsEmpty")) : null,
+          sessionFilter && filterProject?.lifecycle === "deleted" ? h("div", { className: "dsh-td-ws-note" }, tWorkbench2("deletedCanvasSessionsRetained")) : null,
+          unavailableAssociations.map((item) => h(
+            "div",
+            {
+              key: item.sessionId,
+              className: "dsh-td-ws-note",
+              "data-td-association-unavailable": item.sessionId
+            },
+            renderAssociationSource(item),
+            formatText("sessionUnavailableInHost", { id: item.sessionId }),
             h(
-              "div",
-              { className: "dsh-td-ws-section" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-section-toggle",
-                  "aria-expanded": sessionsOpen ? "true" : "false",
-                  "data-td-section-toggle": "sessions",
-                  onClick: () => updateSessionsOpen((open) => !open)
-                },
-                h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                `${tWorkbench2("sessions")} (${restRows.length + pinnedRows.length})`
-              ),
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-section-add",
-                  "data-td-session-add": "",
-                  "aria-label": tWorkbench2("newSessionAria"),
-                  onClick: () => {
-                    void createSessionAndOpenInMode();
+              "button",
+              {
+                type: "button",
+                onClick: () => {
+                  try {
+                    openHostSession?.(item.sessionId);
+                  } catch (error) {
+                    setSessionError(describeError(error));
                   }
-                },
-                h(SidebarIcon, { name: "plus", size: 13 }),
-                tWorkbench2("newSession")
-              )
-            ),
-            h(
-              "div",
-              { hidden: !sessionsOpen, "data-td-section-body": "sessions" },
-              sessionFilter !== "" ? (() => {
-                const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ""}`;
-                const chipText = formatText("filterChipCanvasOnly", { label: chipLabel });
-                return h(
-                  "div",
-                  { className: "dsh-td-ws-filter-chip", "data-td-session-filter-chip": sessionFilter },
-                  h("span", { title: chipText }, chipText),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      "data-td-session-filter-clear": "",
-                      onClick: () => setSessionFilter("")
-                    },
-                    tWorkbench2("clearAction")
-                  )
-                );
-              })() : null,
-              associations.status === "error" ? h(
-                "div",
-                { className: "dsh-td-ws-note is-error", role: "alert", "data-td-association-error": "" },
-                formatText("associationsLoadFailed", { error: associations.error ?? tWorkbench2("canvasBridgeNotReady") }),
-                h("button", { type: "button", onClick: () => setAssociationReload((value) => value + 1) }, tWorkbench2("reloadAction"))
-              ) : null,
-              sessionFilter && associations.status === "loading" ? h("div", { className: "dsh-td-ws-note", role: "status" }, tWorkbench2("associationsLoading")) : null,
-              sessionFilter && associations.status === "ready" && scopedAssociations.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-associations-empty": "" }, tWorkbench2("associationsEmpty")) : null,
-              sessionFilter && filterProject?.lifecycle === "deleted" ? h("div", { className: "dsh-td-ws-note" }, tWorkbench2("deletedCanvasSessionsRetained")) : null,
-              unavailableAssociations.map((item) => h(
-                "div",
-                {
-                  key: item.sessionId,
-                  className: "dsh-td-ws-note",
-                  "data-td-association-unavailable": item.sessionId
-                },
-                renderAssociationSource(item),
-                formatText("sessionUnavailableInHost", { id: item.sessionId }),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    onClick: () => {
-                      try {
-                        openHostSession?.(item.sessionId);
-                      } catch (error) {
-                        setSessionError(describeError(error));
-                      }
-                    }
-                  },
-                  tWorkbench2("openInHostSession")
-                )
-              )),
-              sessionError === null ? null : h("div", { className: "dsh-td-ws-note is-error", role: "alert", "data-td-session-error": "" }, sessionError),
-              pinnedRows.length === 0 ? null : h("div", { className: "dsh-td-ws-watermark", "data-td-pinned-section": "" }, tWorkbench2("pinnedSectionHeading")),
-              pinnedRows.map((session) => renderSession(session, false)),
-              sessionFilter === "" && visibleRest.length === 0 && pinnedRows.length === 0 ? searchQuery.trim() === "" ? h("div", { className: "dsh-td-ws-empty", "data-td-sessions-empty": "" }, tWorkbench2("noSessions")) : null : (() => {
-                const nodes = [];
-                let bucket = null;
-                for (const session of visibleRest) {
-                  const next = resolveSessionTimeBucket(session.updatedAt, void 0, { t: tWorkbench2 });
-                  if (next !== bucket) {
-                    nodes.push(h("div", { key: `wm-${next}`, className: "dsh-td-ws-watermark", "data-td-watermark": next }, next));
-                    bucket = next;
-                  }
-                  nodes.push(renderSession(session, false));
                 }
-                return nodes;
-              })(),
-              searchQuery.trim() === "" || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0 ? null : sessionFilter === "" || associations.status === "ready" ? content.status === "disabled" ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleMatch")) : content.status === "ready" && contentItems.length === 0 && !content.hasMore ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleOrContentMatch")) : null : null,
-              renderContentHits(),
-              visibleRest.length > 0 && restRows.length > visibleRest.length ? h(
-                "button",
-                {
-                  type: "button",
-                  className: "dsh-td-ws-load-more",
-                  "data-td-sessions-load-more": "",
-                  onClick: () => setSessionLimit((count) => count + SESSION_PAGE_SIZE)
-                },
-                formatText("loadMoreSessionsTemplate", { count: restRows.length - visibleRest.length })
-              ) : null,
-              archivedRows.length === 0 ? null : h(
-                "div",
-                { className: "dsh-td-ws-section" },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "dsh-td-ws-section-toggle",
-                    "aria-expanded": showArchived ? "true" : "false",
-                    "data-td-archived-toggle": "",
-                    onClick: () => setShowArchived((value) => !value)
-                  },
-                  h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                  formatText("archivedSectionCount", { count: archivedRows.length })
-                )
-              ),
-              showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null
+              },
+              tWorkbench2("openInHostSession")
             )
-          )
+          )),
+          canvasNote === null ? null : h(
+            "div",
+            {
+              className: "dsh-td-ws-note" + (canvasNote.kind === "error" ? " is-error" : " is-toast"),
+              role: canvasNote.kind === "error" ? "alert" : "status",
+              "data-td-canvas-note": ""
+            },
+            canvasNote.text
+          ),
+          bridgeError === null ? null : h("div", { className: "dsh-td-ws-note is-error", role: "alert" }, bridgeError),
+          sessionError === null ? null : h("div", { className: "dsh-td-ws-note is-error", role: "alert", "data-td-session-error": "" }, sessionError),
+          h(
+            "div",
+            {
+              className: "dsh-td-ws-tree",
+              role: "tree",
+              "aria-label": tWorkbench2("workspaceTreeAria"),
+              "data-td-workspace-tree": ""
+            },
+            groups.length === 0 && needle === "" && sessionFilter === "" ? h("div", { className: "dsh-td-ws-empty", "data-td-workspaces-empty": "" }, tWorkbench2("noWorkspacesEmpty")) : groups.map((group) => renderWorkspaceGroup(group))
+          ),
+          needle !== "" && groups.length === 0 ? sessionFilter === "" || associations.status === "ready" ? content.status === "disabled" ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleMatch")) : content.status === "ready" && contentItems.length === 0 && !content.hasMore ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleOrContentMatch")) : null : null : null,
+          renderContentHits()
         ),
+        directoryFlowNode,
         archiveAsk === null ? null : h(BoundaryConfirmDialog, {
           open: true,
           titleId: "td-archive-dialog-title",
@@ -6962,8 +7197,7 @@
       PhytoryWelcomeNotice,
       openCanvasWorkbench,
       openSessionWorkbench,
-      createNewSessionInScope,
-      syncWorkspaceFilterToWorkbench
+      createNewSessionInScope
     };
   }
 
@@ -7080,6 +7314,7 @@
       let remotePresetsSvc = null;
       let remoteSkillsSvc = null;
       let remoteFileRefsSvc = null;
+      let remoteWorkspaceSvc = hasCordisInject ? null : ctx.remote?.workspace ?? null;
       let remoteSettingsSvc = hasCordisInject ? null : ctx.remote?.settings ?? null;
       let remoteCredentialsSvc = hasCordisInject ? null : ctx.remote?.credentials ?? null;
       let remoteLlmSvc = hasCordisInject ? null : ctx.remote?.llm ?? null;
@@ -7163,6 +7398,12 @@
         } catch {
         }
         try {
+          ctx.inject(["remote", "remote.workspace"], (rCtx) => {
+            remoteWorkspaceSvc = rCtx.remote?.workspace ?? null;
+          });
+        } catch {
+        }
+        try {
           ctx.inject(["remote", "remote.settings"], (rCtx) => {
             remoteSettingsSvc = rCtx.remote?.settings ?? null;
             onRemoteConnectionServicesChanged?.();
@@ -7207,6 +7448,7 @@
         getRemotePresets: () => remotePresetsSvc,
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
+        getRemoteWorkspace: () => remoteWorkspaceSvc,
         fetchImpl,
         tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID
@@ -7441,6 +7683,9 @@
           };
         }
       });
+      const noopSectionScroller = () => ({ ref: () => {
+      }, scrollToTop: () => {
+      } });
       ctx.slots.inject("sidebar", () => ctx.slots.register({
         name: "sidebar",
         locale: WB_NS,
@@ -7449,7 +7694,15 @@
           "sidebar.brand.name": { kind: "single", scope: "root" },
           "sidebar.toggle.badge": { kind: "single", scope: "root" },
           "sidebar.panellist": { kind: "list", scope: "root" },
-          "sidebar.workspaces": { kind: "single", scope: "root" },
+          "sidebar.workspaces": {
+            kind: "single",
+            scope: "root",
+            inject: {
+              hooks: {
+                sectionScroller: (_standard, hookContext) => hookContext?.useSectionScroller ?? noopSectionScroller
+              }
+            }
+          },
           "sidebar.settings": { kind: "single", scope: "root" },
           "sidebar.footer.action": { kind: "list", scope: "root" }
         }

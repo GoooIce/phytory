@@ -2,8 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ensureWorkspaceDirectory,
   fetchDefaultWorkspaceDirectory,
-  setDefaultWorkspaceId,
-  setWorkspaceOnboardingDismissed,
 } from '../lib/canvas-workspace-selection.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { initPhytoryWorkspaceApi } from '../lib/phytory-work-client.ts';
@@ -47,7 +45,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
 ): Promise<string | null> {
   const live = useWorkbench.getState();
   const copy = getWorkspaceDialogCopy(live.locale).init;
-  if (!canWriteGraph(live, 'graph-edit').ok) return null;
+  if (!canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return null;
   if (!defaultMaterialsHost.canCreateWorkspace()) {
     throw new Error(copy.errorCannotCreate);
   }
@@ -60,11 +58,8 @@ export async function executeWorkspaceInitCreateOrAdopt(
   const created = await defaultMaterialsHost.createWorkspace({ path: dirResult.path, title });
   const workspaceId = created.workspaceId;
 
-  await setDefaultWorkspaceId(workspaceId);
-  await setWorkspaceOnboardingDismissed(true);
-
   if (preserveCanvasBinding) {
-    live.setSidebarWorkspaceFilter(workspaceId);
+    live.setSessionModeWorkspace(workspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(workspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(workspaceId, snapshot);
@@ -82,7 +77,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
     if (targetProjectId) {
       defaultWorkspaceBindingCoordinator.bindProjectWorkspace(targetProjectId, workspaceId);
     }
-    live.setSidebarWorkspaceFilter(workspaceId);
+    live.setSessionModeWorkspace(workspaceId);
     if ((live.route !== 'session' || !useWorkbench.getState().phytoryWorkspaceId) && useWorkbench.getState().phytoryWorkspaceId !== workspaceId) {
       live.setPhytoryWorkspaceId(workspaceId);
     }
@@ -107,11 +102,11 @@ export async function executeWorkspaceInitBindExisting(
 ): Promise<boolean> {
   const live = useWorkbench.getState();
   const copy = getWorkspaceDialogCopy(live.locale).init;
-  if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit').ok) return false;
+  if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
 
   if (preserveCanvasBinding) {
-    live.setSidebarWorkspaceFilter(input.selectedWorkspaceId);
+    live.setSessionModeWorkspace(input.selectedWorkspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);
@@ -148,7 +143,7 @@ export function WorkspaceInitDialog() {
   const copy = getWorkspaceDialogCopy(locale).init;
   const prompt = useWorkbench(state => state.workspaceInitPrompt);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
-  const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
+  const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok);
   const closeWorkspaceInitPrompt = useWorkbench(state => state.closeWorkspaceInitPrompt);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -211,9 +206,6 @@ export function WorkspaceInitDialog() {
 
   const handleDismiss = () => {
     if (busy) return;
-    if (isOnboarding || workspaces.length === 0) {
-      void setWorkspaceOnboardingDismissed(true);
-    }
     closeWorkspaceInitPrompt();
   };
 
@@ -241,7 +233,7 @@ export function WorkspaceInitDialog() {
 
   const handleCreateOrAdoptWorkspace = async () => {
     const live = useWorkbench.getState();
-    if (busy || !canWriteGraph(live, 'graph-edit').ok) return;
+    if (busy || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -262,7 +254,7 @@ export function WorkspaceInitDialog() {
 
   const handleBindExisting = async () => {
     const live = useWorkbench.getState();
-    if (!selectedWs || busy || !canWriteGraph(live, 'graph-edit').ok) return;
+    if (!selectedWs || busy || !canWriteGraph(live, 'graph-edit', { allowUngrouped: true }).ok) return;
     setBusy(true);
     setError(null);
     try {

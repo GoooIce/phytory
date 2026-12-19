@@ -15,15 +15,23 @@ import {
   syncCanvasDraftContext,
 } from './canvas-draft-store.ts';
 import { addBranchReference, openBranchDraft, saveBranchQuestionText } from './canvas-draft-store.ts';
-import { dispatchCanvasRequest } from './canvas-turn/index.ts';
+import {
+  clearSessionCarryBlock,
+  dispatchCanvasRequest,
+  executeDraftSubmitWithGates,
+  researchCanvasSubmitMode,
+  setSessionCarryBlock,
+  stopCanvasTurnForDeletion,
+} from './canvas-turn/index.ts';
 import { assertExampleReadyForDispatch, convertExampleToLive } from './research-canvas-examples.ts';
-import { researchCanvasSubmitMode } from './canvas-turn/index.ts';
-import { useWorkbench } from '../store.ts';
+import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { evidenceFromTools } from './evidence/record.ts';
+import { renderTsxToStaticMarkup, withSsrBrowserMockAsync } from './test-tsx-ssr.ts';
+import { createComposerInteractionEngine } from './composer-interaction-engine.ts';
 
 const PAIR = { src: { type: 'gene' as const, id: 'GENE-1' }, dst: { type: 'metabolite' as const, id: 'MET-1' } };
 const NOW = '2026-11-29T10:00:00Z';
@@ -780,6 +788,469 @@ test('Canvas context-edge sync preserves non-canonical edge id, data.createdAt, 
   assert.equal((edgeB2.data as Record<string, unknown>).contextOrder, 0, 'surviving edge B contextOrder re-indexed in place');
   assert.ok(edgeC2);
   assert.equal((edgeC2.data as Record<string, unknown>).contextOrder, 1);
+});
+
+function extractButtonTag(html: string, attrSelector: string): string {
+  const escaped = attrSelector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = html.match(new RegExp(`<button\\b[^>]*${escaped}[^>]*>`, 'i'));
+  assert.ok(match, `expected <button> matching ${attrSelector} in rendered draft HTML`);
+  return match[0];
+}
+
+test('#287: ResearchCanvasDraftInput Send button disables on static/runtime activeCarryBlock and referenceGate.hasBlocking, while fallback button honors referenceGate.hasBlocking', async t => {
+  await withSsrBrowserMockAsync({ workspaces: [] }, async () => {
+    const React = await import('react');
+    const { ResearchCanvasDraftInput } = await import('../canvas/ResearchCanvasDraftInput.tsx');
+    const projectId = 'p-287-btn-gates';
+    const graph = decodeGraph({
+      nodes: [
+        {
+          id: 'p-valid',
+          data: {
+            kind: 'thought',
+            question: '正常父节点',
+            response: '父节点结论',
+            dshSessionId: 'sess-p-valid',
+            dshPreset: 'standard',
+          },
+        },
+        {
+          id: 'p-mismatch',
+          data: {
+            kind: 'thought',
+            question: '历史不兼容父节点',
+            response: '旧配置结论',
+            dshSessionId: 'sess-p-mismatch',
+            dshPreset: 'science-review',
+          },
+        },
+        {
+          id: 'p-no-session',
+          data: {
+            kind: 'thought',
+            question: '无会话父节点',
+            response: '仅文本结论',
+          },
+        },
+        {
+          id: 'local-preview-ref',
+          data: {
+            kind: 'file',
+            question: '未落盘本地资料.pdf',
+            researchMaterial: {
+              version: 1,
+              kind: 'pdf',
+              filename: '未落盘本地资料.pdf',
+              sourceOrigin: 'local-preview',
+            },
+          },
+        },
+      ],
+      edges: [],
+    })!;
+
+    useWorkbench.setState({
+      ready: true,
+      source: 'project',
+      projectId,
+      projectName: '#287 Draft Button Gates',
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      phytoryWorkspaceId: null,
+      workspaceInitPrompt: null,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      history: emptyHistory(),
+      revision: 0,
+    });
+
+    const renderDraft = async (nodeId: string) => {
+      const current = useWorkbench.getState();
+      const init = useWorkbench.getInitialState();
+      const prevInit = { ...init };
+      try {
+        Object.assign(init, current);
+        return await renderTsxToStaticMarkup(React.createElement(ResearchCanvasDraftInput, { nodeId }));
+      } finally {
+        Object.assign(init, prevInit);
+      }
+    };
+
+    t.after(() => {
+      resetWorkbenchStore();
+    });
+
+    // 1. Unblocked carry draft -> Send button enabled
+    const normalDraftId = openBranchDraft('p-valid', { initialGoal: '正常追问' });
+    const normalHtml = await renderDraft(normalDraftId);
+    assert.doesNotMatch(
+      extractButtonTag(normalHtml, `data-branch-send="${normalDraftId}"`),
+      /\bdisabled\b/,
+      'unblocked draft Send button must be enabled',
+    );
+
+    // 2. Runtime activeCarryBlock (fork-failed on valid session-carry draft) -> Send button MUST be disabled, fallback enabled
+    setSessionCarryBlock(normalDraftId, {
+      reasonCode: 'fork-failed',
+      reason: '宿主分支会话分叉失败，无法延续父会话。',
+      carryParentId: 'p-valid',
+      canFallbackToOutputCitation: true,
+    }, projectId);
+    t.after(() => clearSessionCarryBlock(normalDraftId, projectId));
+    const runtimeBlockedHtml = await renderDraft(normalDraftId);
+    assert.match(
+      runtimeBlockedHtml,
+      /data-session-carry-blocked="fork-failed"/,
+      'runtime carry block banner must render',
+    );
+    assert.match(
+      extractButtonTag(runtimeBlockedHtml, `data-branch-send="${normalDraftId}"`),
+      /\bdisabled\b/,
+      'Send button must be disabled when runtime activeCarryBlock is active',
+    );
+    assert.doesNotMatch(
+      extractButtonTag(runtimeBlockedHtml, `data-session-carry-fallback-send="${normalDraftId}"`),
+      /\bdisabled\b/,
+      'Output Citation fallback button must stay enabled when only runtime activeCarryBlock is active',
+    );
+
+    // 3. Static activeCarryBlock (preset-mismatch) -> Send button disabled, fallback enabled
+    const staticMismatchId = openBranchDraft('p-mismatch', { initialGoal: '不兼容父会话追问' });
+    const staticMismatchHtml = await renderDraft(staticMismatchId);
+    assert.match(
+      extractButtonTag(staticMismatchHtml, `data-branch-send="${staticMismatchId}"`),
+      /\bdisabled\b/,
+      'Send button must be disabled on static preset-mismatch carry block',
+    );
+    assert.doesNotMatch(
+      extractButtonTag(staticMismatchHtml, `data-session-carry-fallback-send="${staticMismatchId}"`),
+      /\bdisabled\b/,
+      'Output Citation fallback button must stay enabled on static carry block without reference gate issues',
+    );
+
+    // 4. Static activeCarryBlock + referenceGate.hasBlocking -> BOTH Send button AND fallback button MUST be disabled
+    addBranchReference(staticMismatchId, 'local-preview-ref');
+    const dualBlockedHtml = await renderDraft(staticMismatchId);
+    assert.match(
+      extractButtonTag(dualBlockedHtml, `data-branch-send="${staticMismatchId}"`),
+      /\bdisabled\b/,
+      'Send button must be disabled when referenceGate.hasBlocking is active',
+    );
+    assert.match(
+      extractButtonTag(dualBlockedHtml, `data-session-carry-fallback-send="${staticMismatchId}"`),
+      /\bdisabled\b/,
+      'Output Citation fallback button must also be disabled when referenceGate.hasBlocking is active',
+    );
+
+    // 5. Reference gate alone (unblocked parent + local-preview ref) -> Send button disabled
+    clearSessionCarryBlock(normalDraftId, projectId);
+    addBranchReference(normalDraftId, 'local-preview-ref');
+    const refOnlyBlockedHtml = await renderDraft(normalDraftId);
+    assert.match(
+      extractButtonTag(refOnlyBlockedHtml, `data-branch-send="${normalDraftId}"`),
+      /\bdisabled\b/,
+      'Send button must be disabled when referenceGate.hasBlocking is active',
+    );
+  });
+});
+
+test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send button without triggering workspaceInitPrompt, while Output Citation fallback bypasses activeCarryBlock and honors referenceGate', async t => {
+  const { createTestCanvasTurnEnv } = await import('./test-adapters.ts');
+  const {
+    runDraftSubmitWithPrecheck,
+    resolveDraftSubmitGateState,
+  } = await import('../canvas/ResearchCanvasDraftInput.tsx');
+  const { removeBranchReference } = await import('./canvas-draft-store.ts');
+  const { inspectReferenceSourcesForSubmission } = await import('./materials/reference-submission-gate.ts');
+
+  const projectId = 'p-287-shortcut-gates';
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'p-valid',
+        data: {
+          kind: 'thought',
+          question: '正常父节点',
+          response: '父节点结论',
+          dshSessionId: 'sess-p-valid',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'p-mismatch',
+        data: {
+          kind: 'thought',
+          question: '历史不兼容父节点',
+          response: '旧配置结论',
+          dshSessionId: 'sess-p-mismatch',
+          dshPreset: 'science-review',
+        },
+      },
+      {
+        id: 'local-preview-ref',
+        data: {
+          kind: 'file',
+          question: '本地待同步.pdf',
+          researchMaterial: {
+            version: 1,
+            kind: 'pdf',
+            filename: '本地待同步.pdf',
+            sourceOrigin: 'local-preview',
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const env = createTestCanvasTurnEnv({
+    graph: {
+      projectId,
+      projectName: '#287 Cmd+Enter Gate Parity',
+      phytoryWorkspaceId: null,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    },
+  });
+  env.store.store.setState({ workspaceInitPrompt: null });
+  t.after(() => {
+    env.dispose();
+  });
+
+  let executeGateCalls = 0;
+  const triggerShortcut = async (
+    nodeId: string,
+    keyMod: 'meta' | 'ctrl',
+    draftText: string,
+  ) => {
+    saveBranchQuestionText(nodeId, draftText, { store: env.store });
+    const wb = env.store.store.getState();
+    const draft = wb.nodes.find((n) => n.id === nodeId)!.data.questionDraft!;
+    const referenceGate = inspectReferenceSourcesForSubmission(wb.nodes, draft.sourceNodeIds, {
+      edges: wb.edges,
+      requestId: nodeId,
+      workspaceId: wb.phytoryWorkspaceId || undefined,
+    });
+    const gate = resolveDraftSubmitGateState({
+      nodeId,
+      projectId,
+      draft,
+      nodes: wb.nodes,
+      edges: wb.edges,
+      activePreset: 'standard',
+      canSubmit: draftText.trim().length > 0,
+      hasBlockingReference: referenceGate.hasBlocking,
+    });
+    const engine = createComposerInteractionEngine({
+      initialContext: {
+        draftText,
+        locked: false,
+        activePreset: 'standard',
+      },
+    });
+    try {
+      engine.syncCursor(draftText.length);
+      const keyEvent = {
+        key: 'Enter',
+        shiftKey: false,
+        metaKey: keyMod === 'meta',
+        ctrlKey: keyMod === 'ctrl',
+        preventDefault() {},
+        stopPropagation() {},
+      };
+      const outcome = engine.handleKeyDown(keyEvent);
+      assert.equal(outcome.action, 'submit', `${keyMod}+Enter should request submit from composer engine`);
+      return await runDraftSubmitWithPrecheck({
+        gate,
+        inFlight: false,
+        forceOutputCitation: false,
+        text: draftText,
+        validateSlashInvocation: (val) => engine.validateSlashInvocation(val),
+        onSlashError: () => {},
+        dispatch: async ({ submitText, forceOutputCitation }) => {
+          executeGateCalls += 1;
+          await executeDraftSubmitWithGates({
+            nodeId,
+            text: submitText,
+            preset: 'standard',
+            referenceGate,
+            forceOutputCitation,
+            store: env.store,
+            host: env.host,
+            materials: env.materials,
+            executionJournal: env.executionJournal,
+          });
+        },
+      });
+    } finally {
+      engine.dispose();
+    }
+  };
+
+  // 1a. Static activeCarryBlock (parent-session-missing: branch opened in session-carry then parent loses session)
+  //     Even with `/handoff` text on unbound workspace, Cmd+Enter and Ctrl+Enter must NOT enter
+  //     executeDraftSubmitWithGates or open workspaceInitPrompt.
+  const staticMissingId = openBranchDraft('p-valid', { initialGoal: '/handoff 整理交接', store: env.store });
+  env.store.store.setState((cur) => ({
+    nodes: cur.nodes.map((n) => n.id !== 'p-valid' ? n : {
+      ...n,
+      data: { ...n.data, dshSessionId: undefined },
+    }),
+  }));
+  {
+    const wb = env.store.store.getState();
+    const gate = resolveDraftSubmitGateState({
+      nodeId: staticMissingId,
+      projectId,
+      draft: wb.nodes.find((n) => n.id === staticMissingId)!.data.questionDraft!,
+      nodes: wb.nodes,
+      edges: wb.edges,
+      activePreset: 'standard',
+      canSubmit: true,
+      hasBlockingReference: false,
+    });
+    assert.equal(gate.activeCarryBlock?.reasonCode, 'parent-session-missing');
+    assert.equal(gate.standardSubmitBlocked, true);
+  }
+  assert.equal(await triggerShortcut(staticMissingId, 'meta', '/handoff 整理交接'), 'blocked');
+  assert.equal(await triggerShortcut(staticMissingId, 'ctrl', '/handoff 整理交接'), 'blocked');
+  assert.equal(executeGateCalls, 0, 'static parent-session-missing must block before executeDraftSubmitWithGates');
+  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'static parent-session-missing must never open workspaceInitPrompt');
+
+  // Restore p-valid session for subsequent checks
+  env.store.store.setState((cur) => ({
+    nodes: cur.nodes.map((n) => n.id !== 'p-valid' ? n : {
+      ...n,
+      data: { ...n.data, dshSessionId: 'sess-p-valid' },
+    }),
+  }));
+
+  // 1b. Static activeCarryBlock (preset-mismatch)
+  const staticMismatchId = openBranchDraft('p-mismatch', { initialGoal: '/handoff 检查旧配置', store: env.store });
+  assert.equal(await triggerShortcut(staticMismatchId, 'meta', '/handoff 检查旧配置'), 'blocked');
+  assert.equal(await triggerShortcut(staticMismatchId, 'ctrl', '/handoff 检查旧配置'), 'blocked');
+  assert.equal(executeGateCalls, 0, 'static preset-mismatch must block before executeDraftSubmitWithGates');
+  assert.equal(env.store.store.getState().workspaceInitPrompt, null);
+
+  // 2. Runtime activeCarryBlock (fork-failed on a valid session-carry draft)
+  const runtimeDraftId = openBranchDraft('p-valid', { initialGoal: '/handoff 继续分析', store: env.store });
+  setSessionCarryBlock(runtimeDraftId, {
+    reasonCode: 'fork-failed',
+    reason: '宿主分支会话分叉失败，无法延续父会话。',
+    carryParentId: 'p-valid',
+    canFallbackToOutputCitation: true,
+  }, projectId);
+  t.after(() => clearSessionCarryBlock(runtimeDraftId, projectId));
+  assert.equal(await triggerShortcut(runtimeDraftId, 'meta', '/handoff 继续分析'), 'blocked');
+  assert.equal(await triggerShortcut(runtimeDraftId, 'ctrl', '/handoff 继续分析'), 'blocked');
+  assert.equal(executeGateCalls, 0, 'runtime activeCarryBlock must block before executeDraftSubmitWithGates');
+  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'runtime activeCarryBlock must never open workspaceInitPrompt');
+
+  // 3. referenceGate.hasBlocking (local-preview file on unbound workspace)
+  //    Notice: entering executeDraftSubmitWithGates WOULD open workspaceInitPrompt(reference-source-bind).
+  const refBlockedDraftId = openBranchDraft('p-valid', { initialGoal: '引用本地未同步 PDF 提问', store: env.store });
+  addBranchReference(refBlockedDraftId, 'local-preview-ref', { store: env.store });
+  assert.equal(await triggerShortcut(refBlockedDraftId, 'meta', '引用本地未同步 PDF 提问'), 'blocked');
+  assert.equal(await triggerShortcut(refBlockedDraftId, 'ctrl', '引用本地未同步 PDF 提问'), 'blocked');
+  assert.equal(executeGateCalls, 0, 'referenceGate.hasBlocking must block before executeDraftSubmitWithGates');
+  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'referenceGate.hasBlocking must not trigger workspaceInitPrompt on Cmd+Enter');
+
+  // 4. Explicit Output Citation fallback (forceOutputCitation: true) STILL honors referenceGate.hasBlocking
+  addBranchReference(runtimeDraftId, 'local-preview-ref', { store: env.store });
+  {
+    const wb = env.store.store.getState();
+    const draft = wb.nodes.find((n) => n.id === runtimeDraftId)!.data.questionDraft!;
+    const referenceGate = inspectReferenceSourcesForSubmission(wb.nodes, draft.sourceNodeIds, {
+      edges: wb.edges,
+      requestId: runtimeDraftId,
+    });
+    const gate = resolveDraftSubmitGateState({
+      nodeId: runtimeDraftId,
+      projectId,
+      draft,
+      nodes: wb.nodes,
+      edges: wb.edges,
+      activePreset: 'standard',
+      canSubmit: true,
+      hasBlockingReference: referenceGate.hasBlocking,
+    });
+    const dualFallbackStatus = await runDraftSubmitWithPrecheck({
+      gate,
+      inFlight: false,
+      forceOutputCitation: true,
+      text: '仅引输出但有阻塞引用',
+      validateSlashInvocation: () => null,
+      onSlashError: () => {},
+      dispatch: async () => {
+        executeGateCalls += 1;
+      },
+    });
+    assert.equal(dualFallbackStatus, 'blocked', 'Output Citation fallback must still block when referenceGate.hasBlocking is active');
+    assert.equal(executeGateCalls, 0);
+    assert.equal(env.store.store.getState().workspaceInitPrompt, null);
+  }
+
+  // 5. Explicit Output Citation fallback (forceOutputCitation: true) bypasses runtime activeCarryBlock once reference gate is clear
+  removeBranchReference(runtimeDraftId, 'local-preview-ref', { store: env.store });
+  saveBranchQuestionText(runtimeDraftId, '改用仅引输出发送', { store: env.store });
+  {
+    const wb = env.store.store.getState();
+    const draft = wb.nodes.find((n) => n.id === runtimeDraftId)!.data.questionDraft!;
+    const referenceGate = inspectReferenceSourcesForSubmission(wb.nodes, draft.sourceNodeIds, {
+      edges: wb.edges,
+      requestId: runtimeDraftId,
+    });
+    const gate = resolveDraftSubmitGateState({
+      nodeId: runtimeDraftId,
+      projectId,
+      draft,
+      nodes: wb.nodes,
+      edges: wb.edges,
+      activePreset: 'standard',
+      canSubmit: true,
+      hasBlockingReference: referenceGate.hasBlocking,
+    });
+    assert.ok(gate.activeCarryBlock, 'runtime activeCarryBlock should still be active before fallback dispatch');
+    const fallbackStatus = await runDraftSubmitWithPrecheck({
+      gate,
+      inFlight: false,
+      forceOutputCitation: true,
+      text: '改用仅引输出发送',
+      validateSlashInvocation: () => null,
+      onSlashError: () => {},
+      dispatch: async ({ submitText, forceOutputCitation }) => {
+        executeGateCalls += 1;
+        await executeDraftSubmitWithGates({
+          nodeId: runtimeDraftId,
+          text: submitText,
+          preset: 'standard',
+          referenceGate,
+          forceOutputCitation,
+          store: env.store,
+          host: env.host,
+          materials: env.materials,
+          executionJournal: env.executionJournal,
+        });
+      },
+    });
+    t.after(async () => {
+      await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: runtimeDraftId, projectId, store: env.store, host: env.host }).catch(() => {});
+    });
+    assert.equal(fallbackStatus, 'dispatched', 'explicit Output Citation fallback must bypass activeCarryBlock');
+    assert.equal(executeGateCalls, 1);
+    const edge = env.store.store.getState().edges.find((e) => e.source === 'p-valid' && e.target === runtimeDraftId);
+    assert.equal(edge?.data.contextPassMode, 'output-citation');
+  }
+
+  // 6. Unblocked draft -> Cmd+Enter proceeds through executeDraftSubmitWithGates and dispatches normally
+  const unblockedDraftId = openBranchDraft('p-valid', { initialGoal: '正常快捷键追问', store: env.store });
+  t.after(async () => {
+    await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: unblockedDraftId, projectId, store: env.store, host: env.host }).catch(() => {});
+  });
+  assert.equal(await triggerShortcut(unblockedDraftId, 'meta', '正常快捷键追问'), 'dispatched');
+  assert.equal(executeGateCalls, 2);
 });
 
 

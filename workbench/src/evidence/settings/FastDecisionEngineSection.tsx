@@ -154,8 +154,8 @@ export function FastDecisionEngineSettingsCard({
             {routing.magpieTierState.label}
           </span>
         </span>
-        <span className="wb-card-view-chain-arrow" aria-hidden="true">→</span>
-        <span className="wb-card-view-chain-tier" data-fast-decision-tier="llm">
+        <span className="wb-card-view-chain-tier wb-card-view-chain-tier--fallback" data-fast-decision-tier="llm">
+          <span className="wb-card-view-chain-arrow" aria-hidden="true">→</span>
           <span
             className={`wb-card-view-chain-dot${routing.llmTierState.tone === 'active' ? ' is-warn' : ''}`}
             aria-hidden="true"

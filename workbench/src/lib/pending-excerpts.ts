@@ -160,7 +160,7 @@ export function buildPendingRecordFromNode(
 
 export function patchExcerptNodePersistence(
   nodeId: string,
-  patch: { persistedPath?: string; workspaceId?: string; persistenceStatus: 'persisted' | 'unbound' | 'pending' },
+  patch: { persistedPath?: string; workspaceId?: string; persistenceStatus: 'persisted' | 'unbound' | 'pending' | 'cancelled' },
   options?: { projectId?: string },
 ): void {
   useWorkbench.getState().transactGraph(
@@ -225,6 +225,7 @@ export async function flushPendingExcerptsForProject(
     const excerpt = node.data.researchExcerpt as Record<string, unknown> | undefined;
     if (!excerpt || typeof excerpt !== 'object') continue;
     if (typeof excerpt.persistedPath === 'string' && excerpt.persistedPath) continue;
+    if (excerpt.persistenceStatus === 'cancelled') continue;
     if (!byId.has(node.id)) {
       const built = buildPendingRecordFromNode(projectId, node);
       if (built) byId.set(node.id, built);

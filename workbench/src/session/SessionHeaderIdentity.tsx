@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '../canvas/icons.tsx';
 import {
+  formatWorkspaceDisplayTitle,
   readHostWorkspacesState,
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
@@ -72,24 +73,28 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
 
   const activeWorkspaceId = sessionModeWorkspaceId ?? '';
   const activeWorkspace = workspaces.find((item) => item.workspaceId === activeWorkspaceId) ?? null;
-  const activeTitle = activeWorkspace?.title?.trim() || activeWorkspaceId;
+  const activeTitle = activeWorkspace ? formatWorkspaceDisplayTitle(activeWorkspace, locale) : activeWorkspaceId;
   const isEn = locale === 'en';
+  const localizedWorkspaces = workspaces.map((ws) => ({
+    ...ws,
+    title: formatWorkspaceDisplayTitle(ws, locale),
+  }));
 
-  // Expanded sidebar owns Workspace Scope (ADR-0025 / ADR-0029).
+  // Expanded sidebar owns the Workspace Group Tree (ADR-0038).
   if (!sidebarCollapsed) {
     return null;
   }
 
   const workspaceLabel = activeWorkspaceId
     ? activeTitle
-    : (isEn ? 'All workspaces' : '全部工作区');
+    : (isEn ? 'Ungrouped' : '未分组');
 
   const tooltipText = activeWorkspaceId
-    ? (isEn ? `Scope: ${activeTitle}` : `工作区视角：${activeTitle}`)
-    : (isEn ? 'Scope: All workspaces' : '工作区视角：全部工作区');
+    ? (isEn ? `Workspace: ${activeTitle}` : `工作区：${activeTitle}`)
+    : (isEn ? 'Ungrouped' : '未分组');
   const ariaLabel = activeWorkspaceId
-    ? (isEn ? `Workspace: ${activeTitle} — switch scope` : `工作区：${activeTitle}，切换工作区视角`)
-    : (isEn ? 'All workspaces — switch scope' : '全部工作区，切换工作区视角');
+    ? (isEn ? `Workspace: ${activeTitle} — switch workspace` : `工作区：${activeTitle}，切换工作区`)
+    : (isEn ? 'Ungrouped — select workspace' : '未分组，选择工作区');
 
   const popoverOpen = open && sidebarCollapsed && !readOnly;
 
@@ -116,9 +121,9 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
           <button
             ref={triggerRef}
             type="button"
-            className={`wb-workspace-chip wb-session-workspace-chip${activeWorkspaceId ? '' : ' is-all-scope'}`}
+            className={`wb-workspace-chip wb-session-workspace-chip${activeWorkspaceId ? '' : ' is-ungrouped'}`}
             data-session-header-workspace-chip=""
-            data-session-workspace-state={activeWorkspaceId ? 'bound' : 'all'}
+            data-session-workspace-state={activeWorkspaceId ? 'bound' : 'ungrouped'}
             data-tooltip={popoverOpen ? undefined : tooltipText}
             aria-label={ariaLabel}
             aria-expanded={popoverOpen}
@@ -144,19 +149,18 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             triggerRef={triggerRef}
             id={popoverId}
             popoverDataAttr="session"
-            title={isEn ? 'Workspace scope' : '工作区视角'}
+            title={isEn ? 'Workspace' : '工作区'}
             description={isEn
-              ? 'Determines which saved views, local datasets, and session working directory are active in Session Mode; does not alter individual canvas bindings.'
-              : '决定会话模式探索舞台加载的已保存视图、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
-            listAriaLabel={isEn ? 'Workspace scope options' : '工作区视角列表'}
-            emptyOptionLabel={isEn ? 'All workspaces' : '全部工作区'}
+              ? 'Switch the active workspace in Session Mode to load its saved views, local datasets, and session working directory.'
+              : '切换会话模式当前所在的工作区，以加载对应的已保存视图、本地只读数据集与会话目录。'}
+            listAriaLabel={isEn ? 'Workspaces' : '工作区列表'}
             activeValue={activeWorkspaceId}
-            workspaces={workspaces}
+            workspaces={localizedWorkspaces}
             fallbackActiveLabel={activeTitle}
-            createLabel={isEn ? '+ Create or select local workspace' : '+ 建立或选择本地工作区'}
+            createLabel={isEn ? '+ Add local workspace' : '+ 添加本地工作区'}
             createDataAttr="session"
             onSelect={(next) => {
-              setSessionModeWorkspace(next || null);
+              if (next) setSessionModeWorkspace(next);
             }}
             onCreate={() => {
               openSessionWorkspaceCreatePrompt(locale);

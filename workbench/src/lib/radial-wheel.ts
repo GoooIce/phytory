@@ -1,4 +1,4 @@
-import { isRecordPresentationActive } from './canvas-graph-transaction.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 
 export interface RadialWheelAction {
   id: 'root' | 'note' | 'frame' | 'import';
@@ -146,16 +146,14 @@ export interface ContextMenuSuppressionGuard {
 /** Whether the canvas mode allows opening or executing the blank-pane radial wheel. */
 export function canOpenRadialWheel(mode: {
   readOnly: boolean;
+  ungroupedReadOnly?: boolean;
   recordPresentation?: boolean;
   /** @deprecated Use `recordPresentation` (Q17=A). */
   presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
 }): boolean {
-  return !mode.readOnly
-    && !isRecordPresentationActive(mode)
-    && !mode.switchingProject
-    && (mode.projectRecovery ?? null) === null;
+  return canWriteGraph(mode, 'graph-edit').ok;
 }
 
 /** Whether a pointer/mouse event is a macOS Ctrl+left-click trigger without extra modifiers. */

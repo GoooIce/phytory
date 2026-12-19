@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSharedCanvasesHandler } from '../../dsh/shared-canvases.mjs';
 
-test('createCanvas auto-inherits valid default workspace and lands directly on empty canvas without auto-prompting when missing (#F8)', async (t) => {
+test('createCanvas always assigns concrete dsh workspace (via target, active, default, first, or initializeDefault) without prompts or __unbound__ (#295)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-init-gate-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -32,9 +32,12 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
     get length() { return storageEntries.size; },
   };
 
-  let hostWorkspaces: Array<{ workspaceId: string; title: string; sessionIds: string[] }> = [];
+  let hostWorkspaces: Array<{ workspaceId: string; title: string; path?: string; sessionIds: string[] }> = [];
+  let hostDefaultWorkspaceId: string | null = null;
   let hostPhase: 'ready' | 'loading' = 'ready';
   let hasResearchMaterials = true;
+  let initializeDefaultCalls = 0;
+  let nextInitializeDefault: { workspaceId: string; title: string; path?: string; sessionIds: string[] } | null = null;
   const workspaceListeners = new Set<() => void>();
   const emitWorkspaceChange = () => {
     for (const listener of [...workspaceListeners]) {
@@ -54,7 +57,23 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
         if (!hasResearchMaterials) return {};
         return {
           researchMaterials: {
-            getWorkspacesState: () => ({ phase: hostPhase, items: hostWorkspaces }),
+            getWorkspacesState: () => ({
+              phase: hostPhase,
+              items: hostWorkspaces,
+              defaultWorkspaceId: hostPhase === 'ready' ? hostDefaultWorkspaceId : null,
+            }),
+            getDefaultWorkspaceId: () => (hostPhase === 'ready' ? hostDefaultWorkspaceId : null),
+            initializeDefault: async () => {
+              initializeDefaultCalls += 1;
+              if (!nextInitializeDefault) return null;
+              const created = nextInitializeDefault;
+              hostDefaultWorkspaceId = created.workspaceId;
+              if (!hostWorkspaces.some((item) => item.workspaceId === created.workspaceId)) {
+                hostWorkspaces = [created, ...hostWorkspaces];
+              }
+              emitWorkspaceChange();
+              return created;
+            },
             listWorkspaces: () => hostWorkspaces,
             subscribeWorkspaces: (listener: () => void) => {
               workspaceListeners.add(listener);
@@ -80,17 +99,17 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
 
   const { hydrateWorkbench, useWorkbench } = await import('../store.ts');
   const {
-    getDefaultWorkspaceId,
-    resetWorkspaceOnboardingCache,
-    setDefaultWorkspaceId,
-    setWorkspaceOnboardingDismissed,
+    UNBOUND_WORKSPACE_SENTINEL,
+    isExplicitlyUnboundCanvasWorkspace,
+    rememberCanvasWorkspace,
+    resolveCanvasWorkspaceBinding,
   } = await import('./canvas-workspace-selection.ts');
 
   t.after(() => {
-    resetWorkspaceOnboardingCache();
     useWorkbench.setState({
       workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
+      sessionModeWorkspaceId: null,
       recordPresentation: false,
       readOnly: false,
     });
@@ -98,78 +117,79 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
 
   await hydrateWorkbench();
 
-  // 1. Valid default workspace exists -> auto-inherits, no prompt
-  hostWorkspaces = [{ workspaceId: 'ws-default', title: '默认工作区', sessionIds: [] }];
+  // 1. Valid dsh default workspace exists -> assigns & persists concrete default workspace, no prompt
+  hostWorkspaces = [{ workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
+  hostDefaultWorkspaceId = 'ws-default';
   hostPhase = 'ready';
-  await setDefaultWorkspaceId('ws-default');
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, recordPresentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const inheritedCanvasId = await useWorkbench.getState().createCanvas('继承默认画布');
   assert.ok(inheritedCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-default');
+  assert.equal(resolveCanvasWorkspaceBinding(inheritedCanvasId, [], []).workspaceId, 'ws-default');
+  assert.equal(isExplicitlyUnboundCanvasWorkspace(inheritedCanvasId), false);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
-  // 2. Stale default workspace with another available workspace -> falls back cleanly, no prompt
+  // 2. No dsh defaultWorkspaceId but a workspace exists -> assigns concrete first registered workspace (never __unbound__)
   hostWorkspaces = [{ workspaceId: 'ws-remaining', title: '剩余工作区', sessionIds: [] }];
-  await setDefaultWorkspaceId('ws-deleted');
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null });
+  hostDefaultWorkspaceId = null;
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
-  const fallbackCanvasId = await useWorkbench.getState().createCanvas('回退默认画布');
+  const fallbackCanvasId = await useWorkbench.getState().createCanvas('回退具体工作区画布');
   assert.ok(fallbackCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-remaining');
-  assert.equal(getDefaultWorkspaceId(), 'ws-remaining');
+  assert.equal(resolveCanvasWorkspaceBinding(fallbackCanvasId, [], []).workspaceId, 'ws-remaining');
+  assert.equal(isExplicitlyUnboundCanvasWorkspace(fallbackCanvasId), false);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
-  // 3. No workspaces & onboarding previously dismissed -> lands directly on empty canvas with NO auto workspaceInitPrompt (#F8 Push Right)
+  // 3. Explicit empty / __unbound__ option still assigns concrete workspace (never creates new __unbound__ canvas)
+  const noUnboundCanvasId = await useWorkbench.getState().createCanvas('禁止新建未绑定画布', {
+    workspaceId: UNBOUND_WORKSPACE_SENTINEL,
+  });
+  assert.ok(noUnboundCanvasId);
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-remaining');
+  assert.equal(resolveCanvasWorkspaceBinding(noUnboundCanvasId, [], []).workspaceId, 'ws-remaining');
+  assert.equal(isExplicitlyUnboundCanvasWorkspace(noUnboundCanvasId), false);
+
+  // 4. Empty workspace list -> invokes dsh initializeDefault and assigns default-workspace without custom onboarding prompt
   hostWorkspaces = [];
-  await setDefaultWorkspaceId(null);
-  await setWorkspaceOnboardingDismissed(true);
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-stale' });
-
-  const emptyWsCanvasId = await useWorkbench.getState().createCanvas('无工作区新建画布');
-  assert.ok(emptyWsCanvasId);
-  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
-
-  // 4. Workspaces exist but no default workspace set -> lands directly on empty canvas without opening bind modal (#F8)
-  hostWorkspaces = [{ workspaceId: 'ws-1', title: '项目工作区', sessionIds: [] }];
-  await setDefaultWorkspaceId(null);
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null });
-
-  const noDefaultCanvasId = await useWorkbench.getState().createCanvas('未设默认画布');
-  assert.ok(noDefaultCanvasId);
-  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
-
-  // 5. Never double-trigger when called from WorkspaceInitDialog (skipWorkspaceInitPrompt / active prompt)
-  const existingPrompt = {
-    mode: 'onboarding' as const,
-    command: 'workspace-onboarding',
-    reason: '对话框进行中',
+  hostDefaultWorkspaceId = null;
+  initializeDefaultCalls = 0;
+  nextInitializeDefault = {
+    workspaceId: 'ws-init-default',
+    title: 'default-workspace',
+    path: '/Users/demo/Documents/deepseek-harness/default-workspace',
+    sessionIds: [],
   };
-  useWorkbench.setState({ workspaceInitPrompt: existingPrompt });
-  const dialogCanvasId = await useWorkbench.getState().createCanvas('对话框建布', { skipWorkspaceInitPrompt: true });
-  assert.ok(dialogCanvasId);
-  assert.deepEqual(useWorkbench.getState().workspaceInitPrompt, existingPrompt);
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
-  // 6. Never prompt in presentation mode or when host researchMaterials bridge is absent
+  const initializedCanvasId = await useWorkbench.getState().createCanvas('首启自动默认工作区画布');
+  assert.ok(initializedCanvasId);
+  assert.equal(initializeDefaultCalls, 1);
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-init-default');
+  assert.equal(resolveCanvasWorkspaceBinding(initializedCanvasId, [], []).workspaceId, 'ws-init-default');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
+  assert.equal(storageEntries.has('phytory.workspace-onboarding-dismissed.v1'), false);
+
+  // 5. Never prompt in presentation mode or when host researchMaterials bridge is absent
   useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: true });
   const presentationCanvasId = await useWorkbench.getState().createCanvas('演示画布');
   assert.ok(presentationCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   hasResearchMaterials = false;
-  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
-  // 7. hostMaterials still 'loading' when createCanvas runs -> resolves once 'ready' fires
+  // 6. hostMaterials still 'loading' when createCanvas runs -> assigns concrete workspace once 'ready' fires
   hasResearchMaterials = true;
   hostPhase = 'loading';
   hostWorkspaces = [];
-  await setDefaultWorkspaceId('ws-late');
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, recordPresentation: false, readOnly: false });
+  hostDefaultWorkspaceId = null;
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
   assert.ok(lateInheritCanvasId);
@@ -177,53 +197,40 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 1);
 
-  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟就绪工作区', sessionIds: [] }];
+  hostWorkspaces = [{ workspaceId: 'ws-late', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
+  hostDefaultWorkspaceId = 'ws-late';
   hostPhase = 'ready';
   emitWorkspaceChange();
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-late');
+  assert.equal(resolveCanvasWorkspaceBinding(lateInheritCanvasId, [], []).workspaceId, 'ws-late');
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0, 'subscription must clean up after ready');
 
-  // 8. 'loading' -> 'ready' with no default workspace -> clears stale workspace, stays prompt-free (#F8), and unsubscribes
+  // 7. 'loading' -> user switches away to a legacy __unbound__ project before 'ready' -> unsubscribes without mutating it
   hostPhase = 'loading';
   hostWorkspaces = [];
-  await setDefaultWorkspaceId(null);
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-stale' });
-
-  const lateBindCanvasId = await useWorkbench.getState().createCanvas('延迟引导画布');
-  assert.ok(lateBindCanvasId);
-  assert.equal(workspaceListeners.size, 1);
-
-  hostWorkspaces = [{ workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] }];
-  hostPhase = 'ready';
-  emitWorkspaceChange();
-  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
-  assert.equal(workspaceListeners.size, 0);
-
-  // 9. 'loading' -> user switches away to another project before 'ready' -> unsubscribes without mutating new canvas
-  hostPhase = 'loading';
-  hostWorkspaces = [];
-  await setDefaultWorkspaceId(null);
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null });
+  hostDefaultWorkspaceId = null;
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const abandonedCanvasId = await useWorkbench.getState().createCanvas('切走前新建画布');
   assert.ok(abandonedCanvasId);
   assert.equal(workspaceListeners.size, 1);
 
+  rememberCanvasWorkspace(inheritedCanvasId, '');
   const switchedBack = await useWorkbench.getState().switchProject(inheritedCanvasId);
   assert.equal(switchedBack, true);
-  useWorkbench.setState({ phytoryWorkspaceId: 'ws-existing-project', workspaceInitPrompt: null });
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
 
   hostWorkspaces = [{ workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] }];
+  hostDefaultWorkspaceId = 'ws-other';
   hostPhase = 'ready';
   emitWorkspaceChange();
-  assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-existing-project');
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null, 'legacy __unbound__ canvas must stay ungrouped');
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0);
 });
 
-test('hydrateWorkbench initializes sidebarWorkspaceFilter from available default workspace so Cmd+2 Session Mode matches sidebar on startup', async (t) => {
+test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault without reading or writing legacy workspace-onboarding (#295)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-hydrate-scope-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -250,14 +257,14 @@ test('hydrateWorkbench initializes sidebarWorkspaceFilter from available default
     get length() { return storageEntries.size; },
   };
 
-  let hostWorkspaces: Array<{ workspaceId: string; title: string; sessionIds: string[] }> = [
-    { workspaceId: 'ws-startup', title: '默认研究工作区', sessionIds: [] },
+  let hostWorkspaces: Array<{ workspaceId: string; title: string; path?: string; sessionIds: string[] }> = [
+    { workspaceId: 'ws-startup', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] },
   ];
+  let hostDefaultWorkspaceId: string | null = 'ws-startup';
   let hostPhase: 'ready' | 'loading' = 'ready';
-  let onboardingPayload: { defaultWorkspaceId: string | null; onboardingDismissed: boolean } = {
-    defaultWorkspaceId: 'ws-startup',
-    onboardingDismissed: true,
-  };
+  let initCalls = 0;
+  let nextInitWorkspace: { workspaceId: string; title: string; path?: string; sessionIds: string[] } | null = null;
+  const onboardingRequests: string[] = [];
   const workspaceListeners = new Set<() => void>();
   const emitWorkspaceChange = () => {
     for (const listener of [...workspaceListeners]) listener();
@@ -273,7 +280,20 @@ test('hydrateWorkbench initializes sidebarWorkspaceFilter from available default
       history: { state: null },
       __dshThoughtDagHost: {
         researchMaterials: {
-          getWorkspacesState: () => ({ phase: hostPhase, items: hostWorkspaces }),
+          getWorkspacesState: () => ({
+            phase: hostPhase,
+            items: hostWorkspaces,
+            defaultWorkspaceId: hostPhase === 'ready' ? hostDefaultWorkspaceId : null,
+          }),
+          getDefaultWorkspaceId: () => (hostPhase === 'ready' ? hostDefaultWorkspaceId : null),
+          initializeDefault: async () => {
+            initCalls += 1;
+            if (!nextInitWorkspace) return null;
+            hostDefaultWorkspaceId = nextInitWorkspace.workspaceId;
+            hostWorkspaces = [nextInitWorkspace];
+            emitWorkspaceChange();
+            return nextInitWorkspace;
+          },
           listWorkspaces: () => hostWorkspaces,
           subscribeWorkspaces: (listener: () => void) => {
             workspaceListeners.add(listener);
@@ -291,70 +311,56 @@ test('hydrateWorkbench initializes sidebarWorkspaceFilter from available default
         return handler(new Request(path, init));
       }
       if (url.includes('/workspace-onboarding')) {
-        return new Response(JSON.stringify(onboardingPayload), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
+        onboardingRequests.push(`${init?.method ?? 'GET'} ${url}`);
       }
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
     },
   });
 
   const { hydrateWorkbench, resetWorkbenchStore, useWorkbench } = await import('../store.ts');
-  const { resetWorkspaceOnboardingCache } = await import('./canvas-workspace-selection.ts');
 
   t.after(() => {
-    resetWorkspaceOnboardingCache();
     resetWorkbenchStore();
   });
 
-  // 1. Ready host workspaces + hydrated defaultWorkspaceId -> initializes sidebarWorkspaceFilter & enters Session Mode bound to ws-startup
-  resetWorkspaceOnboardingCache();
+  // 1. Ready host workspaces with dsh defaultWorkspaceId (even with stale localStorage key) -> adopts dsh default, zero /workspace-onboarding requests
+  storageEntries.set('phytory.default-workspace.v1', 'ws-stale-legacy');
   resetWorkbenchStore();
   await hydrateWorkbench();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-startup');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
+  assert.deepEqual(onboardingRequests, []);
   useWorkbench.getState().enterSessionMode();
   assert.equal(useWorkbench.getState().route, 'session');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
 
-  // 2. Stale defaultWorkspaceId with no available workspaces -> stays ''
+  // 2. Empty ready host workspace list -> invokes dsh initializeDefault and lands in default-workspace without custom onboarding modal
   hostWorkspaces = [];
-  onboardingPayload = { defaultWorkspaceId: 'ws-stale', onboardingDismissed: true };
+  hostDefaultWorkspaceId = null;
+  initCalls = 0;
+  nextInitWorkspace = { workspaceId: 'ws-created-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] };
   storageEntries.clear();
-  resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
-  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(initCalls, 1);
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-created-default');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
+  assert.equal(storageEntries.has('phytory.workspace-onboarding-dismissed.v1'), false);
 
-  // 3. Loading workspaces -> initializes when ready, unless user explicitly cleared filter first
+  // 3. Loading workspaces -> adopts dsh defaultWorkspaceId when ready
   hostPhase = 'loading';
   hostWorkspaces = [];
-  onboardingPayload = { defaultWorkspaceId: 'ws-late', onboardingDismissed: true };
+  hostDefaultWorkspaceId = null;
+  nextInitWorkspace = null;
   storageEntries.clear();
-  resetWorkspaceOnboardingCache();
   resetWorkbenchStore();
   await hydrateWorkbench();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
-  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟工作区', sessionIds: [] }];
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
+  hostWorkspaces = [{ workspaceId: 'ws-late', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
+  hostDefaultWorkspaceId = 'ws-late';
   hostPhase = 'ready';
   emitWorkspaceChange();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-late');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-late');
-
-  // 4. User explicitly selects 全部工作区 before workspaces become ready -> stays ''
-  hostPhase = 'loading';
-  hostWorkspaces = [];
-  onboardingPayload = { defaultWorkspaceId: 'ws-late', onboardingDismissed: true };
-  storageEntries.clear();
-  resetWorkspaceOnboardingCache();
-  resetWorkbenchStore();
-  await hydrateWorkbench();
-  useWorkbench.getState().setSidebarWorkspaceFilter('');
-  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟工作区', sessionIds: [] }];
-  hostPhase = 'ready';
-  emitWorkspaceChange();
-  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
-  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
+  assert.deepEqual(onboardingRequests, []);
 });

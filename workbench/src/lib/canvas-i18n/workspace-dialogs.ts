@@ -88,9 +88,9 @@ export function getWorkspaceDialogCopy(locale: WorkbenchLocale = 'zh') {
         en ? `Created and loaded default workspace "${title}"` : `已建立并加载默认工作区「${title}」`
       ),
       notifySwitchedWithInit: en
-        ? 'Switched workspace view and initialized .phytory/ and .gitignore'
-        : '已切换工作区视角并初始化 .phytory/ 目录与 .gitignore',
-      notifySwitchedOnly: en ? 'Switched workspace view' : '已切换工作区视角',
+        ? 'Switched active workspace and initialized .phytory/ and .gitignore'
+        : '已切换当前工作区并初始化 .phytory/ 目录与 .gitignore',
+      notifySwitchedOnly: en ? 'Switched active workspace' : '已切换当前工作区',
       notifyBoundWithInit: en
         ? 'Bound local workspace and initialized .phytory/ and .gitignore'
         : '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore',
@@ -126,6 +126,38 @@ export function getWorkspaceDialogCopy(locale: WorkbenchLocale = 'zh') {
       confirmSetupBtn: en ? 'Create & set as default workspace' : '建立并设为默认工作区',
       confirmBindWithInitBtn: en ? 'Bind & initialize .phytory/' : '绑定并初始化 .phytory/',
       confirmBindOnlyBtn: en ? 'Bind workspace' : '绑定工作区',
+    },
+    phytoryConfirm: {
+      title: en ? 'Initialize .phytory/ in this workspace?' : '在当前工作区初始化 .phytory/？',
+      targetDirLabel: en ? 'Target directory: ' : '目标目录：',
+      detailBefore: en
+        ? 'This action will create '
+        : '继续操作将在此目录创建 ',
+      detailBetween: en
+        ? ' and '
+        : ' 与 ',
+      detailAfter: en
+        ? ' (keeping runtime files ignored by Git). Canceling only aborts this save/write action; chat and read-only browsing continue unaffected.'
+        : '（运行时文件默认由 Git 忽略）。取消仅中止本次写入，不影响聊天与只读浏览。',
+      cancelBtn: en ? 'Cancel' : '取消',
+      confirmBtn: en ? 'Initialize & Continue' : '初始化并继续',
+      busyBtn: en ? 'Initializing…' : '正在初始化…',
+      actionLabels: {
+        'save-view': en ? 'Save to Workspace Views' : '保存为工作区视图',
+        'work-item': en ? 'Write work item' : '写入工作项真源',
+        promote: en ? 'Convert to work item' : '转为工作项',
+        triage: en ? 'Create triage item' : '新建接诊单',
+        'to-spec': en ? 'Create or lock Spec (/to-spec)' : '生成或冻结规格（/to-spec）',
+        handoff: en ? 'Create handoff packet (/handoff)' : '生成便携交接包（/handoff）',
+        'import-copy': en ? 'Import external file copy' : '导入工作区外资料副本',
+        'source-excerpt': en ? 'Persist Source Excerpt' : '持久化资料摘录',
+        'init-workspace': en ? 'Initialize workspace' : '初始化工作区',
+      } as const,
+      reasonForAction: (actionLabel: string) => (
+        en
+          ? `“${actionLabel}” persists files under .phytory/ in this local directory, which has not been initialized yet.`
+          : `「${actionLabel}」需要向当前本地目录写入 .phytory/ 数据，该目录尚未初始化。`
+      ),
     },
   };
 }

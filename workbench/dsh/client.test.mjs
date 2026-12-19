@@ -547,7 +547,8 @@ test('researchMaterials workspace lifecycle & openWorkspacePreservingPanel keeps
   })
 
   const rm = bridge.researchMaterials
-  assert.deepEqual(rm.getWorkspacesState(), { phase: 'ready', items: [] })
+  assert.deepEqual(rm.getWorkspacesState(), { phase: 'ready', items: [], defaultWorkspaceId: null })
+  assert.equal(rm.getDefaultWorkspaceId(), null)
   assert.equal(await rm.pickDirectory(), '/tmp/phytory-picked')
   let notified = 0
   const unsub = rm.subscribeWorkspaces(() => { notified += 1 })
@@ -559,6 +560,135 @@ test('researchMaterials workspace lifecycle & openWorkspacePreservingPanel keeps
   assert.equal(notified, 1)
   assert.equal(activePanelId, WORKBENCH_PANEL_ID)
   assert.equal(selectedPanels.at(-1), WORKBENCH_PANEL_ID)
+})
+
+test('researchMaterials exposes dsh native initializeDefault and defaultWorkspaceId across snapshot, cache, fallback, and deletion (#295)', async () => {
+  const listeners = new Set()
+  let items = []
+  let snapshotDefaultId
+  let initCalls = 0
+  let resolveInit
+  let nextInitResult = null
+
+  const bridge = createHostBridge({
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          state: 'idle',
+          items,
+          ...(snapshotDefaultId !== undefined ? { defaultWorkspaceId: snapshotDefaultId } : {}),
+        }),
+        subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      },
+      async initializeDefault() {
+        initCalls += 1
+        if (resolveInit) {
+          return await new Promise(resolve => {
+            const done = resolveInit
+            resolveInit = null
+            done(resolve)
+          })
+        }
+        return nextInitResult
+      },
+    },
+  })
+
+  const rm = bridge.researchMaterials
+  let notifyCount = 0
+  const unsub = rm.subscribeWorkspaces(() => { notifyCount += 1 })
+
+  // 1. Empty registry -> defaultWorkspaceId is null until initializeDefault creates default-workspace
+  assert.equal(rm.getDefaultWorkspaceId(), null)
+  assert.deepEqual(rm.getWorkspacesState(), { phase: 'ready', items: [], defaultWorkspaceId: null })
+
+  // 2. Concurrent initializeDefault calls deduplicate and update defaultWorkspaceId
+  let releasePending = null
+  resolveInit = (resolve) => {
+    releasePending = () => {
+      const ws = {
+        workspaceId: 'ws-native-default',
+        path: '/Users/demo/Documents/deepseek-harness/default-workspace',
+        title: 'default-workspace',
+        sessionIds: [],
+      }
+      items = [ws]
+      resolve(ws)
+    }
+  }
+  const p1 = rm.initializeDefault()
+  const p2 = rm.initializeDefault()
+  assert.equal(initCalls, 1)
+  releasePending()
+  const [res1, res2] = await Promise.all([p1, p2])
+  assert.equal(res1?.workspaceId, 'ws-native-default')
+  assert.equal(res2?.workspaceId, 'ws-native-default')
+  assert.equal(rm.getDefaultWorkspaceId(), 'ws-native-default')
+  assert.equal(rm.getWorkspacesState().defaultWorkspaceId, 'ws-native-default')
+  assert.ok(notifyCount >= 1)
+
+  // 3. Even if default-workspace is renamed by user, cached native defaultWorkspaceId still resolves it
+  items = [{
+    workspaceId: 'ws-native-default',
+    path: '/Users/demo/Documents/deepseek-harness/default-workspace',
+    title: '我的研究目录',
+    sessionIds: [],
+  }]
+  assert.equal(rm.getDefaultWorkspaceId(), 'ws-native-default')
+
+  // 4. If the default workspace registration is removed from items, defaultWorkspaceId becomes null (never stale)
+  items = [{ workspaceId: 'ws-external', path: '/Users/demo/repo', title: 'repo', sessionIds: [] }]
+  assert.equal(rm.getDefaultWorkspaceId(), null)
+  assert.equal(rm.getWorkspacesState().defaultWorkspaceId, null)
+
+  // 5. Snapshot-provided defaultWorkspaceId takes effect when present in items
+  snapshotDefaultId = 'ws-external'
+  assert.equal(rm.getDefaultWorkspaceId(), 'ws-external')
+
+  // 6. When initializeDefault returns undefined (ineligible), bridge returns null without throwing
+  snapshotDefaultId = undefined
+  nextInitResult = undefined
+  assert.equal(await rm.initializeDefault(), null)
+
+  // 7. Fallback to remote.workspace.initializeDefault when workspaces.initializeDefault is absent
+  let remoteInitCalls = 0
+  const remoteBridge = createHostBridge({
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          state: 'idle',
+          items: [{ workspaceId: 'ws-remote-def', path: '/tmp/default-workspace', title: 'default-workspace', sessionIds: [] }],
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    getRemoteWorkspace: () => ({
+      initializeDefault: async () => {
+        remoteInitCalls += 1
+        return {
+          ok: true,
+          value: {
+            workspace: {
+              workspaceId: 'ws-remote-def',
+              path: '/tmp/default-workspace',
+              title: 'default-workspace',
+              sessionIds: [],
+            },
+          },
+        }
+      },
+    }),
+  })
+  assert.equal(remoteBridge.researchMaterials.getDefaultWorkspaceId(), 'ws-remote-def')
+  const remoteWs = await remoteBridge.researchMaterials.initializeDefault()
+  assert.equal(remoteInitCalls, 1)
+  assert.equal(remoteWs?.workspaceId, 'ws-remote-def')
+
+  unsub()
 })
 
 // ---------------------------------------------------------------------------
@@ -857,7 +987,13 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
     uiWorkspace: {},
     slots: {
       inject(_name, fn) { cleanups.push(fn()) },
-      register(opts) { registeredSlots.push(opts.name); return () => {} },
+      register(opts) {
+        if (opts.name === 'sidebar.workspaces' && opts.children?.['sidebar.workspaces.directoryFlow']) {
+          throw new Error('slot "sidebar.workspaces.directoryFlow" is already declared by upstream client-ui-workspace')
+        }
+        registeredSlots.push(opts.name)
+        return () => {}
+      },
     },
     layout: {},
     locale: { register: () => () => {}, bind: () => k => k },

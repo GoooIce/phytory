@@ -56,6 +56,12 @@ import {
   type ZoomTier,
 } from '../lib/zoom.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import {
+  formatWorkspaceDisplayTitle,
+  readHostWorkspacesState,
+  type HostWorkspacesState,
+} from '../lib/canvas-workspace-selection.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { defaultWorkspaceBindingCoordinator, rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { workbenchPerf } from '../lib/perf.ts';
@@ -362,11 +368,45 @@ function CanvasSurface() {
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
   const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
-  const canvasWritable = canWriteGraph(
-    { ready, source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery },
-    'graph-edit',
-  ).ok;
+  const [hostWorkspacesState, setHostWorkspacesState] = useState<HostWorkspacesState | null>(() => (
+    typeof window !== 'undefined' ? readHostWorkspacesState(defaultMaterialsHost) : null
+  ));
+  const [assigningWorkspaceId, setAssigningWorkspaceId] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncHostWorkspaces = () => {
+      try {
+        setHostWorkspacesState(readHostWorkspacesState(defaultMaterialsHost));
+      } catch {
+        /* ignore transient host reads */
+      }
+    };
+    syncHostWorkspaces();
+    const unsubscribeHost = defaultMaterialsHost.subscribeWorkspaces(syncHostWorkspaces);
+    return () => {
+      unsubscribeHost?.();
+    };
+  }, []);
+  const graphLockState = {
+    ready,
+    source,
+    projectId,
+    readOnly,
+    ungroupedReadOnly,
+    recordPresentation,
+    switchingProject,
+    projectRecovery,
+  };
+  const canvasWriteDecision = canWriteGraph(graphLockState, 'graph-edit');
+  const canvasWritable = canvasWriteDecision.ok;
+  const isUngroupedCanvas = !canvasWriteDecision.ok
+    && canvasWriteDecision.reason === 'ungrouped-canvas'
+    && canWriteGraph(graphLockState, 'graph-edit', { allowUngrouped: true }).ok
+    && source === 'project'
+    && Boolean(projectId);
+  const canvasReadOnlySurface = !canWriteGraph({ readOnly, ungroupedReadOnly }, 'graph-edit').ok;
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
   const theme = useWorkbench((state) => state.theme);
@@ -417,7 +457,7 @@ function CanvasSurface() {
     wireGesture.current = null;
     setWiring(false);
   }, [flowStore]);
-  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, recordPresentation, switchingProject, cancelWire]);
+  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, cancelWire]);
   useEffect(() => {
     const cancelOnBlur = () => cancelWire();
     const cancelTouchWire = (event: TouchEvent) => {
@@ -575,15 +615,15 @@ function CanvasSurface() {
       event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
       ctrlLeftOnly = false,
     ) => {
-      if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return false;
+      if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return false;
       if (!(target instanceof Element) || !target.matches('.react-flow__pane')) return false;
       return ctrlLeftOnly ? isRadialWheelCtrlLeftClick(event) : isRadialWheelTriggerEvent(event);
     },
-    [recordPresentation, readOnly, switchingProject, projectRecovery],
+    [recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery],
   );
   useEffect(() => {
     closeRadialWheel();
-  }, [projectId, source, readOnly, recordPresentation, switchingProject, closeRadialWheel]);
+  }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, closeRadialWheel]);
   useEffect(() => {
     if (menu !== null) closeRadialWheel();
   }, [menu, closeRadialWheel]);
@@ -1274,7 +1314,7 @@ function CanvasSurface() {
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
-    if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
+    if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
     if (action === 'root') {
       launchInlineNode({ position });
     } else if (action === 'note') {
@@ -1284,7 +1324,27 @@ function CanvasSurface() {
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, switchingProject, projectRecovery]);
+  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery]);
+
+  const handleAssignUngroupedWorkspace = useCallback(async (targetWorkspaceId: string, displayTitle: string) => {
+    if (!projectId || !targetWorkspaceId || assigningWorkspaceId !== null) return;
+    setAssigningWorkspaceId(targetWorkspaceId);
+    try {
+      const res = await defaultWorkspaceBindingCoordinator.moveCanvasToWorkspace(projectId, targetWorkspaceId);
+      if (res.ok) {
+        useWorkbench.getState().notify('success', copy.ungrouped.assignedNotice(displayTitle));
+      } else {
+        useWorkbench.getState().notify('error', res.error ?? copy.ungrouped.assignFailed);
+      }
+    } catch (caught: unknown) {
+      useWorkbench.getState().notify(
+        'error',
+        caught instanceof Error ? caught.message : copy.ungrouped.assignFailed,
+      );
+    } finally {
+      setAssigningWorkspaceId(null);
+    }
+  }, [projectId, assigningWorkspaceId, copy.ungrouped]);
 
   const radialWheelOpen = radialWheel !== null;
   useEffect(() => {
@@ -1414,6 +1474,7 @@ function CanvasSurface() {
       data-workbench-camera={cameraReady ? 'ready' : 'pending'}
       data-workbench-zoom-tier={tier}
       data-workbench-surface-width={Math.round(surfaceWidth)}
+      data-canvas-ungrouped={isUngroupedCanvas ? 'on' : 'off'}
       onPointerDownCapture={() => {
         contextMenuGuard.clear();
       }}
@@ -1425,7 +1486,60 @@ function CanvasSurface() {
       }}
     >
       <EdgeArrowDefs />
-      {!readOnly ? (
+      {isUngroupedCanvas && projectId ? (
+        <section
+          className="wb-ungrouped-canvas-bar nodrag nopan"
+          role="region"
+          aria-label={copy.ungrouped.barAria}
+          data-ungrouped-canvas-bar=""
+        >
+          <div className="wb-ungrouped-canvas-copy">
+            <span className="wb-ungrouped-canvas-badge">{copy.ungrouped.badge}</span>
+            <span className="wb-ungrouped-canvas-desc">{copy.ungrouped.description}</span>
+          </div>
+          <div
+            className="wb-ungrouped-canvas-actions"
+            role="group"
+            aria-label={copy.ungrouped.assignAria}
+          >
+            {(hostWorkspacesState?.items ?? []).length > 0 ? (
+              (hostWorkspacesState?.items ?? []).map((ws) => {
+                const wsTitle = formatWorkspaceDisplayTitle(ws, locale) || ws.workspaceId;
+                return (
+                  <button
+                    key={ws.workspaceId}
+                    type="button"
+                    className="wb-ungrouped-assign-btn"
+                    data-ungrouped-assign-workspace={ws.workspaceId}
+                    disabled={assigningWorkspaceId !== null}
+                    onClick={() => { void handleAssignUngroupedWorkspace(ws.workspaceId, wsTitle); }}
+                  >
+                    <Icon name="folder" size={13} />
+                    <span>{copy.ungrouped.assignButton(wsTitle)}</span>
+                  </button>
+                );
+              })
+            ) : (
+              <span className="wb-ungrouped-canvas-empty">{copy.ungrouped.noWorkspacesHint}</span>
+            )}
+            <button
+              type="button"
+              className="wb-ungrouped-add-btn"
+              data-ungrouped-add-workspace=""
+              disabled={assigningWorkspaceId !== null}
+              onClick={() => {
+                useWorkbench.getState().openWorkspaceInitPrompt({
+                  mode: 'onboarding',
+                  command: 'workspace-onboarding',
+                  reason: copy.ungrouped.addWorkspaceReason,
+                });
+              }}
+            >
+              {copy.ungrouped.addWorkspace}
+            </button>
+          </div>
+        </section>
+      ) : !canvasReadOnlySurface ? (
         <CanvasToolbar
           lineageActive={lineageActive}
           onToggleLineage={() => setLineageActive(prev => !prev)}
@@ -1449,7 +1563,7 @@ function CanvasSurface() {
         data-workbench-inspector-mode={inspectorMode}
         data-workbench-inspector-overlay={inspectorOverlay ? 'on' : 'off'}
         data-workbench-inspector-width={inspectorWidth}
-        data-workbench-readonly={readOnly ? 'on' : 'off'}
+        data-workbench-readonly={canvasReadOnlySurface ? 'on' : 'off'}
         style={{ '--wb-inspector-width': `${inspectorWidth}px` } as CSSProperties}
       >
       <div
@@ -1457,7 +1571,7 @@ function CanvasSurface() {
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
         onPointerDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent)) return;
           const wrapper = wrapperRef.current;
           if (!wrapper) return;
@@ -1480,7 +1594,7 @@ function CanvasSurface() {
           }));
         }}
         onMouseDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent, true)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1514,7 +1628,7 @@ function CanvasSurface() {
           void handleStageFileDrop(captured, event.clientX, event.clientY);
         }}
         onKeyDown={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
           if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
             closeMenu();
@@ -1857,7 +1971,7 @@ function CanvasSurface() {
           </button>
         ) : null}
         {canvasWritable ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
-        {canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
+        {canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}

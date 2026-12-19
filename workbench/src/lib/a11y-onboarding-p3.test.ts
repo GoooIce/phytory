@@ -1080,9 +1080,10 @@ test('ADR-0029 T4 i18n: zero CJK leakage in en locale across WorkbenchApp header
     assert.match(html, /data-tooltip="/, `CanvasTitlePill (${label}) must expose unified data-tooltip`);
   }
 
-  // Collapsed-sidebar Session Mode header in en: zero CJK, zero native title=, and concise data-tooltip
+  // Collapsed-sidebar Session Mode header in en: zero CJK, zero native title=, Ungrouped fallback (ADR-0038), and concise data-tooltip
   const sessionHeaderEn = extractHeader(out.sessionCollapsedEnHtml);
-  assert.match(sessionHeaderEn, /All workspaces/);
+  assert.match(sessionHeaderEn, /Ungrouped/);
+  assert.doesNotMatch(sessionHeaderEn, /All workspaces/);
   assert.doesNotMatch(sessionHeaderEn, /[\u4e00-\u9fff]/, 'en Session Mode header must not leak CJK');
   assert.doesNotMatch(sessionHeaderEn, /\stitle=/, 'Session Mode header must contain zero native title=');
   const sessionChipTip = sessionHeaderEn.match(/data-session-header-workspace-chip=""[^>]*data-tooltip="([^"]+)"/)?.[1] ?? '';

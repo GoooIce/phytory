@@ -1,6 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { formatBoundaryDeleteDialogContent } from './lib/canvas-delete-protection.ts';
 import type { WorkItemDeleteTier } from './lib/phytory-writeback.ts';
+import {
+  defaultPresentationModeStore,
+  isPresentationActiveForContext,
+  usePresentationMode,
+  type PresentationModeStore,
+} from './lib/presentation-mode-store.ts';
 import { useWorkbench, type ToastItem } from './store.ts';
 
 interface TooltipState {
@@ -101,10 +107,22 @@ function ToastNotice({ toast }: { toast: ToastItem }) {
  * confirmation & generic confirm modal, and a tooltip rendered inside the
  * workbench shadow root.
  */
-export function FeedbackLayer() {
+export function FeedbackLayer({
+  presentationStore = defaultPresentationModeStore,
+}: {
+  presentationStore?: PresentationModeStore;
+} = {}) {
   const locale = useWorkbench((state) => state.locale);
   const isEn = locale === 'en';
+  const route = useWorkbench((state) => state.route);
+  const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const toasts = useWorkbench((state) => state.toasts);
+  const dismissTransientToasts = useWorkbench((state) => state.dismissTransientToasts);
+  const presentationState = usePresentationMode(presentationStore);
+  const toastsSuppressed = isPresentationActiveForContext(presentationState, {
+    route,
+    workspaceId: sessionModeWorkspaceId,
+  });
   const confirmRequest = useWorkbench((state) => state.confirmRequest);
   const resolveConfirm = useWorkbench((state) => state.resolveConfirm);
   const deleteBoundaryConfirm = useWorkbench((state) => state.deleteBoundaryConfirm);
@@ -131,18 +149,26 @@ export function FeedbackLayer() {
   const [physicalDeleteConfirmed, setPhysicalDeleteConfirmed] = useState(false);
   const lastAnnouncedToastIdRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    if (toastsSuppressed) {
+      dismissTransientToasts();
+    }
+  }, [toastsSuppressed, dismissTransientToasts]);
+
   const latestToast = toasts[toasts.length - 1] ?? null;
   useEffect(() => {
-    if (latestToast === null || latestToast.id === lastAnnouncedToastIdRef.current) return;
+    if (toastsSuppressed || latestToast === null || latestToast.id === lastAnnouncedToastIdRef.current) return;
     lastAnnouncedToastIdRef.current = latestToast.id;
     announceToast(latestToast, liveRef.current);
-  }, [latestToast]);
+  }, [latestToast, toastsSuppressed]);
 
   // Top Layer `popover="manual"` host for bottom-left notifications (Spec #33 / #35).
+  // Suppressed while Presentation Mode is active so notices never overlap Presentation Mode controls.
   useEffect(() => {
     const region = toastRegionRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
     if (!region) return;
-    if (toasts.length > 0) {
+    const shouldShowPopover = toasts.length > 0 && !toastsSuppressed;
+    if (shouldShowPopover) {
       try {
         if (typeof region.showPopover === 'function' && !region.matches(':popover-open')) {
           region.showPopover();
@@ -159,7 +185,7 @@ export function FeedbackLayer() {
         // Ignore when popover is already closed.
       }
     }
-  }, [toasts.length]);
+  }, [toasts.length, toastsSuppressed]);
 
   const boundaryOpen = deleteBoundaryConfirm !== null;
   useEffect(() => {
@@ -298,13 +324,15 @@ export function FeedbackLayer() {
 
       <div
         ref={toastRegionRef}
-        className={`wb-toasts${toasts.length === 0 ? ' is-empty' : ''}`}
+        className={`wb-toasts${toasts.length === 0 ? ' is-empty' : ''}${toastsSuppressed ? ' is-suppressed' : ''}`}
         popover="manual"
         role="region"
         aria-label={isEn ? 'Canvas action notifications' : '画布操作通知'}
+        aria-hidden={toastsSuppressed ? true : undefined}
         data-wb-toasts-anchor="bottom-left"
+        data-wb-toasts-suppressed={toastsSuppressed ? 'true' : 'false'}
       >
-        {toasts.map((toast) => (
+        {toastsSuppressed ? null : toasts.map((toast) => (
           <ToastNotice key={toast.id} toast={toast} />
         ))}
       </div>

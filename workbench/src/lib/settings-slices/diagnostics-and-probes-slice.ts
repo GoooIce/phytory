@@ -40,7 +40,7 @@ export const FAST_DECISION_STRATEGY_OPTIONS: ReadonlyArray<{
 }> = [
   { value: 'auto', labelZh: '自动优选（Magpie 优先，自动回退）', labelEn: 'Auto (Magpie first, fallback)' },
   { value: 'magpie_only', labelZh: '仅用 Magpie 决策模型', labelEn: 'Magpie decision model only' },
-  { value: 'custom_systemone', labelZh: '独立 System One 端点', labelEn: 'Custom System One endpoint' },
+  { value: 'custom_systemone', labelZh: '独立快决策端点', labelEn: 'Custom Fast Decision endpoint' },
 ];
 
 export function formatFastDecisionEndpointOrigin(endpoint: string): string | null {

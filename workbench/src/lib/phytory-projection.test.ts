@@ -380,7 +380,7 @@ test('workspace init gate blocks all non-empty submissions when unbound, splits 
     const freePrompt = detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', undefined, false);
     assert.equal(freePrompt.required, true);
     assert.equal(freePrompt.command, null);
-    assert.match(freePrompt.reason ?? '', /绑定/);
+    assert.match(freePrompt.reason ?? '', /所属工作区|归属工作区/);
 
     for (const [cmd, input] of [
       ['ask-phytory', '/ask-phytory'],
@@ -394,7 +394,7 @@ test('workspace init gate blocks all non-empty submissions when unbound, splits 
       const gate = detectWorkspaceInitGateTrigger(input, undefined, false);
       assert.equal(gate.required, true, `expected ${input} to gate when unbound`);
       assert.equal(gate.command, cmd);
-      assert.match(gate.reason ?? '', /绑定/);
+      assert.match(gate.reason ?? '', /所属工作区|归属工作区/);
     }
   }
 

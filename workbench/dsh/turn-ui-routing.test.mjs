@@ -732,6 +732,122 @@ test('unbound session (!workspaceId) creates <stateDir>/generative-session-sandb
   assert.match(resBody, /<canvas id="phase">/)
 })
 
+test('bound uninitialized external workspace routes Route B micro-apps to confined session sandbox (__session__:<sessionId>) with zero pollution in external directory (#297)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-turn-ui-ext-uninit-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  const stateDir = join(root, 'state')
+  const extDir = join(root, 'external-git-repo')
+  await mkdir(stateDir, { recursive: true })
+  await mkdir(extDir, { recursive: true })
+  await writeFile(join(extDir, 'README.md'), '# User External Repo\n', 'utf8')
+
+  const { readdir } = await import('node:fs/promises')
+  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  const { initPhytoryWorkspace } = await import('./phytory-store.mjs')
+
+  const mockLlm = createMockLlm(() =>
+    JSON.stringify({
+      modality: 'artifact',
+      placement: 'stage',
+      target: 'new',
+      reasonCode: 'ext_uninit_sim',
+    }),
+  )
+  const ctx = {
+    ...createMockCtx({ llm: mockLlm.llm }),
+    workspaceRegistry: {
+      get: (id) => (id === 'ws-ext-uninit' ? { id: 'ws-ext-uninit', path: extDir } : undefined),
+    },
+  }
+  const artifactsService = createGenerativeArtifactsService(ctx, { stateDir })
+  t.after(() => artifactsService.dispose())
+
+  const service = createDynamicSkillMountingService(ctx, {
+    stateDir,
+    generativeArtifactsService: artifactsService,
+    dynamicSkills: [],
+    auditFile: join(root, 'audit-ext.jsonl'),
+  })
+
+  const sessionId = 'sess-ext-uninit-1'
+  const mountRes = await service.mountForTurn({
+    sessionId,
+    workspaceId: 'ws-ext-uninit',
+    turnKey: 'rpc-ext-1',
+    agentPreset: 'standard',
+    prompt: '构建一个交互式动力学微应用',
+  })
+  assert.equal(mountRes.ok, true)
+  assert.equal(mountRes.turnUiHint?.modality, 'artifact')
+
+  const preStep = service.createPreStepHandler()
+  const userMsg = {
+    id: 'u-ext-1',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'rpc-ext-1' },
+    content: [{ type: 'text', text: '构建一个交互式动力学微应用' }],
+  }
+  const decision = await preStep(
+    {
+      agent: { id: sessionId, session: { id: sessionId, workspaceId: 'ws-ext-uninit' } },
+      messages: [userMsg],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [userMsg] }),
+  )
+  const hintMsg = decision.messages.find((m) => m.source?.kind === TURN_UI_HINT_SOURCE_KIND)
+  assert.ok(hintMsg, 'Expected injected <turn_ui_hint> for uninitialized external workspace')
+  const hintText = hintMsg.content[0].text
+  const expectedSandboxBase = join(stateDir, 'generative-session-sandboxes', sessionId, '.phytory', 'artifacts')
+    .replace(/\\/g, '/')
+  assert.ok(
+    hintText.includes(`${expectedSandboxBase}/<artifactId>/`),
+    `Expected uninitialized external workspace to route artifacts to session sandbox "${expectedSandboxBase}/<artifactId>/", got:\n${hintText}`,
+  )
+  assert.deepEqual(
+    await readdir(extDir),
+    ['README.md'],
+    'Uninitialized external workspace must remain completely untouched with zero files and no .phytory/ directory',
+  )
+
+  // Once explicitly initialized, subsequent turns target workspace-local `.phytory/artifacts/<artifactId>/` directly.
+  await initPhytoryWorkspace(extDir)
+  const mountInitRes = await service.mountForTurn({
+    sessionId,
+    workspaceId: 'ws-ext-uninit',
+    turnKey: 'rpc-ext-2',
+    agentPreset: 'standard',
+    prompt: '再构建一个交互式参数对比微应用',
+  })
+  assert.equal(mountInitRes.ok, true)
+  const userMsg2 = {
+    id: 'u-ext-2',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'rpc-ext-2' },
+    content: [{ type: 'text', text: '再构建一个交互式参数对比微应用' }],
+  }
+  const decision2 = await preStep(
+    {
+      agent: { id: sessionId, session: { id: sessionId, workspaceId: 'ws-ext-uninit' } },
+      messages: [userMsg2],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [userMsg2] }),
+  )
+  const hintMsg2 = decision2.messages.find((m) => m.source?.kind === TURN_UI_HINT_SOURCE_KIND)
+  assert.ok(hintMsg2)
+  assert.ok(
+    hintMsg2.content[0].text.includes('`.phytory/artifacts/<artifactId>/`'),
+    `Expected initialized workspace to target workspace-local .phytory/artifacts, got:\n${hintMsg2.content[0].text}`,
+  )
+})
+
 test('ADR-0037 T1 (#273): empty routableSkills preserves real driver & non-zero elapsed ms; explicit /skill splits methodology (0ms skip) vs research-action/custom (skip skill select, run Turn UI routing with citedStageViewId & fast decision config)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-adr0037-t1-'))
   t.after(async () => {

@@ -16,6 +16,21 @@ import type {
   WorkspaceTreeResult,
 } from '../host-bridge.ts';
 
+export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace';
+
+export function isDefaultWorkspaceSummary(
+  item: { workspaceId?: string; title?: string; path?: string } | null | undefined,
+): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (item.title === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  if (typeof item.path === 'string' && item.path.trim()) {
+    const normalized = item.path.replaceAll('\\', '/').replace(/\/+$/, '');
+    const leaf = normalized.split('/').pop();
+    if (leaf === DEFAULT_WORKSPACE_DIRECTORY) return true;
+  }
+  return false;
+}
+
 export type HostStagingMaterialKind = 'markdown' | 'png';
 
 export interface StagingMaterialInput {
@@ -67,6 +82,7 @@ export interface HostWorkspaceSummary {
 export interface HostWorkspacesState {
   phase: 'loading' | 'ready' | 'error' | 'unavailable';
   items: HostWorkspaceSummary[];
+  defaultWorkspaceId?: string | null;
 }
 
 export interface FileReferenceCandidateItem {
@@ -121,6 +137,8 @@ export interface MaterialsHost {
   // Workspace catalog & active-session file references (ctx-owned when inside dsh)
   listWorkspaces(): HostWorkspaceSummary[];
   getWorkspacesState(): HostWorkspacesState;
+  getDefaultWorkspaceId(): string | null;
+  initializeDefault(signal?: AbortSignal): Promise<HostWorkspaceSummary | null>;
   subscribeWorkspaces(listener: () => void): () => void;
   canPickDirectory(): boolean;
   pickDirectory(): Promise<string | null>;
@@ -213,6 +231,8 @@ export interface InMemoryWorkspaceSeed {
 
 export interface InMemoryMaterialsHostSeed {
   workspaces?: InMemoryWorkspaceSeed[];
+  defaultWorkspaceId?: string | null;
+  initializeDefault?: (signal?: AbortSignal) => Promise<HostWorkspaceSummary | null> | HostWorkspaceSummary | null;
   fileReferences?: Record<string, HostFileReferenceItem[]>;
   databases?: Record<string, DbProbeResponse>;
   maxReadBytes?: number;
@@ -225,6 +245,7 @@ export interface InMemoryMaterialsHostSeed {
 export interface InMemoryMaterialsHostCalls {
   listWorkspaces: number;
   getWorkspacesState: number;
+  initializeDefault: number;
   listFileReferences: number;
   listWorkspaceTree: number;
   searchWorkspaceFiles: number;
@@ -256,6 +277,7 @@ export interface InMemoryMaterialsHost extends MaterialsHost {
   setDatabaseProbe(workspaceId: string, path: string, response: DbProbeResponse): void;
   setWorkspaces(workspaces: HostWorkspaceSummary[]): void;
   setWorkspacesState(state: HostWorkspacesState): void;
+  setDefaultWorkspaceId(workspaceId: string | null): void;
 }
 
 const IGNORED_WORKSPACE_NAMES = new Set(['.git', 'node_modules', '.venv', '.DS_Store']);
@@ -342,10 +364,14 @@ export function createInMemoryMaterialsHost(seed: InMemoryMaterialsHostSeed = {}
   const staging = new Map<string, StagingMaterialRecord>();
   const listeners = new Set<() => void>();
   let customWorkspacesState: HostWorkspacesState | null = null;
+  let defaultWorkspaceId: string | null = typeof seed.defaultWorkspaceId === 'string' && seed.defaultWorkspaceId.trim()
+    ? seed.defaultWorkspaceId.trim()
+    : null;
 
   const calls: InMemoryMaterialsHostCalls = {
     listWorkspaces: 0,
     getWorkspacesState: 0,
+    initializeDefault: 0,
     listFileReferences: 0,
     listWorkspaceTree: 0,
     searchWorkspaceFiles: 0,
@@ -495,7 +521,26 @@ export function createInMemoryMaterialsHost(seed: InMemoryMaterialsHostSeed = {}
     },
 
     setWorkspacesState(state: HostWorkspacesState) {
-      customWorkspacesState = { phase: state.phase, items: state.items.map((item) => ({ ...item, sessionIds: [...item.sessionIds] })) };
+      if (Object.prototype.hasOwnProperty.call(state, 'defaultWorkspaceId')) {
+        defaultWorkspaceId = typeof state.defaultWorkspaceId === 'string' && state.defaultWorkspaceId.trim()
+          ? state.defaultWorkspaceId.trim()
+          : null;
+      }
+      customWorkspacesState = {
+        phase: state.phase,
+        items: state.items.map((item) => ({ ...item, sessionIds: [...item.sessionIds] })),
+        ...(Object.prototype.hasOwnProperty.call(state, 'defaultWorkspaceId')
+          ? { defaultWorkspaceId }
+          : {}),
+      };
+      notifyWorkspaceListeners();
+    },
+
+    setDefaultWorkspaceId(workspaceId: string | null) {
+      defaultWorkspaceId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
+      if (customWorkspacesState) {
+        customWorkspacesState = { ...customWorkspacesState, defaultWorkspaceId };
+      }
       notifyWorkspaceListeners();
     },
 
@@ -509,16 +554,97 @@ export function createInMemoryMaterialsHost(seed: InMemoryMaterialsHostSeed = {}
 
     getWorkspacesState(): HostWorkspacesState {
       calls.getWorkspacesState += 1;
+      const resolveDefault = (items: HostWorkspaceSummary[], explicit?: string | null): string | null => {
+        const candidate = explicit ?? defaultWorkspaceId;
+        if (candidate && items.some((item) => item.workspaceId === candidate)) return candidate;
+        const match = items.find(isDefaultWorkspaceSummary);
+        return match?.workspaceId ?? null;
+      };
       if (customWorkspacesState) {
+        const items = customWorkspacesState.items.map((item) => ({ ...item, sessionIds: [...item.sessionIds] }));
         return {
           phase: customWorkspacesState.phase,
-          items: customWorkspacesState.items.map((item) => ({ ...item, sessionIds: [...item.sessionIds] })),
+          items,
+          defaultWorkspaceId: customWorkspacesState.phase === 'ready'
+            ? resolveDefault(items, customWorkspacesState.defaultWorkspaceId)
+            : null,
         };
       }
+      const items = [...workspaces.values()].map((ws) => ({ ...ws.summary, sessionIds: [...ws.summary.sessionIds] }));
       return {
         phase: 'ready',
-        items: [...workspaces.values()].map((ws) => ({ ...ws.summary, sessionIds: [...ws.summary.sessionIds] })),
+        items,
+        defaultWorkspaceId: resolveDefault(items),
       };
+    },
+
+    getDefaultWorkspaceId(): string | null {
+      const state = host.getWorkspacesState();
+      return state.phase === 'ready' ? (state.defaultWorkspaceId ?? null) : null;
+    },
+
+    async initializeDefault(signal?: AbortSignal): Promise<HostWorkspaceSummary | null> {
+      calls.initializeDefault += 1;
+      if (typeof seed.initializeDefault === 'function') {
+        const result = await seed.initializeDefault(signal);
+        if (result?.workspaceId) {
+          defaultWorkspaceId = result.workspaceId;
+          if (!workspaces.has(result.workspaceId)) {
+            workspaces.set(result.workspaceId, {
+              summary: { ...result, sessionIds: [...(result.sessionIds ?? [])] },
+              files: new Map(),
+              dirs: new Map(),
+              sourceCache: new Map(),
+              excerpts: new Map(),
+            });
+          }
+          if (customWorkspacesState && customWorkspacesState.phase === 'ready') {
+            const exists = customWorkspacesState.items.some((item) => item.workspaceId === result.workspaceId);
+            customWorkspacesState = {
+              ...customWorkspacesState,
+              defaultWorkspaceId: result.workspaceId,
+              items: exists
+                ? customWorkspacesState.items
+                : [...customWorkspacesState.items, { ...result, sessionIds: [...(result.sessionIds ?? [])] }],
+            };
+          }
+          notifyWorkspaceListeners();
+        }
+        return result ?? null;
+      }
+      if (defaultWorkspaceId) {
+        const existing = workspaces.get(defaultWorkspaceId)?.summary
+          ?? customWorkspacesState?.items.find((item) => item.workspaceId === defaultWorkspaceId)
+          ?? null;
+        return existing ? { ...existing, sessionIds: [...existing.sessionIds] } : null;
+      }
+      const currentItems = customWorkspacesState ? customWorkspacesState.items : [...workspaces.values()].map((w) => w.summary);
+      if (currentItems.length > 0) {
+        return null;
+      }
+      const created: HostWorkspaceSummary = {
+        workspaceId: 'ws-default',
+        title: 'default-workspace',
+        path: '/mem/default-workspace',
+        sessionIds: [],
+      };
+      defaultWorkspaceId = created.workspaceId;
+      workspaces.set(created.workspaceId, {
+        summary: { ...created, sessionIds: [] },
+        files: new Map(),
+        dirs: new Map(),
+        sourceCache: new Map(),
+        excerpts: new Map(),
+      });
+      if (customWorkspacesState) {
+        customWorkspacesState = {
+          phase: 'ready',
+          items: [{ ...created, sessionIds: [] }],
+          defaultWorkspaceId: created.workspaceId,
+        };
+      }
+      notifyWorkspaceListeners();
+      return { ...created, sessionIds: [] };
     },
 
     subscribeWorkspaces(listener: () => void): () => void {

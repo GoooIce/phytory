@@ -5,6 +5,7 @@ import type {
 } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { createPhytoryWorkItem } from '../lib/phytory-work-client.ts';
+import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
@@ -60,20 +61,38 @@ export async function activatePhytoryRouteEntry(
       ?? (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [nodeId], wb.nodes) : undefined)
       ?? undefined;
 
-    if (!wsId || !wb.phytorySnapshot?.initialized) {
+    if (!wsId) {
       wb.openWorkspaceInitPrompt({
         command: `/${entry.skill}`,
-        reason: !wsId
-          ? copy.needBindWorkspaceReason
-          : copy.needInitWorkspaceReason,
+        reason: copy.needBindWorkspaceReason,
         pendingText: `/${entry.skill} ${entry.prefillPrompt}`,
         sourceNodeId: nodeId,
       });
       return;
     }
 
+    if (!(wb.phytorySnapshot?.initialized === true && wb.phytorySnapshot.workspaceId === wsId)) {
+      const initGate = await ensureWorkspacePhytoryInitialized({
+        workspaceId: wsId,
+        action: entry.skill === 'to-spec' ? 'to-spec' : entry.skill === 'triage' ? 'triage' : 'work-item',
+        actionLabel: `/${entry.skill}`,
+      });
+      if (!initGate.ok) {
+        if (initGate.status === 'error' && initGate.error) {
+          useWorkbench.getState().notify('error', initGate.error);
+        }
+        return;
+      }
+      const afterInit = useWorkbench.getState();
+      if (!canWriteGraph(afterInit, 'graph-edit', { targetNodeIds: [nodeId], expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch } }).ok) {
+        return;
+      }
+    }
+
+    const activeSnapshot = useWorkbench.getState().phytorySnapshot;
+
     // 1. Open existing matched work item if present
-    if (entry.workItemId && wb.phytorySnapshot.workItems.some((item) => item.id === entry.workItemId)) {
+    if (entry.workItemId && activeSnapshot?.workItems.some((item) => item.id === entry.workItemId)) {
       const targetId = workItemNodeId(entry.workItemId);
       ensureProvenanceEdge(nodeId, targetId);
       wb.select(targetId);

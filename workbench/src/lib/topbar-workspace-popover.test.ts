@@ -360,7 +360,7 @@ test('handlePopoverOutsidePointerDown ignores clicks inside panel/trigger and re
   assert.equal(restorePopoverTriggerFocus(null), false);
 });
 
-test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <select>, zero Close button, and optional footer', async () => {
+test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <select>, zero Close button, optional empty option, sectionLabel, and optional footer', async () => {
   const triggerRef = { current: null };
   const htmlZh = await renderTsxToStaticMarkup(
     React.createElement(WorkspaceListPopover, {
@@ -369,16 +369,16 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
       triggerRef,
       id: 'ws-popover-test',
       popoverDataAttr: 'binding',
-      title: '画布工作区绑定',
-      description: '仅作用于当前画布。',
-      listAriaLabel: '绑定工作区列表',
-      emptyOptionLabel: '未绑定工作区',
+      title: '所属工作区',
+      description: '当前画布归属于单一工作区。选择其他工作区可显式迁移归属，不会搬运磁盘文件。',
+      sectionLabel: '移动到其他工作区',
+      listAriaLabel: '移动到其他工作区',
       activeValue: 'ws-rice',
       workspaces: [
         { workspaceId: 'ws-rice', title: '水稻耐盐工作区', sessionIds: [] },
         { workspaceId: 'ws-perf', title: '实验性能分析', sessionIds: [] },
       ],
-      createLabel: '+ 建立或选择本地工作区',
+      createLabel: '+ 添加本地工作区',
       createDataAttr: 'binding',
       footer: React.createElement(
         'button',
@@ -402,13 +402,14 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
   assert.match(htmlZh, /data-workspace-binding-popover=""/);
   assert.doesNotMatch(htmlZh, /<select\b/i, 'must not render native <select>');
   assert.doesNotMatch(htmlZh, />关闭<\/button>|>Close<\/button>/, 'must not render redundant Close button');
-  assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option=""/);
-  assert.match(htmlZh, /未绑定工作区/);
+  assert.doesNotMatch(htmlZh, /data-workspace-option=""/, 'canvas ownership popover must NOT render an unbind empty option');
+  assert.doesNotMatch(htmlZh, /未绑定工作区|画布工作区绑定/, 'retired binding/unbind copy must not appear');
+  assert.match(htmlZh, /移动到其他工作区/);
   assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option="ws-rice"/);
   assert.match(htmlZh, /水稻耐盐工作区/);
   assert.match(htmlZh, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option="ws-perf"/);
   assert.match(htmlZh, /<hr[^>]*aria-hidden="true"/);
-  assert.match(htmlZh, /data-workspace-binding-create=""[^>]*>\+ 建立或选择本地工作区<\/button>/);
+  assert.match(htmlZh, /data-workspace-binding-create=""[^>]*>\+ 添加本地工作区<\/button>/);
   assert.match(htmlZh, /data-workspace-open-convention=""/);
   assert.match(htmlZh, /data-workspace-convention-version="3"[^>]*>v3<\/span>/);
 
@@ -441,7 +442,7 @@ test('WorkspaceListPopover SSR renders clickable menuitemradio rows, zero <selec
   assert.doesNotMatch(htmlEn, /[\u4e00-\u9fff]/, 'en locale popover must not contain hardcoded Chinese');
 });
 
-test('SessionHeaderIdentity renders collapsed-sidebar Workspace Scope clickable popover with 全部工作区 / All workspaces and zero <select>', async () => {
+test('SessionHeaderIdentity retires All workspaces / Workspace scope copy, localizes default-workspace, and renders Ungrouped fallback when unowned (#298)', async () => {
   const { SessionHeaderIdentity } = await import('../session/SessionHeaderIdentity.tsx');
   const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
   const { clearDomainExtensions } = await import('./domain-extensions.ts');
@@ -465,14 +466,14 @@ test('SessionHeaderIdentity renders collapsed-sidebar Workspace Scope clickable 
     }
   };
 
-  // Expanded sidebar with 0 packs renders nothing
+  // Expanded sidebar renders nothing
   const expandedHtml = await withState(
     { sidebarCollapsed: false, sessionModeWorkspaceId: null, locale: 'zh', readOnly: false },
     () => renderTsxToStaticMarkup(React.createElement(SessionHeaderIdentity)),
   );
   assert.equal(expandedHtml, '');
 
-  // Collapsed sidebar with open popover (zh) uses clickable list with 全部工作区, zero <select>, zero Close
+  // Collapsed sidebar with ungrouped session (zh) uses 未分组, omits 全部工作区 / 工作区视角, zero <select>, zero Close
   const collapsedOpenZh = await withState(
     { sidebarCollapsed: true, sessionModeWorkspaceId: null, locale: 'zh', readOnly: false },
     () => renderTsxToStaticMarkup(
@@ -480,17 +481,17 @@ test('SessionHeaderIdentity renders collapsed-sidebar Workspace Scope clickable 
       { portalInline: true },
     ),
   );
-  assert.match(collapsedOpenZh, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="all"/);
+  assert.match(collapsedOpenZh, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="ungrouped"/);
   assert.match(collapsedOpenZh, /data-session-workspace-popover=""/);
   assert.match(collapsedOpenZh, /role="menu"/);
-  assert.match(collapsedOpenZh, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option=""/);
-  assert.match(collapsedOpenZh, /全部工作区/);
-  assert.doesNotMatch(collapsedOpenZh, /未绑定工作区/);
+  assert.doesNotMatch(collapsedOpenZh, /data-workspace-option=""/, 'SessionHeaderIdentity popover must NOT render an All workspaces empty option');
+  assert.doesNotMatch(collapsedOpenZh, /全部工作区|工作区视角|未绑定工作区/);
+  assert.match(collapsedOpenZh, /未分组/);
   assert.doesNotMatch(collapsedOpenZh, /<select\b/i);
   assert.doesNotMatch(collapsedOpenZh, />关闭<\/button>|>Close<\/button>/);
-  assert.match(collapsedOpenZh, /data-session-workspace-create=""[^>]*>\+ 建立或选择本地工作区<\/button>/);
+  assert.match(collapsedOpenZh, /data-session-workspace-create=""[^>]*>\+ 添加本地工作区<\/button>/);
 
-  // Collapsed sidebar with open popover (en) has zero Chinese
+  // Collapsed sidebar with ungrouped session (en) uses Ungrouped and zero Chinese
   const collapsedOpenEn = await withState(
     { sidebarCollapsed: true, sessionModeWorkspaceId: null, locale: 'en', readOnly: false },
     () => renderTsxToStaticMarkup(
@@ -498,8 +499,9 @@ test('SessionHeaderIdentity renders collapsed-sidebar Workspace Scope clickable 
       { portalInline: true },
     ),
   );
-  assert.match(collapsedOpenEn, /All workspaces/);
-  assert.match(collapsedOpenEn, /data-session-workspace-create=""[^>]*>\+ Create or select local workspace<\/button>/);
+  assert.match(collapsedOpenEn, /Ungrouped/);
+  assert.doesNotMatch(collapsedOpenEn, /All workspaces|Workspace scope/);
+  assert.match(collapsedOpenEn, /data-session-workspace-create=""[^>]*>\+ Add local workspace<\/button>/);
   assert.doesNotMatch(collapsedOpenEn, /[\u4e00-\u9fff]/);
 });
 
@@ -549,16 +551,19 @@ test('SessionHeaderIdentity onCreate preserves active canvas binding and bound c
   assert.match(sessionHeaderSrc, /onCreate=\{\(\)\s*=>\s*\{\s*openSessionWorkspaceCreatePrompt\(locale\);/);
   assert.match(sessionHeaderSrc, /preserveActiveCanvasBinding:\s*true/);
 
-  // 2. Verify bound SessionHeaderIdentity displays workspace title directly without redundant "工作区：" / "Workspace: " prefix
+  // 2. Verify bound SessionHeaderIdentity displays workspace title directly without redundant prefix and localizes default-workspace
   const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const workspaces = [{ workspaceId: 'ws-salt', title: 'Salt Tolerance Cohort', sessionIds: [] }];
+  const workspaces = [
+    { workspaceId: 'ws-salt', title: 'Salt Tolerance Cohort', sessionIds: [] },
+    { workspaceId: 'ws-default', title: 'default-workspace', sessionIds: [] },
+  ];
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: {
       __dshThoughtDagHost: {
         researchMaterials: {
           listWorkspaces: () => workspaces,
-          getWorkspacesState: () => ({ phase: 'ready', items: workspaces }),
+          getWorkspacesState: () => ({ phase: 'ready', items: workspaces, defaultWorkspaceId: 'ws-default' }),
           subscribeWorkspaces: () => () => {},
         },
       },
@@ -567,8 +572,8 @@ test('SessionHeaderIdentity onCreate preserves active canvas binding and bound c
   try {
     clearDomainExtensions();
     for (const [locale, expectedAria] of [
-      ['zh', /aria-label="工作区：Salt Tolerance Cohort，切换工作区视角"/],
-      ['en', /aria-label="Workspace: Salt Tolerance Cohort — switch scope"/],
+      ['zh', /aria-label="工作区：Salt Tolerance Cohort，切换工作区"/],
+      ['en', /aria-label="Workspace: Salt Tolerance Cohort — switch workspace"/],
     ] as const) {
       resetWorkbenchStore();
       const patch = { sidebarCollapsed: true, sessionModeWorkspaceId: 'ws-salt', locale, readOnly: false };
@@ -587,6 +592,29 @@ test('SessionHeaderIdentity onCreate preserves active canvas binding and bound c
       const labelMatch = html.match(/<span class="wb-workspace-chip-label">([^<]+)<\/span>/);
       assert.equal(labelMatch?.[1], 'Salt Tolerance Cohort', `${locale}: visible chip label must omit redundant Workspace prefix`);
       assert.match(html, expectedAria);
+    }
+
+    // default-workspace localization in zh & en
+    for (const [locale, expectedTitle] of [
+      ['zh', '默认工作区'],
+      ['en', 'Default Workspace'],
+    ] as const) {
+      resetWorkbenchStore();
+      const patch = { sidebarCollapsed: true, sessionModeWorkspaceId: 'ws-default', locale, readOnly: false };
+      useWorkbench.setState(patch);
+      const init = useWorkbench.getInitialState() as unknown as Record<string, unknown>;
+      const prev: Record<string, unknown> = {};
+      for (const k of Object.keys(patch)) prev[k] = init[k];
+      Object.assign(init, patch);
+      let html = '';
+      try {
+        html = await renderTsxToStaticMarkup(React.createElement(SessionHeaderIdentity));
+      } finally {
+        Object.assign(init, prev);
+        resetWorkbenchStore();
+      }
+      const labelMatch = html.match(/<span class="wb-workspace-chip-label">([^<]+)<\/span>/);
+      assert.equal(labelMatch?.[1], expectedTitle);
     }
   } finally {
     if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);

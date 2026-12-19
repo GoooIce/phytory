@@ -48,6 +48,10 @@ import {
   cleanShortString,
 } from '../../packages/workbench-protocols/src/report-stage/constants.mjs';
 import {
+  HardenedLocalFsError,
+  atomicWriteFile,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
+import {
   createDualTransportHandlers,
   failHostRoute,
   isPlainObject,
@@ -735,6 +739,108 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     };
   }
 
+  async function migrateSandboxArtifactToWorkspace({
+    sourceScopeId,
+    workspaceId: rawWorkspaceId,
+    artifactId: rawArtifactId,
+  } = {}) {
+    const cleanSourceScope = typeof sourceScopeId === 'string' ? sourceScopeId.trim() : '';
+    if (!cleanSourceScope || !isSessionArtifactScopeId(cleanSourceScope)) {
+      failHostRoute(400, '无效的会话沙箱源作用域（sourceScopeId）');
+    }
+    const cleanWorkspaceId = normalizeConfinedWorkspaceId(
+      typeof rawWorkspaceId === 'string' ? rawWorkspaceId.trim() : rawWorkspaceId,
+    );
+    if (!cleanWorkspaceId || isSessionArtifactScopeId(cleanWorkspaceId)) {
+      failHostRoute(400, '迁移微应用需要有效的目标本地工作区 ID');
+    }
+    const cleanArtifactId = normalizeConfinedArtifactId(
+      typeof rawArtifactId === 'string' ? rawArtifactId.trim() : rawArtifactId,
+    );
+    if (!cleanArtifactId) {
+      failHostRoute(400, '无效的 artifactId');
+    }
+
+    const sourceResolved = await resolveAuthorizedArtifactDir({
+      scopeId: cleanSourceScope,
+      artifactId: cleanArtifactId,
+      createScope: false,
+      createArtifactDir: false,
+    });
+    if (!sourceResolved.artifactDir || !existsSync(sourceResolved.artifactDir)) {
+      failHostRoute(404, `未在会话沙箱中找到生成式微应用：${cleanArtifactId}`);
+    }
+    const sourceFiles = await collectActiveArtifactFiles(sourceResolved.artifactDir);
+    if (sourceFiles.length === 0) {
+      failHostRoute(404, `会话沙箱微应用目录为空：${cleanArtifactId}`);
+    }
+
+    const targetWorkspaceRoot = await lookupBoundWorkspaceRoot(cleanWorkspaceId);
+    if (!targetWorkspaceRoot) {
+      failHostRoute(404, `未找到目标工作区：${cleanWorkspaceId}`);
+    }
+    let targetRealRoot;
+    try {
+      targetRealRoot = await realpath(targetWorkspaceRoot);
+    } catch {
+      failHostRoute(404, `目标工作区目录不可访问：${cleanWorkspaceId}`);
+    }
+
+    const phytoryDir = join(targetRealRoot, '.phytory');
+    const artifactsParent = join(phytoryDir, 'artifacts');
+    const targetArtifactDir = join(artifactsParent, cleanArtifactId);
+    for (const candidate of [phytoryDir, artifactsParent, targetArtifactDir]) {
+      try {
+        const st = await lstat(candidate);
+        if (st.isSymbolicLink()) {
+          failHostRoute(403, '禁止通过符号链接迁移微应用目录');
+        }
+      } catch (err) {
+        if (err && typeof err === 'object' && 'status' in err) throw err;
+      }
+    }
+
+    for (const file of sourceFiles) {
+      const relSegments = file.path.split('/').filter(Boolean);
+      if (relSegments.length === 0) continue;
+      try {
+        await atomicWriteFile({
+          rootDir: targetRealRoot,
+          segments: ['.phytory', 'artifacts', cleanArtifactId, ...relSegments],
+          content: file.bytes,
+          mode: 0o644,
+          dirMode: 0o755,
+          syncDir: true,
+          allowMissingRoot: false,
+        });
+      } catch (error) {
+        if (error instanceof HardenedLocalFsError) {
+          failHostRoute(error.status, error.message);
+        }
+        throw error;
+      }
+    }
+
+    const artifact = await buildArtifactDescriptorFromDir({
+      scopeId: cleanWorkspaceId,
+      isSessionSandbox: false,
+      artifactId: cleanArtifactId,
+      artifactDir: targetArtifactDir,
+      includeSource: false,
+    });
+    if (!artifact) {
+      failHostRoute(404, `迁移后的生成式微应用缺少可渲染的 HTML 入口：${cleanArtifactId}`);
+    }
+
+    return {
+      ok: true,
+      workspaceId: cleanWorkspaceId,
+      scopeId: cleanWorkspaceId,
+      artifactId: cleanArtifactId,
+      artifact,
+    };
+  }
+
   async function describeScope({ scopeId }) {
     if (typeof scopeId !== 'string' || !scopeId.trim()) {
       failHostRoute(400, '缺少 scopeId');
@@ -772,6 +878,7 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     resolveScopeRoot,
     ensureSessionSandboxRoot,
     resolveArtifactPathToScope,
+    migrateSandboxArtifactToWorkspace,
     listArtifacts,
     inspectArtifact,
     rollbackArtifact,

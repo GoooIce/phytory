@@ -156,7 +156,6 @@ test('Q8=A: clicking a Session target switches route, selects sessionId, and syn
       projectName: '画布一',
       phytoryWorkspaceId: 'ws-canvas',
       sessionModeWorkspaceId: 'ws-canvas',
-      sidebarWorkspaceFilter: 'ws-canvas',
       sessionModeSessionId: null,
       history: emptyHistory(),
     });
@@ -189,8 +188,7 @@ test('Q8=A: clicking a Session target switches route, selects sessionId, and syn
     assert.equal(wb.route, 'session');
     assert.equal(wb.sessionModeSessionId, 'sess-bg-w2');
     assert.equal(wb.sessionModeWorkspaceId, 'ws-session-origin');
-    assert.equal(wb.sidebarWorkspaceFilter, 'ws-session-origin');
-    // ADR-0025 invariant: active canvas's Canvas Workspace Binding MUST remain untouched!
+    // ADR-0038 invariant: active canvas's workspace ownership MUST remain untouched!
     assert.equal(wb.phytoryWorkspaceId, 'ws-canvas');
     assert.equal(resolveCanvasWorkspaceBinding('proj-canvas-q8-1', [], []).workspaceId, 'ws-canvas');
 
@@ -207,7 +205,6 @@ test('Q8=A: clicking a Session target switches route, selects sessionId, and syn
     assert.equal(wbUnbound.route, 'session');
     assert.equal(wbUnbound.sessionModeSessionId, 'sess-unbound');
     assert.equal(wbUnbound.sessionModeWorkspaceId, null);
-    assert.equal(wbUnbound.sidebarWorkspaceFilter, '');
     assert.equal(wbUnbound.phytoryWorkspaceId, 'ws-canvas');
 
     // Canvas target switches project when needed, enters canvas route, focuses node, and opens execution drawer

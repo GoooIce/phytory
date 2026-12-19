@@ -1449,7 +1449,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const body = await readHostJsonBody(req, {
       maxBytes: MAX_SAVE_BODY_BYTES,
       allowEmpty: false,
-      allowedFields: ['workspaceId', 'viewId', 'slug', 'view', 'confirmed'],
+      allowedFields: ['workspaceId', 'viewId', 'slug', 'view', 'confirmed', 'sourceScopeId'],
       messages: {
         tooLarge: 'request body too large',
         invalidJson: 'invalid JSON',
@@ -1465,6 +1465,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       slug: body.slug,
       view: body.view,
       confirmed: body.confirmed,
+      sourceScopeId: body.sourceScopeId,
       generativeArtifactsService: config.generativeArtifactsService ?? null,
       nowFn,
     })

@@ -1306,7 +1306,7 @@ export function createSessionTurnRegistry(
           if (touches.length === 0) return;
           const stageApi = getStageStore().getState();
           for (const touch of touches) {
-            const targetWs = touch.scopeId ? null : originWorkspaceId;
+            const targetWs = originWorkspaceId;
             const slice = stageApi.getWorkspaceSlice(targetWs);
             const existing = slice.cards
               .map((c) => ({ card: c, ref: extractGenerativeArtifactRefFromCard(c) }))

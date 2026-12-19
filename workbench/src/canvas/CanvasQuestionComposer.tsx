@@ -29,13 +29,19 @@ import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { confirmedExampleVersion } from '../lib/canvas-turn/index.ts';
-import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
+import {
+  ensureWorkspacePhytoryInitialized,
+  type PhytoryInitActionKind,
+} from '../lib/phytory-init-gate.ts';
+import { METHODOLOGY_TRUTH_COMMANDS } from '../lib/phytory-projection.ts';
 
 const INTENTS: Record<ExecutionIntent, string> = { root: '独立问题', continue: '从一个来源继续', branch: '从一个来源新建分支', 'fan-in': '合并多个来源' };
 
 /**
- * Commit a structured composer draft while enforcing the workspace binding /
- * `.phytory/` initialization gate when `mode === 'save-and-execute'`.
+ * Commit a structured composer draft while enforcing the ADR-0038 on-demand
+ * `.phytory/` initialization gate only for explicit `.phytory/` persistence
+ * commands when `mode === 'save-and-execute'`. Ordinary prompts and free
+ * exploration never open a workspace-init blocking modal.
  */
 export async function commitComposerWithWorkspaceGate(input: {
   candidate: CanvasQuestionDraft;
@@ -46,6 +52,7 @@ export async function commitComposerWithWorkspaceGate(input: {
   onSaved?: (draft: CanvasQuestionDraft) => void;
   onClose: () => void;
   commit?: typeof commitComposerDraft;
+  ensurePhytoryInitialized?: typeof ensureWorkspacePhytoryInitialized;
 }): Promise<{ gated: boolean }> {
   const {
     candidate,
@@ -56,35 +63,51 @@ export async function commitComposerWithWorkspaceGate(input: {
     onSaved,
     onClose,
     commit = commitComposerDraft,
+    ensurePhytoryInitialized = ensureWorkspacePhytoryInitialized,
   } = input;
-  const wbState = useWorkbench.getState();
-  const effectiveWsId = candidate.workspaceId || wbState.phytoryWorkspaceId || undefined;
-  const initGate = mode === 'save-and-execute'
-    ? detectWorkspaceInitGateTrigger(
-        expectedText,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      )
-    : null;
-  const gated = Boolean(initGate?.required && initGate.reason);
+
+  if (mode === 'save-and-execute') {
+    const match = /^\/([a-z0-9-]+)(?:\s|$)/i.exec(expectedText.trim());
+    const command = match ? match[1].toLowerCase() : null;
+    if (command && METHODOLOGY_TRUTH_COMMANDS.has(command)) {
+      const wbState = useWorkbench.getState();
+      const effectiveWsId = candidate.workspaceId || wbState.phytoryWorkspaceId || undefined;
+      const action: PhytoryInitActionKind = command === 'to-spec'
+        ? 'to-spec'
+        : command === 'triage'
+          ? 'triage'
+          : command === 'handoff'
+            ? 'handoff'
+            : command === 'init-workspace'
+              ? 'init-workspace'
+              : 'work-item';
+      const gate = await ensurePhytoryInitialized({
+        workspaceId: effectiveWsId,
+        action,
+        actionLabel: `/${command}`,
+      });
+      if (!gate.ok) {
+        if ((gate.status === 'error' || gate.status === 'no-workspace') && gate.error) {
+          useWorkbench.getState().notify('error', gate.error);
+        }
+        return { gated: true };
+      }
+      if (!canWriteGraph(useWorkbench.getState(), 'graph-edit').ok) {
+        return { gated: true };
+      }
+    }
+  }
+
   await commit({
     candidate,
-    mode: gated ? 'save-only' : mode,
+    mode,
     position,
     hypothesisScope,
     expectedText,
     onSaved,
   });
   onClose();
-  if (gated && initGate?.reason) {
-    useWorkbench.getState().openWorkspaceInitPrompt({
-      command: initGate.command ?? 'thought-send',
-      reason: initGate.reason,
-      pendingText: expectedText,
-      sourceNodeId: candidate.requestId,
-    });
-  }
-  return { gated };
+  return { gated: false };
 }
 
 export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }: { entry: CanvasComposerEntry; onClose: () => void;

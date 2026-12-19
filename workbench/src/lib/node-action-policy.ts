@@ -19,6 +19,8 @@ export interface NodeActionSourceTarget {
 export interface NodeActionPolicyContext {
   /** Canvas read-only flag (including shared snapshots and read-only corpora). */
   readOnly: boolean;
+  /** Safe read-only mode for an ungrouped (`未分组`) project canvas awaiting workspace assignment. */
+  ungroupedReadOnly?: boolean;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation?: boolean;
   /** @deprecated Use `recordPresentation`. Kept temporarily during Q17 migration. */
@@ -196,6 +198,7 @@ export function resolveNodeActionCapabilities(
 ): NodeActionCapabilities {
   const lockState = {
     readOnly: context.readOnly,
+    ungroupedReadOnly: context.ungroupedReadOnly ?? false,
     recordPresentation: context.recordPresentation ?? context.presentation ?? false,
     switchingProject: context.switchingProject ?? false,
     projectRecovery: context.projectRecovery ?? null,
@@ -346,6 +349,7 @@ export type NodeCapabilityTarget =
 
 export interface NodeCapabilityStoreSlice {
   readonly readOnly: boolean;
+  readonly ungroupedReadOnly?: boolean;
   readonly recordPresentation: boolean;
   readonly switchingProject: boolean;
   readonly projectRecovery: 'missing' | 'unreadable' | null;
@@ -409,6 +413,7 @@ export function resolveNodeCapabilitiesFromState(
 
   return resolveNodeActionCapabilities(normalizedNode, {
     readOnly: Boolean(options?.readOnly || state.readOnly),
+    ungroupedReadOnly: Boolean(state.ungroupedReadOnly),
     recordPresentation: state.recordPresentation,
     switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
@@ -436,6 +441,7 @@ export function useNodeCapabilities(
   options?: UseNodeCapabilitiesOptions,
 ): NodeActionCapabilities | null {
   const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
@@ -475,6 +481,7 @@ export function useNodeCapabilities(
       { id: nodeId, data: nodeData },
       {
         readOnly: storeReadOnly,
+        ungroupedReadOnly,
         recordPresentation,
         switchingProject,
         projectRecovery,
@@ -494,6 +501,7 @@ export function useNodeCapabilities(
     nodeId,
     nodeData,
     storeReadOnly,
+    ungroupedReadOnly,
     recordPresentation,
     switchingProject,
     projectRecovery,
