@@ -44,6 +44,7 @@ import { registerPhytoryUiPrompt } from './phytory-ui-prompt.mjs';
 import { registerTimelineMemory } from './timeline-memory-host.mjs';
 import { registerCuaStatusBridge } from './cua-status-bridge.mjs';
 import { registerVoiceRuntime } from './voice-runtime.mjs';
+import { registerCanvasVoiceRouting } from './canvas-voice-routing.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -213,6 +214,7 @@ export async function apply(ctx, config) {
   registerTimelineMemory(ctx, runtimeConfig);
   registerCuaStatusBridge(ctx, runtimeConfig);
   registerVoiceRuntime(ctx, runtimeConfig);
+  registerCanvasVoiceRouting(ctx, runtimeConfig);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(createHostContextWithModelCatalogCompat(ctx), config);
 }

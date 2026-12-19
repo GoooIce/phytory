@@ -27,7 +27,7 @@ import {
   computeFocusNodeViewport,
   isInspectorOverlayWidth,
 } from '../lib/canvas-viewport-inset.ts';
-import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { buildCanvasContextTopology, type CanvasContextTopology } from '../lib/canvas-context-topology.ts';
 import {
   draftContextHighlightToSemanticLineage,
@@ -130,6 +130,20 @@ import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
+import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
+import {
+  bindCanvasVoiceToOrchestrator,
+  buildCanvasVoiceCatalog,
+  formatCanvasVoiceActionLabel,
+} from '../lib/canvas-voice-router.ts';
+import {
+  useVoiceOrchestratorSnapshot,
+  voiceOrchestrator,
+} from '../lib/voice-orchestrator-store.ts';
+import {
+  createLiveVoiceCaptureSession,
+  type LiveVoiceCaptureSession,
+} from '../lib/voice-stream-client.ts';
 
 interface FoldChainData {
   count: number;
@@ -367,6 +381,7 @@ function CanvasSurface() {
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const projectName = useWorkbench((state) => state.projectName);
   const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
   const [hostWorkspacesState, setHostWorkspacesState] = useState<HostWorkspacesState | null>(() => (
     typeof window !== 'undefined' ? readHostWorkspacesState(defaultMaterialsHost) : null
@@ -1253,33 +1268,8 @@ function CanvasSurface() {
   const createNoteAt = useCallback((position?: { x: number; y: number }) => {
     if (!canvasWritable) return;
     const addNote = () => {
-      const noteId = `note-${crypto.randomUUID()}`;
-      useWorkbench.getState().transactGraph(
-        'graph-edit',
-        { requireProject: true },
-        (state) => {
-          const pos = position
-            ?? resolveViewportCenterPosition(-NODE_WIDTH / 2, -110)
-            ?? { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
-          const created = decodeGraph({
-            nodes: [{
-              id: noteId,
-              position: pos,
-              width: NODE_WIDTH,
-              data: { kind: 'note', question: getCanvasCopy(state.locale).hud.defaultNoteTemplate },
-            }],
-          })?.nodes[0];
-          if (!created) return null;
-          return {
-            nodes: [...state.nodes, created],
-            selectedId: noteId,
-            selectedIds: [noteId],
-            recordHistory: true,
-            markDirty: true,
-            bumpRevision: true,
-          };
-        },
-      );
+      const pos = position ?? resolveViewportCenterPosition(-NODE_WIDTH / 2, -110);
+      useWorkbench.getState().createNoteNode(undefined, pos ? { position: pos } : undefined);
     };
     const state = useWorkbench.getState();
     if (state.source !== 'project' || !state.projectId) {
@@ -1290,6 +1280,186 @@ function CanvasSurface() {
     }
     addNote();
   }, [canvasWritable, resolveViewportCenterPosition]);
+
+  const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const canvasVoiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
+  const [canvasVoiceMicDenied, setCanvasVoiceMicDenied] = useState(false);
+
+  const canvasVoiceTargets = useMemo(
+    () => buildCanvasVoiceCatalog({ nodes, edges, selectedIds, selectedId, focusRequest }).map((item) => ({
+      nodeId: item.nodeId,
+      title: item.title,
+    })),
+    [nodes, edges, selectedIds, selectedId, focusRequest],
+  );
+
+  useEffect(() => {
+    const unbind = bindCanvasVoiceToOrchestrator(voiceOrchestrator, {
+      resolveViewportAnchor: () => resolveViewportCenterPosition(-NODE_WIDTH / 2, -110),
+    });
+    return () => {
+      unbind();
+      const activeCapture = canvasVoiceCaptureRef.current;
+      canvasVoiceCaptureRef.current = null;
+      if (activeCapture) {
+        void activeCapture.stop();
+      }
+    };
+  }, [resolveViewportCenterPosition]);
+
+  const handleToggleCanvasLiveVoice = useCallback(async () => {
+    const isEn = locale === 'en';
+    if ((voiceSnap.listening && voiceSnap.mode === 'canvas') || canvasVoiceCaptureRef.current?.isActive()) {
+      const activeCapture = canvasVoiceCaptureRef.current;
+      canvasVoiceCaptureRef.current = null;
+      if (activeCapture) {
+        await activeCapture.stop();
+      } else {
+        voiceOrchestrator.stopListening();
+      }
+      return;
+    }
+
+    setCanvasVoiceMicDenied(false);
+    const env = getDefaultHostEnvironmentPort();
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (capBridge) {
+      try {
+        const cap = await capBridge.get();
+        if (cap && !cap.effective.voiceListeningEnabled) {
+          voiceOrchestrator.setError(
+            isEn
+              ? 'Live Voice Listening is off. Enable it in Settings → Advanced → Desktop Perception.'
+              : '实时语音监听尚未开启，请先前往「设置 → 高级与诊断 → 桌面感知与受控操控」开启开关。',
+          );
+          return;
+        }
+      } catch {
+        /* ignore capability probe failure */
+      }
+    }
+
+    const capture = createLiveVoiceCaptureSession({
+      orchestrator: voiceOrchestrator,
+      env,
+      mode: 'canvas',
+      sessionId: null,
+      workspaceId: phytoryWorkspaceId,
+      language: locale === 'en' ? 'en' : 'auto',
+    });
+    canvasVoiceCaptureRef.current = capture;
+    const started = await capture.start();
+    if (!started.ok) {
+      canvasVoiceCaptureRef.current = null;
+      if (started.code === 'MICROPHONE_PERMISSION_DENIED') {
+        setCanvasVoiceMicDenied(true);
+        return;
+      }
+      if (started.code === 'MODEL_NOT_PREPARED') {
+        voiceOrchestrator.setError(
+          isEn
+            ? 'Local SenseVoice model is not prepared yet. Download or import it in Settings → Live Voice Models.'
+            : '本地 SenseVoice 模型尚未准备，请先前往「设置 → 实时语音模型与麦克风」按需下载或离线导入。',
+        );
+        return;
+      }
+      voiceOrchestrator.setError(
+        started.message
+          || (isEn ? 'Unable to start Live Voice Listening.' : '无法启动实时语音监听，请检查麦克风与语音引擎状态。'),
+      );
+    }
+  }, [voiceSnap.listening, voiceSnap.mode, locale, phytoryWorkspaceId]);
+
+  const handleOpenCanvasVoiceMicSettings = useCallback(() => {
+    const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
+    if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+      void permBridge.openSystemSettings('microphone');
+    }
+  }, []);
+
+  const handleOverrideCanvasVoiceTarget = useCallback((nextNodeId: string) => {
+    const live = useWorkbench.getState();
+    const catalog = buildCanvasVoiceCatalog(live);
+    const nextNode = catalog.find((item) => item.nodeId === nextNodeId);
+    const current = voiceOrchestrator.getSnapshot().countdownAction;
+    if (!nextNode || !current) return;
+    const currentPayload = (current.payload ?? {}) as { decision?: Record<string, unknown>; expect?: unknown };
+    const prevCommand = typeof currentPayload.decision?.command === 'string'
+      ? currentPayload.decision.command
+      : current.kind;
+    const effectiveCommand = prevCommand === 'create_thought'
+      ? (nextNode.running ? 'queue_followup' : 'followup_node')
+      : (prevCommand === 'followup_node' && nextNode.running ? 'queue_followup' : prevCommand);
+    const nextDecision = {
+      ...(currentPayload.decision ?? {}),
+      command: effectiveCommand,
+      targetNodeId: nextNode.nodeId,
+      highImpact: effectiveCommand === 'delete_node'
+        || effectiveCommand === 'toggle_rejection'
+        || effectiveCommand === 'promote_node'
+        || effectiveCommand === 'interrupt_node',
+      reasonCode: 'user_override_target',
+    };
+    voiceOrchestrator.overrideCountdownAction({
+      kind: effectiveCommand,
+      label: formatCanvasVoiceActionLabel(nextDecision as never, nextNode, live.locale),
+      targetLabel: nextNode.title,
+      targetNodeId: nextNode.nodeId,
+      highImpact: nextDecision.highImpact,
+      payload: {
+        ...currentPayload,
+        decision: nextDecision,
+      },
+    });
+  }, []);
+
+  const handleOverrideCanvasVoiceToThought = useCallback(() => {
+    const live = useWorkbench.getState();
+    const current = voiceOrchestrator.getSnapshot().countdownAction;
+    if (!current) return;
+    const currentPayload = (current.payload ?? {}) as { expect?: unknown };
+    const nextDecision = {
+      command: 'create_thought' as const,
+      targetNodeId: null,
+      highImpact: false,
+      reasonCode: 'user_override_create_thought',
+    };
+    voiceOrchestrator.overrideCountdownAction({
+      kind: 'create_thought',
+      label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
+      targetLabel: null,
+      targetNodeId: null,
+      highImpact: false,
+      payload: {
+        ...currentPayload,
+        decision: nextDecision,
+      },
+    });
+  }, []);
+
+  const handleOverrideCanvasVoiceToNote = useCallback(() => {
+    const live = useWorkbench.getState();
+    const current = voiceOrchestrator.getSnapshot().countdownAction;
+    if (!current) return;
+    const currentPayload = (current.payload ?? {}) as { expect?: unknown };
+    const nextDecision = {
+      command: 'create_note' as const,
+      targetNodeId: current.targetNodeId ?? null,
+      highImpact: false,
+      reasonCode: 'user_override_create_note',
+    };
+    voiceOrchestrator.overrideCountdownAction({
+      kind: 'create_note',
+      label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
+      targetLabel: current.targetLabel,
+      targetNodeId: current.targetNodeId ?? null,
+      highImpact: false,
+      payload: {
+        ...currentPayload,
+        decision: nextDecision,
+      },
+    });
+  }, []);
 
   const createFrameAt = useCallback((position?: { x: number; y: number }) => {
     if (!canvasWritable) return;
@@ -1544,6 +1714,8 @@ function CanvasSurface() {
           onImportMaterials={canvasWritable ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
           onFanIn={canvasWritable ? () => launchFanInInlineNode(selectedIds) : undefined}
+          voiceListening={voiceSnap.listening && voiceSnap.mode === 'canvas'}
+          onToggleLiveVoice={() => { void handleToggleCanvasLiveVoice(); }}
         />
       ) : null}
       <CanvasSemanticContextsProvider
@@ -1869,6 +2041,33 @@ function CanvasSurface() {
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>
+        {(voiceSnap.mode === 'canvas' || canvasVoiceMicDenied) ? (
+          <div className="wb-canvas-voice-dock nodrag nopan" data-canvas-voice-dock="">
+            <InlineVoiceBar
+              snapshot={voiceSnap}
+              locale={locale}
+              boundSessionTitle={projectName || (locale === 'en' ? 'Active Canvas' : '当前画布')}
+              canvasTargets={canvasVoiceTargets}
+              micPermissionDenied={canvasVoiceMicDenied}
+              onToggleListening={() => { void handleToggleCanvasLiveVoice(); }}
+              onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
+              onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
+              onToggleSubmitMode={() => {
+                voiceOrchestrator.setSubmitMode(
+                  voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only',
+                );
+              }}
+              onOverrideTargetNode={handleOverrideCanvasVoiceTarget}
+              onOverrideToCreateThought={handleOverrideCanvasVoiceToThought}
+              onOverrideToCreateNote={handleOverrideCanvasVoiceToNote}
+              onOpenMicSettings={handleOpenCanvasVoiceMicSettings}
+              onDismissNotices={() => {
+                setCanvasVoiceMicDenied(false);
+                voiceOrchestrator.dismissNotices();
+              }}
+            />
+          </div>
+        ) : null}
         <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
           <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label={copy.hud.zoomGroupAria}>
             <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip={copy.hud.zoomOut} aria-label={copy.hud.zoomOut} onClick={() => adjustZoom(1 / 1.2)}>−</button>

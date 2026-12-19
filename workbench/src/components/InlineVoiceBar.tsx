@@ -7,11 +7,17 @@ export interface VoiceBoundSessionOption {
   readonly title: string;
 }
 
+export interface VoiceCanvasTargetOption {
+  readonly nodeId: string;
+  readonly title: string;
+}
+
 export interface InlineVoiceBarProps {
   snapshot: VoiceOrchestratorSnapshot;
   locale: WorkbenchLocale;
   boundSessionTitle: string;
   availableSessions?: readonly VoiceBoundSessionOption[];
+  canvasTargets?: readonly VoiceCanvasTargetOption[];
   micPermissionDenied?: boolean;
   disabled?: boolean;
   onToggleListening: () => void;
@@ -19,6 +25,9 @@ export interface InlineVoiceBarProps {
   onCancelCountdown: () => void;
   onSendNow: () => void;
   onToggleSubmitMode: () => void;
+  onOverrideTargetNode?: (nodeId: string) => void;
+  onOverrideToCreateThought?: () => void;
+  onOverrideToCreateNote?: () => void;
   onOpenMicSettings?: () => void;
   onDismissNotices: () => void;
 }
@@ -28,6 +37,7 @@ export function InlineVoiceBar({
   locale,
   boundSessionTitle,
   availableSessions = [],
+  canvasTargets = [],
   micPermissionDenied = false,
   disabled = false,
   onToggleListening,
@@ -35,6 +45,9 @@ export function InlineVoiceBar({
   onCancelCountdown,
   onSendNow,
   onToggleSubmitMode,
+  onOverrideTargetNode,
+  onOverrideToCreateThought,
+  onOverrideToCreateNote,
   onOpenMicSettings,
   onDismissNotices,
 }: InlineVoiceBarProps) {
@@ -53,6 +66,7 @@ export function InlineVoiceBar({
   if (!showBar) return null;
 
   const isCountdown = snapshot.phase === 'countdown_pending' && snapshot.countdownAction !== null;
+  const isCanvasMode = snapshot.mode === 'canvas';
   const isDraftOnly = snapshot.submitMode === 'draft-only';
   const sessionChoices: VoiceBoundSessionOption[] = availableSessions.length > 0
     ? [...availableSessions]
@@ -85,7 +99,11 @@ export function InlineVoiceBar({
         </div>
 
         <div className="wb-voice-bar-controls">
-          {snapshot.mode === 'session' && onSwitchBoundSession && sessionChoices.length > 1 ? (
+          {isCanvasMode ? (
+            <span className="wb-voice-bound-badge" data-voice-bound-canvas="">
+              {isEn ? `Canvas: ${boundSessionTitle}` : `绑定画布：${boundSessionTitle}`}
+            </span>
+          ) : onSwitchBoundSession && sessionChoices.length > 1 ? (
             <label className="wb-voice-bound-select-wrap">
               <span className="sr-only">{isEn ? 'Bound target session' : '绑定目标会话'}</span>
               <select
@@ -107,22 +125,24 @@ export function InlineVoiceBar({
             </span>
           )}
 
-          <button
-            type="button"
-            className={`wb-report-foot-btn${isDraftOnly ? ' is-active' : ''}`}
-            data-voice-draft-mode-toggle=""
-            aria-pressed={isDraftOnly}
-            onClick={onToggleSubmitMode}
-            title={
-              isEn
-                ? 'Switch between 1.2s auto-submit countdown and draft-only manual send'
-                : '切换「1.2 s 自动提交」或「仅填草稿手动发送」'
-            }
-          >
-            {isDraftOnly
-              ? (isEn ? 'Draft only' : '仅填草稿')
-              : (isEn ? '1.2s Auto' : '1.2 s 自动发')}
-          </button>
+          {!isCanvasMode ? (
+            <button
+              type="button"
+              className={`wb-report-foot-btn${isDraftOnly ? ' is-active' : ''}`}
+              data-voice-draft-mode-toggle=""
+              aria-pressed={isDraftOnly}
+              onClick={onToggleSubmitMode}
+              title={
+                isEn
+                  ? 'Switch between 1.2s auto-submit countdown and draft-only manual send'
+                  : '切换「1.2 s 自动提交」或「仅填草稿手动发送」'
+              }
+            >
+              {isDraftOnly
+                ? (isEn ? 'Draft only' : '仅填草稿')
+                : (isEn ? '1.2s Auto' : '1.2 s 自动发')}
+            </button>
+          ) : null}
 
           <button
             type="button"
@@ -230,6 +250,20 @@ export function InlineVoiceBar({
         </div>
       ) : null}
 
+      {/* Canvas Mode Fast Decision Engine Routing Indicator */}
+      {snapshot.phase === 'routing' ? (
+        <div className="wb-voice-caption-live" role="status" aria-live="polite" data-voice-routing-indicator="">
+          <span className="wb-voice-caption-kicker">
+            {isEn ? 'Routing' : '意图路由'}
+          </span>
+          <span className="wb-voice-caption-text">
+            {isEn
+              ? 'Routing canvas voice intent via Fast Decision Engine…'
+              : '正在经快决策引擎路由画布语音意图…'}
+          </span>
+        </div>
+      ) : null}
+
       {/* Unified 1.2s Cancellable Countdown Bar */}
       {isCountdown && snapshot.countdownAction ? (
         <div
@@ -239,8 +273,18 @@ export function InlineVoiceBar({
         >
           <div className="wb-voice-countdown-copy">
             <span className="wb-voice-countdown-meta">
-              {snapshot.countdownAction.label}
-              {snapshot.countdownAction.targetLabel ? ` · ${snapshot.countdownAction.targetLabel}` : ''}
+              {snapshot.countdownAction.highImpact ? (
+                <span className="wb-voice-high-impact-badge" data-voice-high-impact-badge="">
+                  {isEn ? 'High-impact action' : '高影响动作'}
+                </span>
+              ) : null}
+              <span data-voice-countdown-action="">{snapshot.countdownAction.label}</span>
+              {snapshot.countdownAction.targetLabel ? (
+                <>
+                  {' · '}
+                  <strong data-voice-countdown-target="">{snapshot.countdownAction.targetLabel}</strong>
+                </>
+              ) : null}
               {' · 1.2 s'}
             </span>
             <span className="wb-voice-countdown-text">{snapshot.countdownAction.text}</span>
@@ -248,6 +292,53 @@ export function InlineVoiceBar({
           <div className="wb-voice-countdown-bar-track" aria-hidden="true">
             <div className="wb-voice-countdown-bar-fill" />
           </div>
+          {isCanvasMode && (onOverrideTargetNode || onOverrideToCreateThought || onOverrideToCreateNote) ? (
+            <div className="wb-voice-override-row">
+              {onOverrideTargetNode && canvasTargets.length > 0 ? (
+                <label className="wb-voice-bound-select-wrap">
+                  <span className="sr-only">{isEn ? 'Switch target node' : '切换目标节点'}</span>
+                  <select
+                    className="wb-voice-override-select"
+                    data-voice-override-target=""
+                    value={snapshot.countdownAction.targetNodeId ?? ''}
+                    onChange={(event) => {
+                      const nextId = event.currentTarget.value.trim();
+                      if (nextId) onOverrideTargetNode(nextId);
+                    }}
+                  >
+                    <option value="">
+                      {isEn ? 'Switch target node…' : '改选目标节点…'}
+                    </option>
+                    {canvasTargets.map((item) => (
+                      <option key={item.nodeId} value={item.nodeId}>
+                        {item.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {onOverrideToCreateThought ? (
+                <button
+                  type="button"
+                  className="wb-report-foot-btn"
+                  data-voice-override-create-thought=""
+                  onClick={onOverrideToCreateThought}
+                >
+                  {isEn ? 'New thought' : '改为新建思维节点'}
+                </button>
+              ) : null}
+              {onOverrideToCreateNote ? (
+                <button
+                  type="button"
+                  className="wb-report-foot-btn"
+                  data-voice-override-create-note=""
+                  onClick={onOverrideToCreateNote}
+                >
+                  {isEn ? 'New note' : '改为新建便签'}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <div className="wb-voice-countdown-actions">
             <button
               type="button"
@@ -255,7 +346,9 @@ export function InlineVoiceBar({
               data-voice-send-now=""
               onClick={onSendNow}
             >
-              {isEn ? 'Send now' : '立即发送'}
+              {isCanvasMode
+                ? (isEn ? 'Run now' : '立即执行')
+                : (isEn ? 'Send now' : '立即发送')}
             </button>
             <button
               type="button"
@@ -263,7 +356,9 @@ export function InlineVoiceBar({
               data-voice-cancel-countdown=""
               onClick={onCancelCountdown}
             >
-              {isEn ? 'Keep as draft' : '取消并保留草稿'}
+              {isCanvasMode
+                ? (isEn ? 'Cancel' : '取消')
+                : (isEn ? 'Keep as draft' : '取消并保留草稿')}
             </button>
           </div>
         </div>
