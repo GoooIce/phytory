@@ -18,7 +18,7 @@
  * Do NOT import from browser-bundled `workbench/src/` UI code.
  */
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   assertNoSymlinkFileTarget,
@@ -37,6 +37,11 @@ export const DESKTOP_PROFILE_BUNDLES = Object.freeze([
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
 ]);
+export const VOICE_INPUT_PROFILE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
+export const CUA_LOCKED_PROVIDER_IDS = Object.freeze(['cua-macos', 'cua-windows']);
+export const CUA_DEFAULT_AGENT_PRESET = 'ptc';
+export const VOICE_DEFAULT_AUTO_ORDER = Object.freeze(['deepseek-asr', 'sensevoice-local']);
+const ALLOWED_VOICE_ASR_PROVIDERS = new Set(['auto', 'sensevoice-local', 'deepseek-asr']);
 export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'ui-sidebar',
   'desktop-product-telemetry',
@@ -108,6 +113,12 @@ function resolveNonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
+function resolveAbsolutePath(value) {
+  const clean = resolveNonEmptyString(value);
+  if (!clean || clean.includes('\0') || !isAbsolute(clean)) return null;
+  return resolve(clean);
+}
+
 /**
  * Pure builder for Phytory Desktop `dsh` runtime overlays.
  */
@@ -118,8 +129,10 @@ export function buildDshRuntimeOverlay({
   credentialsPluginPath,
   requireHostEntry = false,
   dshNodeModulesDir = '',
+  dshHomeDir = null,
   dataDir,
   stateDir,
+  timelineMemoryDir = null,
   mountPrefix = DEFAULT_MOUNT_PREFIX,
   trustedHosts = DEFAULT_TRUSTED_HOSTS,
   taskControl = true,
@@ -133,6 +146,12 @@ export function buildDshRuntimeOverlay({
   formaBin,
   safeMode = false,
   devHmr = false,
+  cuaEnabled = false,
+  voiceListeningEnabled = false,
+  timelineMemoryEnabled = false,
+  voiceAsrProvider = null,
+  voiceModelDirectory = null,
+  voiceVadModelPath = null,
   extraPatches = [],
 } = {}) {
   normalizeMode(mode);
@@ -163,7 +182,15 @@ export function buildDshRuntimeOverlay({
 
   const normalizedSafeMode = Boolean(safeMode);
   const normalizedDevHmr = Boolean(devHmr);
+  const effectiveCuaEnabled = !normalizedSafeMode && Boolean(cuaEnabled);
+  const effectiveVoiceListeningEnabled = !normalizedSafeMode && Boolean(voiceListeningEnabled);
+  const effectiveTimelineMemoryEnabled = !normalizedSafeMode && Boolean(timelineMemoryEnabled);
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
+  const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
+  const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
+  const resolvedVoiceAsrProvider = ALLOWED_VOICE_ASR_PROVIDERS.has(voiceAsrProvider) ? voiceAsrProvider : null;
+  const resolvedVoiceModelDir = resolveAbsolutePath(voiceModelDirectory);
+  const resolvedVoiceVadPath = resolveAbsolutePath(voiceVadModelPath);
   const resolvedDshNodeModulesDir = resolveNonEmptyString(dshNodeModulesDir);
   const resolvedPythonBin =
     resolveNonEmptyString(pythonBin)
@@ -190,11 +217,18 @@ export function buildDshRuntimeOverlay({
     ...(resolvedStateDir !== undefined && resolvedStateDir !== null && resolvedStateDir !== ''
       ? { stateDir: resolvedStateDir }
       : {}),
+    ...(resolvedTimelineMemoryDir ? { timelineMemoryDir: resolvedTimelineMemoryDir } : {}),
     dshNodeModulesDir: resolvedDshNodeModulesDir || '',
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
     safeMode: normalizedSafeMode,
+    desktopCapabilities: {
+      voiceListeningEnabled: effectiveVoiceListeningEnabled,
+      timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
+      cuaEnabled: effectiveCuaEnabled,
+      blockSystemInput: true,
+    },
   };
 
   const overlay = ALWAYS_DISABLED_PLUGIN_IDS.map((id) => ({ id, disabled: true }));
@@ -226,6 +260,50 @@ export function buildDshRuntimeOverlay({
     overlay.push(...extraPatches);
   }
 
+  // ADR-0040 §1: Applied last so neither upstream defaults nor extraPatches can
+  // implicitly enable ui-cua or unlock blockSystemInput on native CUA providers.
+  // Cordis patch `config` performs whole-object replacement, so `agentPreset: 'ptc'`
+  // must be restated explicitly on `cua-macos` and `cua-windows`.
+  overlay.push({
+    id: 'ui-cua',
+    config: {
+      enabled: effectiveCuaEnabled,
+      blockSystemInput: true,
+    },
+  });
+  for (const providerId of CUA_LOCKED_PROVIDER_IDS) {
+    overlay.push({
+      id: providerId,
+      config: {
+        agentPreset: CUA_DEFAULT_AGENT_PRESET,
+        blockSystemInput: true,
+        offerSkill: effectiveCuaEnabled,
+      },
+    });
+  }
+
+  if (effectiveVoiceListeningEnabled) {
+    if (resolvedVoiceAsrProvider) {
+      overlay.push({
+        id: 'speech-to-text',
+        config: {
+          defaultProvider: resolvedVoiceAsrProvider,
+          autoOrder: [...VOICE_DEFAULT_AUTO_ORDER],
+        },
+      });
+    }
+    if (resolvedDshHomeDir && (resolvedVoiceModelDir || resolvedVoiceVadPath)) {
+      overlay.push({
+        id: 'speech-to-text-sensevoice',
+        config: {
+          dataRoot: join(resolvedDshHomeDir, 'speech-to-text', 'sensevoice'),
+          ...(resolvedVoiceModelDir ? { modelDirectory: resolvedVoiceModelDir } : {}),
+          ...(resolvedVoiceVadPath ? { vadModelPath: resolvedVoiceVadPath } : {}),
+        },
+      });
+    }
+  }
+
   return overlay;
 }
 
@@ -240,6 +318,7 @@ export async function writeDesktopRuntimeConfig({
   credentialsPluginPath,
   dshNodeModulesDir,
   dataDir,
+  timelineMemoryDir = null,
   pythonRuntime,
   python,
   pythonBin,
@@ -248,6 +327,12 @@ export async function writeDesktopRuntimeConfig({
   formaBin,
   safeMode = false,
   devHmr = false,
+  cuaEnabled = false,
+  voiceListeningEnabled = false,
+  timelineMemoryEnabled = false,
+  voiceAsrProvider = null,
+  voiceModelDirectory = null,
+  voiceVadModelPath = null,
   extraPatches = [],
 } = {}) {
   if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
@@ -256,6 +341,10 @@ export async function writeDesktopRuntimeConfig({
   const resolvedHome = resolve(dshHomeDir.trim());
   const profileDir = join(resolvedHome, 'desktop-profile');
   const overlayFile = join(resolvedHome, 'runtime-overlay.json');
+  const effectiveVoiceListeningEnabled = !Boolean(safeMode) && Boolean(voiceListeningEnabled);
+  const profileBundles = effectiveVoiceListeningEnabled
+    ? [...DESKTOP_PROFILE_BUNDLES, VOICE_INPUT_PROFILE_BUNDLE]
+    : [...DESKTOP_PROFILE_BUNDLES];
 
   await atomicWriteJsonFile({
     filePath: join(profileDir, 'package.json'),
@@ -264,7 +353,7 @@ export async function writeDesktopRuntimeConfig({
       private: true,
       dsh: {
         profile: {
-          bundles: [...DESKTOP_PROFILE_BUNDLES],
+          bundles: profileBundles,
         },
       },
     },
@@ -288,7 +377,9 @@ export async function writeDesktopRuntimeConfig({
     dshPluginPath,
     credentialsPluginPath,
     dshNodeModulesDir,
+    dshHomeDir: resolvedHome,
     dataDir,
+    timelineMemoryDir,
     pythonRuntime,
     python,
     pythonBin,
@@ -297,6 +388,12 @@ export async function writeDesktopRuntimeConfig({
     formaBin,
     safeMode,
     devHmr,
+    cuaEnabled,
+    voiceListeningEnabled,
+    timelineMemoryEnabled,
+    voiceAsrProvider,
+    voiceModelDirectory,
+    voiceVadModelPath,
     extraPatches,
   });
 

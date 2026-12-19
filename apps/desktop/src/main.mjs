@@ -9,17 +9,24 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_APP_DISPLAY_NAME_ZH,
   DESKTOP_APP_NAME,
   DESKTOP_APP_ORIGIN,
   DESKTOP_BUNDLE_ID,
+  DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_SHELL_ORIGIN,
+  isValidDesktopPermissionSettingsTarget,
+  normalizeDesktopCapabilitiesPrefs,
+  resolveEffectiveDesktopCapabilities,
+  sanitizeDesktopCapabilitiesPatch,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
+import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
 import { DESKTOP_RELEASES_URL } from './menu.mjs';
 import {
   classifyDesktopSurface,
@@ -80,6 +87,51 @@ export function isAllowedAppOriginSender(event, mainWindow) {
   return getMainWindowSenderOrigin(event, mainWindow) === DESKTOP_APP_ORIGIN;
 }
 
+/**
+ * 4-factor fail-closed Electron media permission whitelist (ADR-0040 §1):
+ *   1. Request comes from `mainWindow.webContents` main frame (`isMainFrame !== false`)
+ *   2. Canonical origin of both mainFrame and requestingUrl/securityOrigin === `phytory-app://app`
+ *   3. Permission === `'media'` and `details.mediaTypes` is non-empty and strictly `['audio']` only (video always denied)
+ *   4. Live Voice Listening is explicitly enabled and `safeMode` is inactive
+ */
+export function isAllowedDesktopMediaPermissionRequest({
+  webContents,
+  permission,
+  details = {},
+  mainWindow,
+  voiceListeningEnabled = false,
+  safeMode = false,
+} = {}) {
+  if (safeMode || voiceListeningEnabled !== true) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!webContents || webContents !== mainWindow.webContents) return false;
+  if (details?.isMainFrame === false) return false;
+  if (extractCanonicalOrigin(mainWindow.webContents.mainFrame?.url) !== DESKTOP_APP_ORIGIN) return false;
+  if (typeof details?.requestingUrl === 'string' && details.requestingUrl.length > 0) {
+    if (extractCanonicalOrigin(details.requestingUrl) !== DESKTOP_APP_ORIGIN) return false;
+  }
+  if (typeof details?.securityOrigin === 'string' && details.securityOrigin.length > 0) {
+    if (extractCanonicalOrigin(details.securityOrigin) !== DESKTOP_APP_ORIGIN) return false;
+  }
+  if (permission !== 'media') return false;
+  const mediaTypes = details?.mediaTypes;
+  if (!Array.isArray(mediaTypes) || mediaTypes.length === 0) return false;
+  return mediaTypes.every((mediaType) => mediaType === 'audio');
+}
+
+const SYSTEM_PERMISSION_SETTINGS_URLS = Object.freeze({
+  darwin: Object.freeze({
+    microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+    screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+    accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  }),
+  win32: Object.freeze({
+    microphone: 'ms-settings:privacy-microphone',
+    screen: 'ms-settings:privacy-graphicscaptureprogrammatic',
+    accessibility: 'ms-settings:easeofaccess',
+  }),
+});
+
 export function startDesktopApp({
   electron = require('electron'),
   argv = process.argv,
@@ -106,6 +158,7 @@ export function startDesktopApp({
     screen,
     session,
     shell,
+    systemPreferences,
     Tray,
     nativeImage,
   } = electron;
@@ -130,6 +183,8 @@ export function startDesktopApp({
   let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
+  let currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
+  let capabilitiesSaveChain = Promise.resolve();
 
   const engine = createDesktopEngineSession({
     argv,
@@ -151,6 +206,67 @@ export function startDesktopApp({
   });
 
   const { dirs } = engine;
+
+  function buildCapabilitiesSnapshot() {
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+      safeMode: engine.safeMode,
+    });
+    const booted = engine.getBootedCapabilities();
+    const restartRequired =
+      effective.cuaEnabled !== booted.cuaEnabled
+      || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
+    return Object.freeze({
+      prefs: currentCapabilitiesPrefs,
+      effective,
+      safeMode: Boolean(engine.safeMode),
+      blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
+      restartRequired,
+    });
+  }
+
+  function broadcastCapabilitiesSnapshot(snapshot) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_ON_CHANGE, snapshot);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
+  async function refreshCapabilitiesPrefsFromDisk() {
+    const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+    currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+    return buildCapabilitiesSnapshot();
+  }
+
+  async function applyCapabilitiesPatch(rawPatch) {
+    const sanitized = sanitizeDesktopCapabilitiesPatch(rawPatch);
+    const task = capabilitiesSaveChain.then(async () => {
+      if (Object.keys(sanitized).length > 0) {
+        await saveDesktopPrefs(dirs.desktopPrefsFile, sanitized);
+        const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+        currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+      }
+      const snapshot = buildCapabilitiesSnapshot();
+      broadcastCapabilitiesSnapshot(snapshot);
+      return snapshot;
+    });
+    capabilitiesSaveChain = task.then(() => {}, () => {});
+    return task;
+  }
+
+  function readMediaAccessStatus(mediaType) {
+    if (typeof systemPreferences?.getMediaAccessStatus !== 'function') {
+      return 'unsupported';
+    }
+    try {
+      const status = systemPreferences.getMediaAccessStatus(mediaType);
+      return typeof status === 'string' && status ? status : 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
 
   async function loadMainWindowUrl(url) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -209,6 +325,53 @@ export function startDesktopApp({
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, (event, action) => {
       assertTrustedAppSender(event);
       return menuShell.runFallbackEditAction(action);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, async (event) => {
+      assertTrustedAppSender(event);
+      return refreshCapabilitiesPrefsFromDisk();
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, async (event, rawPatch) => {
+      assertTrustedAppSender(event);
+      return applyCapabilitiesPatch(rawPatch);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, async (event) => {
+      assertTrustedAppSender(event);
+      return applyCapabilitiesPatch({
+        voiceListeningEnabled: false,
+        timelineMemoryEnabled: false,
+        cuaEnabled: false,
+      });
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS, (event) => {
+      assertTrustedAppSender(event);
+      return Object.freeze({
+        microphone: readMediaAccessStatus('microphone'),
+        screen: readMediaAccessStatus('screen'),
+      });
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, target) => {
+      assertTrustedAppSender(event);
+      if (!isValidDesktopPermissionSettingsTarget(target)) return false;
+      const platformUrls = SYSTEM_PERMISSION_SETTINGS_URLS[platform];
+      const settingsUrl = platformUrls?.[target];
+      if (!settingsUrl) return false;
+      await shell.openExternal(settingsUrl);
+      return true;
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, (event, payload) => {
+      assertTrustedAppSender(event);
+      return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload) && false);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, (event, payload) => {
+      assertTrustedAppSender(event);
+      return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload) && false);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
@@ -395,10 +558,41 @@ export function startDesktopApp({
   });
 
   void app.whenReady().then(async () => {
-    session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => {
-      // Deny microphone, camera, notifications, etc. inside desktop shell
-      callback(false);
+    await refreshCapabilitiesPrefsFromDisk().catch(() => {});
+
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+        safeMode: engine.safeMode,
+      });
+      const allowed = isAllowedDesktopMediaPermissionRequest({
+        webContents,
+        permission,
+        details,
+        mainWindow,
+        voiceListeningEnabled: effective.voiceListeningEnabled,
+        safeMode: engine.safeMode,
+      });
+      callback(allowed);
     });
+    if (typeof session.defaultSession.setPermissionCheckHandler === 'function') {
+      session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+          safeMode: engine.safeMode,
+        });
+        return isAllowedDesktopMediaPermissionRequest({
+          webContents,
+          permission,
+          details: {
+            ...(details && typeof details === 'object' ? details : {}),
+            ...(requestingOrigin ? { securityOrigin: requestingOrigin } : {}),
+            ...(details?.mediaType ? { mediaTypes: [details.mediaType] } : {}),
+          },
+          mainWindow,
+          voiceListeningEnabled: effective.voiceListeningEnabled,
+          safeMode: engine.safeMode,
+        });
+      });
+    }
 
     // Inject main-owned host authentication cookie on loopback WebSocket connections
     session.defaultSession.webRequest.onBeforeSendHeaders(

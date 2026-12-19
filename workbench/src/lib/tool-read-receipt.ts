@@ -8,11 +8,13 @@ import {
   type ToolReadReceiptKind,
   type ToolReadReceiptProvenance,
   type ToolReadReceiptRange,
+  type ToolReadReceiptTimeRange,
   type TurnToolReadReceipt,
 } from './provenance-types.ts';
 import {
   parseSessionJsonl,
   type ParsedSession,
+  type SessionScreenInkSnapshot,
   type SessionTool,
   type SessionToolResultSupplement,
   type SessionTurn,
@@ -24,6 +26,7 @@ export {
   type ToolReadReceiptKind,
   type ToolReadReceiptProvenance,
   type ToolReadReceiptRange,
+  type ToolReadReceiptTimeRange,
   type TurnToolReadReceipt,
 };
 
@@ -144,6 +147,23 @@ const EVIDENCE_TOOLS = new Set<string>([
   'submit_answer',
   'submit_evidence',
   'record_evidence',
+]);
+
+const MEMORY_READ_TOOLS = new Set<string>([
+  'timeline_memory_search',
+  'timeline_memory_query',
+  'timeline_memory_get_frame',
+  'timeline_memory_read_frame',
+  'timeline_memory_get_entry',
+  'read_timeline_memory',
+  'search_timeline_memory',
+]);
+
+const SCREEN_INK_SNAPSHOT_TOOLS = new Set<string>([
+  'screen_ink_snapshot',
+  'screen_ink_read_snapshot',
+  'screen_ink_capture',
+  'read_screen_ink_snapshot',
 ]);
 
 const MCP_TOOL_NAME_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/;
@@ -598,6 +618,84 @@ function classifyToolEntries(
   return single ? [single] : [];
 }
 
+function collectUniqueStrings(sources: unknown[], limit = 64): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const clean = val.trim();
+    if (!clean || seen.has(clean) || out.length >= limit) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  for (const src of sources) {
+    if (Array.isArray(src)) {
+      for (const item of src) push(item);
+    } else {
+      push(src);
+    }
+  }
+  return out;
+}
+
+function extractReceiptTimeRange(
+  args: Record<string, unknown> | null,
+  resultJson: Record<string, unknown> | null,
+): ToolReadReceiptTimeRange | undefined {
+  const resRange = asRecord(resultJson?.timeRange);
+  const argRange = asRecord(args?.timeRange);
+  const start = firstStringArg(resRange, ['start', 'from', 'since'])
+    ?? firstStringArg(resultJson, ['startTime', 'from', 'since', 'capturedAt', 'timestamp'])
+    ?? firstStringArg(argRange, ['start', 'from', 'since'])
+    ?? firstStringArg(args, ['startTime', 'from', 'since']);
+  const end = firstStringArg(resRange, ['end', 'to', 'until'])
+    ?? firstStringArg(resultJson, ['endTime', 'to', 'until', 'capturedAt', 'timestamp'])
+    ?? firstStringArg(argRange, ['end', 'to', 'until'])
+    ?? firstStringArg(args, ['endTime', 'to', 'until']);
+  if (!start && !end) return undefined;
+  return {
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+  };
+}
+
+function formatTimeRangeCompact(range: ToolReadReceiptTimeRange | undefined): string {
+  if (!range) return '';
+  if (range.start && range.end && range.start !== range.end) {
+    return `${range.start}..${range.end}`;
+  }
+  return range.start ?? range.end ?? '';
+}
+
+function extractScreenInkAttachmentEntry(
+  snapshot: SessionScreenInkSnapshot,
+  index: number,
+): ToolReadReceiptEntry {
+  const timeRange = snapshot.capturedAt
+    ? { start: snapshot.capturedAt, end: snapshot.capturedAt }
+    : undefined;
+  const keyframeIds = snapshot.keyframeId ? [snapshot.keyframeId] : undefined;
+  const summaryParts = [
+    snapshot.apps && snapshot.apps.length > 0 ? snapshot.apps.join(', ') : '',
+    snapshot.source ?? '',
+    snapshot.snapshotId,
+    snapshot.capturedAt ?? '',
+  ].filter(Boolean);
+  return {
+    id: `screen-ink-attachment-${index + 1}-${snapshot.snapshotId}`,
+    kind: 'screen-ink-snapshot',
+    tool: 'screen_ink_snapshot',
+    status: 'ok',
+    provenance: 'screen-ink',
+    snapshotId: snapshot.snapshotId,
+    ...(snapshot.source ? { snapshotSource: snapshot.source } : {}),
+    ...(snapshot.apps && snapshot.apps.length > 0 ? { apps: [...snapshot.apps] } : {}),
+    ...(timeRange ? { timeRange } : {}),
+    ...(keyframeIds ? { keyframeIds } : {}),
+    summary: collapseWhitespace(summaryParts.join(' · '), MAX_SUMMARY_CHARS) || snapshot.snapshotId,
+  };
+}
+
 function classifyToolEntry(ctx: ClassifiedToolContext): ToolReadReceiptEntry | null {
   const { tool, canonical, id, args, meta, resultJson, workspaceRoot, supplement, denied, baseError } = ctx;
 
@@ -606,6 +704,10 @@ function classifyToolEntry(ctx: ClassifiedToolContext): ToolReadReceiptEntry | n
   let kind: ToolReadReceiptKind | null = null;
   if (mcpIdentity !== null) {
     kind = 'mcp-read';
+  } else if (MEMORY_READ_TOOLS.has(canonical)) {
+    kind = 'memory-read';
+  } else if (SCREEN_INK_SNAPSHOT_TOOLS.has(canonical)) {
+    kind = 'screen-ink-snapshot';
   } else if (canonical === 'str_replace_editor') {
     const cmd = typeof args?.command === 'string' ? args.command.trim().toLowerCase() : '';
     if (cmd === 'view') kind = 'file-read';
@@ -621,6 +723,129 @@ function classifyToolEntry(ctx: ClassifiedToolContext): ToolReadReceiptEntry | n
   }
 
   if (kind === null) return null;
+
+  if (kind === 'memory-read') {
+    const isMemoryError = Boolean(
+      baseError
+      || resultJson?.ok === false
+      || resultJson?.denied === true
+      || resultJson?.policyDecision === 'deny'
+      || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+    );
+    const status: 'ok' | 'error' = isMemoryError ? 'error' : 'ok';
+    const resultEntries = Array.isArray(resultJson?.entries) ? resultJson.entries : [];
+    const resultFrames = Array.isArray(resultJson?.frames) ? resultJson.frames : [];
+    const apps = collectUniqueStrings([
+      resultJson?.apps,
+      resultEntries.map(item => firstStringArg(asRecord(item), ['appName', 'app'])),
+      resultFrames.map(item => firstStringArg(asRecord(item), ['appName', 'app'])),
+      resultJson?.appName,
+      resultJson?.app,
+      args?.apps,
+      args?.appName,
+      args?.app,
+    ]);
+    const memoryEntryIds = collectUniqueStrings([
+      resultJson?.entryIds,
+      resultJson?.memoryEntryIds,
+      resultEntries.map(item => firstStringArg(asRecord(item), ['id', 'entryId'])),
+      resultJson?.entryId,
+      resultJson?.id,
+      args?.entryIds,
+      args?.entryId,
+    ]);
+    const keyframeIds = collectUniqueStrings([
+      resultJson?.keyframeIds,
+      resultFrames.map(item => firstStringArg(asRecord(item), ['keyframeId', 'id'])),
+      resultEntries.map(item => firstStringArg(asRecord(item), ['keyframeId'])),
+      resultJson?.keyframeId,
+      args?.keyframeIds,
+      args?.keyframeId,
+      args?.frameId,
+    ]);
+    const timeRange = extractReceiptTimeRange(args, resultJson);
+    const summaryParts = [
+      apps.length > 0 ? apps.join(', ') : '',
+      formatTimeRangeCompact(timeRange),
+      memoryEntryIds.length > 0 ? `${memoryEntryIds.length} entries` : '',
+      keyframeIds.length > 0 ? `${keyframeIds.length} frames` : '',
+    ].filter(Boolean);
+    const summary = collapseWhitespace(summaryParts.join(' · '), MAX_SUMMARY_CHARS) || canonical;
+    const errorDetail = status === 'error'
+      ? (typeof resultJson?.error === 'string' && resultJson.error.trim()
+          ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
+          : extractErrorDetail(tool.result, supplement, denied))
+      : undefined;
+    return {
+      id,
+      kind: 'memory-read',
+      tool: tool.name,
+      status,
+      provenance: 'desktop-timeline-memory',
+      ...(apps.length > 0 ? { apps } : {}),
+      ...(timeRange ? { timeRange } : {}),
+      ...(memoryEntryIds.length > 0 ? { memoryEntryIds } : {}),
+      ...(keyframeIds.length > 0 ? { keyframeIds } : {}),
+      summary,
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
+
+  if (kind === 'screen-ink-snapshot') {
+    const isInkError = Boolean(
+      baseError
+      || resultJson?.ok === false
+      || resultJson?.denied === true
+      || resultJson?.policyDecision === 'deny'
+      || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+    );
+    const status: 'ok' | 'error' = isInkError ? 'error' : 'ok';
+    const snapshotId = firstStringArg(resultJson, ['snapshotId', 'id'])
+      ?? firstStringArg(args, ['snapshotId', 'id']);
+    const snapshotSource = firstStringArg(resultJson, ['snapshotSource', 'source'])
+      ?? firstStringArg(args, ['snapshotSource', 'source']);
+    const apps = collectUniqueStrings([
+      resultJson?.apps,
+      resultJson?.appName,
+      resultJson?.app,
+      args?.apps,
+      args?.appName,
+      args?.app,
+    ]);
+    const keyframeIds = collectUniqueStrings([
+      resultJson?.keyframeIds,
+      resultJson?.keyframeId,
+      args?.keyframeIds,
+      args?.keyframeId,
+    ]);
+    const timeRange = extractReceiptTimeRange(args, resultJson);
+    const summaryParts = [
+      apps.length > 0 ? apps.join(', ') : '',
+      snapshotSource ?? '',
+      snapshotId ?? '',
+      formatTimeRangeCompact(timeRange),
+    ].filter(Boolean);
+    const summary = collapseWhitespace(summaryParts.join(' · '), MAX_SUMMARY_CHARS) || canonical;
+    const errorDetail = status === 'error'
+      ? (typeof resultJson?.error === 'string' && resultJson.error.trim()
+          ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
+          : extractErrorDetail(tool.result, supplement, denied))
+      : undefined;
+    return {
+      id,
+      kind: 'screen-ink-snapshot',
+      tool: tool.name,
+      status,
+      provenance: 'screen-ink',
+      ...(snapshotId ? { snapshotId } : {}),
+      ...(snapshotSource ? { snapshotSource } : {}),
+      ...(apps.length > 0 ? { apps } : {}),
+      ...(timeRange ? { timeRange } : {}),
+      ...(keyframeIds.length > 0 ? { keyframeIds } : {}),
+      summary,
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
 
   if (kind === 'mcp-read' && mcpIdentity !== null) {
     const isMcpError = Boolean(
@@ -821,6 +1046,11 @@ export function extractToolReadReceiptFromLog(
   ]);
 
   const entries: ToolReadReceiptEntry[] = [];
+  if (Array.isArray(targetTurn.screenInkSnapshots) && targetTurn.screenInkSnapshots.length > 0) {
+    targetTurn.screenInkSnapshots.forEach((snapshot, idx) => {
+      entries.push(extractScreenInkAttachmentEntry(snapshot, idx));
+    });
+  }
   targetTurn.tools.forEach((tool, idx) => {
     const supplement = supplementForTool(tool, parsed);
     const denied = Boolean(tool.denied || (tool.callId && deniedCallIds.has(tool.callId)));
@@ -1003,5 +1233,43 @@ export function hasVerifiedCommandFileRead(
     entry => entry.kind === 'command'
       && entry.status === 'ok'
       && commandEntryReferencesWorkspacePath(entry, workspacePath, { workspaceRoot, isDirectory }),
+  );
+}
+
+/**
+ * Return true iff the receipt proves a successful (`status: 'ok'`) Desktop Timeline Memory read
+ * matching the optional appName / entryId / keyframeId criteria. Denied/errored reads NEVER qualify.
+ */
+export function hasVerifiedMemoryRead(
+  receipt: TurnToolReadReceipt | null | undefined,
+  filter: { appName?: string; entryId?: string; keyframeId?: string } = {},
+): boolean {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0) return false;
+  const appTarget = typeof filter.appName === 'string' && filter.appName.trim() ? filter.appName.trim().toLowerCase() : null;
+  const entryTarget = typeof filter.entryId === 'string' && filter.entryId.trim() ? filter.entryId.trim() : null;
+  const frameTarget = typeof filter.keyframeId === 'string' && filter.keyframeId.trim() ? filter.keyframeId.trim() : null;
+  return receipt.entries.some((entry) => {
+    if (entry.kind !== 'memory-read' || entry.status !== 'ok') return false;
+    if (appTarget && !(entry.apps ?? []).some(a => a.trim().toLowerCase() === appTarget)) return false;
+    if (entryTarget && !(entry.memoryEntryIds ?? []).includes(entryTarget)) return false;
+    if (frameTarget && !(entry.keyframeIds ?? []).includes(frameTarget)) return false;
+    return true;
+  });
+}
+
+/**
+ * Return true iff the receipt proves a successful (`status: 'ok'`) Screen Ink composite snapshot
+ * (optionally matching a specific `snapshotId`).
+ */
+export function hasVerifiedScreenInkSnapshot(
+  receipt: TurnToolReadReceipt | null | undefined,
+  snapshotId?: string,
+): boolean {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0) return false;
+  const targetId = typeof snapshotId === 'string' && snapshotId.trim() ? snapshotId.trim() : null;
+  return receipt.entries.some(
+    entry => entry.kind === 'screen-ink-snapshot'
+      && entry.status === 'ok'
+      && (targetId === null || entry.snapshotId === targetId),
   );
 }

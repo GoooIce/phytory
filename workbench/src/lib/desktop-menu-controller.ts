@@ -288,6 +288,19 @@ export function createDesktopMenuController(
         store.getState().requestFit();
         return true;
       }
+      case 'pause-all-perception': {
+        const capBridge = env.getDesktopBridge()?.capabilities;
+        if (capBridge && typeof capBridge.pauseAll === 'function') {
+          await capBridge.pauseAll();
+        }
+        store.getState().notify(
+          'info',
+          state.locale === 'en'
+            ? 'Paused desktop perception and controlled CUA.'
+            : '已暂停全部桌面感知与受控桌面操控。',
+        );
+        return true;
+      }
       default:
         return false;
     }
