@@ -1484,6 +1484,7 @@ export function WorkspaceReportStage({
               <ReportStageCard
                 key={card.id}
                 card={card}
+                visibleCardCount={visibleCards.length + visibleArtifactSkeletons.length}
                 pinned={card.pinned}
                 cited={citedIdSet.has(card.id)}
                 isStreaming={Boolean(slice.streamingCardsById[card.id])}
