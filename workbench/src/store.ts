@@ -587,6 +587,7 @@ export interface WorkbenchState {
   queueChatPrompt: (text: string | null, draftKey?: string) => void;
   notify: (kind: ToastItem['kind'], text: string, options?: ToastOptions) => void;
   dismissToast: (id: string) => void;
+  dismissTransientToasts: () => void;
   pauseToast: (id: string) => void;
   resumeToast: (id: string) => void;
   triggerToastUndo: (id: string) => void;
@@ -1111,7 +1112,11 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       get().enterSessionMode();
       return;
     }
+    const prevRoute = get().route;
     set((state) => (state.route === normalized ? state : { route: normalized }));
+    if (prevRoute !== normalized) {
+      get().dismissTransientToasts();
+    }
     defaultPresentationModeStore.reconcileContext({
       route: normalized,
       workspaceId: get().sessionModeWorkspaceId,
@@ -1125,12 +1130,16 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   openSettingsSection: (section, category) => {
     const trimmed = section.trim();
     const targetCategory = category ?? resolveSettingsSectionCategory(trimmed);
+    const prevRoute = get().route;
     set({
       route: 'aux',
       settingsCategory: targetCategory,
       settingsActiveSection: trimmed || null,
       settingsFocusSection: trimmed || null,
     });
+    if (prevRoute !== 'aux') {
+      get().dismissTransientToasts();
+    }
     defaultPresentationModeStore.reconcileContext({
       route: 'aux',
       workspaceId: get().sessionModeWorkspaceId,
@@ -1183,19 +1192,27 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const nextReading = nextSessionId !== null || hasExplicitSession
       ? parseReading({ ...state.reading, session: { id: nextSessionId } })
       : state.reading;
+    const prevRoute = state.route;
     set({
       route: 'session',
       sessionModeWorkspaceId: nextWorkspaceId,
       sessionModeSessionId: nextSessionId,
       ...(JSON.stringify(nextReading) === JSON.stringify(state.reading) ? {} : { reading: nextReading }),
     });
+    if (prevRoute !== 'session') {
+      get().dismissTransientToasts();
+    }
     defaultPresentationModeStore.reconcileContext({
       route: 'session',
       workspaceId: nextWorkspaceId,
     });
   },
   enterCanvasMode: () => {
+    const prevRoute = get().route;
     set((state) => (state.route === 'canvas' ? state : { route: 'canvas' }));
+    if (prevRoute !== 'canvas') {
+      get().dismissTransientToasts();
+    }
     defaultPresentationModeStore.reconcileContext({
       route: 'canvas',
       workspaceId: get().sessionModeWorkspaceId,
@@ -2308,6 +2325,17 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   dismissToast: (id) => {
     clearToastEntry(id);
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+  },
+  dismissTransientToasts: () => {
+    const current = get().toasts;
+    if (current.length === 0) return;
+    const isTransient = (toast: ToastItem) => !toast.undoable && toast.kind !== 'error';
+    const remaining = current.filter((toast) => !isTransient(toast));
+    if (remaining.length === current.length) return;
+    for (const toast of current) {
+      if (isTransient(toast)) clearToastEntry(toast.id);
+    }
+    set({ toasts: remaining });
   },
   pauseToast: (id) => {
     const entry = toastTimers.get(id);
@@ -3808,6 +3836,18 @@ export const defaultWorkbench = createWorkbenchStore();
 bindDefaultSessionCopyRuntime(defaultWorkbench.sessionCopies);
 export const useWorkbench = defaultWorkbench.store;
 export const defaultWorkspaceBindingCoordinator = defaultWorkbench.coordinator;
+
+// Clear transient toasts immediately when entering Presentation Mode so stale
+// route/canvas notices never linger behind or over the Presentation Mode bar.
+let lastDefaultPresentationActive = defaultPresentationModeStore.getSnapshot().active;
+defaultPresentationModeStore.subscribe(() => {
+  const active = defaultPresentationModeStore.getSnapshot().active;
+  const entered = active && !lastDefaultPresentationActive;
+  lastDefaultPresentationActive = active;
+  if (entered) {
+    useWorkbench.getState().dismissTransientToasts();
+  }
+});
 
 const defaultWorkbenchResetHooks = new Set<() => void>();
 

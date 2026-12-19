@@ -1591,8 +1591,44 @@
     @apply mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 font-mono text-[11px] tabular-nums text-ink-faint;
   }
 
+  .wb-report-provenance-summary {
+    @apply min-w-0;
+  }
+
+  .wb-report-provenance-details {
+    @apply min-w-0 max-w-full;
+  }
+
+  .wb-report-provenance-details[open] {
+    @apply basis-full;
+  }
+
+  .wb-report-provenance-details-summary {
+    @apply inline-flex cursor-pointer list-none items-center gap-1 rounded-[var(--radius-control)] border border-line bg-wash px-2 py-0.5 font-sans text-[11px] font-medium text-ink-muted select-none hover:border-line-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-report-provenance-details-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .wb-report-provenance-details-body {
+    @apply mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-2 text-[11px] text-ink-muted;
+  }
+
+  .wb-report-provenance-meta-item {
+    @apply inline-flex min-w-0 max-w-full items-center gap-1.5;
+  }
+
+  .wb-report-provenance-meta-key {
+    @apply shrink-0 font-sans text-[10.5px] font-medium text-ink-faint;
+  }
+
+  .wb-report-provenance-meta-val {
+    @apply min-w-0 break-all text-[11px] text-ink;
+  }
+
   .wb-report-provenance-fp {
-    @apply rounded bg-wash px-1.5 py-0.5 text-[10.5px] text-ink-muted;
+    @apply rounded bg-wash px-1.5 py-0.5 text-[10.5px] text-ink-muted break-all;
   }
 
   /* Right First-Class Linear Chat Pane (resizable, stage always wider than chat) */
@@ -2319,8 +2355,8 @@
     @apply bg-status-warn text-on-status;
   }
 
-  .wb-toolbar-more-menu {
-    @apply w-[248px] gap-0.5 p-1.5;
+  .wb-portal-popover.wb-toolbar-more-menu {
+    @apply w-[248px] max-w-[calc(100vw-24px)] gap-0.5 p-1.5;
   }
 
   .wb-toolbar-more-item {
@@ -4102,7 +4138,8 @@
     display: flex;
   }
 
-  .wb-toasts.is-empty {
+  .wb-toasts.is-empty,
+  .wb-toasts.is-suppressed {
     display: none;
   }
 
@@ -4796,7 +4833,7 @@
   }
 
   .wb-settings-cat-bar {
-    @apply sticky top-0 z-10 min-w-0 border-b border-line bg-surface/95 px-6;
+    @apply sticky top-0 z-10 min-w-0 border-b border-line bg-surface px-6;
   }
 
   .wb-settings-cat-nav {
@@ -5184,7 +5221,7 @@
   }
 
   .wb-card-view-chain-arrow {
-    @apply select-none font-mono text-[12px] text-ink-faint;
+    @apply shrink-0 select-none font-mono text-[12px] text-ink-faint;
   }
 
   .wb-card-view-chain-dot {

@@ -89,7 +89,23 @@ export interface ReportFocusedViewProps {
   ) => IsolatedPanelReturnResult | void;
 }
 
-function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): string {
+const PROVENANCE_SOURCE_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  session_artifact: { zh: '会话探索产物', en: 'Session exploration artifact' },
+  workspace_view: { zh: '工作区已保存视图', en: 'Saved workspace view' },
+  saved_view: { zh: '已保存视图', en: 'Saved view' },
+  db_probe: { zh: '只读数据探测', en: 'Read-only data probe' },
+  phytory_work: { zh: '工作区进度', en: 'Workspace progress' },
+  analysis_index: { zh: '分析索引库', en: 'Analysis index' },
+  live_stage: { zh: '探索舞台视图', en: 'Exploration stage view' },
+};
+
+export function formatProvenanceSourceLabel(source: string, locale: WorkbenchLocale): string {
+  const mapped = PROVENANCE_SOURCE_LABELS[source];
+  if (mapped) return locale === 'en' ? mapped.en : mapped.zh;
+  return source;
+}
+
+export function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): string {
   const isEn = locale === 'en';
   const prov = card.provenance ?? {};
   const parts: string[] = [];
@@ -100,9 +116,59 @@ function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): s
   if (typeof prov.engine === 'string') parts.push(prov.engine.toUpperCase());
   if (typeof prov.sessionId === 'string') parts.push(`${isEn ? 'session' : '会话'} ${prov.sessionId}`);
   if (parts.length === 0) {
-    parts.push(card.source);
+    parts.push(formatProvenanceSourceLabel(card.source, locale));
   }
   return parts.join(' · ');
+}
+
+interface ProvenanceDetailEntry {
+  readonly key: string;
+  readonly label: string;
+  readonly value: string;
+  readonly title?: string;
+  readonly code?: boolean;
+}
+
+function buildProvenanceDetailEntries(card: ReportStageCard, locale: WorkbenchLocale): ProvenanceDetailEntry[] {
+  const isEn = locale === 'en';
+  const prov = card.provenance ?? {};
+  const entries: ProvenanceDetailEntry[] = [];
+  if (card.fingerprint) {
+    entries.push({
+      key: 'fingerprint',
+      label: isEn ? 'Fingerprint' : '视图指纹',
+      value: `fp:${card.fingerprint.slice(0, 18)}`,
+      title: card.fingerprint,
+      code: true,
+    });
+  }
+  if (card.viewId) {
+    entries.push({
+      key: 'viewId',
+      label: isEn ? 'View ID' : '视图标识',
+      value: card.viewId,
+      code: true,
+    });
+  }
+  if (typeof prov.viewPath === 'string' && prov.viewPath.trim()) {
+    entries.push({ key: 'viewPath', label: isEn ? 'View file' : '视图文件', value: prov.viewPath, code: true });
+  }
+  if (typeof prov.artifactPath === 'string' && prov.artifactPath.trim()) {
+    entries.push({ key: 'artifactPath', label: isEn ? 'Artifact path' : '产物路径', value: prov.artifactPath, code: true });
+  }
+  if (typeof prov.sourcePath === 'string' && prov.sourcePath.trim()) {
+    entries.push({ key: 'sourcePath', label: isEn ? 'Data source' : '数据源路径', value: prov.sourcePath, code: true });
+  }
+  if (typeof prov.endpoint === 'string' && prov.endpoint.trim()) {
+    entries.push({ key: 'endpoint', label: isEn ? 'Endpoint' : '查询端点', value: prov.endpoint, code: true });
+  }
+  if (typeof prov.engine === 'string' && prov.engine.trim()) {
+    entries.push({ key: 'engine', label: isEn ? 'Engine' : '查询引擎', value: prov.engine.toUpperCase() });
+  }
+  if (typeof prov.sessionId === 'string' && prov.sessionId.trim()) {
+    entries.push({ key: 'sessionId', label: isEn ? 'Session' : '关联会话', value: prov.sessionId, code: true });
+  }
+  return entries;
 }
 
 const EMPTY_FOCUSED_SHARED_FILTERS: Record<string, ReportFilterValue> = Object.freeze({});
@@ -339,6 +405,7 @@ export function ReportFocusedView({
 
   const badgeLabel = badgeTextForCard(card, locale);
   const provenanceLabel = formatProvenanceText(card, locale);
+  const provenanceDetails = useMemo(() => buildProvenanceDetailEntries(card, locale), [card, locale]);
   const actionLabels = getStageActionLabels(locale);
   const overflowItemRole = getStageOverflowItemRole();
   const citeLabel = actionLabels.cite({
@@ -734,13 +801,42 @@ export function ReportFocusedView({
 
       {/* Read-only provenance footer */}
       <footer className="wb-report-provenance-footer" data-report-provenance-footer="">
-        <span>
+        <span className="wb-report-provenance-summary">
           {isEn
             ? `Source: ${provenanceLabel} · Read-only verified · Isolated from evidence ledgers`
             : `来源：${provenanceLabel} · 只读校验通过 · 与存证账本隔离`}
         </span>
-        {card.fingerprint ? (
-          <code className="wb-report-provenance-fp">fp:{card.fingerprint.slice(0, 18)}</code>
+        {provenanceDetails.length > 0 ? (
+          <details className="wb-report-provenance-details" data-report-provenance-details="">
+            <summary
+              className="wb-report-provenance-details-summary"
+              data-report-provenance-details-toggle=""
+            >
+              {isEn ? 'Verification details' : '核验详情'}
+            </summary>
+            <div className="wb-report-provenance-details-body" data-report-provenance-details-body="">
+              {provenanceDetails.map((entry) => (
+                <span
+                  key={entry.key}
+                  className="wb-report-provenance-meta-item"
+                  data-report-provenance-meta={entry.key}
+                >
+                  <span className="wb-report-provenance-meta-key">{entry.label}</span>
+                  {entry.code ? (
+                    <code
+                      className="wb-report-provenance-fp"
+                      data-report-provenance-fp={entry.key === 'fingerprint' ? '' : undefined}
+                      title={entry.title}
+                    >
+                      {entry.value}
+                    </code>
+                  ) : (
+                    <span className="wb-report-provenance-meta-val">{entry.value}</span>
+                  )}
+                </span>
+              ))}
+            </div>
+          </details>
         ) : null}
       </footer>
     </section>
