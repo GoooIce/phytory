@@ -147,9 +147,6 @@ export interface ContextMenuSuppressionGuard {
 export function canOpenRadialWheel(mode: {
   readOnly: boolean;
   ungroupedReadOnly?: boolean;
-  recordPresentation?: boolean;
-  /** @deprecated Use `recordPresentation` (Q17=A). */
-  presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
 }): boolean {

@@ -240,7 +240,6 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-handoff',
           projectName: '性能分析｜主画布',
@@ -324,12 +323,11 @@ const harnessPromise = (async () => {
           resolvedSessionId: presetNode ? resolveNodeSessionIdForHandoff(presetNode) : null,
         };
 
-        // Read-only / presentation / switching / missing-project guards
+        // Read-only / switching / missing-project guards
         const guardCases = [
-          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
-          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
-          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, source: 'project', projectId: 'proj-handoff' }],
-          ['noProject', { readOnly: false, recordPresentation: false, switchingProject: false, source: 'corpus', projectId: null }],
+          ['readOnly', { readOnly: true, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
+          ['switchingProject', { readOnly: false, switchingProject: true, source: 'project', projectId: 'proj-handoff' }],
+          ['noProject', { readOnly: false, switchingProject: false, source: 'corpus', projectId: null }],
         ];
         const guardResults = {};
         for (const [label, patch] of guardCases) {
@@ -373,7 +371,6 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-turns',
           projectName: '会话互导测试画布',
@@ -435,10 +432,9 @@ const harnessPromise = (async () => {
         );
 
         const guardCases = [
-          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
-          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
-          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, source: 'project', projectId: 'proj-turns' }],
-          ['noProject', { readOnly: false, recordPresentation: false, switchingProject: false, source: 'corpus', projectId: null }],
+          ['readOnly', { readOnly: true, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
+          ['switchingProject', { readOnly: false, switchingProject: true, source: 'project', projectId: 'proj-turns' }],
+          ['noProject', { readOnly: false, switchingProject: false, source: 'corpus', projectId: null }],
         ];
         const guardResults = {};
         for (const [label, patch] of guardCases) {
@@ -529,7 +525,6 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-canvas-1',
           projectName: 'Canvas Primary',
@@ -598,16 +593,15 @@ const harnessPromise = (async () => {
           routeAfter: useWorkbench.getState().route,
         };
 
-        // 6. Blocked states: archived, readOnly, presentation, switchingProject
+        // 6. Blocked states: archived, readOnly, switchingProject
         const blockedStates = {};
-        useWorkbench.setState({ route: 'canvas', readOnly: false, recordPresentation: false, switchingProject: false });
+        useWorkbench.setState({ route: 'canvas', readOnly: false, switchingProject: false });
         const rArch = continueNodeInSessionMode('t-archived');
         blockedStates.archived = { ok: rArch.ok, reason: rArch.reason, routeAfter: useWorkbench.getState().route };
 
         for (const [label, patch] of [
-          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false }],
-          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false }],
-          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true }],
+          ['readOnly', { readOnly: true, switchingProject: false }],
+          ['switchingProject', { readOnly: false, switchingProject: true }],
         ]) {
           useWorkbench.setState({ route: 'canvas', ...patch });
           const r = continueNodeInSessionMode('t-dsh');
@@ -672,7 +666,6 @@ const harnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            recordPresentation: false,
             switchingProject: false,
             projectId: 'proj-ui',
             projectName: 'UI 集成画布',
@@ -742,7 +735,6 @@ const harnessPromise = (async () => {
           const renderMenuFor = (nodeId, wbPatch = {}) => {
             useWorkbench.setState({
               readOnly: false,
-              recordPresentation: false,
               switchingProject: false,
               menu: { kind: 'node', x: 100, y: 100, nodeId },
               ...wbPatch,
@@ -755,7 +747,6 @@ const harnessPromise = (async () => {
           const renderDrawerFor = (nodeId, wbPatch = {}) => {
             useWorkbench.setState({
               readOnly: false,
-              recordPresentation: false,
               switchingProject: false,
               ...wbPatch,
             });
@@ -854,10 +845,9 @@ test('sendReportCardToCanvas creates schema-compliant Composed View Node rendere
   assert.equal(out.presetNoSession.ok, true);
   assert.equal(out.presetNoSession.resolvedSessionId, null);
 
-  // Read-only / presentation / switching / missing-project guards do not mutate state
+  // Read-only / switching / missing-project guards do not mutate state
   for (const [label, expectedReason] of [
     ['readOnly', 'read-only'],
-    ['presentation', 'presentation'],
     ['switchingProject', 'switching-project'],
     ['noProject', 'no-project'],
   ]) {
@@ -907,7 +897,6 @@ test('sendSessionTurnToCanvas creates deduplicated Thought Node with dsh provena
 
   for (const [label, expectedReason] of [
     ['readOnly', 'read-only'],
-    ['presentation', 'presentation'],
     ['switchingProject', 'switching-project'],
     ['noProject', 'no-project'],
   ]) {
@@ -959,7 +948,6 @@ test('continueNodeInSessionMode aligns workspace and session ID while preserving
   for (const [label, expectedReason] of [
     ['archived', 'archived'],
     ['readOnly', 'read-only'],
-    ['presentation', 'presentation'],
     ['switchingProject', 'switching-project'],
   ]) {
     assert.equal(out.blockedStates[label].ok, false);
@@ -1038,7 +1026,6 @@ test('session-canvas-handoff supports injected workbenchStore and stageStore por
 
   let fakeState = {
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     source: 'project' as const,
     projectId: 'proj-injected',

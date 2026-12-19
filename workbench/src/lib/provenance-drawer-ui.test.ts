@@ -275,7 +275,6 @@ test('CanvasRightDrawer independently renders TurnProvenancePanel (input snapsho
           projectId: 'p-111-ui',
           projectName: 'Drawer Provenance Test',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           projectRecovery: null,
           nodes: graph.nodes,

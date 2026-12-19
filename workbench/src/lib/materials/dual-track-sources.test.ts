@@ -110,7 +110,6 @@ beforeEach(() => {
     projectId: 'p-dual-track',
     projectName: '双轨测试画布',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

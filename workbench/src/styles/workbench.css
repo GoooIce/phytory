@@ -2556,10 +2556,6 @@
     @apply rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted;
   }
 
-  .wb-presentation-exit {
-    @apply fixed right-4 top-4 z-40 cursor-pointer rounded-[var(--radius-control)] border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink shadow-md hover:bg-wash;
-  }
-
   /* ── Canvas Nodes & Overview Zoom-Tier Mathematical Contracts ───────────── */
   .wb-node {
     @apply relative flex flex-col rounded-[var(--radius-card)] border border-line bg-surface text-ink shadow-[0_1px_3px_rgba(24,24,27,0.04),0_6px_18px_rgba(24,24,27,0.04)];
@@ -7607,100 +7603,75 @@
     @apply mr-1.5 shrink-0 cursor-pointer rounded-[5px] border border-status-warn/40 bg-status-warn-tint px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-status-warn hover:border-status-warn hover:bg-status-warn-tint/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
-  /* ── ADR-0022 Workspace Report Stage Presentation Mode (演示态) ───────── */
-  .wb-shell.is-stage-presenting > .wb-header,
-  .wb-shell.is-stage-presenting > .wb-subnav,
-  .wb-shell.is-stage-presenting > .wb-navigation-scope {
+  /* ── ADR-0039 Exploration Stage Single-Card Fullscreen View (全屏查看) ─── */
+  .wb-shell.is-stage-fullscreen > .wb-header,
+  .wb-shell.is-stage-fullscreen > .wb-subnav,
+  .wb-shell.is-stage-fullscreen > .wb-navigation-scope {
     display: none;
   }
 
-  .wb-session-stage-shell.is-stage-presenting > .wb-session-chat-pane {
+  .wb-session-stage-shell.is-stage-fullscreen > .wb-session-chat-pane {
     display: none;
   }
 
-  .wb-report-stage.is-stage-presenting {
+  .wb-report-stage.is-stage-fullscreen {
     @apply gap-2.5 px-4 py-3;
   }
 
-  .wb-report-stage.is-stage-presenting > .wb-report-stage-bar,
-  .wb-report-stage.is-stage-presenting > .wb-report-stage-dict-panel,
-  .wb-report-stage.is-stage-presenting > .wb-report-replay-banner,
-  .wb-report-stage.is-stage-presenting > .wb-session-handoff-banner,
-  .wb-report-stage.is-stage-presenting > .wb-report-fallback-notices,
-  .wb-report-stage.is-stage-presenting > .wb-report-stage-unbound,
-  .wb-report-stage.is-stage-presenting > .wb-report-stage-kpi-band,
-  .wb-report-stage.is-stage-presenting [data-stage-dict-drawer-toggle] {
+  .wb-report-stage.is-stage-fullscreen > .wb-report-stage-bar,
+  .wb-report-stage.is-stage-fullscreen > .wb-report-stage-dict-panel,
+  .wb-report-stage.is-stage-fullscreen > .wb-report-replay-banner,
+  .wb-report-stage.is-stage-fullscreen > .wb-session-handoff-banner,
+  .wb-report-stage.is-stage-fullscreen > .wb-report-fallback-notices,
+  .wb-report-stage.is-stage-fullscreen > .wb-report-stage-unbound,
+  .wb-report-stage.is-stage-fullscreen > .wb-report-stage-kpi-band,
+  .wb-report-stage.is-stage-fullscreen [data-stage-dict-drawer-toggle] {
     display: none;
   }
 
-  .wb-report-stage.is-stage-presenting > .wb-report-shared-bar {
+  .wb-report-stage.is-stage-fullscreen > .wb-report-shared-bar {
     @apply gap-2 px-3 py-1.5;
   }
 
-  .wb-report-stage-present-btn {
-    @apply gap-1.5;
-  }
-
-  .wb-stage-presentation-bar {
+  .wb-stage-fullscreen-bar {
     @apply flex min-w-0 flex-none flex-wrap items-center justify-between gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
   }
 
-  .wb-stage-presentation-identity {
+  .wb-stage-fullscreen-identity {
     @apply flex min-w-0 flex-1 flex-wrap items-center gap-2.5;
   }
 
-  .wb-stage-presentation-title {
+  .wb-stage-fullscreen-title {
     @apply m-0 min-w-0 truncate text-[14px] font-semibold leading-snug tracking-[-0.01em] text-ink;
   }
 
-  .wb-stage-presentation-notice {
-    @apply inline-flex max-w-full shrink-0 items-center truncate rounded-full border border-status-warn/30 bg-status-warn-tint px-2.5 py-0.5 text-[11.5px] font-medium text-status-warn;
-  }
-
-  .wb-stage-presentation-actions {
+  .wb-stage-fullscreen-actions {
     @apply flex shrink-0 items-center gap-2;
   }
 
-  .wb-stage-presentation-exit-btn {
+  .wb-stage-fullscreen-exit-btn {
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
     @apply min-h-[28px] min-w-[28px] border-botanical-line bg-botanical-tint font-semibold text-botanical-hover hover:border-botanical/50 hover:bg-botanical-tint/80 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
   }
 
-  .wb-ledger-panel-shell {
-    @apply relative flex min-h-0 flex-1 flex-col;
-    height: 100%;
-  }
-
-  .wb-ledger-panel-shell.is-stage-presenting {
-    @apply gap-2 bg-paper px-3 py-2.5;
-  }
-
-  .wb-ledger-presentation-bar {
-    @apply shrink-0;
-  }
-
-  .wb-ledger-panel-body {
-    @apply relative flex min-h-0 flex-1 flex-col overflow-hidden;
-  }
-
-  .wb-report-focused.is-stage-presenting {
+  .wb-report-focused.is-stage-fullscreen {
     @apply min-h-0 flex-1 gap-0 overflow-hidden p-0;
   }
 
-  .wb-report-focused.is-stage-presenting > .wb-report-focused-head,
-  .wb-report-focused.is-stage-presenting > .wb-report-provenance-footer {
+  .wb-report-focused.is-stage-fullscreen > .wb-report-focused-head,
+  .wb-report-focused.is-stage-fullscreen > .wb-report-provenance-footer {
     display: none;
   }
 
-  .wb-report-focused.is-stage-presenting > .wb-report-filter-bar {
+  .wb-report-focused.is-stage-fullscreen > .wb-report-filter-bar {
     @apply rounded-none border-x-0 border-t-0 border-b border-line px-3.5 py-2;
   }
 
-  .wb-report-focused.is-stage-presenting > .wb-report-focused-body {
+  .wb-report-focused.is-stage-fullscreen > .wb-report-focused-body {
     @apply min-h-0 flex-1 gap-3 p-0;
   }
 
-  .wb-report-focused.is-stage-presenting > .wb-report-focused-body:not(:has(> .wb-isolated-domain-panel)) {
+  .wb-report-focused.is-stage-fullscreen > .wb-report-focused-body:not(:has(> .wb-isolated-domain-panel)) {
     @apply overflow-y-auto p-4;
   }
 
@@ -7870,67 +7841,8 @@
   }
 }
 
-/* Audience Export Dialog */
+/* ── TopBar T2: Single-Button Theme Popover, Compact Help/Exit & Canvas HUD Stats (ADR-0029 T2) ─ */
 @layer components {
-  dialog.wb-audience-export-dialog {
-    @apply m-auto w-[min(640px,calc(100vw-32px))] max-h-[86vh] overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-surface p-5 text-ink shadow-[0_16px_44px_rgba(24,24,27,0.18)];
-  }
-
-  dialog.wb-audience-export-dialog[open] {
-    @apply flex flex-col gap-3.5;
-  }
-
-  dialog.wb-audience-export-dialog:modal {
-    overscroll-behavior: contain;
-  }
-
-  dialog.wb-audience-export-dialog::backdrop {
-    overflow: hidden;
-    overscroll-behavior: contain;
-    background: rgba(24, 24, 27, 0.34);
-    backdrop-filter: blur(2px);
-  }
-
-  .wb-audience-export-head {
-    @apply flex flex-col gap-1.5 border-b border-line pb-3;
-  }
-
-  .wb-audience-export-title-group {
-    @apply flex flex-wrap items-center justify-between gap-2;
-  }
-
-  .wb-audience-export-title {
-    @apply m-0 text-[15px] font-semibold leading-snug tracking-[-0.015em] text-ink;
-  }
-
-  .wb-audience-export-sub {
-    @apply m-0 text-[12px] leading-relaxed text-ink-muted;
-  }
-
-  .wb-audience-export-section {
-    @apply flex flex-col gap-1.5;
-  }
-
-  .wb-audience-export-section-label {
-    @apply flex items-center justify-between gap-2 text-[12px] font-semibold text-ink;
-  }
-
-  .wb-audience-export-file-badge {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    @apply rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium text-ink-muted;
-  }
-
-  .wb-audience-export-payload-pre {
-    font-family: var(--font-mono);
-    @apply m-0 max-h-[220px] overflow-auto rounded-[var(--radius-control)] border border-line bg-paper p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-ink;
-  }
-
-  .wb-audience-export-actions {
-    @apply mt-1 flex items-center justify-end gap-2 border-t border-line pt-3;
-  }
-
-  /* ── TopBar T2: Single-Button Theme Popover, Compact Help/Exit & Canvas HUD Stats (ADR-0029 T2) ─ */
   .wb-theme-popover-wrap {
     @apply relative inline-flex shrink-0 items-center;
   }

@@ -216,7 +216,7 @@ export interface IsolatedPanelInitPayload {
   readOnly: true;
   focused?: true;
   compact?: boolean;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   workspaceId?: string;
   assetBases?: ConfinedAssetBases;
 }

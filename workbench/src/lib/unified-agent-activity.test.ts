@@ -338,7 +338,6 @@ import { emptyHistory } from './history.ts';
             projectId: 'proj-1',
             projectName: '测试画布',
             readOnly: false,
-            recordPresentation: false,
             history: emptyHistory(),
           });
 

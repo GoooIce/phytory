@@ -12,12 +12,6 @@ import {
   createInMemoryHostEnvironmentPort,
   type OpenImportMaterialsEventDetail,
 } from './host-environment-port.ts';
-import {
-  createPresentationModeStore,
-  createWorkbenchPanelCoordinator,
-} from './isolated-panel-coordinator.ts';
-import { createSessionStageStore, stageWorkspaceKey } from './session-stage-store.ts';
-import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
 import { PROJECT_KEY_PREFIX, type WorkbenchNode } from './model.ts';
 import { applyCanvasCameraInit } from '../canvas/CanvasRoute.tsx';
 import { useWorkbench } from '../store.ts';
@@ -32,7 +26,6 @@ function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
     projectName: 'Test Canvas',
     projectRecovery: null,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -88,46 +81,40 @@ function makeFakeDesktopMenuBridge() {
   };
 }
 
-test('computeDesktopMenuState derives all 8 fields including canWriteGraph, hasActiveCanvas, and dual presentations', () => {
-  const presentationStore = createPresentationModeStore();
+test('computeDesktopMenuState derives all 6 canonical fields including canWriteCanvas and hasActiveCanvas', () => {
   resetWorkbenchForMenuTest({
     locale: 'en',
     route: 'canvas',
-    readOnly: false,
-    recordPresentation: true,
+    readOnly: true,
     sidebarCollapsed: true,
   });
 
-  const canvasSnap = computeDesktopMenuState(useWorkbench.getState(), presentationStore.getSnapshot());
+  const canvasSnap = computeDesktopMenuState(useWorkbench.getState());
   assert.deepEqual(canvasSnap, {
     locale: 'en',
     route: 'canvas',
-    readOnly: false,
-    recordPresentation: true,
-    stagePresentation: false,
+    readOnly: true,
     hasActiveCanvas: true,
-    canWriteCanvas: false, // recordPresentation locks canWriteGraph
+    canWriteCanvas: false,
     sidebarCollapsed: true,
   });
-  assert.equal('presentation' in canvasSnap, false);
+  assert.equal('recordPresentation' in canvasSnap, false);
+  assert.equal('stagePresentation' in canvasSnap, false);
 
   // projectRecovery disables hasActiveCanvas and canWriteCanvas
   resetWorkbenchForMenuTest({ projectRecovery: 'unreadable' });
-  const recoverySnap = computeDesktopMenuState(useWorkbench.getState(), presentationStore.getSnapshot());
+  const recoverySnap = computeDesktopMenuState(useWorkbench.getState());
   assert.equal(recoverySnap.hasActiveCanvas, false);
   assert.equal(recoverySnap.canWriteCanvas, false);
 
-  // Session Mode + Stage Presentation Mode (ADR-0022)
-  resetWorkbenchForMenuTest({ route: 'session', sessionModeWorkspaceId: 'ws-1', recordPresentation: false });
-  presentationStore.enterStage('ws-1', 'report-1');
-  const stageSnap = computeDesktopMenuState(useWorkbench.getState(), presentationStore.getSnapshot());
+  // Session Mode snapshot
+  resetWorkbenchForMenuTest({ route: 'session', sessionModeWorkspaceId: 'ws-1', readOnly: false });
+  const stageSnap = computeDesktopMenuState(useWorkbench.getState());
   assert.equal(stageSnap.route, 'session');
-  assert.equal(stageSnap.stagePresentation, true);
-  assert.equal(stageSnap.recordPresentation, false);
+  assert.equal(stageSnap.canWriteCanvas, true);
 });
 
 test('controller publishes deduplicated menuState and recovers unmounted workbench panel via openWorkbench()', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let workbenchActive = false;
@@ -138,7 +125,6 @@ test('controller publishes deduplicated menuState and recovers unmounted workben
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => workbenchActive,
       openWorkbench: () => {
@@ -187,7 +173,6 @@ test('controller publishes deduplicated menuState and recovers unmounted workben
 });
 
 test('controller silently suppresses navigation and creation commands when a blocking modal <dialog open> is active', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let modalOpen = true;
@@ -200,7 +185,6 @@ test('controller silently suppresses navigation and creation commands when a blo
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       openWorkbench: () => { openWorkbenchCalls += 1; },
       createSessionInScope: async () => { createSessionCalls += 1; return 'sess-1'; },
@@ -233,7 +217,6 @@ test('controller silently suppresses navigation and creation commands when a blo
 });
 
 test('controller default modal guard inspects light DOM and workbench ShadowRoot for <dialog open>', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   resetWorkbenchForMenuTest({ route: 'canvas' });
@@ -254,7 +237,6 @@ test('controller default modal guard inspects light DOM and workbench ShadowRoot
     const controller = createDesktopMenuController({
       env,
       store: useWorkbench,
-      presentationStore,
       hostAdapter: { openWorkbench: () => {} },
     });
     assert.equal(await controller.handleCommand('open-settings'), false);
@@ -273,7 +255,6 @@ test('controller default modal guard inspects light DOM and workbench ShadowRoot
 });
 
 test('controller enforces readOnly blocking and workspace scope inheritance on new-canvas, new-session, switch-session-mode, and open-settings', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
 
@@ -283,7 +264,6 @@ test('controller enforces readOnly blocking and workspace scope inheritance on n
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       openWorkbench: () => {},
       createSessionInScope: async (opts) => {
@@ -363,7 +343,6 @@ function makeTestCanvasNode(id: string): WorkbenchNode {
 }
 
 test('undo/redo mutates canvas graph history only on active writable Canvas Mode with non-editable non-iframe focus, otherwise delegates to native webContents fallback', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let workbenchActive = true;
@@ -374,7 +353,6 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
     resetWorkbenchForMenuTest({
       route: 'canvas',
       readOnly: false,
-      recordPresentation: false,
       nodes: [nodeA],
       edges: [],
       history: recordHistory(emptyHistory(), { nodes: [], edges: [] }),
@@ -401,7 +379,6 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
     const controller = createDesktopMenuController({
       env,
       store: useWorkbench,
-      presentationStore,
       hostAdapter: {
         isWorkbenchPanelActive: () => workbenchActive,
         openWorkbench: () => { openWorkbenchCalls += 1; },
@@ -501,10 +478,9 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
     assert.equal(openWorkbenchCalls, 0);
     workbenchActive = true;
 
-    // 7. Canvas write-locked states (readOnly, recordPresentation, projectRecovery) -> native fallback
+    // 7. Canvas write-locked states (readOnly, projectRecovery) -> native fallback
     for (const lockedOverrides of [
       { readOnly: true },
-      { recordPresentation: true },
       { projectRecovery: 'unreadable' },
     ]) {
       seedUndoableCanvas(lockedOverrides);
@@ -523,7 +499,6 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
 });
 
 test('quick-search reuses single cross-mode semantics (Canvas quick search vs sidebar search) and suppresses on blocking modal', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let workbenchActive = true;
@@ -551,7 +526,6 @@ test('quick-search reuses single cross-mode semantics (Canvas quick search vs si
     const controller = createDesktopMenuController({
       env,
       store: useWorkbench,
-      presentationStore,
       hostAdapter: {
         isWorkbenchPanelActive: () => workbenchActive,
         openWorkbench: () => { openWorkbenchCalls += 1; },
@@ -605,8 +579,7 @@ test('quick-search reuses single cross-mode semantics (Canvas quick search vs si
   }
 });
 
-test('toggle-sidebar calls hostAdapter.toggleSidebar and blocks during stagePresentation, recordPresentation, or blocking modal', async () => {
-  const presentationStore = createPresentationModeStore();
+test('toggle-sidebar calls hostAdapter.toggleSidebar across routes and blocks only on blocking modal', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let toggleCalls = 0;
@@ -616,7 +589,6 @@ test('toggle-sidebar calls hostAdapter.toggleSidebar and blocks during stagePres
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => false,
       openWorkbench: () => { openWorkbenchCalls += 1; },
@@ -627,35 +599,21 @@ test('toggle-sidebar calls hostAdapter.toggleSidebar and blocks during stagePres
 
   // 1. Normal Canvas/Session/Settings routes toggle sidebar without forcing openWorkbench()
   for (const route of ['canvas', 'session', 'aux'] as const) {
-    resetWorkbenchForMenuTest({ route, recordPresentation: false });
-    presentationStore.reset();
+    resetWorkbenchForMenuTest({ route });
     const before = toggleCalls;
     assert.equal(await controller.handleCommand('toggle-sidebar'), true);
     assert.equal(toggleCalls, before + 1);
   }
   assert.equal(openWorkbenchCalls, 0);
 
-  // 2. Guarded during recordPresentation (Canvas Read-Only Presentation)
-  resetWorkbenchForMenuTest({ route: 'canvas', recordPresentation: true });
-  assert.equal(await controller.handleCommand('toggle-sidebar'), false);
-  assert.equal(toggleCalls, 3);
-
-  // 3. Guarded during ADR-0022 stagePresentation (Session Mode)
-  resetWorkbenchForMenuTest({ route: 'session', sessionModeWorkspaceId: 'ws-1', recordPresentation: false });
-  presentationStore.enterStage('ws-1', 'report-1');
-  assert.equal(await controller.handleCommand('toggle-sidebar'), false);
-  assert.equal(toggleCalls, 3);
-  presentationStore.reset();
-
-  // 4. Suppressed during blocking modal <dialog open>
-  resetWorkbenchForMenuTest({ route: 'canvas', recordPresentation: false });
+  // 2. Suppressed during blocking modal <dialog open>
+  resetWorkbenchForMenuTest({ route: 'canvas' });
   modalOpen = true;
   assert.equal(await controller.handleCommand('toggle-sidebar'), false);
   assert.equal(toggleCalls, 3);
 });
 
 test('fit-canvas-view fits viewport only on Canvas Mode and respects blocking modals', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let openWorkbenchCalls = 0;
@@ -664,7 +622,6 @@ test('fit-canvas-view fits viewport only on Canvas Mode and respects blocking mo
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => false,
       openWorkbench: () => { openWorkbenchCalls += 1; },
@@ -693,105 +650,26 @@ test('fit-canvas-view fits viewport only on Canvas Mode and respects blocking mo
   assert.equal(useWorkbench.getState().fitRequest, 6);
 });
 
-test('toggle-presentation independently toggles Canvas recordPresentation (with fit on enter) vs Session/Extension ADR-0022 Presentation Mode, and disables on Settings', async () => {
-  const presentationStore = createPresentationModeStore();
-  const stageStore = createSessionStageStore();
-  const panelCoordinator = createWorkbenchPanelCoordinator({
-    workbenchStore: useWorkbench,
-    stageStore,
-    presentationStore,
-  });
+test('retired toggle-presentation command is rejected across all routes', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
-  let modalOpen = false;
-  let openWorkbenchCalls = 0;
-
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
-    panelCoordinator,
-    hostAdapter: {
-      openWorkbench: () => { openWorkbenchCalls += 1; },
-    },
-    hasOpenModal: () => modalOpen,
+    hasOpenModal: () => false,
   });
 
-  const stop = controller.start();
-  try {
-    // 1. Canvas Mode: toggles recordPresentation and calls requestFit() on enter only
-    resetWorkbenchForMenuTest({ route: 'canvas', recordPresentation: false, fitRequest: 2 });
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(useWorkbench.getState().recordPresentation, true);
-    assert.equal(useWorkbench.getState().fitRequest, 3);
-    assert.equal(presentationStore.getSnapshot().active, false);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.recordPresentation, true);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, false);
-    assert.equal(openWorkbenchCalls, 1);
-
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-    assert.equal(useWorkbench.getState().fitRequest, 3, 'exiting recordPresentation must not trigger extra fit');
-    assert.equal(fakeMenu.syncedStates.at(-1)?.recordPresentation, false);
-
-    // Works on read-only canvas snapshot
-    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, recordPresentation: false, fitRequest: 3 });
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(useWorkbench.getState().recordPresentation, true);
-    assert.equal(useWorkbench.getState().fitRequest, 4);
-    useWorkbench.getState().setRecordPresentation(false);
-
-    // 2. Session Mode: respects empty-stage guard before entering ADR-0022 Stage Presentation Mode
-    resetWorkbenchForMenuTest({ route: 'session', sessionModeWorkspaceId: 'ws-stage', recordPresentation: false });
-    assert.equal(await controller.handleCommand('toggle-presentation'), false, 'empty stage must refuse Stage Presentation entry');
-    assert.equal(presentationStore.getSnapshot().active, false);
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-
-    // Populate a ready report card on ws-stage -> enter and exit Stage Presentation Mode
-    const wsKey = stageWorkspaceKey('ws-stage');
-    const slice = createEmptyWorkspaceStageSlice();
-    slice.cards = [
-      {
-        id: 'report-1',
-        title: 'Summary Report',
-        category: 'summary',
-        source: 'builtin',
-        status: 'ready',
-        activeFilters: {},
-      } as unknown as (typeof slice.cards)[number],
-    ];
-    stageStore.setState({ byWorkspace: { [wsKey]: slice } });
-
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(presentationStore.getSnapshot().active, true);
-    assert.equal(presentationStore.getSnapshot().kind, 'stage');
-    assert.equal(presentationStore.getSnapshot().reportId, 'report-1');
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, true);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.recordPresentation, false);
-
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(presentationStore.getSnapshot().active, false);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, false);
-
-    // 3. Settings (aux) route -> disabled
-    resetWorkbenchForMenuTest({ route: 'aux', recordPresentation: false });
-    assert.equal(await controller.handleCommand('toggle-presentation'), false);
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-    assert.equal(presentationStore.getSnapshot().active, false);
-
-    // 4. Blocking modal suppresses toggle-presentation
-    resetWorkbenchForMenuTest({ route: 'canvas', recordPresentation: false });
-    modalOpen = true;
-    assert.equal(await controller.handleCommand('toggle-presentation'), false);
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-  } finally {
-    stop();
+  for (const route of ['canvas', 'session', 'aux'] as const) {
+    resetWorkbenchForMenuTest({ route });
+    assert.equal(
+      await controller.handleCommand('toggle-presentation' as unknown as DesktopMenuCommandId),
+      false,
+      `retired toggle-presentation must be rejected on ${route}`,
+    );
   }
 });
 
 test('controller gates import-reference-sources strictly to writable active Canvas Mode and suppresses when blocked', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   const emitted: OpenImportMaterialsEventDetail[] = [];
@@ -804,7 +682,6 @@ test('controller gates import-reference-sources strictly to writable active Canv
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => workbenchActive,
       openWorkbench: () => {
@@ -817,7 +694,7 @@ test('controller gates import-reference-sources strictly to writable active Canv
 
   try {
     // Writable active Canvas Mode emits typed import-materials event
-    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, recordPresentation: false });
+    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false });
     assert.equal(await controller.handleCommand('import-reference-sources'), true);
     assert.deepEqual(emitted, [{ position: { x: 160, y: 120 } }]);
     assert.equal(openWorkbenchCalls, 0);
@@ -836,10 +713,9 @@ test('controller gates import-reference-sources strictly to writable active Canv
     assert.equal(openWorkbenchCalls, 0);
     workbenchActive = true;
 
-    // Read-only, recordPresentation, projectRecovery, not-ready, and open modal all block
+    // Read-only, projectRecovery, not-ready, and open modal all block
     for (const overrides of [
       { readOnly: true, source: 'share' },
-      { recordPresentation: true },
       { projectRecovery: 'unreadable' },
       { ready: false },
     ]) {
@@ -858,7 +734,6 @@ test('controller gates import-reference-sources strictly to writable active Canv
 });
 
 test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and gates sensitive paths behind workbench requestConfirm', async () => {
-  const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const cleanNodes: WorkbenchNode[] = [
     {
@@ -886,7 +761,6 @@ test('controller handles export-canvas-json and export-canvas-html across routes
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => workbenchActive,
       openWorkbench: () => {
@@ -1007,8 +881,7 @@ test('controller handles export-canvas-json and export-canvas-html across routes
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
 });
 
-test('unmounted fit-canvas-view and canvas toggle-presentation preserve unhandled fitRequest across CanvasRoute mount/init without re-fitting on unrelated remounts', async () => {
-  const presentationStore = createPresentationModeStore();
+test('unmounted fit-canvas-view preserves unhandled fitRequest across CanvasRoute mount/init without re-fitting on unrelated remounts', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
   let workbenchActive = false;
@@ -1017,7 +890,6 @@ test('unmounted fit-canvas-view and canvas toggle-presentation preserve unhandle
   const controller = createDesktopMenuController({
     env,
     store: useWorkbench,
-    presentationStore,
     hostAdapter: {
       isWorkbenchPanelActive: () => workbenchActive,
       openWorkbench: () => {
@@ -1032,7 +904,6 @@ test('unmounted fit-canvas-view and canvas toggle-presentation preserve unhandle
   resetWorkbenchForMenuTest({
     route: 'canvas',
     restoredViewport: true,
-    recordPresentation: false,
     fitRequest: 5,
     fitHandledNonce: 5,
   });
@@ -1066,39 +937,7 @@ test('unmounted fit-canvas-view and canvas toggle-presentation preserve unhandle
   assert.equal(fitCalls, 1, 'already-handled fitRequest must not re-fire on unrelated remount');
   assert.equal(cameraReadyCalls, 1);
 
-  // 2. Trigger canvas toggle-presentation (entering recordPresentation) while unmounted
-  workbenchActive = false;
-  assert.equal(await controller.handleCommand('toggle-presentation'), true);
-  assert.equal(openWorkbenchCalls, 2);
-  assert.equal(useWorkbench.getState().recordPresentation, true);
-  assert.equal(useWorkbench.getState().fitRequest, 7);
-  assert.equal(useWorkbench.getState().fitHandledNonce, 6);
-
-  applyCanvasCameraInit({
-    state: useWorkbench.getState(),
-    restoredViewport: true,
-    markFitHandled: useWorkbench.getState().markFitHandled,
-    fitAll: () => { fitCalls += 1; },
-    setCameraReady: () => { cameraReadyCalls += 1; },
-  });
-  assert.equal(fitCalls, 2, 'pending pre-mount recordPresentation fit must execute on CanvasRoute init');
-  assert.equal(useWorkbench.getState().fitHandledNonce, 7);
-
   // markFitHandled is monotonic and ignores older nonces
   useWorkbench.getState().markFitHandled(2);
-  assert.equal(useWorkbench.getState().fitHandledNonce, 7);
-
-  // Exiting recordPresentation leaves no pending fit, so subsequent remount keeps restoredViewport
-  assert.equal(await controller.handleCommand('toggle-presentation'), true);
-  assert.equal(useWorkbench.getState().recordPresentation, false);
-  assert.equal(useWorkbench.getState().fitRequest, 7);
-  applyCanvasCameraInit({
-    state: useWorkbench.getState(),
-    restoredViewport: true,
-    markFitHandled: useWorkbench.getState().markFitHandled,
-    fitAll: () => { fitCalls += 1; },
-    setCameraReady: () => { cameraReadyCalls += 1; },
-  });
-  assert.equal(fitCalls, 2);
-  assert.equal(cameraReadyCalls, 2);
+  assert.equal(useWorkbench.getState().fitHandledNonce, 6);
 });

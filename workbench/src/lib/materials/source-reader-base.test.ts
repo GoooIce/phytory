@@ -82,7 +82,6 @@ beforeEach(() => {
     projectId: 'p-reader-base',
     projectName: '阅读器底座测试',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-reader',
@@ -326,7 +325,6 @@ test('SSR UI contracts: light summary cards, single-instance Source Reader drawe
           source: 'project',
           projectId: 'p-ssr',
           readOnly: false,
-          recordPresentation: false,
         });
         const wrap = (el: React.ReactElement) => renderToString(React.createElement(ReactFlowProvider, null, el));
 

@@ -66,7 +66,6 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
-  'toggle-presentation',
 ]);
 
 export const DESKTOP_MENU_LOCALES = Object.freeze(['zh', 'en']);
@@ -77,8 +76,6 @@ export const DESKTOP_MENU_STATE_KEYS = Object.freeze([
   'locale',
   'route',
   'readOnly',
-  'recordPresentation',
-  'stagePresentation',
   'hasActiveCanvas',
   'canWriteCanvas',
   'sidebarCollapsed',
@@ -88,8 +85,6 @@ export const DEFAULT_DESKTOP_MENU_STATE = Object.freeze({
   locale: 'zh',
   route: 'canvas',
   readOnly: false,
-  recordPresentation: false,
-  stagePresentation: false,
   hasActiveCanvas: false,
   canWriteCanvas: false,
   sidebarCollapsed: false,
@@ -207,8 +202,6 @@ export function isValidDesktopMenuState(value) {
     isValidDesktopMenuLocale(value.locale) &&
     isValidDesktopMenuRoute(value.route) &&
     typeof value.readOnly === 'boolean' &&
-    typeof value.recordPresentation === 'boolean' &&
-    typeof value.stagePresentation === 'boolean' &&
     typeof value.hasActiveCanvas === 'boolean' &&
     typeof value.canWriteCanvas === 'boolean' &&
     typeof value.sidebarCollapsed === 'boolean'
@@ -221,8 +214,6 @@ export function parseDesktopMenuState(value) {
     locale: value.locale,
     route: value.route,
     readOnly: value.readOnly,
-    recordPresentation: value.recordPresentation,
-    stagePresentation: value.stagePresentation,
     hasActiveCanvas: value.hasActiveCanvas,
     canWriteCanvas: value.canWriteCanvas,
     sidebarCollapsed: value.sidebarCollapsed,
@@ -239,8 +230,8 @@ export function areDesktopMenuStatesEqual(a, b) {
 }
 
 /**
- * Derive dynamic enablement and check states for all 14 allowlisted workbench
- * commands from `{ surface, menuState }` (ADR-0031 §3–§4, ADR-0034, ADR-0035).
+ * Derive dynamic enablement and check states for all 13 allowlisted workbench
+ * commands from `{ surface, menuState }` (ADR-0031 §3–§4, ADR-0034, ADR-0035, ADR-0039).
  *
  * Shared single source of truth for Electron main menu builders and the
  * renderer desktop menu command controller.
@@ -250,11 +241,8 @@ export function resolveDesktopMenuEnablement(options = {}) {
   const isApp = opts.surface === undefined ? true : opts.surface === 'app';
   const state = parseDesktopMenuState(opts.menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
   const effectiveReadOnly = state.readOnly;
-  const presenting = state.stagePresentation || state.recordPresentation;
   const isCanvas = state.route === 'canvas';
   const isSession = state.route === 'session';
-  const isAux = state.route === 'aux';
-  const presentationKind = isCanvas ? 'canvas-record' : isAux ? 'none' : 'stage';
 
   const commands = Object.freeze({
     'new-canvas': isApp && !effectiveReadOnly,
@@ -262,34 +250,27 @@ export function resolveDesktopMenuEnablement(options = {}) {
     'import-reference-sources': isApp
       && isCanvas
       && state.canWriteCanvas
-      && !state.readOnly
-      && !state.recordPresentation,
+      && !state.readOnly,
     'export-canvas-json': isApp && state.hasActiveCanvas,
     'export-canvas-html': isApp && state.hasActiveCanvas,
     'open-settings': isApp && !effectiveReadOnly,
     undo: isApp,
     redo: isApp,
     'quick-search': isApp,
-    'toggle-sidebar': isApp && !presenting,
+    'toggle-sidebar': isApp,
     'switch-canvas-mode': isApp,
     'switch-session-mode': isApp && !effectiveReadOnly,
     'fit-canvas-view': isApp && isCanvas,
-    'toggle-presentation': isApp && !isAux,
   });
 
   const checked = Object.freeze({
     canvasMode: isApp && isCanvas,
     sessionMode: isApp && isSession,
-    presentation: isApp && !isAux
-      ? (isCanvas ? state.recordPresentation : state.stagePresentation)
-      : false,
   });
 
   return Object.freeze({
     isApp,
     effectiveReadOnly,
-    presenting,
-    presentationKind,
     commands,
     checked,
   });

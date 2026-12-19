@@ -282,7 +282,6 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       source: 'project',
       projectId: 'proj-gen',
       switchingProject: false,
@@ -346,7 +345,6 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       source: prevState.source,
       projectId: prevState.projectId,
       switchingProject: prevState.switchingProject,
@@ -393,7 +391,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       sessionModeWorkspaceId: wsId,
@@ -507,7 +504,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
@@ -516,7 +512,7 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
   }
 });
 
-test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce readOnly/presentationMode gates, honor onSurfaceIntent, and target explicit workspaceId', async () => {
+test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface keep controls enabled in fullscreenMode, hide chat row hints, honor readOnly, and target explicit workspaceId', async () => {
   const {
     ReportStageBlocksSurface,
     ReportStageCard,
@@ -553,7 +549,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       sessionModeWorkspaceId: activeWsId,
@@ -581,17 +576,32 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
     );
 
-    // 2. ReportFocusedView in presentationMode disables @PrefillFollowup while keeping local @Set enabled
-    const focusedPresentationHtml = await renderWithLiveStores(
+    // 2. ReportFocusedView in fullscreenMode keeps interactive controls (@PrefillFollowup & @Set) enabled (ADR-0039)
+    //    and hides chat-only row selection hints/checkboxes on tables.
+    const focusedFullscreenHtml = await renderWithLiveStores(
       React.createElement(ReportFocusedView, {
-        card,
+        card: {
+          ...card,
+          blocks: [
+            ...(card.blocks ?? []),
+            {
+              id: 'tbl-fs',
+              kind: 'table',
+              title: '明细表',
+              payload: {
+                columns: ['ID'],
+                rows: [{ ID: 'R-1' }],
+              },
+            },
+          ],
+        },
         pinned: false,
         cited: false,
         activeFilters: {},
         sharedFilters: {},
-        selectedRows: [],
+        selectedRows: [0],
         workspaceId: explicitWsId,
-        presentationMode: true,
+        fullscreenMode: true,
         locale: 'zh',
         onBack: () => {},
         onTogglePin: () => {},
@@ -603,36 +613,37 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       }),
     );
     assert.match(
-      focusedPresentationHtml,
-      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+      focusedFullscreenHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+      'ReportFocusedView in fullscreenMode must keep @PrefillFollowup enabled',
     );
     assert.match(
-      focusedPresentationHtml,
+      focusedFullscreenHtml,
       /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切换视图<\/button>/,
     );
+    assert.doesNotMatch(
+      focusedFullscreenHtml,
+      /点击行可勾选用于追问|已选 \d+ 行用于追问|wb-report-table-check/,
+      'ReportFocusedView in fullscreenMode must hide chat follow-up row selection hints and checkboxes',
+    );
 
-    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation gates
-    for (const lockPatch of [
-      { readOnly: true, recordPresentation: false },
-      { readOnly: false, recordPresentation: true },
-    ]) {
-      useWorkbench.setState(lockPatch);
-      const lockedHtml = await renderWithLiveStores(
-        React.createElement(ReportStageBlocksSurface, {
-          cardId: card.id,
-          blocks: card.blocks ?? [],
-          workspaceId: explicitWsId,
-          locale: 'zh',
-        }),
-      );
-      assert.match(
-        lockedHtml,
-        /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
-      );
-    }
+    // 3. ReportStageBlocksSurface respects store readOnly gate
+    useWorkbench.setState({ readOnly: true });
+    const lockedHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: card.id,
+        blocks: card.blocks ?? [],
+        workspaceId: explicitWsId,
+        locale: 'zh',
+      }),
+    );
+    assert.match(
+      lockedHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+    );
 
     // 4. Intent dispatcher resolves workspaceId ?? activeWsId, honors onSurfaceIntent, and blocks when readOnly
-    useWorkbench.setState({ readOnly: false, recordPresentation: false });
+    useWorkbench.setState({ readOnly: false });
     const dispatched = dispatchReportStageSurfaceIntent(
       { type: 'prefill_followup', prompt: '/wayfinder 比较三条候选路径' },
       {
@@ -681,7 +692,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
@@ -721,7 +731,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'project',
@@ -781,11 +790,10 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       'expected provenance edge from Composed View to spawned Thought Node draft',
     );
 
-    // 3. Strictly disabled & blocked under readOnly, recordPresentation, and archived
+    // 3. Strictly disabled & blocked under readOnly and archived
     const countBeforeLocks = useWorkbench.getState().nodes.length;
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true }],
+      ['readOnly', { readOnly: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedHtml = await renderWithLiveStores(
@@ -817,7 +825,7 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
     }
 
     // Archived composed node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false });
+    useWorkbench.setState({ readOnly: false });
     const archivedData = { ...composedNode.data, archived: true };
     const archivedHtml = await renderWithLiveStores(
       React.createElement(
@@ -844,7 +852,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
       source: prevState.source,
@@ -901,7 +908,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'project',
@@ -956,10 +962,9 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       );
     }
 
-    // 3. Strictly gated under readOnly, recordPresentation, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
+    // 3. Strictly gated under readOnly and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true }],
+      ['readOnly', { readOnly: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedDrawerHtml = await renderWithLiveStores(
@@ -1014,7 +1019,7 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
     }
 
     // Archived thought node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false });
+    useWorkbench.setState({ readOnly: false });
     const archivedNode = { ...thoughtNode, data: { ...thoughtNode.data, archived: true } };
     useWorkbench.setState({ nodes: [archivedNode] });
     const archivedDrawerHtml = await renderWithLiveStores(
@@ -1036,7 +1041,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
       source: prevState.source,
@@ -1047,17 +1051,16 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
   }
 });
 
-test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage presentationMode, and Canvas recordPresentation does NOT block read-only @StageAction/@CiteEntity in Session Mode', async () => {
+test('WorkspaceReportStage & ReportStageCard keep interactive controls enabled in fullscreenMode and enforce global readOnly/switchingProject/projectRecovery gates', async () => {
   const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
   const {
-    ReportStageBlocksSurface,
     ReportStageCard,
     dispatchReportStageSurfaceIntent,
   } = await import('../session/ReportStageCard.tsx');
-  const { SessionChatPane, applySessionChatGenerativeIntent } = await import('../session/SessionChatPane.tsx');
+  const { applySessionChatGenerativeIntent } = await import('../session/SessionChatPane.tsx');
   const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
   const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
-  const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
+  const { setSessionComposerDraft } = await import('./session-draft-store.ts');
   const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
   const { workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
   const { useWorkbench } = await import('../store.ts');
@@ -1096,7 +1099,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       sessionModeWorkspaceId: wsId,
@@ -1114,13 +1116,13 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       ingestStageEvents: false,
     });
 
-    // 1. ReportStageCard directly in presentationMode disables @PrefillFollowup while keeping local @Set enabled
-    const cardPresHtml = await renderWithLiveStores(
+    // 1. ReportStageCard directly in fullscreenMode keeps both @PrefillFollowup and local @Set enabled (ADR-0039)
+    const cardFullscreenHtml = await renderWithLiveStores(
       React.createElement(ReportStageCard, {
         card,
         pinned: false,
         cited: false,
-        presentationMode: true,
+        fullscreenMode: true,
         workspaceId: wsId,
         locale: 'zh',
         onFocus: () => {},
@@ -1131,20 +1133,20 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       }),
     );
     assert.match(
-      cardPresHtml,
-      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
-      'ReportStageCard in presentationMode must disable @PrefillFollowup',
+      cardFullscreenHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'ReportStageCard in fullscreenMode must keep @PrefillFollowup enabled',
     );
     assert.match(
-      cardPresHtml,
+      cardFullscreenHtml,
       /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">本地切换<\/button>/,
-      'ReportStageCard in presentationMode must keep local @Set enabled',
+      'ReportStageCard in fullscreenMode must keep local @Set enabled',
     );
 
-    // 2. WorkspaceReportStage grid view in Stage Presentation Mode passes presentationMode down to grid cards
-    workbenchPanelCoordinator.enterStagePresentation(wsId, { reportId: null, notice: '演示中' });
+    // 2. WorkspaceReportStage grid view in Stage Fullscreen keeps data-stage-fullscreen="on" and interactive controls enabled
+    workbenchPanelCoordinator.enterStageFullscreen(wsId, { reportId: null });
     useSessionStageStore.getState().focusReport(wsId, null);
-    const stageGridPresHtml = await renderWithLiveStores(
+    const stageGridFullscreenHtml = await renderWithLiveStores(
       React.createElement(WorkspaceReportStage, {
         workspaceId: wsId,
         locale: 'zh',
@@ -1154,74 +1156,22 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
         onEnterCanvasMode: () => {},
       }),
     );
-    assert.match(stageGridPresHtml, /data-stage-presentation="on"/);
-    assert.match(stageGridPresHtml, /data-report-stage-grid=""/);
+    assert.match(stageGridFullscreenHtml, /data-stage-fullscreen="on"/);
+    assert.match(stageGridFullscreenHtml, /data-report-stage-grid=""/);
     assert.match(
-      stageGridPresHtml,
-      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
-      'WorkspaceReportStage grid view in presentationMode must disable @PrefillFollowup on grid ReportStageCards',
+      stageGridFullscreenHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'WorkspaceReportStage grid view in fullscreenMode must keep @PrefillFollowup enabled on grid ReportStageCards',
     );
-    workbenchPanelCoordinator.exitPresentation();
+    workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
 
-    // 3. Canvas-only recordPresentation=true does NOT break read-only @StageAction / @CiteEntity in Session Mode,
-    //    while still disabling & blocking @PrefillFollowup!
+    // 3. Normal writable Session Mode dispatches @StageAction, @CiteEntity, and @PrefillFollowup cleanly
     useWorkbench.setState({
       readOnly: false,
-      recordPresentation: true,
       switchingProject: false,
       projectRecovery: null,
     });
 
-    const stageRecPresHtml = await renderWithLiveStores(
-      React.createElement(ReportStageBlocksSurface, {
-        cardId: card.id,
-        blocks: card.blocks ?? [],
-        workspaceId: wsId,
-        locale: 'zh',
-      }),
-    );
-    assert.match(
-      stageRecPresHtml,
-      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切到聚焦视图<\/button>/,
-      'Canvas recordPresentation must NOT disable read-only @StageAction in ReportStageBlocksSurface',
-    );
-    assert.match(
-      stageRecPresHtml,
-      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本<\/button>/,
-      'Canvas recordPresentation must NOT disable read-only @CiteEntity in ReportStageBlocksSurface',
-    );
-    assert.match(
-      stageRecPresHtml,
-      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
-      'recordPresentation must still disable @PrefillFollowup in ReportStageBlocksSurface',
-    );
-
-    const chatRecPresHtml = await renderWithLiveStores(
-      React.createElement(SessionChatPane, {
-        workspaceId: wsId,
-        sessionId,
-        locale: 'zh',
-        onSelectSession: () => {},
-        onSendTurnToCanvas: () => {},
-      }),
-    );
-    assert.match(
-      chatRecPresHtml,
-      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切到聚焦视图<\/button>/,
-      'Canvas recordPresentation must NOT disable read-only @StageAction in SessionChatPane',
-    );
-    assert.match(
-      chatRecPresHtml,
-      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本<\/button>/,
-      'Canvas recordPresentation must NOT disable read-only @CiteEntity in SessionChatPane',
-    );
-    assert.match(
-      chatRecPresHtml,
-      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
-      'recordPresentation must still disable @PrefillFollowup in SessionChatPane',
-    );
-
-    // Dispatchers: @StageAction & @CiteEntity succeed under recordPresentation=true; @PrefillFollowup is blocked
     const stageActionRes = dispatchReportStageSurfaceIntent(
       { type: 'stage_action', actionName: 'focus_report', params: { reportId: card.id } },
       { cardId: card.id, workspaceId: wsId, readOnly: false },
@@ -1254,28 +1204,11 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       ),
     );
 
-    const blockedStagePrefill = dispatchReportStageSurfaceIntent(
-      { type: 'prefill_followup', prompt: '/wayfinder 不得写入' },
-      { cardId: card.id, workspaceId: wsId, readOnly: false },
-    );
-    assert.equal(blockedStagePrefill, 'blocked');
-    assert.equal(
-      useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.composerPrefillDraft ?? null,
-      null,
-    );
-
-    const blockedChatPrefill = applySessionChatGenerativeIntent(
-      { type: 'prefill_followup', prompt: '/wayfinder 不得写入' },
-      { workspaceId: wsId, sessionId, writeBlocked: false },
-    );
-    assert.equal(blockedChatPrefill, 'blocked');
-    assert.equal(getSessionComposerDraft(wsId, sessionId), '');
-
     // 4. Global readOnly / switchingProject / projectRecovery strictly block ALL external intents
     for (const [label, patch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null }],
-      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null }],
-      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const }],
+      ['readOnly', { readOnly: true, switchingProject: false, projectRecovery: null }],
+      ['switchingProject', { readOnly: false, switchingProject: true, projectRecovery: null }],
+      ['projectRecovery', { readOnly: false, switchingProject: false, projectRecovery: 'missing' as const }],
     ] as const) {
       useWorkbench.setState(patch);
       assert.equal(
@@ -1296,14 +1229,13 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       );
     }
   } finally {
-    workbenchPanelCoordinator.exitPresentation();
+    workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
     sessionTurnRegistry.reset();
     useSessionStageStore.getState().reset();
     setSessionComposerDraft(wsId, sessionId, '');
     useWorkbench.setState({
       ready: prevState.ready,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
@@ -1853,7 +1785,6 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
       projectId: 'proj-parity',
       switchingProject: false,
       readOnly: false,
-      recordPresentation: false,
       phytoryWorkspaceId: null,
       sessionModeWorkspaceId: null,
       nodes: [],
@@ -1895,7 +1826,6 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
       projectId: prevState.projectId,
       switchingProject: prevState.switchingProject,
       readOnly: prevState.readOnly,
-      recordPresentation: prevState.recordPresentation,
       phytoryWorkspaceId: prevState.phytoryWorkspaceId,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
       nodes: prevState.nodes,
@@ -2038,7 +1968,6 @@ test('Ticket #260: unified Generative Surface Host owns 6-field Canvas sessionId
     sessionModeWorkspaceId: 'ws-host-260',
     sessionModeSessionId: 'sess-mode-260',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
   });
@@ -2147,20 +2076,20 @@ test('Ticket #260: unified Generative Surface Host owns 6-field Canvas sessionId
   );
   assert.match(spawnedBranch.data.questionDraft?.branchQuestionText ?? '', /围绕「模拟曲线」（t=48h）继续分析/);
 
-  // 3. Live canWriteGraph gating blocks Canvas mutations when recordPresentation or readOnly turns on
-  useWorkbench.setState({ recordPresentation: true });
+  // 3. Live canWriteGraph gating blocks Canvas mutations when readOnly turns on
+  useWorkbench.setState({ readOnly: true });
   assert.equal(
-    drawerBinding.canDispatchIntent({ type: 'prefill_followup', prompt: 'blocked under presentation' }),
+    drawerBinding.canDispatchIntent({ type: 'prefill_followup', prompt: 'blocked under readOnly' }),
     false,
   );
   assert.equal(
     dispatchGenerativeSurfaceIntent(
-      { type: 'prefill_followup', prompt: 'blocked under presentation' },
+      { type: 'prefill_followup', prompt: 'blocked under readOnly' },
       { kind: 'canvas-node', nodeId: answerNode.id, node: answerNode, containerSurface: 'drawer' },
     ).status,
     'blocked',
   );
-  useWorkbench.setState({ recordPresentation: false });
+  useWorkbench.setState({ readOnly: false });
 
   // 4. Unified pinToStage / sendToCanvas actions for phytory-ui and phytory-artifact fences
   const uiPinRes = pinGenerativeUiFenceToStage(
@@ -2798,7 +2727,6 @@ test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summa
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'project',
@@ -3040,7 +2968,6 @@ test('ADR-0037 #275 x #277 x #278 regression: CanvasRightDrawer exposes unified 
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'project',
@@ -3479,15 +3406,15 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
     haystack.split(needle).length - 1;
 
   try {
-    // 3a. Overview card (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
-    for (const presentationMode of [false, true]) {
+    // 3a. Overview card (normal + fullscreenMode) renders T once in <h2>, zero duplicate <h3>
+    for (const fullscreenMode of [false, true]) {
       const overviewHtml = await renderWithLiveStores(
         React.createElement(ReportStageCard, {
           card: duplicateCard,
           pinned: false,
           cited: false,
           workspaceId: 'ws-284',
-          presentationMode,
+          fullscreenMode,
           locale: 'zh',
           onFocus: () => {},
           onCite: () => {},
@@ -3499,14 +3426,14 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
       assert.equal(
         countOccurrences(overviewHtml, `>${duplicateTitle}<`),
         1,
-        `Overview card (presentationMode=${presentationMode}) must render title T exactly once`,
+        `Overview card (fullscreenMode=${fullscreenMode}) must render title T exactly once`,
       );
       assert.match(overviewHtml, new RegExp(`<h2 class="wb-report-stage-card-title">${duplicateTitle}</h2>`));
       assert.doesNotMatch(overviewHtml, /<h3 class="wb-report-block-title">/);
     }
 
-    // 3b. Focused View (normal + presentationMode) renders T once in <h2>, zero duplicate <h3>
-    for (const presentationMode of [false, true]) {
+    // 3b. Focused View (normal + fullscreenMode) renders T once in <h2>, zero duplicate <h3>
+    for (const fullscreenMode of [false, true]) {
       const focusedHtml = await renderWithLiveStores(
         React.createElement(ReportFocusedView, {
           card: duplicateCard,
@@ -3516,7 +3443,7 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
           sharedFilters: {},
           selectedRows: [],
           workspaceId: 'ws-284',
-          presentationMode,
+          fullscreenMode,
           locale: 'zh',
           onBack: () => {},
           onTogglePin: () => {},
@@ -3530,13 +3457,13 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
       assert.equal(
         countOccurrences(focusedHtml, `>${duplicateTitle}<`),
         1,
-        `Focused view (presentationMode=${presentationMode}) must render title T exactly once`,
+        `Focused view (fullscreenMode=${fullscreenMode}) must render title T exactly once`,
       );
       assert.match(focusedHtml, new RegExp(`<h2 class="wb-report-focused-title">${duplicateTitle}</h2>`));
       assert.doesNotMatch(focusedHtml, /<h3 class="wb-report-block-title">/);
     }
 
-    // 3c. Multi-block card with distinct sub-block titles preserves all distinct <h3> headings in Overview, Focused, and Presentation Mode
+    // 3c. Multi-block card with distinct sub-block titles preserves all distinct <h3> headings in Overview, Focused, and Fullscreen
     const multiOverviewHtml = await renderWithLiveStores(
       React.createElement(ReportStageCard, {
         card: multiBlockCard,
@@ -3556,7 +3483,7 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
     assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
     assert.match(multiOverviewHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
 
-    const multiPresentationHtml = await renderWithLiveStores(
+    const multiFullscreenHtml = await renderWithLiveStores(
       React.createElement(ReportFocusedView, {
         card: multiBlockCard,
         pinned: false,
@@ -3565,7 +3492,7 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
         sharedFilters: {},
         selectedRows: [],
         workspaceId: 'ws-284',
-        presentationMode: true,
+        fullscreenMode: true,
         locale: 'zh',
         onBack: () => {},
         onTogglePin: () => {},
@@ -3576,10 +3503,10 @@ test('Issue #284 (F5): SearchInput stacks label-above-input aligned with sibling
         onClearRows: () => {},
       }),
     );
-    assert.match(multiPresentationHtml, /<h2 class="wb-report-focused-title">综合研究面板<\/h2>/);
-    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
-    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
-    assert.match(multiPresentationHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
+    assert.match(multiFullscreenHtml, /<h2 class="wb-report-focused-title">综合研究面板<\/h2>/);
+    assert.match(multiFullscreenHtml, /<h3 class="wb-report-block-title">结论摘要<\/h3>/);
+    assert.match(multiFullscreenHtml, /<h3 class="wb-report-block-title">亚组交互筛查<\/h3>/);
+    assert.match(multiFullscreenHtml, /<h3 class="wb-report-block-title">参数灵敏度<\/h3>/);
 
     // 3d. Direct ReportStageBlocksSurface honors cardTitle suppression when provided and keeps heading when omitted
     const suppressedDirectHtml = await renderWithLiveStores(

@@ -56,7 +56,7 @@ interface IsolatedDomainPanelProps {
   stageAction?: IsolatedPanelStageAction | null;
   onStageReturn?: IsolatedPanelStageReturnHandler;
   compact?: boolean;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   bootTimeoutMs?: number;
 }
 
@@ -73,7 +73,7 @@ function IsolatedDomainPanel({
   stageAction = null,
   onStageReturn,
   compact = false,
-  presentationMode = false,
+  fullscreenMode = false,
   bootTimeoutMs = ISOLATED_PANEL_BOOT_TIMEOUT_MS,
 }: IsolatedDomainPanelProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -258,7 +258,7 @@ function IsolatedDomainPanel({
     );
   }
 
-  const minHeight = compact ? '260px' : presentationMode ? '360px' : '640px';
+  const minHeight = compact ? '260px' : fullscreenMode ? '360px' : '640px';
   const hasReturnBridge = Boolean(onStageReturn);
   const payloadRecord = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
   const hasAssetBases = Boolean(payloadRecord && payloadRecord.assetBases && typeof payloadRecord.assetBases === 'object');
@@ -268,7 +268,7 @@ function IsolatedDomainPanel({
 
   return (
     <section
-      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${presentationMode ? ' is-stage-presenting' : ''}`}
+      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${fullscreenMode ? ' is-stage-fullscreen' : ''}`}
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
       data-isolated-panel-theme={theme}
@@ -367,7 +367,7 @@ export interface GenerativeArtifactSurfaceProps {
   locale?: WorkbenchLocale;
   readOnly?: boolean;
   compact?: boolean;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   pinned?: boolean;
   sentCanvasNodeId?: string | null;
   chromeMode?: GenerativeArtifactChromeMode;
@@ -385,7 +385,7 @@ export interface GenerativeArtifactSurfaceProps {
   onPinToStage?: () => void;
   onSendToCanvas?: () => void;
   onViewInCanvas?: (nodeId: string) => void;
-  onTogglePresentation?: () => void;
+  onToggleFullscreen?: () => void;
   onFocusExpand?: () => void;
   onCiteInChat?: () => void;
   citedInChat?: boolean;
@@ -401,11 +401,10 @@ export interface GenerativeArtifactSurfaceProps {
  *
  * Enforces:
  *   - Single-layer host card header chrome (Pin to Stage, Save to Workspace Views `.phytory/views/`,
- *     Send to Canvas Composed View Node, Revision Rollback, Presentation Mode / Fullscreen, View Source).
+ *     Send to Canvas Composed View Node, Revision Rollback, Fullscreen View, View Source).
  *   - Automated hygiene check warning when inner artifact HTML attempts duplicate outer host bars or CDN links.
  *   - `<iframe sandbox="allow-scripts">` (`Origin: null`) via `IsolatedDomainPanel` + 3-theme real-time sync
- *     and read-only `PhytoryArtifactBridge` return routing (`citeEntity`, `prefillFollowup`, `dispatchStageAction`,
- *     `requestPresentationMode`).
+ *     and read-only `PhytoryArtifactBridge` return routing (`citeEntity`, `prefillFollowup`, `dispatchStageAction`).
  *   - Bounded `408px` Canvas work-card launch mode (`chromeMode="compact-canvas-card"`) so multiple canvas nodes
  *     never blow the single-screen WebGL context budget.
  */
@@ -424,7 +423,7 @@ export function GenerativeArtifactSurface({
   locale: propLocale,
   readOnly = false,
   compact = false,
-  presentationMode = false,
+  fullscreenMode = false,
   pinned = false,
   sentCanvasNodeId = null,
   chromeMode = 'full',
@@ -442,7 +441,7 @@ export function GenerativeArtifactSurface({
   onPinToStage,
   onSendToCanvas,
   onViewInCanvas,
-  onTogglePresentation,
+  onToggleFullscreen,
   onFocusExpand,
   onCiteInChat,
   citedInChat = false,
@@ -633,7 +632,7 @@ export function GenerativeArtifactSurface({
       ...buildIsolatedPanelInitPayload({
         reportId: effectivePanelId,
         compact,
-        presentationMode,
+        fullscreenMode,
         workspaceId: resolvedScopeId,
         artifactId,
         isolatedPanelUrl: entryUrl,
@@ -649,7 +648,7 @@ export function GenerativeArtifactSurface({
     effectiveRevision,
     effectivePanelId,
     compact,
-    presentationMode,
+    fullscreenMode,
     entryUrl,
   ]);
 
@@ -846,7 +845,7 @@ export function GenerativeArtifactSurface({
       className={[
         'wb-gen-artifact-surface',
         compact ? 'is-compact' : '',
-        presentationMode ? 'is-presenting' : '',
+        fullscreenMode ? 'is-stage-fullscreen' : '',
         chromeMode === 'embedded-controls' ? 'is-embedded-controls' : '',
         chromeMode === 'headless' ? 'is-headless' : '',
       ].filter(Boolean).join(' ')}
@@ -937,7 +936,7 @@ export function GenerativeArtifactSurface({
               </button>
             ) : null}
 
-            {chromeMode === 'full' && !presentationMode && onOpenFullscreen ? (
+            {chromeMode === 'full' && !fullscreenMode && onOpenFullscreen ? (
               <button
                 type="button"
                 className="wb-gen-mini-btn"
@@ -1082,19 +1081,19 @@ export function GenerativeArtifactSurface({
                 {actionLabels.viewSource(showSource)}
               </button>
 
-              {onTogglePresentation ? (
+              {onToggleFullscreen ? (
                 <button
                   type="button"
                   role={overflowItemRole}
-                  className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
-                  data-artifact-presentation={artifactId}
-                  aria-pressed={presentationMode}
+                  className={`wb-stage-overflow-item${fullscreenMode ? ' is-active' : ''}`}
+                  data-artifact-fullscreen={artifactId}
+                  aria-pressed={fullscreenMode}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onTogglePresentation();
+                    onToggleFullscreen();
                   }}
                 >
-                  {actionLabels.presentation(presentationMode)}
+                  {actionLabels.fullscreen(fullscreenMode)}
                 </button>
               ) : null}
             </StageActionOverflowMenu>
@@ -1156,7 +1155,7 @@ export function GenerativeArtifactSurface({
             stageAction={stageAction}
             onStageReturn={defaultReturnHandler}
             compact={compact}
-            presentationMode={presentationMode}
+            fullscreenMode={fullscreenMode}
           />
         ) : (
           <div className="wb-index-warning" role="alert" data-artifact-invalid-entry={artifactId}>

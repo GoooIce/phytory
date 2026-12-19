@@ -518,7 +518,6 @@ test('Slice 4: relocateWorkspaceReferencePath clears stale skeleton fields befor
     projectId: 'p-reloc',
     phytoryWorkspaceId: 'ws-reloc',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [oldDocxWithStale, oldMd],
@@ -555,9 +554,9 @@ test('Slice 4: relocateWorkspaceReferencePath clears stale skeleton fields befor
   assert.deepEqual(afterMd.data.outline?.map((o) => o.title), ['Fresh Heading', 'Sub Heading']);
   assert.equal(afterMd.data.lineCount, 3);
 
-  // 3. Fail-closed under readOnly/presentation without calling host
+  // 3. Fail-closed under readOnly without calling host
   const callsBefore = host.calls.statWorkspacePaths + host.calls.listWorkspaceTree;
-  useWorkbench.setState({ recordPresentation: true });
+  useWorkbench.setState({ readOnly: true });
   const blockedRes = await relocateWorkspaceReferencePath('n-reloc-md', 'notes/plain.txt', 'ws-reloc', { host });
   assert.equal(blockedRes.ok, false);
   assert.equal(host.calls.statWorkspacePaths + host.calls.listWorkspaceTree, callsBefore);
@@ -651,7 +650,6 @@ test('Slice 5: replaceImportedCopySource handles PDF and cross-format replacemen
     projectId: 'p-rep',
     phytoryWorkspaceId: 'ws-rep',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [pdfNode, excerptNode, docxNode, wsRefNode],
@@ -698,7 +696,7 @@ test('Slice 5: replaceImportedCopySource handles PDF and cross-format replacemen
   assert.equal(afterTxtPreview.tableCount, undefined);
   assert.equal(afterTxt.data.lineCount, 3);
 
-  // 3. Rejects workspace-ref and presentation/archived without IDB or host writes
+  // 3. Rejects workspace-ref and readOnly/archived without IDB or host writes
   await assert.rejects(
     replaceImportedCopySource('p-rep', 'ws-ref-1', newPdfFile, { workspaceId: 'ws-rep', idbStore, host }),
     /工作区引用/,
@@ -706,7 +704,7 @@ test('Slice 5: replaceImportedCopySource handles PDF and cross-format replacemen
 
   const idbSizeBefore = idbBacking.size;
   const hostImportsBefore = host.calls.importExternalFile;
-  useWorkbench.setState({ recordPresentation: true });
+  useWorkbench.setState({ readOnly: true });
   await assert.rejects(
     replaceImportedCopySource('p-rep', 'imp-pdf-1', newPdfFile, { workspaceId: 'ws-rep', idbStore, host }),
     /不可编辑/,
@@ -763,7 +761,6 @@ test('Slice 6: resolveReferenceCardPosition and mount/detach/import transitions 
     projectId: 'p-place',
     phytoryWorkspaceId: 'ws-place',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [occupied[0]],

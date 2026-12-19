@@ -23,7 +23,7 @@ import {
 } from './session-stage-store.ts';
 import {
   buildIsolatedPanelInitPayload,
-  createPresentationModeStore,
+  createStageFullscreenStore,
   createWorkbenchPanelCoordinator,
 } from './isolated-panel-coordinator.ts';
 import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
@@ -790,7 +790,7 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
   };
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore: store,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
 
   const citeResult = coordinator.handlePanelReturn(
@@ -892,10 +892,10 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
   assert.equal('compact' in derivedPayload, false);
   assert.equal(derivedPayload.assetBases, undefined);
 
-  // Empty stage guard (#F7): enterStagePresentation on an empty workspace without an explicit card refuses to enter
+  // Empty stage guard: enterStageFullscreen on an empty workspace without an explicit card refuses to enter
   const emptyWs = 'ws-empty-present-guard';
-  assert.equal(coordinator.enterStagePresentation(emptyWs), false);
-  assert.equal(coordinator.getPresentationState().active, false);
+  assert.equal(coordinator.enterStageFullscreen(emptyWs), false);
+  assert.equal(coordinator.getFullscreenState().active, false);
 });
 
 test('Variable Dictionary wires server-side search, group filtering, pagination append, and renders 加载更多 for >200 variables (Finding 9)', async () => {

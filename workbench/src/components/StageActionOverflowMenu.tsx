@@ -27,8 +27,7 @@ export interface StageActionLabels {
   rollback: (busy?: boolean) => string;
   redo: string;
   viewSource: (showing: boolean) => string;
-  presentation: (active: boolean) => string;
-  exportBrief: string;
+  fullscreen: (active: boolean) => string;
 }
 
 export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels {
@@ -67,10 +66,9 @@ export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels
     viewSource: (showing) => (showing
       ? (isEn ? 'Hide Source' : '收起源码')
       : (isEn ? 'View Source' : '查看源码')),
-    presentation: (active) => (active
-      ? (isEn ? 'Exit Presentation' : '退出演示态')
-      : (isEn ? 'Presentation Mode' : '进入演示态')),
-    exportBrief: isEn ? 'Export Brief' : '导出受众摘要',
+    fullscreen: (active) => (active
+      ? (isEn ? 'Exit Fullscreen' : '退出全屏')
+      : (isEn ? 'Fullscreen View' : '全屏查看')),
   };
 }
 

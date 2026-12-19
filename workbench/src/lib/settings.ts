@@ -7,7 +7,6 @@ import {
 
 export const AGENT_MODEL_KEY = 'thoughtdag.workbench.agentModel';
 export const AGENT_REASONING_EFFORT_KEY = 'thoughtdag.workbench.agentReasoningEffort';
-export const PRESENTATION_KEY = 'thoughtdag.workbench.presentation';
 export const PAPER_KEY = 'thoughtdag.workbench.paper';
 export const THEME_KEY = 'thoughtdag.workbench.theme';
 export const LOCALE_KEY = 'thoughtdag.workbench.locale';
@@ -38,9 +37,6 @@ export interface ExecutionBudget {
 export interface WorkbenchSettings {
   agentModel: string;
   agentReasoningEffort: string;
-  recordPresentation: boolean;
-  /** @deprecated Alias for `recordPresentation`. */
-  presentation: boolean;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   locale: WorkbenchLocale;
@@ -227,12 +223,9 @@ export function loadSettings(): WorkbenchSettings {
   const autoTitleEnabled = rawAutoTitleEnabled === null
     ? DEFAULT_AUTO_TITLE_ENABLED
     : rawAutoTitleEnabled !== 'off' && rawAutoTitleEnabled !== '0' && rawAutoTitleEnabled !== 'false';
-  const recordPresentation = read(PRESENTATION_KEY) === 'on';
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
     agentReasoningEffort: read(AGENT_REASONING_EFFORT_KEY)?.trim() ?? DEFAULT_AGENT_REASONING_EFFORT,
-    recordPresentation,
-    presentation: recordPresentation,
     paper: read(PAPER_KEY) === 'grid' ? 'grid' : 'plain',
     theme: normalizeWorkbenchTheme(read(THEME_KEY)),
     locale: readStoredLocale() ?? 'zh',
@@ -256,14 +249,6 @@ export function saveAgentReasoningEffort(effort: string): void {
   } else {
     write(AGENT_REASONING_EFFORT_KEY, normalized);
   }
-}
-
-export function saveRecordPresentation(on: boolean): void {
-  write(PRESENTATION_KEY, on ? 'on' : 'off');
-}
-
-export function savePresentation(on: boolean): void {
-  saveRecordPresentation(on);
 }
 
 export function savePaper(paper: 'plain' | 'grid'): void {

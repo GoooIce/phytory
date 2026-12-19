@@ -2,11 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { formatBoundaryDeleteDialogContent } from './lib/canvas-delete-protection.ts';
 import type { WorkItemDeleteTier } from './lib/phytory-writeback.ts';
 import {
-  defaultPresentationModeStore,
-  isPresentationActiveForContext,
-  usePresentationMode,
-  type PresentationModeStore,
-} from './lib/presentation-mode-store.ts';
+  defaultStageFullscreenStore,
+  isStageFullscreenActiveForContext,
+  useStageFullscreen,
+  type StageFullscreenStore,
+} from './lib/stage-fullscreen-store.ts';
 import { useWorkbench, type ToastItem } from './store.ts';
 
 interface TooltipState {
@@ -108,9 +108,9 @@ function ToastNotice({ toast }: { toast: ToastItem }) {
  * workbench shadow root.
  */
 export function FeedbackLayer({
-  presentationStore = defaultPresentationModeStore,
+  fullscreenStore = defaultStageFullscreenStore,
 }: {
-  presentationStore?: PresentationModeStore;
+  fullscreenStore?: StageFullscreenStore;
 } = {}) {
   const locale = useWorkbench((state) => state.locale);
   const isEn = locale === 'en';
@@ -118,8 +118,8 @@ export function FeedbackLayer({
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const toasts = useWorkbench((state) => state.toasts);
   const dismissTransientToasts = useWorkbench((state) => state.dismissTransientToasts);
-  const presentationState = usePresentationMode(presentationStore);
-  const toastsSuppressed = isPresentationActiveForContext(presentationState, {
+  const fullscreenState = useStageFullscreen(fullscreenStore);
+  const toastsSuppressed = isStageFullscreenActiveForContext(fullscreenState, {
     route,
     workspaceId: sessionModeWorkspaceId,
   });
@@ -163,7 +163,7 @@ export function FeedbackLayer({
   }, [latestToast, toastsSuppressed]);
 
   // Top Layer `popover="manual"` host for bottom-left notifications (Spec #33 / #35).
-  // Suppressed while Presentation Mode is active so notices never overlap Presentation Mode controls.
+  // Suppressed while Stage Fullscreen View is active so notices never overlap fullscreen content.
   useEffect(() => {
     const region = toastRegionRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
     if (!region) return;

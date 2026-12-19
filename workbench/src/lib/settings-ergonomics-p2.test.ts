@@ -182,7 +182,6 @@ const harnessPromise = (async () => {
             projectId: 'proj-hdr',
             projectName: '不应该出现在设置顶栏的画布名',
             readOnly: false,
-            recordPresentation: false,
             nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'A' } }],
             edges: [],
             history: emptyHistory(),
@@ -358,7 +357,6 @@ const harnessPromise = (async () => {
 
         const thoughtMenuNoReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -370,7 +368,6 @@ const harnessPromise = (async () => {
 
         const thoughtMenuWithReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -382,7 +379,6 @@ const harnessPromise = (async () => {
 
         const drawerHtml = withWorkbenchPatch({
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -648,9 +644,9 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   const hostOpenIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-open-dsh=""');
   assert.ok(copyIdx >= 0 && hostOpenIdx > copyIdx, 'raw host chat button must sit in lower secondary area after Copy');
 
-  // 3. NodeContextMenu with replay context shows replay actions while keeping raw host chat secondary
+  // 3. NodeContextMenu with replay context shows normal replay view action, omits retired replay-presentation, and keeps raw host chat secondary
   assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-view=""/);
-  assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation=""/);
+  assert.doesNotMatch(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation|视角回放并进入演示态/);
   assert.match(out.thoughtMenuWithReplayHtml, /查看原始会话/);
 
   // 4. CanvasRightDrawer keeps primary session CTA in header and removes host chat footer (ADR-0033 F5)

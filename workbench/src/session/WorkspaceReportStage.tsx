@@ -11,11 +11,10 @@ import type {
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
-import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
-import { StagePresentationBar } from '../components/StagePresentationBar.tsx';
+import { StageFullscreenBar } from '../components/StageFullscreenBar.tsx';
 import {
-  selectPrimaryPresentationCardId,
-  usePresentationMode,
+  selectPrimaryFullscreenCardId,
+  useStageFullscreen,
   workbenchPanelCoordinator,
   type IsolatedPanelCanvasHandoffResult,
   type IsolatedPanelReturnRejectedInfo,
@@ -69,7 +68,7 @@ export interface WorkspaceReportStageProps {
   onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
-  /** Whether the Session right chat pane is collapsed in normal mode (independent of presentationMode). */
+  /** Whether the Session right chat pane is collapsed in normal mode (independent of fullscreenMode). */
   chatCollapsed?: boolean;
   /** Normal-mode handler to expand the collapsed chat pane from the Exploration Stage top bar. */
   onExpandChat?: () => void;
@@ -77,8 +76,6 @@ export interface WorkspaceReportStageProps {
   onEnsureChatExpanded?: () => void;
   /** Optional hook called when the user clicks an Exploration Stage empty-state starter chip. */
   onSelectStarterPrompt?: (prompt: string) => void;
-  /** Optional initial open state for the single AudienceExportDialog (SSR/UI testing). */
-  initialAudienceExportOpen?: boolean;
 }
 
 export interface StageExplorationStarter {
@@ -426,7 +423,6 @@ export function WorkspaceReportStage({
   onExpandChat,
   onEnsureChatExpanded,
   onSelectStarterPrompt,
-  initialAudienceExportOpen = false,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -459,26 +455,19 @@ export function WorkspaceReportStage({
   const notify = useWorkbench((state) => state.notify);
 
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
-  const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
-  const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
-  const presentExitBtnRef = useRef<HTMLButtonElement>(null);
-  const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
-  const presentationState = usePresentationMode();
-  const presentationMode = presentationState.active
-    && presentationState.kind === 'stage'
-    && presentationState.workspaceKey === wsKey;
-  const presentationNotice = presentationMode ? presentationState.notice : null;
+  const fullscreenExitBtnRef = useRef<HTMLButtonElement>(null);
+  const wasFullscreenRef = useRef(false);
+  const fullscreenState = useStageFullscreen();
+  const fullscreenMode = fullscreenState.active
+    && fullscreenState.workspaceKey === wsKey;
 
   useEffect(() => {
-    const pending = pendingPresentationFocusRef.current;
-    if (!pending) return;
-    pendingPresentationFocusRef.current = null;
-    if (presentationMode && pending === 'exit') {
-      presentExitBtnRef.current?.focus();
-    } else if (!presentationMode && pending === 'toggle') {
-      presentToggleBtnRef.current?.focus();
+    const entered = fullscreenMode && !wasFullscreenRef.current;
+    wasFullscreenRef.current = fullscreenMode;
+    if (entered) {
+      fullscreenExitBtnRef.current?.focus();
     }
-  }, [presentationMode]);
+  }, [fullscreenMode]);
 
   useEffect(() => {
     void loadWorkspaceStage(workspaceId);
@@ -663,19 +652,20 @@ export function WorkspaceReportStage({
     focusReport(workspaceId, card.id);
   };
 
-  const handleEnterPresentation = useCallback((targetCardId?: string) => {
+  const handleEnterFullscreen = useCallback((targetCardId?: string, triggerEl?: HTMLElement | null) => {
     if (!hasPresentableContent && !targetCardId) return;
     const resolvedReportId = targetCardId
       ?? focusedCard?.id
-      ?? selectPrimaryPresentationCardId(visibleCards);
+      ?? selectPrimaryFullscreenCardId(visibleCards);
     if (!resolvedReportId) return;
-    workbenchPanelCoordinator.enterStagePresentation(workspaceId, {
+    workbenchPanelCoordinator.enterStageFullscreen(workspaceId, {
       reportId: resolvedReportId,
+      returnFocusTarget: triggerEl ?? null,
     });
   }, [hasPresentableContent, focusedCard, visibleCards, workspaceId]);
 
-  const handleExitPresentation = useCallback(() => {
-    workbenchPanelCoordinator.exitPresentation();
+  const handleExitFullscreen = useCallback(() => {
+    workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: true });
   }, []);
 
   const handleRefreshSingleCard = () => {
@@ -750,41 +740,26 @@ export function WorkspaceReportStage({
     return workspaceId;
   }, [workspaceId, locale, workspaceCatalogRevision]);
 
-  const presentationTitle = focusedCard?.title
+  const fullscreenTitle = focusedCard?.title
     ?? activeStageView?.title
     ?? (isEn ? 'Exploration Stage' : '探索舞台');
 
   return (
     <section
-      className={`wb-report-stage${presentationMode ? ' is-stage-presenting' : ''}`}
+      className={`wb-report-stage${fullscreenMode ? ' is-stage-fullscreen' : ''}`}
       data-workspace-report-stage=""
       data-report-stage-mode={focusedCard ? 'focused' : 'grid'}
       data-report-stage-view={slice.activeStageViewId ?? slice.category}
-      data-stage-presentation={presentationMode ? 'on' : 'off'}
+      data-stage-fullscreen={fullscreenMode ? 'on' : 'off'}
       aria-label={isEn ? 'Exploration Stage' : '探索舞台'}
     >
-      {/* Compact Presentation Mode Top Strip (ADR-0022; sibling slot preserves ReportFocusedView / iframe mount) */}
-      {presentationMode ? (
-        <StagePresentationBar
-          variant="stage"
-          title={presentationTitle}
-          notice={presentationNotice}
+      {/* Minimal Fullscreen View Exit Strip (ADR-0039; sibling slot preserves ReportFocusedView / iframe mount) */}
+      {fullscreenMode ? (
+        <StageFullscreenBar
+          title={fullscreenTitle}
           locale={locale}
-          exitButtonRef={presentExitBtnRef}
-          onExit={() => {
-            pendingPresentationFocusRef.current = 'toggle';
-            handleExitPresentation();
-          }}
-          extraActions={focusedCard ?? visibleCards[0] ? (
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-stage-presentation-export=""
-              onClick={() => setAudienceExportOpen(true)}
-            >
-              {isEn ? 'Export Brief' : '导出受众摘要'}
-            </button>
-          ) : null}
+          exitButtonRef={fullscreenExitBtnRef}
+          onExit={handleExitFullscreen}
         />
       ) : null}
 
@@ -930,32 +905,7 @@ export function WorkspaceReportStage({
           >
             <Icon name="refresh" size={14} />
           </button>
-          <button
-            ref={presentToggleBtnRef}
-            type="button"
-            className={`wb-toolbar-btn wb-report-stage-present-btn${presentationMode ? ' is-pressed' : ''}`}
-            data-stage-presentation-toggle=""
-            aria-pressed={presentationMode}
-            disabled={!presentationMode && !hasPresentableContent}
-            title={
-              !presentationMode && !hasPresentableContent
-                ? (isEn ? 'No reports or artifacts available to present' : '暂无可演示报表或产物')
-                : (isEn ? 'Presentation Mode' : '演示态')
-            }
-            onClick={() => {
-              if (presentationMode) {
-                pendingPresentationFocusRef.current = 'toggle';
-                handleExitPresentation();
-              } else if (hasPresentableContent) {
-                pendingPresentationFocusRef.current = 'exit';
-                handleEnterPresentation();
-              }
-            }}
-          >
-            <Icon name="fit" size={13} />
-            <span>{isEn ? 'Presentation Mode' : '演示态'}</span>
-          </button>
-          {chatCollapsed && !presentationMode && onExpandChat ? (
+          {chatCollapsed && !fullscreenMode && onExpandChat ? (
             <button
               type="button"
               className="wb-toolbar-btn wb-toolbar-btn--accent wb-stage-expand-chat-btn"
@@ -1399,25 +1349,22 @@ export function WorkspaceReportStage({
             onQueryVariableDictionary={handleQueryVariableDictionary}
             entityKeyHint={stageEntityKeyHint}
             workspaceId={workspaceId}
-            presentationMode={presentationMode}
+            fullscreenMode={fullscreenMode}
             locale={locale}
             viewVersionMeta={focusedCard.viewId ? getStageViewVersionMeta(workspaceId, focusedCard.viewId) : null}
             onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
             onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
             onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
-            onEnterPresentation={() => {
-              if (presentationMode) {
-                pendingPresentationFocusRef.current = 'toggle';
-                handleExitPresentation();
+            onEnterFullscreen={() => {
+              if (fullscreenMode) {
+                handleExitFullscreen();
               } else {
-                pendingPresentationFocusRef.current = 'exit';
-                handleEnterPresentation(focusedCard.id);
+                handleEnterFullscreen(focusedCard.id);
               }
             }}
             onBack={() => focusReport(workspaceId, null)}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
-            onOpenAudienceExport={() => setAudienceExportOpen(true)}
             onSendToCanvas={() => onSendReportToCanvas(focusedCard)}
             onOpenCanvasNode={onOpenCanvasNode}
             onRefresh={handleRefreshSingleCard}
@@ -1500,15 +1447,14 @@ export function WorkspaceReportStage({
                 onQueryVariableDictionary={handleQueryVariableDictionary}
                 entityKeyHint={stageEntityKeyHint}
                 workspaceId={workspaceId}
-                presentationMode={presentationMode}
+                fullscreenMode={fullscreenMode}
                 locale={locale}
                 viewVersionMeta={card.viewId ? getStageViewVersionMeta(workspaceId, card.viewId) : null}
                 onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
                 onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
                 onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
-                onEnterPresentation={(target) => {
-                  pendingPresentationFocusRef.current = 'exit';
-                  handleEnterPresentation(target.id);
+                onEnterFullscreen={(target) => {
+                  handleEnterFullscreen(target.id);
                 }}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
@@ -1580,16 +1526,6 @@ export function WorkspaceReportStage({
           ) : null}
         </div>
       )}
-
-      <AudienceExportDialog
-        open={audienceExportOpen}
-        card={focusedCard ?? visibleCards[0] ?? null}
-        locale={locale}
-        workspaceId={workspaceId}
-        focusedEntity={slice.focusedEntity}
-        activeFilters={focusedCard ? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined) : slice.sharedFilters}
-        onClose={() => setAudienceExportOpen(false)}
-      />
     </section>
   );
 }

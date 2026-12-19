@@ -1027,7 +1027,7 @@ export function SafeMarkdownView({
   const locale = useWorkbench((state) => state.locale);
   useWorkbench((state) => (
     generativeUi?.mode === 'interactive'
-      ? `${state.readOnly ? 1 : 0}|${state.switchingProject ? 1 : 0}|${state.projectRecovery ? 1 : 0}|${state.recordPresentation ? 1 : 0}|${state.phytoryWorkspaceId ?? ''}|${state.sessionModeWorkspaceId ?? ''}|${state.sessionModeSessionId ?? ''}`
+      ? `${state.readOnly ? 1 : 0}|${state.switchingProject ? 1 : 0}|${state.projectRecovery ? 1 : 0}|${state.phytoryWorkspaceId ?? ''}|${state.sessionModeWorkspaceId ?? ''}|${state.sessionModeSessionId ?? ''}`
       : ''
   ));
   const resolvedGenerativeUi: ResolvedMarkdownGenerativeUi | undefined = !generativeUi

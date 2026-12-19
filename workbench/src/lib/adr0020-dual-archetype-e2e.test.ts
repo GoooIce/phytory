@@ -14,7 +14,7 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
-  createPresentationModeStore,
+  createStageFullscreenStore,
   createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   type IsolatedPanelMessageContext,
@@ -147,7 +147,6 @@ function resetStores(workspaceId: string): void {
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -269,7 +268,6 @@ const ssrHarnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            recordPresentation: false,
             switchingProject: false,
             route: 'session',
             locale: 'zh',
@@ -1036,7 +1034,7 @@ test('Archetype B full-stack E2E (saved workspace views + composed ranked_candid
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const panelCtx: IsolatedPanelMessageContext = {
     panelId: 'hybrid-topology',

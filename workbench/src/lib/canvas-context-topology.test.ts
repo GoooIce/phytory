@@ -546,7 +546,7 @@ test('Slice 5: CanvasSemanticContexts exposes stable topology & carried ancestor
           ],
         })!;
 
-        useWorkbench.setState({ nodes: graph.nodes, edges: graph.edges, readOnly: false, recordPresentation: false, switchingProject: false });
+        useWorkbench.setState({ nodes: graph.nodes, edges: graph.edges, readOnly: false, switchingProject: false });
 
         const seenTopologies: unknown[] = [];
         let capturedCarriedPaths: string[] = [];

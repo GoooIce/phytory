@@ -734,6 +734,7 @@ export async function mountSidebarDirect(t, options = {}) {
     documentElement: {
       attrs: { 'data-phytory-theme': options.theme ?? 'archival-light' },
       setAttribute(k, v) { this.attrs[k] = String(v) },
+      removeAttribute(k) { delete this.attrs[k] },
       getAttribute(k) { return this.attrs[k] ?? null },
       hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) },
     },

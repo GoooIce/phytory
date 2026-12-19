@@ -37,7 +37,6 @@ function seedEditableStore(nodes: WorkbenchNode[] = [], selectedIds: string[] = 
     source: 'project',
     projectId: 'proj-t2-test',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     nodes,
     edges: [],
@@ -99,12 +98,11 @@ test('F2 store.createFrame spawns an editable, undoable free frame with frameCar
   useWorkbench.getState().redo();
   assert.equal(useWorkbench.getState().nodes.some((n) => n.id === createdId), true);
 
-  // Fail closed across readOnly, recordPresentation, switchingProject, and projectRecovery (ADR-0027)
+  // Fail closed across readOnly, switchingProject, and projectRecovery (ADR-0027, ADR-0039)
   for (const mode of [
-    { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null },
-    { readOnly: false, recordPresentation: true, switchingProject: false, projectRecovery: null },
-    { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null },
-    { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'unreadable' as const },
+    { readOnly: true, switchingProject: false, projectRecovery: null },
+    { readOnly: false, switchingProject: true, projectRecovery: null },
+    { readOnly: false, switchingProject: false, projectRecovery: 'unreadable' as const },
   ]) {
     const beforeCount = useWorkbench.getState().nodes.length;
     useWorkbench.setState(mode);
@@ -178,12 +176,11 @@ test('F2 store.wrapNodesInFrame encloses >= 2 non-frame nodes with balanced padd
   assert.equal(useWorkbench.getState().nodes.some((n) => n.id === frameId), false);
   assert.deepEqual(useWorkbench.getState().nodes.find((n) => n.id === 'n-1')!.position, { x: 200, y: 180 });
 
-  // Fail closed when readOnly / recordPresentation / switchingProject / projectRecovery (ADR-0027)
+  // Fail closed when readOnly / switchingProject / projectRecovery (ADR-0027, ADR-0039)
   for (const mode of [
-    { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null },
-    { readOnly: false, recordPresentation: true, switchingProject: false, projectRecovery: null },
-    { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null },
-    { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const },
+    { readOnly: true, switchingProject: false, projectRecovery: null },
+    { readOnly: false, switchingProject: true, projectRecovery: null },
+    { readOnly: false, switchingProject: false, projectRecovery: 'missing' as const },
   ]) {
     useWorkbench.setState(mode);
     assert.equal(useWorkbench.getState().wrapNodesInFrame(['n-1', 'n-2']), null);

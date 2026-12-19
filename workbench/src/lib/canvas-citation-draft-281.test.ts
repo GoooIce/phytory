@@ -118,7 +118,6 @@ test('#281: Drawer stays anchored on source, unsent draft hides TurnProvenancePa
           projectId,
           projectName: 'Verify 281',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           projectRecovery: null,
           phytoryWorkspaceId: 'ws-281',

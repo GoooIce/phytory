@@ -34,7 +34,6 @@ export type GraphWriteRejectionReason =
   | 'not-ready'
   | 'read-only'
   | 'ungrouped-canvas'
-  | 'record-presentation'
   | 'switching-project'
   | 'project-recovery'
   | 'unbindable-source'
@@ -77,9 +76,6 @@ export interface GraphWriteLockState {
   readOnly: boolean;
   /** True when an open project canvas has no registered owning workspace (`未分组` / `Ungrouped`, ADR-0038). */
   ungroupedReadOnly?: boolean;
-  recordPresentation?: boolean;
-  /** Temporary deprecated alias during Q17 migration; read only when `recordPresentation` is absent. */
-  presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
   source?: 'project' | 'corpus' | 'share' | null;
@@ -118,19 +114,10 @@ export function createProjectionRefreshAuthority(): ProjectionRefreshAuthority {
   };
 }
 
-/** Read canonical `recordPresentation` lock flag (supporting temporary `presentation` fallback). */
-export function isRecordPresentationActive(
-  state: Pick<GraphWriteLockState, 'recordPresentation' | 'presentation'>,
-): boolean {
-  if (typeof state.recordPresentation === 'boolean') return state.recordPresentation;
-  return Boolean(state.presentation);
-}
-
 const REJECTION_MESSAGES: Record<GraphWriteRejectionReason, string> = {
   'not-ready': '画布尚未就绪，暂不允许写入',
   'read-only': '当前画布处于只读状态',
   'ungrouped-canvas': '当前画布处于「未分组」只读状态，请先归属到工作区后再编辑',
-  'record-presentation': '当前处于证据记录单卡展示状态，暂不允许修改画布',
   'switching-project': '正在切换画布，请稍后重试',
   'project-recovery': '当前画布处于恢复态，请先完成恢复或重试读取',
   'unbindable-source': '当前画布来源不支持写入目标操作',
@@ -166,10 +153,10 @@ function checkExpectations(
 /**
  * Unified graph write-lock predicate (Q17=A & Q20=A):
  *
- * - `'graph-edit'`: rejects `readOnly`, `recordPresentation`, `switchingProject`,
+ * - `'graph-edit'`: rejects `readOnly`, `ungroupedReadOnly`, `switchingProject`,
  *   `projectRecovery !== null`, optional `!ready` / `!project`,
  *   archived target nodes, and mismatched `(projectId, workspaceId, bindingEpoch)`.
- * - `'projection-refresh'`: allowed during `recordPresentation` and read-only project
+ * - `'projection-refresh'`: allowed on read-only project
  *   canvases (`source === 'project'`); rejects `switchingProject`, `projectRecovery !== null`,
  *   unbindable sources (`corpus` / `share`), and mismatched expectations.
  * - `'persist'`: rejects `!ready`, `readOnly`, `switchingProject`, `projectRecovery !== null`.
@@ -218,7 +205,6 @@ export function canWriteGraph(
   if (requireReady && !state.ready) return reject('not-ready');
   if (state.readOnly) return reject('read-only');
   if (state.ungroupedReadOnly && !options?.allowUngrouped) return reject('ungrouped-canvas');
-  if (isRecordPresentationActive(state)) return reject('record-presentation');
   if (state.switchingProject) return reject('switching-project');
   if (state.projectRecovery !== null && state.projectRecovery !== undefined) {
     return reject('project-recovery');

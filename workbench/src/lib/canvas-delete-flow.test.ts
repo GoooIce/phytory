@@ -472,7 +472,6 @@ test('Finding 5: deleting a pending branch-reference edge records history atomic
     ...saved,
     ready: true,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     history: emptyHistory(),

@@ -114,7 +114,6 @@ import {
   saveLocale,
   savePaper,
   saveTheme,
-  saveRecordPresentation,
   type FastDecisionStrategy,
   type WorkbenchLocale,
   type WorkbenchTheme,
@@ -126,7 +125,7 @@ import {
   type SessionCopyRuntime,
   type SessionCopyRuntimeDeps,
 } from './lib/session-copies.ts';
-import { defaultPresentationModeStore } from './lib/presentation-mode-store.ts';
+import { defaultStageFullscreenStore } from './lib/stage-fullscreen-store.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { getDefaultHostTurnPort, type HostTurnRuntimePort } from './lib/host-turn-runtime.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';
@@ -334,10 +333,6 @@ export interface WorkbenchState {
   switchingProject: boolean;
   agentModel: string;
   agentReasoningEffort: string;
-  /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
-  recordPresentation: boolean;
-  /** The single evidence node shown by the optional presentation card. */
-  presentationRecordId: string | null;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
@@ -571,9 +566,6 @@ export interface WorkbenchState {
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
   setAgentReasoningEffort: (effort: string) => void;
-  setRecordPresentation: (on: boolean) => void;
-  startPresentation: (nodeId: string) => void;
-  stopPresentation: () => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -965,7 +957,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
               sessionModeWorkspaceId: normalizedWorkspaceId,
             }
       ));
-      defaultPresentationModeStore.reconcileContext({
+      defaultStageFullscreenStore.reconcileContext({
         route: get().route,
         workspaceId: normalizedWorkspaceId,
       });
@@ -991,8 +983,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     return {
       agentModel: settings.agentModel,
       agentReasoningEffort: settings.agentReasoningEffort,
-      recordPresentation: settings.recordPresentation,
-      presentationRecordId: null,
       paper: settings.paper,
       theme: settings.theme,
       sidebarCollapsed: false,
@@ -1117,7 +1107,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     if (prevRoute !== normalized) {
       get().dismissTransientToasts();
     }
-    defaultPresentationModeStore.reconcileContext({
+    defaultStageFullscreenStore.reconcileContext({
       route: normalized,
       workspaceId: get().sessionModeWorkspaceId,
     });
@@ -1140,7 +1130,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     if (prevRoute !== 'aux') {
       get().dismissTransientToasts();
     }
-    defaultPresentationModeStore.reconcileContext({
+    defaultStageFullscreenStore.reconcileContext({
       route: 'aux',
       workspaceId: get().sessionModeWorkspaceId,
     });
@@ -1202,7 +1192,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     if (prevRoute !== 'session') {
       get().dismissTransientToasts();
     }
-    defaultPresentationModeStore.reconcileContext({
+    defaultStageFullscreenStore.reconcileContext({
       route: 'session',
       workspaceId: nextWorkspaceId,
     });
@@ -1213,7 +1203,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     if (prevRoute !== 'canvas') {
       get().dismissTransientToasts();
     }
-    defaultPresentationModeStore.reconcileContext({
+    defaultStageFullscreenStore.reconcileContext({
       route: 'canvas',
       workspaceId: get().sessionModeWorkspaceId,
     });
@@ -1246,7 +1236,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       };
     });
     if (ownedWorkspaceId !== null && ownedWorkspaceId !== prevWorkspaceId) {
-      defaultPresentationModeStore.reconcileContext({
+      defaultStageFullscreenStore.reconcileContext({
         route: get().route,
         workspaceId: ownedWorkspaceId,
       });
@@ -2211,27 +2201,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     saveAgentReasoningEffort(normalized);
     set({ agentReasoningEffort: normalized });
   },
-  setRecordPresentation: (recordPresentation) => {
-    saveRecordPresentation(recordPresentation);
-    set({
-      recordPresentation,
-      ...(recordPresentation ? {} : { presentationRecordId: null }),
-    });
-  },
-  startPresentation: (nodeId) => {
-    saveRecordPresentation(true);
-    set({
-      recordPresentation: true,
-      presentationRecordId: nodeId,
-      route: 'canvas',
-      selectedId: nodeId,
-      selectedIds: [nodeId],
-    });
-  },
-  stopPresentation: () => {
-    saveRecordPresentation(false);
-    set({ recordPresentation: false, presentationRecordId: null });
-  },
   setPaper: (paper) => {
     savePaper(paper);
     set({ paper });
@@ -2791,7 +2760,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         route: beforeState.route,
         phytoryWorkspaceId: beforeState.phytoryWorkspaceId,
         sessionModeWorkspaceId: beforeState.sessionModeWorkspaceId,
-        recordPresentation: beforeState.recordPresentation,
       });
 
       if (resolvedWorkspaceId) {
@@ -2833,7 +2801,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
             }
             if (
               readyState.items.length === 0
-              && !current.recordPresentation
               && typeof defaultMaterialsHost.initializeDefault === 'function'
             ) {
               void defaultMaterialsHost.initializeDefault()
@@ -3487,7 +3454,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
               }
         ));
         const updated = store.getState();
-        defaultPresentationModeStore.reconcileContext({
+        defaultStageFullscreenStore.reconcileContext({
           route: updated.route,
           workspaceId: updated.sessionModeWorkspaceId,
         });
@@ -3503,7 +3470,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         }
         if (
           readyState.items.length === 0
-          && !store.getState().recordPresentation
           && typeof defaultMaterialsHost.initializeDefault === 'function'
         ) {
           void defaultMaterialsHost.initializeDefault()
@@ -3814,12 +3780,12 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       if (overrides) {
         store.setState(overrides);
         const current = store.getState();
-        defaultPresentationModeStore.reconcileContext({
+        defaultStageFullscreenStore.reconcileContext({
           route: current.route,
           workspaceId: current.sessionModeWorkspaceId,
         });
       } else {
-        defaultPresentationModeStore.reset();
+        defaultStageFullscreenStore.reset();
       }
     },
     dispose: () => {
@@ -3837,13 +3803,13 @@ bindDefaultSessionCopyRuntime(defaultWorkbench.sessionCopies);
 export const useWorkbench = defaultWorkbench.store;
 export const defaultWorkspaceBindingCoordinator = defaultWorkbench.coordinator;
 
-// Clear transient toasts immediately when entering Presentation Mode so stale
-// route/canvas notices never linger behind or over the Presentation Mode bar.
-let lastDefaultPresentationActive = defaultPresentationModeStore.getSnapshot().active;
-defaultPresentationModeStore.subscribe(() => {
-  const active = defaultPresentationModeStore.getSnapshot().active;
-  const entered = active && !lastDefaultPresentationActive;
-  lastDefaultPresentationActive = active;
+// Clear transient toasts immediately when entering Stage Fullscreen View so stale
+// route/canvas notices never linger behind or over fullscreen content.
+let lastDefaultFullscreenActive = defaultStageFullscreenStore.getSnapshot().active;
+defaultStageFullscreenStore.subscribe(() => {
+  const active = defaultStageFullscreenStore.getSnapshot().active;
+  const entered = active && !lastDefaultFullscreenActive;
+  lastDefaultFullscreenActive = active;
   if (entered) {
     useWorkbench.getState().dismissTransientToasts();
   }
@@ -3937,7 +3903,7 @@ export function startWorkbenchPersistence(): void {
 }
 
 export { canRedo, canUndo };
-export { canWriteGraph, isCanvasGraphWritable, isRecordPresentationActive } from './lib/canvas-graph-transaction.ts';
+export { canWriteGraph, isCanvasGraphWritable } from './lib/canvas-graph-transaction.ts';
 export type {
   GraphTransactionPatch,
   GraphTransactionRecipe,

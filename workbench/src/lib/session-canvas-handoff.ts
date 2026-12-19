@@ -38,11 +38,6 @@ import { decodeGraph, type AnalysisChartCandidate, type WorkbenchNode } from './
 import { resolveNodeSessionId } from './node-action-policy.ts';
 import { referenceCanvasSession } from './session-associations.ts';
 import { rememberImportedSessionTitleForProject } from './session-copies.ts';
-import {
-  defaultPresentationModeStore,
-  enterStagePresentationForSlice,
-  type PresentationModeStore,
-} from './presentation-mode-store.ts';
 import { sanitizeSharedFilterPatchValue } from './session-stage/stage-filtering.ts';
 import {
   useSessionStageStore,
@@ -61,7 +56,6 @@ export interface SessionCanvasHandoffPorts {
 
 export type CanvasHandoffFailureReason =
   | 'read-only'
-  | 'presentation'
   | 'switching-project'
   | 'no-project'
   | 'invalid-report'
@@ -114,7 +108,6 @@ export interface ReportHandoffDedupeOptions {
 
 export type ContinueInSessionFailureReason =
   | 'read-only'
-  | 'presentation'
   | 'switching-project'
   | 'not-found'
   | 'archived'
@@ -131,7 +124,6 @@ export interface ContinueInSessionResult {
 
 export type ReplayNodeViewFailureReason =
   | 'read-only'
-  | 'presentation'
   | 'switching-project'
   | 'not-found'
   | 'archived'
@@ -140,12 +132,6 @@ export type ReplayNodeViewFailureReason =
 export interface ReplayNodeViewOptions extends SessionCanvasHandoffPorts {
   refresh?: boolean;
   probeLiveIndex?: boolean;
-  /** Enter Workspace Report Stage Presentation Mode immediately after restoring replay context (ADR-0022). */
-  presentationMode?: boolean;
-  /** Optional sanitized notice shown in the Presentation Mode top strip. */
-  presentationNotice?: string | null;
-  /** Optional isolated Presentation Mode store for testing (defaults to `defaultPresentationModeStore`). */
-  presentationStore?: PresentationModeStore;
 }
 
 export interface ReplayNodeViewResult {
@@ -158,7 +144,6 @@ export interface ReplayNodeViewResult {
   replayContext?: CanvasReplayContext;
   status?: ViewReplayStatus;
   banner?: StageViewReplayBanner | null;
-  presentationMode?: boolean;
 }
 
 const MAX_COMPOSED_COMPONENTS = 64;
@@ -1085,9 +1070,6 @@ export function sendReportCardToCanvas(
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
   }
-  if (state.recordPresentation) {
-    return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
-  }
   if (state.switchingProject) {
     return { ok: false, reason: 'switching-project', message: '正在切换画布，请稍后再试。' };
   }
@@ -1222,9 +1204,6 @@ export function sendSessionTurnToCanvas(
   const state = workbenchStore.getState();
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
-  }
-  if (state.recordPresentation) {
-    return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
   }
   if (state.switchingProject) {
     return { ok: false, reason: 'switching-project', message: '正在切换画布，请稍后再试。' };
@@ -1408,15 +1387,6 @@ export function continueNodeInSessionMode(
       workspaceId: targetWorkspaceId,
     };
   }
-  if (state.recordPresentation) {
-    return {
-      ok: false,
-      reason: 'presentation',
-      message: '演示模式下无法切换到会话模式。',
-      sessionId: null,
-      workspaceId: targetWorkspaceId,
-    };
-  }
   if (state.switchingProject) {
     return {
       ok: false,
@@ -1514,15 +1484,6 @@ export async function replayNodeViewInSessionMode(
       sessionId: null,
     };
   }
-  if (state.recordPresentation) {
-    return {
-      ok: false,
-      reason: 'presentation',
-      message: '演示模式下无法切换到会话模式。',
-      workspaceId: fallbackWorkspaceId,
-      sessionId: null,
-    };
-  }
   if (state.switchingProject) {
     return {
       ok: false,
@@ -1592,26 +1553,7 @@ export async function replayNodeViewInSessionMode(
     },
   );
 
-  const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
   const after = workbenchStore.getState();
-  const stillInReplayedSession = after.route === 'session'
-    && after.sessionModeWorkspaceId === targetWorkspaceId;
-  if (options.presentationMode === true && stillInReplayedSession) {
-    const hasNotice = Object.prototype.hasOwnProperty.call(options, 'presentationNotice');
-    enterStagePresentationForSlice(
-      presentationStore,
-      targetWorkspaceId,
-      stageStore.getState().getWorkspaceSlice(targetWorkspaceId),
-      {
-        focusReport: (reportId) => stageStore.getState().focusReport(targetWorkspaceId, reportId),
-        ...(hasNotice ? { notice: options.presentationNotice } : {}),
-      },
-    );
-  } else if (options.presentationMode !== true) {
-    if (presentationStore.isActiveFor({ route: 'session', workspaceId: targetWorkspaceId })) {
-      presentationStore.exit();
-    }
-  }
 
   return {
     ok: true,
@@ -1621,24 +1563,5 @@ export async function replayNodeViewInSessionMode(
     replayContext,
     status: replayResult.status,
     banner: replayResult.banner,
-    presentationMode: presentationStore.isActiveFor({
-      route: after.route,
-      workspaceId: targetWorkspaceId,
-    }),
   };
-}
-
-/**
- * Convenience entry for ADR-0022: replay a frozen Canvas snapshot into Session Mode
- * and enter Workspace Report Stage Presentation Mode in one click without mutating
- * the original frozen Canvas node or mounting live WebGL contexts on Canvas.
- */
-export function replayNodeViewInPresentationMode(
-  nodeOrId: string | WorkbenchNode,
-  options: Omit<ReplayNodeViewOptions, 'presentationMode'> = {},
-): Promise<ReplayNodeViewResult> {
-  return replayNodeViewInSessionMode(nodeOrId, {
-    ...options,
-    presentationMode: true,
-  });
 }

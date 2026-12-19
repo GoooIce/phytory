@@ -1,5 +1,4 @@
 import type { WorkbenchStoreInstance } from '../../store.ts';
-import { isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import { QUEUE_REVERT_REASONS } from '../canvas-delete-protection.ts';
 import {
   applyCanvasDraftCommand,
@@ -571,7 +570,7 @@ async function executeWaiting(
       });
     }
 
-    if (isRecordPresentationActive(active) || active.projectRecovery !== null || (isActiveProject && (!active.ready || active.readOnly || active.switchingProject))) {
+    if (active.projectRecovery !== null || (isActiveProject && (!active.ready || active.readOnly || active.switchingProject))) {
       publishBranchSendView(projectId, nodeId, { state: 'waiting' });
       return {};
     }

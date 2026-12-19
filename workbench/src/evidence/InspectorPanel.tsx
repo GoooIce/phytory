@@ -92,7 +92,6 @@ export function InspectorPanel({
   const nodes = useWorkbench((state) => state.nodes);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
-  const startPresentation = useWorkbench((state) => state.startPresentation);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const source = useWorkbench((state) => state.source);
   const node = selectedId === null ? undefined : nodes.find((candidate) => candidate.id === selectedId);
@@ -377,15 +376,6 @@ export function InspectorPanel({
               data-inspector-export=""
             >
               <Icon name="file" />导出审计包
-            </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              onClick={() => startPresentation(node.id)}
-              data-inspector-present=""
-              title="只读大屏演示"
-            >
-              <Icon name="book" />只读演示
             </button>
             <button
               type="button"

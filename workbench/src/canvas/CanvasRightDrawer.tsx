@@ -1243,20 +1243,6 @@ function SnapshotReplayDrawerSection({
           >
             {copy.replayBtn}
           </button>
-          <button
-            type="button"
-            className="wb-toolbar-btn wb-drawer-replay-cta"
-            data-drawer-replay-presentation=""
-            onClick={() => {
-              void replayNodeViewInSessionMode(node.id, { presentationMode: true }).then((res) => {
-                if (!res.ok && res.message) {
-                  notify('error', res.message);
-                }
-              });
-            }}
-          >
-            {copy.replayPresentationBtn}
-          </button>
         </div>
       ) : null}
     </section>

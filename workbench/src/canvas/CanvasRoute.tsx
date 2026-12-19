@@ -366,10 +366,8 @@ function CanvasSurface() {
   const handleNodeDragDrop = useWorkbench((state) => state.handleNodeDragDrop);
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedIds = useWorkbench((state) => state.selectedIds);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const readOnly = useWorkbench((state) => state.readOnly);
   const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
-  const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
   const [hostWorkspacesState, setHostWorkspacesState] = useState<HostWorkspacesState | null>(() => (
     typeof window !== 'undefined' ? readHostWorkspacesState(defaultMaterialsHost) : null
   ));
@@ -395,7 +393,6 @@ function CanvasSurface() {
     projectId,
     readOnly,
     ungroupedReadOnly,
-    recordPresentation,
     switchingProject,
     projectRecovery,
   };
@@ -457,7 +454,7 @@ function CanvasSurface() {
     wireGesture.current = null;
     setWiring(false);
   }, [flowStore]);
-  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, cancelWire]);
+  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, ungroupedReadOnly, switchingProject, cancelWire]);
   useEffect(() => {
     const cancelOnBlur = () => cancelWire();
     const cancelTouchWire = (event: TouchEvent) => {
@@ -615,15 +612,15 @@ function CanvasSurface() {
       event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
       ctrlLeftOnly = false,
     ) => {
-      if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return false;
+      if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery })) return false;
       if (!(target instanceof Element) || !target.matches('.react-flow__pane')) return false;
       return ctrlLeftOnly ? isRadialWheelCtrlLeftClick(event) : isRadialWheelTriggerEvent(event);
     },
-    [recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery],
+    [readOnly, ungroupedReadOnly, switchingProject, projectRecovery],
   );
   useEffect(() => {
     closeRadialWheel();
-  }, [projectId, source, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, closeRadialWheel]);
+  }, [projectId, source, readOnly, ungroupedReadOnly, switchingProject, closeRadialWheel]);
   useEffect(() => {
     if (menu !== null) closeRadialWheel();
   }, [menu, closeRadialWheel]);
@@ -690,8 +687,8 @@ function CanvasSurface() {
     drawerOpen,
     activeDrawerNodeId,
   } = useMemo(
-    () => resolveInspectorShellView(shellSnapshot, { nodes, sourceReader, recordPresentation }),
-    [shellSnapshot, nodes, sourceReader, recordPresentation],
+    () => resolveInspectorShellView(shellSnapshot, { nodes, sourceReader }),
+    [shellSnapshot, nodes, sourceReader],
   );
   useEffect(() => {
     setLegendOpen(false);
@@ -882,7 +879,7 @@ function CanvasSurface() {
     }
   }, [tier, expandedFoldIds.size]);
   const visit = focusRequest?.id === selectedNode?.id ? focusRequest?.verificationVisit : undefined;
-  const pathSelection = !recordPresentation && (visit || selectedNode?.data.questionDraft?.researchRevision?.verification)
+  const pathSelection = (visit || selectedNode?.data.questionDraft?.researchRevision?.verification)
     ? selectedNode?.id : undefined;
   const verificationPath = useMemo(() => pathSelection
     ? verificationPathEdges({ projectId, source, nodes, switchingProject }, edges, pathSelection, visit) : null,
@@ -1314,7 +1311,7 @@ function CanvasSurface() {
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
-    if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+    if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery })) return;
     if (action === 'root') {
       launchInlineNode({ position });
     } else if (action === 'note') {
@@ -1324,7 +1321,7 @@ function CanvasSurface() {
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, ungroupedReadOnly, switchingProject, projectRecovery]);
+  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, readOnly, ungroupedReadOnly, switchingProject, projectRecovery]);
 
   const handleAssignUngroupedWorkspace = useCallback(async (targetWorkspaceId: string, displayTitle: string) => {
     if (!projectId || !targetWorkspaceId || assigningWorkspaceId !== null) return;
@@ -1571,7 +1568,7 @@ function CanvasSurface() {
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
         onPointerDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent)) return;
           const wrapper = wrapperRef.current;
           if (!wrapper) return;
@@ -1594,7 +1591,7 @@ function CanvasSurface() {
           }));
         }}
         onMouseDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery })) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent, true)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1628,7 +1625,7 @@ function CanvasSurface() {
           void handleStageFileDrop(captured, event.clientX, event.clientY);
         }}
         onKeyDown={event => {
-          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
+          if (!canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
           if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
             closeMenu();
@@ -1858,7 +1855,7 @@ function CanvasSurface() {
           fitView={false}
           nodesDraggable={canvasWritable}
           nodesConnectable={canvasWritable}
-          elementsSelectable={!recordPresentation}
+          elementsSelectable
           selectionOnDrag={false}
           proOptions={{ hideAttribution: true }}
           aria-label={copy.hud.canvasAria}
@@ -1965,13 +1962,8 @@ function CanvasSurface() {
             onDraftTip={(tip) => launchInlineNode({ initialText: tip.draftText })}
           />
         ) : null}
-        {recordPresentation ? (
-          <button type="button" className="wb-presentation-exit" onClick={() => setRecordPresentation(false)} data-presentation-exit="">
-            {copy.hud.presentationExit}
-          </button>
-        ) : null}
         {canvasWritable ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
-        {canOpenRadialWheel({ readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
+        {canOpenRadialWheel({ readOnly, ungroupedReadOnly, switchingProject, projectRecovery }) && radialWheel !== null ? (
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}

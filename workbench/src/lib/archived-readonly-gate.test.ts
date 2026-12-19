@@ -6,8 +6,8 @@ import {
 } from '../../../scripts/check_graph_write_seam.mjs';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
-const GATED_LOCK_MODES = ['readOnly', 'recordPresentation', 'switchingProject', 'archived'] as const;
-const CANVAS_LOCK_MODES = ['readOnly', 'recordPresentation', 'switchingProject'] as const;
+const GATED_LOCK_MODES = ['readOnly', 'switchingProject', 'archived'] as const;
+const CANVAS_LOCK_MODES = ['readOnly', 'switchingProject'] as const;
 
 function extractTagTexts(html: string, tag: 'button'): string[] {
   const results: string[] = [];
@@ -143,7 +143,6 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
             source: 'project',
             projectId: 'proj-gate',
             readOnly: opts.readOnly,
-            recordPresentation: false,
             switchingProject: false,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -214,7 +213,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
       '取消归档',
       '删除节点',
     ]);
-    // Strictly allowlisted controls for any node on a read-only or presentation canvas (zero canvas mutations).
+    // Strictly allowlisted controls for any node on a read-only canvas (zero canvas mutations).
     const READONLY_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
       '查看原始会话',
@@ -289,7 +288,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
   }
 });
 
-test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel enforce uniform readOnly, presentation, switchingProject, and archived gating', async () => {
+test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel enforce uniform readOnly, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     renderMatrix: () => Record<string, {
       menuHtml: string;
@@ -531,7 +530,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
           return graph;
         };
 
-        const runCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }) => {
+        const runCase = (opts: { readOnly: boolean; switchingProject: boolean; archived: boolean }) => {
           const graph = buildNodes(opts.archived);
           useWorkbench.setState({
             ready: true,
@@ -540,7 +539,6 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             phytoryWorkspaceId: 'ws-matrix',
             phytorySnapshot: { initialized: true, workspaceId: 'ws-matrix', items: [], edges: [], regions: [], artifacts: [] } as never,
             readOnly: opts.readOnly,
-            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -552,7 +550,6 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             edges: init.edges,
             menu: init.menu,
             readOnly: init.readOnly,
-            presentation: init.recordPresentation,
             switchingProject: init.switchingProject,
             projectId: init.projectId,
             phytoryWorkspaceId: init.phytoryWorkspaceId,
@@ -563,7 +560,6 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             init.nodes = graph.nodes;
             init.edges = graph.edges;
             init.readOnly = opts.readOnly;
-            init.recordPresentation = opts.recordPresentation;
             init.switchingProject = opts.switchingProject;
             init.projectId = 'proj-matrix';
             init.phytoryWorkspaceId = 'ws-matrix';
@@ -622,7 +618,6 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             init.edges = prev.edges;
             init.menu = prev.menu;
             init.readOnly = prev.readOnly;
-            init.recordPresentation = prev.recordPresentation;
             init.switchingProject = prev.switchingProject;
             init.projectId = prev.projectId;
             init.phytoryWorkspaceId = prev.phytoryWorkspaceId;
@@ -632,11 +627,10 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
         };
 
         return {
-          writable: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
-          readOnly: runCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
-          presentation: runCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
-          switchingProject: runCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
-          archived: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
+          writable: runCase({ readOnly: false, switchingProject: false, archived: false }),
+          readOnly: runCase({ readOnly: true, switchingProject: false, archived: false }),
+          switchingProject: runCase({ readOnly: false, switchingProject: true, archived: false }),
+          archived: runCase({ readOnly: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -676,8 +670,8 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     assert.match(out.writable.folderEntryReaderHtml, /data-reader-folder-back=""/);
     assert.match(out.writable.folderEntryReaderHtml, /data-reader-detach-entry=""/);
 
-    // Gated states: readOnly, presentation, switchingProject, and archived MUST suppress every mutation/host trigger.
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    // Gated states: readOnly, switchingProject, and archived MUST suppress every mutation/host trigger.
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       const sample = out[key];
       assert.doesNotMatch(sample.menuHtml, /继续追问|对照重跑|排除此分支|恢复此分支|转为工作项|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点/, `${key} menu leaked mutation`);
       assert.doesNotMatch(sample.runningDrawerHtml, /data-drawer-dsh-sync|data-drawer-dsh-cancel/, `${key} running drawer leaked sync/cancel`);
@@ -698,8 +692,8 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
       assert.doesNotMatch(sample.folderEntryReaderHtml, /data-reader-detach-entry/, `${key} folder reader leaked detach entry`);
     }
 
-    // Read-only, presentation, and switchingProject block archive/delete; archived on writable canvas keeps unarchive/delete.
-    for (const key of ['readOnly', 'presentation', 'switchingProject'] as const) {
+    // Read-only, and switchingProject block archive/delete; archived on writable canvas keeps unarchive/delete.
+    for (const key of ['readOnly', 'switchingProject'] as const) {
       assert.doesNotMatch(out[key].menuHtml, /归档节点|取消归档|删除节点/);
       assert.doesNotMatch(out[key].fileCardHtml, /aria-label="删除节点"/);
       assert.doesNotMatch(out[key].stickyNoteCardHtml, /aria-label="删除节点"/);
@@ -715,7 +709,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
   }
 });
 
-test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     renderSubPanelsAndCards: () => Record<string, {
       composedControlsHtml: string;
@@ -864,7 +858,7 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
           zeroDiskWrite: true,
         };
 
-        const runCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }) => {
+        const runCase = (opts: { readOnly: boolean; switchingProject: boolean; archived: boolean }) => {
           const graph = decodeGraph({
             nodes: [
               {
@@ -1088,7 +1082,6 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
             phytoryWorkspaceId: 'ws-sub',
             phytorySnapshot: { initialized: true, workspaceId: 'ws-sub', workItems: [], edges: [], regions: [], artifacts: [] } as never,
             readOnly: opts.readOnly,
-            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -1105,7 +1098,6 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
             phytoryWorkspaceId: init.phytoryWorkspaceId,
             phytorySnapshot: init.phytorySnapshot,
             readOnly: init.readOnly,
-            presentation: init.recordPresentation,
             switchingProject: init.switchingProject,
             nodes: init.nodes,
             edges: init.edges,
@@ -1120,7 +1112,6 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
             init.phytoryWorkspaceId = 'ws-sub';
             init.phytorySnapshot = useWorkbench.getState().phytorySnapshot;
             init.readOnly = opts.readOnly;
-            init.recordPresentation = opts.recordPresentation;
             init.switchingProject = opts.switchingProject;
             init.nodes = graph.nodes;
             init.edges = graph.edges;
@@ -1207,7 +1198,6 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
             init.phytoryWorkspaceId = prev.phytoryWorkspaceId;
             init.phytorySnapshot = prev.phytorySnapshot;
             init.readOnly = prev.readOnly;
-            init.recordPresentation = prev.recordPresentation;
             init.switchingProject = prev.switchingProject;
             init.nodes = prev.nodes;
             init.edges = prev.edges;
@@ -1216,11 +1206,10 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
         };
 
         return {
-          writable: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
-          readOnly: runCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
-          presentation: runCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
-          switchingProject: runCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
-          archived: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
+          writable: runCase({ readOnly: false, switchingProject: false, archived: false }),
+          readOnly: runCase({ readOnly: true, switchingProject: false, archived: false }),
+          switchingProject: runCase({ readOnly: false, switchingProject: true, archived: false }),
+          archived: runCase({ readOnly: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -1242,7 +1231,7 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
     assert.match(out.writable.frameHtml, /aria-label="删除区域"/);
     assert.match(out.writable.frameHtml, /data-triage-region-create=""/);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       const sample = out[key];
       assert.equal(sample.composedControlsHtml, '', `${key} CanvasComposedViewControls must render empty`);
       for (const btnMatch of sample.forkBarHtml.matchAll(/<button\b[^>]*>/gi)) {
@@ -1290,7 +1279,7 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, pr
 });
 
 
-test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec regions, and fail-closed readOnly props gate readOnly, recordPresentation, switchingProject, and archived', async () => {
+test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec regions, and fail-closed readOnly props gate readOnly, switchingProject, and archived', async () => {
   const harness = await loadTsxHarness<{
     runIteration2Probes: () => {
       cards: Record<string, {
@@ -1356,7 +1345,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
 
         try {
           const demoRecord = corpusGraph('evidence-kinds').nodes.find((n) => n.data.record)?.data.record;
-          const runCardCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }) => {
+          const runCardCase = (opts: { readOnly: boolean; switchingProject: boolean; archived: boolean }) => {
             const graph = decodeGraph({
               nodes: [
                 {
@@ -1592,7 +1581,6 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
               selectedId: 'n-done',
               selectedIds: ['n-done'],
               readOnly: opts.readOnly,
-              recordPresentation: opts.recordPresentation,
               switchingProject: opts.switchingProject,
               sessionProbe: { 'sess-ahead-1': { turns: 4, imported: 1, at: 1000 } },
               nodes: graph.nodes,
@@ -1694,11 +1682,10 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
           };
 
           const cards = {
-            writable: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
-            readOnly: runCardCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
-            presentation: runCardCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
-            switchingProject: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
-            archived: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
+            writable: runCardCase({ readOnly: false, switchingProject: false, archived: false }),
+            readOnly: runCardCase({ readOnly: true, switchingProject: false, archived: false }),
+            switchingProject: runCardCase({ readOnly: false, switchingProject: true, archived: false }),
+            archived: runCardCase({ readOnly: false, switchingProject: false, archived: true }),
           };
 
           return { cards };
@@ -1725,7 +1712,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
     assert.match(out.cards.writable.specLockedHtml, /data-brake2-run="spec-locked-1"/);
     assert.equal(out.cards.writable.deliveryDrawerPinPresent, true);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       const c = out.cards[key];
       assert.doesNotMatch(c.thoughtSentHtml, /data-request-import/, `${key} ThoughtNodeCard leaked data-request-import`);
       assert.doesNotMatch(c.thoughtCompletedHtml, /data-research-answer-excerpt|摘录回答原文|摘整张图/, `${key} ThoughtNodeCard expanded leaked excerpt`);
@@ -1752,7 +1739,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
   }
 });
 
-test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySliceControls, TriageWorkPanel) enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySliceControls, TriageWorkPanel) enforce readOnly, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     renderWorkItemCases: () => Record<string, {
       decisionHtml: string;
@@ -1777,7 +1764,7 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
       import { computePremiseDriftMap } from '../lib/premise-drift.ts';
 
       export function renderWorkItemCases() {
-        const makeCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }) => {
+        const makeCase = (opts: { readOnly: boolean; switchingProject: boolean; archived: boolean }) => {
           const graph = decodeGraph({
             nodes: [
               { id: 'wi-dec', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: '决策票', archived: opts.archived } },
@@ -1874,7 +1861,6 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
             phytorySnapshot: { initialized: true, workspaceId: 'ws-wi', workItems: [decItem, sliceItem, triageItem], edges: [], regions: [], artifacts: [linkedArt] } as never,
             workItemConflicts: conflicts as never,
             readOnly: opts.readOnly,
-            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -1926,11 +1912,10 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
         };
 
         return {
-          writable: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
-          readOnly: makeCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
-          presentation: makeCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
-          switchingProject: makeCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
-          archived: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
+          writable: makeCase({ readOnly: false, switchingProject: false, archived: false }),
+          readOnly: makeCase({ readOnly: true, switchingProject: false, archived: false }),
+          switchingProject: makeCase({ readOnly: false, switchingProject: true, archived: false }),
+          archived: makeCase({ readOnly: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -1952,7 +1937,7 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
     assert.match(out.writable.triageHtml, /data-triage-exit="implement"/);
     assert.match(out.writable.triageFailClosedHtml, /data-triage-fill-brief="TRIAGE-1"/);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       const c = out[key];
       assert.doesNotMatch(
         c.decisionHtml,
@@ -1991,7 +1976,7 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
   }
 });
 
-test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     renderParadigmAndDraft: () => Record<string, {
       paradigmHtml: string;
@@ -2011,7 +1996,7 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
 
       export function renderParadigmAndDraft() {
         const now = '2026-12-02T12:00:00.000Z';
-        const makeCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }) => {
+        const makeCase = (opts: { readOnly: boolean; switchingProject: boolean; archived: boolean }) => {
           const graph = decodeGraph({
             nodes: [
               {
@@ -2090,7 +2075,6 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
             source: 'project',
             projectId: 'proj-pd',
             readOnly: opts.readOnly,
-            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2121,11 +2105,10 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
         };
 
         return {
-          writable: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
-          readOnly: makeCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
-          presentation: makeCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
-          switchingProject: makeCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
-          archived: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
+          writable: makeCase({ readOnly: false, switchingProject: false, archived: false }),
+          readOnly: makeCase({ readOnly: true, switchingProject: false, archived: false }),
+          switchingProject: makeCase({ readOnly: false, switchingProject: true, archived: false }),
+          archived: makeCase({ readOnly: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -2142,7 +2125,7 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
     assert.match(out.writable.draftHtml, /data-draft-retry-channel-strip="d-1"/);
     assert.match(out.writable.draftHtml, /data-verification-reprepare=""/);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       const c = out[key];
       assert.doesNotMatch(c.paradigmHtml, /wb-kind-switch/, `${key} ParadigmNodeCard leaked kind switch`);
       assert.match(
@@ -2173,7 +2156,7 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
 });
 
 
-test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject gating', async () => {
+test('CanvasToolbar enforces readOnly, and switchingProject gating', async () => {
   const harness = await loadTsxHarness<{
     runToolbarProbes: () => Record<string, { html: string }>;
   }>({
@@ -2186,10 +2169,9 @@ test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject 
 
       export function runToolbarProbes() {
         const modes = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false },
-          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true },
+          { key: 'writable', readOnly: false, switchingProject: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true },
         ] as const;
         const out: Record<string, { html: string }> = {};
         for (const opts of modes) {
@@ -2208,7 +2190,6 @@ test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject 
             phytorySnapshot: { initialized: true, workspaceId: 'ws-tb', workItems: [], edges: [], regions: [], artifacts: [] } as never,
             hiddenWorkItemIds: ['WI-HIDDEN-1'],
             readOnly: opts.readOnly,
-            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2309,11 +2290,10 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
           const phaseBoundaryHtml: Record<string, string> = {};
 
           const cases = [
-            { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-            { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-            { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+            { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+            { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+            { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+            { key: 'archived', readOnly: false, switchingProject: false, archived: true },
           ];
 
           for (const c of cases) {
@@ -2373,7 +2353,6 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
               source: 'project',
               projectId: 'proj-did',
               readOnly: c.readOnly,
-              recordPresentation: c.recordPresentation,
               switchingProject: c.switchingProject,
               nodes: graph.nodes,
               edges: graph.edges,
@@ -2433,7 +2412,7 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
     assert.match(out.phaseBoundaryHtml.writable, /data-phase-boundary-bar="n-did-thought"/);
     assert.match(out.composedExtensionHtmls.writable, /data-composed-fallback="markdown"[^>]*data-composed-extension-type="probe-block"/);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.match(out.routerHtmls[key], /<button\b(?=[^>]*data-route-trigger="research")(?=[^>]*\bdisabled\b)/, `${key} PhytoryRouterCard failed open when readOnly={false}`);
       assert.match(out.forkBarHtmls[key], /<button\b(?=[^>]*data-draft-fork-dimension="methods_stats")(?=[^>]*\bdisabled\b)/, `${key} DraftPerspectiveForkBar failed open when readOnly={false}`);
       assert.equal(out.phaseBoundaryHtml[key], '', `${key} PhaseBoundaryBar must render empty`);
@@ -2444,7 +2423,7 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
   }
 });
 
-test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply button, and syncReport across readOnly, presentation, switchingProject, and archived', async () => {
+test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply button, and syncReport across readOnly, switchingProject, and archived', async () => {
   const harness = await loadTsxHarness<{
     runRetroProbes: () => Record<string, string>;
   }>({
@@ -2459,11 +2438,10 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
       export function runRetroProbes() {
         const htmls: Record<string, string> = {};
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         const report = {
@@ -2531,7 +2509,6 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
             projectId: 'proj-retro',
             phytoryWorkspaceId: 'ws-retro',
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2561,7 +2538,7 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
   try {
     const htmls = harness.exports.runRetroProbes();
     assert.match(htmls.writable, /<input\b(?=[^>]*data-retro-proposal-check="p-check")(?![^>]*\bdisabled\b)/, 'writable RetroProposalCard check should be enabled');
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.match(htmls[key], /<input\b(?=[^>]*data-retro-proposal-check="p-check")(?=[^>]*\bdisabled\b)/, `${key} RetroProposalCard check must be disabled`);
       assert.match(htmls[key], /<input\b(?=[^>]*data-retro-secondary-confirm="p-hook")(?=[^>]*\bdisabled\b)/, `${key} RetroProposalCard secondary confirm must be disabled`);
       assert.match(htmls[key], /<button\b(?=[^>]*data-retro-apply-btn="")(?=[^>]*\bdisabled\b)/, `${key} RetroProposalCard apply button must be disabled`);
@@ -2572,7 +2549,7 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
 });
 
 
-test('CanvasComposedViewCard and CanvasViewComparison block mutations on archived nodes and readOnly/recordPresentation/switchingProject modes', async () => {
+test('CanvasComposedViewCard and CanvasViewComparison block mutations on archived nodes and readOnly/switchingProject modes', async () => {
   const harness = await loadTsxHarness<{
     runComposedArchivedProbes: () => {
       cardHtmls: Record<string, string>;
@@ -2618,11 +2595,10 @@ test('CanvasComposedViewCard and CanvasViewComparison block mutations on archive
         });
 
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         const cardHtmls: Record<string, string> = {};
@@ -2698,7 +2674,6 @@ test('CanvasComposedViewCard and CanvasViewComparison block mutations on archive
             projectId: 'proj-cv',
             projectRecovery: null,
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2739,7 +2714,7 @@ test('CanvasComposedViewCard and CanvasViewComparison block mutations on archive
     assert.match(out.cardHtmls.writable, /data-canvas-comparison-picker=""/);
     assert.match(out.cardHtmls.writable, /data-canvas-comparison-draft=""/);
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.doesNotMatch(out.cardHtmls[key], /aria-label="(折叠节点|展开节点)"/, `${key} CanvasComposedViewCard must omit collapse button`);
       assert.doesNotMatch(out.cardHtmls[key], /data-canvas-comparison-picker=/, `${key} CanvasComposedViewCard must omit comparison picker`);
       assert.doesNotMatch(out.cardHtmls[key], /data-canvas-comparison-draft=/, `${key} CanvasComposedViewCard must omit comparison draft button`);
@@ -2751,7 +2726,7 @@ test('CanvasComposedViewCard and CanvasViewComparison block mutations on archive
   }
 });
 
-test('CanvasQuestionComposer gates save, send-now, create-project, and goal buffer writes across readOnly, presentation, switchingProject, and archived', async () => {
+test('CanvasQuestionComposer gates save, send-now, create-project, and goal buffer writes across readOnly, switchingProject, and archived', async () => {
   const harness = await loadTsxHarness<{
     runComposerProbes: () => {
       htmls: Record<string, string>;
@@ -2776,11 +2751,10 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
         };
 
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         const htmls: Record<string, string> = {};
@@ -2820,7 +2794,6 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
               source: 'project',
               projectId: 'proj-qc',
               readOnly: c.readOnly,
-              recordPresentation: c.recordPresentation,
               switchingProject: c.switchingProject,
               nodes: graph.nodes,
               edges: graph.edges,
@@ -2860,7 +2833,7 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
     assert.match(out.htmls.writable, /<button\b(?=[^>]*data-canvas-draft-send-now="")(?![^>]*\bdisabled\b)/, 'writable composer send-now button must be enabled');
     assert.match(out.createProjectHtmls.writable, /data-canvas-draft-create-project=""/, 'writable unbound composer should show create-project button');
 
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const key of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.match(out.htmls[key], /<button\b(?=[^>]*data-canvas-draft-save="")(?=[^>]*\bdisabled\b)/, `${key} composer save button must be disabled`);
       assert.match(out.htmls[key], /<button\b(?=[^>]*data-canvas-draft-send-now="")(?=[^>]*\bdisabled\b)/, `${key} composer send-now button must be disabled`);
       assert.doesNotMatch(out.createProjectHtmls[key], /data-canvas-draft-create-project=/, `${key} composer must omit create-project button`);
@@ -2871,7 +2844,7 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
 });
 
 
-test('CanvasQuickSearch and CanvasImportDialog enforce readOnly, recordPresentation, and switchingProject gating', async () => {
+test('CanvasQuickSearch and CanvasImportDialog enforce readOnly, and switchingProject gating', async () => {
   const harness = await loadTsxHarness<{
     runQuickSearchAndImportProbes: () => {
       quickSearchWritableIds: string[];
@@ -2906,16 +2879,14 @@ test('CanvasQuickSearch and CanvasImportDialog enforce readOnly, recordPresentat
 
         const importDialogHtmls: Record<string, string> = {};
         for (const c of [
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false },
-          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true },
+          { key: 'readOnly', readOnly: true, switchingProject: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true },
         ]) {
           useWorkbench.setState({
             ready: true,
             source: 'project',
             projectId: 'proj-ex',
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
           });
           const init = useWorkbench.getInitialState();
@@ -3000,11 +2971,10 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
         };
 
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         for (const c of cases) {
@@ -3035,7 +3005,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
             projectId: 'proj-sib',
             phytoryWorkspaceId: 'ws-sib',
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3052,7 +3021,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
               workspaceChip[c.key] = renderToString(React.createElement(WorkspaceBindingChip));
               radialWheelAllowed[c.key] = canOpenRadialWheel({
                 readOnly: c.readOnly,
-                recordPresentation: c.recordPresentation,
                 switchingProject: c.switchingProject,
               });
             }
@@ -3093,13 +3061,13 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
     assert.match(out.diagnosticStandalone.writable, /data-diag-record-red=""/);
     assert.match(out.diagnosticStandalone.writable, /<button\b(?=[^>]*data-diag-phase-step="1")(?![^>]*\bdisabled\b)/);
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject'] as const) {
+    for (const mode of ['readOnly', 'switchingProject'] as const) {
       assert.equal(out.selectionToolbar[mode], '', `${mode}: SelectionToolbar must render empty`);
       assert.equal(out.workspaceChip[mode], '', `${mode}: WorkspaceBindingChip must render empty`);
       assert.equal(out.radialWheelAllowed[mode], false, `${mode}: canOpenRadialWheel must return false`);
     }
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const mode of ['readOnly', 'switchingProject', 'archived'] as const) {
       if (mode === 'archived') {
         assert.equal(out.relocateDialog.archived, '', 'archived: WorkspacePathRelocateDialog must render empty');
       } else {
@@ -3117,7 +3085,7 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
   }
 });
 
-test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and WorkspacePathRelocatePicker enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and WorkspacePathRelocatePicker enforce readOnly, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     runSlice2Probes: () => {
       triageHtml: Record<string, string>;
@@ -3177,11 +3145,10 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
         const composedQuoteHtml: Record<string, string> = {};
 
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         const sessionLogText = [
@@ -3326,7 +3293,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
             projectRecovery: null,
             phytoryWorkspaceId: 'ws-s2',
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3499,7 +3465,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     assert.doesNotMatch(out.pdfViewerHtml.writable, /data-inline-pdf-readonly="true"/);
     assert.match(out.composedQuoteHtml.writable, /data-view-draft-verification=""/);
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject'] as const) {
+    for (const mode of ['readOnly', 'switchingProject'] as const) {
       assert.doesNotMatch(out.triageHtml[mode], /data-triage-create-interactive|data-triage-create-manual/, `${mode}: TriageCreateDialog leaked`);
       assert.doesNotMatch(out.initHtml[mode], /data-workspace-init-confirm|data-workspace-init-cancel/, `${mode}: WorkspaceInitDialog leaked`);
       assert.match(out.convHtml[mode], /<textarea\b(?=[^>]*data-workspace-convention-textarea="")(?=[^>]*\breadonly\b)/i, `${mode}: WorkspaceConventionDialog textarea must be readonly`);
@@ -3513,7 +3479,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       assert.match(out.examplesHtml[mode], /<select\b(?=[^>]*data-research-canvas-example-select="")(?=[^>]*\bdisabled\b)/, `${mode}: ResearchCanvasExamples must be disabled`);
     }
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const mode of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.doesNotMatch(out.promoHtml[mode], /data-promote-submit|data-promote-title/, `${mode}: WorkItemPromotionDialog leaked`);
       assert.equal(out.wizardHtml[mode], '', `${mode}: PhytoryWizardDrawer must render empty`);
       assert.match(out.pdfViewerHtml[mode], /data-inline-pdf-readonly="true"/, `${mode}: ResearchPdfViewer must pass readOnly=true`);
@@ -3526,7 +3492,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
   }
 });
 
-test('standalone Material preview/reader views (readOnly={false}) fail closed across readOnly, presentation, switchingProject, and archived', async () => {
+test('standalone Material preview/reader views (readOnly={false}) fail closed across readOnly, switchingProject, and archived', async () => {
   const harness = await loadTsxHarness<{
     runMaterialViewsMatrix: () => {
       dbHtml: Record<string, string>;
@@ -3569,11 +3535,10 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
         const genericHtml: Record<string, string> = {};
 
         const cases = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ];
 
         const baseReaderContext = {
@@ -3754,7 +3719,6 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
             projectId: 'proj-mat',
             phytoryWorkspaceId: 'ws-mat',
             readOnly: c.readOnly,
-            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3828,7 +3792,7 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
     assert.doesNotMatch(out.pdfHtml.writable, /data-inline-pdf-readonly="true"/);
     assert.match(out.genericHtml.writable, /data-open-system-app=""/);
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const mode of ['readOnly', 'switchingProject', 'archived'] as const) {
       assert.match(out.dbHtml[mode], /<input\b(?=[^>]*aria-label="引用数据表 samples")(?=[^>]*\bdisabled\b)/, `${mode}: DatabasePreviewView must disable checkbox`);
       assert.match(out.tableHtml[mode], /<input\b(?=[^>]*aria-label="引用第 1 列 Gene")(?=[^>]*\bdisabled\b)/, `${mode}: TablePreviewView must disable checkbox`);
       assert.doesNotMatch(out.pptxHtml[mode], /data-open-system-app/, `${mode}: PptxPreviewView leaked open-system-app`);
@@ -3868,11 +3832,10 @@ test('standalone WorkspacePathRelocatePicker and ResearchPdfViewer (omitted node
         let pdfArchived = '';
 
         const modes = [
-          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
-          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, switchingProject: false, archived: true },
         ] as const;
 
         for (const m of modes) {
@@ -3913,7 +3876,6 @@ test('standalone WorkspacePathRelocatePicker and ResearchPdfViewer (omitted node
             phytoryWorkspaceId: 'ws-b5',
             projectRecovery: null,
             readOnly: m.readOnly,
-            recordPresentation: m.recordPresentation,
             switchingProject: m.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3978,7 +3940,7 @@ test('standalone WorkspacePathRelocatePicker and ResearchPdfViewer (omitted node
   }
 });
 
-test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail closed across readOnly, recordPresentation, switchingProject, projectRecovery, and archived', async () => {
+test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail closed across readOnly, switchingProject, projectRecovery, and archived', async () => {
   const harness = await loadTsxHarness<{
     runSeamMatrix: () => Promise<{
       modeResults: Record<string, Record<string, boolean>>;
@@ -4084,7 +4046,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
 
           const lockModes = [
             { name: 'readOnly', patch: { readOnly: true } },
-            { name: 'recordPresentation', patch: { recordPresentation: true } },
             { name: 'switchingProject', patch: { switchingProject: true } },
             { name: 'projectRecovery', patch: { projectRecovery: 'unreadable' as const } },
           ];
@@ -4100,7 +4061,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
                 phytoryWorkspaceId: 'ws-seam',
                 phytorySnapshot: snapshot as never,
                 readOnly: false,
-                recordPresentation: false,
                 switchingProject: false,
                 projectRecovery: null,
                 ...mode.patch,
@@ -4248,7 +4208,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             phytoryWorkspaceId: 'ws-seam',
             phytorySnapshot: snapshot as never,
             readOnly: false,
-            recordPresentation: false,
             switchingProject: false,
             projectRecovery: null,
             nodes: archGraph.nodes,

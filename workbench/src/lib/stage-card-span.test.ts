@@ -366,7 +366,6 @@ test('Issue #282 (F3): WorkspaceReportStage applies single-card full span and mu
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh',

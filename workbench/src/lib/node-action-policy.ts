@@ -21,10 +21,6 @@ export interface NodeActionPolicyContext {
   readOnly: boolean;
   /** Safe read-only mode for an ungrouped (`未分组`) project canvas awaiting workspace assignment. */
   ungroupedReadOnly?: boolean;
-  /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
-  recordPresentation?: boolean;
-  /** @deprecated Use `recordPresentation`. Kept temporarily during Q17 migration. */
-  presentation?: boolean;
   /** Project transition state blocks all canvas and host mutations. */
   switchingProject?: boolean;
   /** Project recovery state blocks all canvas and host mutations. */
@@ -45,7 +41,7 @@ export interface NodeActionCapabilities {
   readonly isArchived: boolean;
   readonly canMutateNode: boolean;
 
-  // Read-only inspection & navigation (permitted in readOnly / presentation / archived)
+  // Read-only inspection & navigation (permitted in readOnly / archived)
   readonly canOpenDetails: boolean;
   readonly canOpenComposedViewDrawer: boolean;
   readonly canOpenSession: boolean;
@@ -132,7 +128,7 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012/0027):
  * - Canvas-level writability (`!canvasReadOnly`) and node-level mutability (`canMutateNode`)
  *   are derived exclusively from `canWriteGraph(state, 'graph-edit', ...)`.
- * - When `readOnly`, `recordPresentation`, `switchingProject`, or `projectRecovery`
+ * - When `readOnly`, `ungroupedReadOnly`, `switchingProject`, or `projectRecovery`
  *   blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
  *   host-triggering actions are blocked.
  * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
@@ -199,7 +195,6 @@ export function resolveNodeActionCapabilities(
   const lockState = {
     readOnly: context.readOnly,
     ungroupedReadOnly: context.ungroupedReadOnly ?? false,
-    recordPresentation: context.recordPresentation ?? context.presentation ?? false,
     switchingProject: context.switchingProject ?? false,
     projectRecovery: context.projectRecovery ?? null,
   };
@@ -350,7 +345,6 @@ export type NodeCapabilityTarget =
 export interface NodeCapabilityStoreSlice {
   readonly readOnly: boolean;
   readonly ungroupedReadOnly?: boolean;
-  readonly recordPresentation: boolean;
   readonly switchingProject: boolean;
   readonly projectRecovery: 'missing' | 'unreadable' | null;
   readonly source: 'project' | 'corpus' | 'share' | null;
@@ -414,7 +408,6 @@ export function resolveNodeCapabilitiesFromState(
   return resolveNodeActionCapabilities(normalizedNode, {
     readOnly: Boolean(options?.readOnly || state.readOnly),
     ungroupedReadOnly: Boolean(state.ungroupedReadOnly),
-    recordPresentation: state.recordPresentation,
     switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
     projectId: effectiveProjectId,
@@ -442,7 +435,6 @@ export function useNodeCapabilities(
 ): NodeActionCapabilities | null {
   const storeReadOnly = useWorkbench((state) => state.readOnly);
   const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const source = useWorkbench((state) => state.source);
@@ -482,7 +474,6 @@ export function useNodeCapabilities(
       {
         readOnly: storeReadOnly,
         ungroupedReadOnly,
-        recordPresentation,
         switchingProject,
         projectRecovery,
         source,
@@ -502,7 +493,6 @@ export function useNodeCapabilities(
     nodeData,
     storeReadOnly,
     ungroupedReadOnly,
-    recordPresentation,
     switchingProject,
     projectRecovery,
     source,

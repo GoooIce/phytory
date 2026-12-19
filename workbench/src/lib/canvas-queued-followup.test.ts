@@ -137,7 +137,6 @@ beforeEach(() => {
   useWorkbench.setState({
     ready: true,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     source: 'project',
@@ -859,7 +858,6 @@ test('Finding 4: fan-in draft with a running secondary source queues from Compos
     ...graph,
     ready: true,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
   });
