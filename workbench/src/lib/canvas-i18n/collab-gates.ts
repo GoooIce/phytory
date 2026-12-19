@@ -164,11 +164,11 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       statusApplied: en ? 'Applied atomically' : '已原子回写',
       statusBoundary: en ? 'Needs Boundary Confirmation' : '需边界确认',
       statusPending: en ? 'Pending selection' : '待勾选',
-      notifySelectFirst: en ? 'Select at least 1 retro proposal before applying.' : '请先勾选至少 1 条复盘提案再执行回写。',
+      notifySelectFirst: en ? 'Select at least 1 retro proposal before applying.' : '请先勾选至少 1 条复盘改进项再执行回写。',
       notifyAppliedAll: (n: number) => (
         en
           ? `Applied ${n} retro proposal(s) atomically; unchecked items remain untouched.`
-          : `已原子回写 ${n} 条复盘提案；未勾选条目保持未改动。`
+          : `已原子回写 ${n} 条复盘改进项；未勾选条目保持未改动。`
       ),
       notifyAppliedPartial: (applied: number, blocked: number) => (
         en
@@ -176,7 +176,7 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
           : `已回写 ${applied} 条提案，另有 ${blocked} 条需补充确认后才能写入。`
       ),
       notifyBlocked: (err: string) => (en ? `Write skipped: ${err}` : `未执行写入：${err}`),
-      notifyApplyFailed: en ? 'Failed to apply retro proposals' : '复盘提案回写失败',
+      notifyApplyFailed: en ? 'Failed to apply retro proposals' : '复盘改进项回写失败',
       notifyBrake1Failed: en ? 'Brake 1 read-only sandbox verification failed' : '刹车 1 只读沙箱校验失败',
       overviewSummary: (total: number, applied: number) => (
         en ? `${total} proposal(s) · ${applied} applied` : `${total} 条提案 · 已回写 ${applied}`

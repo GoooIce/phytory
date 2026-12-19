@@ -2898,3 +2898,136 @@ test('Issue #280 regression: Session Mode secondary composer row shrinks and tru
   assert.match(basePickerRule, /\bshrink-0\b/, 'base .wb-channel-picker must preserve shrink-0 for Canvas toolbar');
   assert.match(baseTriggerRule, /max-w-\[290px\]/, 'base .wb-channel-trigger must preserve max-w-[290px] for Canvas toolbar');
 });
+
+test('ADR-0039 (#305): SessionChatPane decouples composing/sending from inactive canvas ungroupedReadOnly while keeping Send to Canvas and global readOnly locked', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const wsId = 'ws-ungrouped-305';
+  const sessId = 'sess-ungrouped-305';
+  const prevWb = useWorkbench.getState();
+  const prevDraft = getSessionComposerDraft(wsId, sessId);
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    setSessionComposerDraft(wsId, sessId, '探索当前工作区数据分布');
+
+    const chatEl = React.createElement(SessionChatPane, {
+      workspaceId: wsId,
+      sessionId: sessId,
+      locale: 'zh',
+      onSelectSession: () => {},
+      onSendTurnToCanvas: () => {},
+    });
+
+    // 1. Background canvas is ungroupedReadOnly (source: 'project', readOnly: false): Session composer/send stay ENABLED, Send to Canvas stays DISABLED
+    useWorkbench.setState({
+      ready: true,
+      source: 'project',
+      readOnly: false,
+      ungroupedReadOnly: true,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessId,
+    });
+    const ungroupedHtml = renderLive(chatEl);
+    assert.doesNotMatch(ungroupedHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-chat-send=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-slash=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-mention=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-chat-new=""[^>]*disabled/);
+    assert.match(ungroupedHtml, /<button[^>]*data-session-chat-send-canvas=""[^>]*disabled/);
+
+    // 2. True global readOnly still blocks Session composer and Send button
+    useWorkbench.setState({ readOnly: true, ungroupedReadOnly: false });
+    const readOnlyHtml = renderLive(chatEl);
+    assert.match(readOnlyHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/);
+    assert.match(readOnlyHtml, /<button[^>]*data-session-chat-send=""[^>]*disabled/);
+
+    // 3. Non-project read-only source ('corpus' / 'share') still blocks Session composer
+    for (const roSource of ['corpus', 'share'] as const) {
+      useWorkbench.setState({ readOnly: false, source: roSource, ungroupedReadOnly: false });
+      const roSourceHtml = renderLive(chatEl);
+      assert.match(roSourceHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/, `source=${roSource} must lock composer`);
+    }
+  } finally {
+    setSessionComposerDraft(wsId, sessId, prevDraft);
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0039 (#305): switching sessionModeSessionId within the same workspace cleanly exits stage fullscreen and restores grid focus', async () => {
+  const { defaultStageFullscreenStore, workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const wsId = 'ws-fs-switch-305';
+  const prevWb = useWorkbench.getState();
+  try {
+    useSessionStageStore.getState().reset();
+    defaultStageFullscreenStore.reset();
+    useWorkbench.setState({
+      ready: true,
+      route: 'session',
+      readOnly: false,
+      source: 'project',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: 'sess-fs-1',
+    });
+    useSessionStageStore.getState().seedCards(wsId, [{
+      id: 'card-fs-305',
+      viewId: 'card-fs-305',
+      kind: 'artifact',
+      title: '全屏测试视图',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'summary', markdown: '测试内容' }],
+    }]);
+
+    // Enter fullscreen from grid mode (focusedReportId === null)
+    const entered = workbenchPanelCoordinator.enterStageFullscreen(wsId, { reportId: 'card-fs-305' });
+    assert.equal(entered, true);
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, true);
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'card-fs-305');
+
+    // No-op re-selecting the same session keeps fullscreen active
+    useWorkbench.getState().setSessionModeSession('sess-fs-1');
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, true);
+
+    // Switching to a different session inside the same workspace exits fullscreen & restores grid (null)
+    useWorkbench.getState().setSessionModeSession('sess-fs-2');
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, false);
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
+  } finally {
+    defaultStageFullscreenStore.reset();
+    useSessionStageStore.getState().reset();
+    useWorkbench.setState(prevWb);
+  }
+});

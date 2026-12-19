@@ -1,11 +1,11 @@
 /**
  * Unified Isolated Panel Protocol Engine, Read-Only Return Executor, PNG Export Handoff,
- * Presentation Mode State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023 / ADR-0034).
+ * Stage Fullscreen State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023 / ADR-0034 / ADR-0039).
  *
  * Designed as one deep module backed directly by concrete Zustand stores
  * (`useWorkbench`, `useSessionStageStore`, `StageFullscreenStore`) plus narrow
  * browser-edge hooks (origin, window keydown listeners, PNG download, modal dialog query):
- * - Single Presentation Mode truth shared by Workspace Report Stage (Session Mode)
+ * - Single Stage Fullscreen truth shared by Exploration Stage (Session Mode)
  *   and `sidebar-bridge.ts`.
  * - Single unified `parseSandboxReturnMessage` return executor serving Session Mode,
  *   Workspace Report Stage, and Canvas-hosted Generative Micro-App Artifacts with

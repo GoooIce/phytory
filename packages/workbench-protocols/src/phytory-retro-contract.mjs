@@ -566,7 +566,7 @@ export function buildRetroArtifactMarkdown(report) {
 export function parseRetroArtifactMarkdown(rawMarkdown, fallbackRelativePath = '') {
   const parsed = parseMarkdownFrontmatter(rawMarkdown ?? '')
   if (!parsed.ok) {
-    return { ok: false, error: parsed.error || '无法解析复盘提案 Frontmatter' }
+    return { ok: false, error: parsed.error || '无法解析复盘改进项 Frontmatter' }
   }
   const fm = parsed.frontmatter ?? {}
   let proposals = []

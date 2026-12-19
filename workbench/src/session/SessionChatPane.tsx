@@ -365,7 +365,17 @@ export function SessionChatPane({
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
-  const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  // Decouple Session Mode composing/sending from inactive background canvas `ungroupedReadOnly` (ADR-0039);
+  // keep blocking global read-only, non-project read-only sources, project switches, and recovery states.
+  const writeBlocked = useWorkbench((state) => (
+    state.readOnly
+    || state.source === 'corpus'
+    || state.source === 'share'
+    || state.switchingProject
+    || (state.projectRecovery !== null && state.projectRecovery !== undefined)
+  ));
+  // Sending a session turn back to Canvas mutates the graph, so honor full canvas write locks.
+  const canvasWriteBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
 
@@ -976,7 +986,7 @@ export function SessionChatPane({
             className={`wb-report-foot-btn${latestTurnSentNodeId ? ' is-active' : ''}`}
             data-session-chat-send-canvas=""
             data-session-chat-sent-node={latestTurnSentNodeId ?? undefined}
-            disabled={writeBlocked || !latestTurn}
+            disabled={canvasWriteBlocked || !latestTurn}
             onClick={() => {
               if (!latestTurn) return;
               if (latestTurnSentNodeId && onOpenCanvasNode) {
@@ -1220,7 +1230,7 @@ export function SessionChatPane({
                       className={`wb-report-foot-btn${sentTurnNodeId ? ' is-active' : ''}`}
                       data-chat-send-canvas={turn.index}
                       data-chat-sent-node={sentTurnNodeId ?? undefined}
-                      disabled={writeBlocked}
+                      disabled={canvasWriteBlocked}
                       onClick={() => {
                         if (sentTurnNodeId && onOpenCanvasNode) {
                           onOpenCanvasNode(sentTurnNodeId);

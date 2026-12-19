@@ -259,7 +259,7 @@ export function upsertRetroCanvasNode(
       question: `/retro ${report.title}`,
       response: '',
       summary: report.title,
-      topic: '阶段复盘提案',
+      topic: '阶段复盘改进项',
       isCollapsed: false,
       archived: false,
       tokenCount: 0,

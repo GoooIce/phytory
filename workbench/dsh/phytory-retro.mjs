@@ -153,7 +153,7 @@ export async function readRetroReport(workspaceRoot, slug) {
   const relParts = ['.phytory', 'artifacts', 'retros', `${cleanSlug}.md`]
   const { targetPath } = await assertSafeWorkspacePath(workspaceReal, relParts)
   if (!existsSync(targetPath)) {
-    fail(404, `未找到复盘提案记录：${cleanSlug}`)
+    fail(404, `未找到复盘改进项记录：${cleanSlug}`)
   }
   const raw = await readFile(targetPath, 'utf8')
   const parsed = parseRetroArtifactMarkdown(raw, relParts.join('/'))

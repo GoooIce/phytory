@@ -162,7 +162,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
           workItemId: conflictKey,
           relativePath: report.artifactPath,
           localTitle: report.title,
-          localSummary: `已勾选 ${reqPayload.approvedIds.length} 条复盘提案待回写`,
+          localSummary: `已勾选 ${reqPayload.approvedIds.length} 条复盘改进项待回写`,
           retryOverwrite: async (diskEtag) => {
             const retried = await applyPhytoryRetroApi(report.slug, {
               ...reqPayload,
