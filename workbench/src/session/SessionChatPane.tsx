@@ -20,8 +20,17 @@ import {
 } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
+import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
-import { useHostModelCatalog } from '../lib/host-environment-port.ts';
+import { getDefaultHostEnvironmentPort, useHostModelCatalog } from '../lib/host-environment-port.ts';
+import {
+  useVoiceOrchestratorSnapshot,
+  voiceOrchestrator,
+} from '../lib/voice-orchestrator-store.ts';
+import {
+  createLiveVoiceCaptureSession,
+  type LiveVoiceCaptureSession,
+} from '../lib/voice-stream-client.ts';
 import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
@@ -409,6 +418,9 @@ export function SessionChatPane({
   const [titleDraft, setTitleDraft] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
+  const [voiceMicDenied, setVoiceMicDenied] = useState(false);
+  const voiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
+  const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
 
   // Store-backed draft scoped by (workspaceId, sessionId)
   const draft = useSessionComposerDraft(workspaceId, sessionId);
@@ -869,6 +881,135 @@ export function SessionChatPane({
     },
     [restoreComposerFocusAndCaret, syncComposerCursor],
   );
+
+  // Sync Session Mode turn context & draft-restore handlers onto the independent voice orchestrator
+  useEffect(() => {
+    voiceOrchestrator.setTurnContextResolver(({ sessionId: targetSid, workspaceId: targetWsId, text }) => {
+      const clean = text.trim();
+      if (!clean || writeBlocked) return null;
+      const outgoingPrompt = composeSessionTurnPrompt({
+        userText: clean,
+        workspaceId: targetWsId ?? workspaceId,
+        slice,
+      });
+      const cwd = composer.resolveWorkspaceCwd(targetWsId ?? workspaceId);
+      return {
+        sessionId: targetSid,
+        workspaceId: targetWsId ?? workspaceId,
+        displayPrompt: clean,
+        outgoingPrompt,
+        agentPreset: DEFAULT_AGENT_PRESET,
+        model: agentModel,
+        reasoningEffort: agentReasoningEffort,
+        cwd,
+        focusedStageViewId: resolveFocusedStageViewId(slice),
+        citedStageViewId: resolvePrimaryCitedStageViewId(slice),
+        workspaceSignals: [...composer.view.workspaceSignals],
+        knownSkills: [...composer.view.skills],
+        restoreDraftOnError: clean,
+        onSelectSession: (nextSid) => onSelectSession(nextSid),
+      };
+    });
+    voiceOrchestrator.setDraftAppliedHandler(({ sessionId: targetSid, text }) => {
+      if (targetSid === sessionId || (!targetSid && !sessionId)) {
+        composer.applyVoiceDraft(text);
+      }
+    });
+    return () => {
+      voiceOrchestrator.setTurnContextResolver(null);
+      voiceOrchestrator.setDraftAppliedHandler(null);
+    };
+  }, [
+    writeBlocked,
+    workspaceId,
+    sessionId,
+    slice,
+    composer,
+    agentModel,
+    agentReasoningEffort,
+    onSelectSession,
+  ]);
+
+  useEffect(() => () => {
+    const activeCapture = voiceCaptureRef.current;
+    voiceCaptureRef.current = null;
+    if (activeCapture) {
+      void activeCapture.stop();
+    }
+  }, []);
+
+  const handleToggleLiveVoice = useCallback(async () => {
+    if (writeBlocked) return;
+    if (voiceSnap.listening || voiceCaptureRef.current?.isActive()) {
+      const activeCapture = voiceCaptureRef.current;
+      voiceCaptureRef.current = null;
+      if (activeCapture) {
+        await activeCapture.stop();
+      } else {
+        voiceOrchestrator.stopListening();
+      }
+      return;
+    }
+
+    setVoiceMicDenied(false);
+    const env = getDefaultHostEnvironmentPort();
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (capBridge) {
+      try {
+        const cap = await capBridge.get();
+        if (cap?.prefs?.voiceSubmitMode) {
+          voiceOrchestrator.setSubmitMode(cap.prefs.voiceSubmitMode);
+        }
+        if (cap && !cap.effective.voiceListeningEnabled) {
+          voiceOrchestrator.setError(
+            isEn
+              ? 'Live Voice Listening is off. Enable it in Settings → Advanced → Desktop Perception.'
+              : '实时语音监听尚未开启，请先前往「设置 → 高级与诊断 → 桌面感知与受控操控」开启开关。',
+          );
+          return;
+        }
+      } catch {
+        /* ignore capability probe failure */
+      }
+    }
+
+    const capture = createLiveVoiceCaptureSession({
+      orchestrator: voiceOrchestrator,
+      env,
+      mode: 'session',
+      sessionId: effectiveSessionId,
+      workspaceId,
+      language: locale === 'en' ? 'en' : 'auto',
+    });
+    voiceCaptureRef.current = capture;
+    const started = await capture.start();
+    if (!started.ok) {
+      voiceCaptureRef.current = null;
+      if (started.code === 'MICROPHONE_PERMISSION_DENIED') {
+        setVoiceMicDenied(true);
+        return;
+      }
+      if (started.code === 'MODEL_NOT_PREPARED') {
+        voiceOrchestrator.setError(
+          isEn
+            ? 'Local SenseVoice model is not prepared yet. Download or import it in Settings → Live Voice Models.'
+            : '本地 SenseVoice 模型尚未准备，请先前往「设置 → 实时语音模型与麦克风」按需下载或离线导入。',
+        );
+        return;
+      }
+      voiceOrchestrator.setError(
+        started.message
+          || (isEn ? 'Unable to start Live Voice Listening.' : '无法启动实时语音监听，请检查麦克风与语音引擎状态。'),
+      );
+    }
+  }, [writeBlocked, voiceSnap.listening, effectiveSessionId, workspaceId, locale, isEn]);
+
+  const handleOpenVoiceMicSettings = useCallback(() => {
+    const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
+    if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+      void permBridge.openSystemSettings('microphone');
+    }
+  }, []);
   const latestTurn = parsedSession.turns.at(-1) ?? null;
   const latestTurnSentNodeId = latestTurn
     ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
@@ -1583,6 +1724,28 @@ export function SessionChatPane({
           />
         ) : null}
 
+        <InlineVoiceBar
+          snapshot={voiceSnap}
+          locale={locale}
+          boundSessionTitle={resolvedTitle}
+          micPermissionDenied={voiceMicDenied}
+          disabled={writeBlocked}
+          onToggleListening={() => { void handleToggleLiveVoice(); }}
+          onSwitchBoundSession={(nextSid) => voiceOrchestrator.bindSession(nextSid, workspaceId)}
+          onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
+          onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
+          onToggleSubmitMode={() => {
+            voiceOrchestrator.setSubmitMode(
+              voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only',
+            );
+          }}
+          onOpenMicSettings={handleOpenVoiceMicSettings}
+          onDismissNotices={() => {
+            setVoiceMicDenied(false);
+            voiceOrchestrator.dismissNotices();
+          }}
+        />
+
         <div className="wb-session-composer-box">
           <textarea
             ref={textareaRef}
@@ -1625,6 +1788,22 @@ export function SessionChatPane({
                 onClick={() => composer.insertTriggerChar('@')}
               >
                 @
+              </button>
+              <button
+                type="button"
+                className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
+                data-session-trigger-voice=""
+                aria-pressed={voiceSnap.listening}
+                aria-label={voiceSnap.listening
+                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                title={voiceSnap.listening
+                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                disabled={writeBlocked}
+                onClick={() => { void handleToggleLiveVoice(); }}
+              >
+                <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
               </button>
             </div>
 

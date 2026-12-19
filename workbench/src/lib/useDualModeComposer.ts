@@ -82,6 +82,7 @@ export interface DualModeComposerHandle {
   toggleGlobalSkills(): void;
   retryLoadSkills(): void;
   insertTriggerChar(char: '/' | '@'): void;
+  applyVoiceDraft(text: string, options?: { mode?: 'replace' | 'append' }): void;
   resolveWorkspaceCwd(workspaceIdOverride?: string | null): string | null;
   validateSlashInvocation(draftTextOverride?: string): string | null;
   recoverAfterError(input: {
@@ -257,6 +258,19 @@ export function useDualModeComposer(
     restoreFocusAndCaret(applied.nextCursor);
   }, [engine, currentContext.locked, syncEngineInputs, textareaRef, onDraftTextChange, restoreFocusAndCaret]);
 
+  const applyVoiceDraft = useCallback((text: string, options?: { mode?: 'replace' | 'append' }) => {
+    if (currentContext.locked) return;
+    const clean = text.trim();
+    if (!clean) return;
+    syncEngineInputs();
+    const nextText = options?.mode === 'append' && currentContext.draftText.trim()
+      ? `${currentContext.draftText.trim()}\n${clean}`
+      : clean;
+    engine.handleInputChange(nextText, nextText.length);
+    onDraftTextChange(nextText);
+    restoreFocusAndCaret(nextText.length);
+  }, [engine, currentContext.locked, currentContext.draftText, syncEngineInputs, onDraftTextChange, restoreFocusAndCaret]);
+
   const resolveWorkspaceCwd = useCallback((workspaceIdOverride?: string | null) => {
     syncEngineInputs();
     return engine.resolveWorkspaceCwd(workspaceIdOverride);
@@ -352,6 +366,7 @@ export function useDualModeComposer(
     toggleGlobalSkills,
     retryLoadSkills,
     insertTriggerChar,
+    applyVoiceDraft,
     resolveWorkspaceCwd,
     validateSlashInvocation,
     recoverAfterError,

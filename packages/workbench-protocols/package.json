@@ -7,6 +7,7 @@
     "./local-data-policy-seams": "./src/local-data-policy-seams.mjs",
     "./timeline-memory-contract": "./src/timeline-memory-contract.mjs",
     "./turn-ui-routing-contract": "./src/turn-ui-routing-contract.mjs",
+    "./voice-runtime-contract": "./src/voice-runtime-contract.mjs",
     "./src/*": "./src/*",
     "./*": "./*"
   }
