@@ -7806,6 +7806,19 @@
     outline-offset: 2px;
   }
 
+  .wb-perception-dot {
+    animation: none !important;
+  }
+
+  .wb-perception-dot.is-active,
+  .wb-perception-dot.is-attention {
+    width: 7px;
+    height: 7px;
+    box-shadow: 0 0 0 2px color-mix(in oklab, currentColor 34%, transparent);
+    outline: 1px solid currentColor;
+    outline-offset: 1px;
+  }
+
   .wb-dsh-status-pill.is-running {
     border-width: 1.5px;
     border-style: solid;
@@ -7845,6 +7858,232 @@
 @layer components {
   .wb-theme-popover-wrap {
     @apply relative inline-flex shrink-0 items-center;
+  }
+
+  /* ── Aggregated Desktop Perception & CUA Top-Bar Trigger + Popover (ADR-0029 / ADR-0040 #311) ── */
+  .wb-perception-popover-wrap {
+    @apply relative inline-flex shrink-0 items-center;
+  }
+
+  .wb-perception-trigger {
+    @apply relative inline-flex h-7 min-h-[28px] min-w-[34px] shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-1.5 text-ink-muted hover:border-line-strong hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  }
+
+  .wb-perception-trigger.is-open {
+    @apply border-botanical/60 bg-wash text-ink;
+  }
+
+  .wb-perception-trigger.is-active {
+    @apply border-botanical-line bg-botanical-tint/80 text-botanical hover:bg-botanical-tint;
+  }
+
+  .wb-perception-trigger.is-attention {
+    @apply border-status-warn/45 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-perception-trigger.is-safe-mode {
+    @apply border-line bg-paper text-ink-faint;
+  }
+
+  .wb-perception-dot {
+    @apply h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
+  }
+
+  .wb-perception-dot.is-active {
+    @apply bg-status-ok text-status-ok;
+  }
+
+  .wb-perception-dot.is-attention {
+    @apply bg-status-warn text-status-warn;
+  }
+
+  .wb-perception-dot.is-safe-mode {
+    @apply bg-ink-faint;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .wb-perception-dot.is-active,
+    .wb-perception-dot.is-attention {
+      animation: wb-agent-dot-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+  }
+
+  .wb-perception-popover {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    @apply fixed z-[75] flex w-[312px] max-w-[calc(100vw-24px)] flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-3 text-ink shadow-[0_12px_32px_rgba(24,24,27,0.14)];
+  }
+
+  .wb-perception-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-perception-title {
+    @apply text-[12.5px] font-semibold leading-tight text-ink;
+  }
+
+  .wb-perception-badge {
+    @apply rounded-full border border-line bg-paper px-2 py-0.5 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-perception-emergency-btn {
+    @apply flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-status-danger/40 bg-status-danger-tint px-3 py-1.5 text-[12px] font-semibold text-status-danger hover:bg-status-danger hover:text-on-status disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-status-danger;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .wb-perception-emergency-btn.is-active {
+    @apply border-status-danger bg-status-danger text-on-status;
+  }
+
+  .wb-perception-notice {
+    @apply rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-1.5 text-[11.5px] leading-snug text-ink-muted;
+  }
+
+  .wb-perception-notice.is-warn {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-perception-list {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-perception-row {
+    @apply rounded-[var(--radius-control)] border border-line bg-paper/75 px-2.5 py-2;
+  }
+
+  .wb-perception-row-main {
+    @apply flex items-start gap-2;
+  }
+
+  .wb-perception-row-icon {
+    @apply mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-line bg-surface text-ink-muted;
+  }
+
+  .wb-perception-row-icon.is-active {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-perception-row-copy {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-perception-row-title {
+    @apply flex items-center gap-1.5 text-[12px] font-semibold leading-tight text-ink;
+  }
+
+  .wb-perception-status-tag {
+    @apply rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-ink-muted;
+  }
+
+  .wb-perception-status-tag.is-on {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-perception-status-tag.is-warn {
+    @apply border-status-warn/40 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-perception-row-meta {
+    @apply truncate text-[11px] leading-snug text-ink-muted;
+  }
+
+  .wb-perception-row-meta-actions {
+    @apply mt-0.5 flex flex-wrap items-center gap-2;
+  }
+
+  .wb-perception-meta-chip {
+    @apply rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-perception-inline-link {
+    @apply cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-botanical underline underline-offset-2 hover:text-botanical-hover disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .wb-perception-inline-link.is-danger {
+    @apply text-status-danger;
+  }
+
+  .wb-perception-footer {
+    @apply flex items-center gap-2 border-t border-line pt-2;
+  }
+
+  .wb-perception-footer-btn {
+    @apply inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-paper px-2 py-1.5 text-[11.5px] font-medium text-ink hover:border-line-strong hover:bg-wash disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .wb-agent-activity-revoke-btn {
+    @apply text-status-danger;
+  }
+
+  /* ── Settings Controlled CUA Management Panel (#311) ─────────────────────── */
+  .wb-cua-mgmt-panel {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-control)] border border-line bg-paper/75 p-3;
+  }
+
+  .wb-cua-mgmt-head {
+    @apply flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink;
+  }
+
+  .wb-cua-perm-grid {
+    @apply grid grid-cols-2 gap-2;
+  }
+
+  .wb-cua-perm-row {
+    @apply flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink;
+  }
+
+  .wb-cua-perm-badge {
+    @apply inline-flex shrink-0 items-center rounded-[4px] border border-line bg-paper px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-cua-perm-badge.is-ok {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-cua-perm-badge.is-warn {
+    @apply border-status-warn/40 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-cua-perm-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-cua-apps-section {
+    @apply flex flex-col gap-2 border-t border-line pt-2.5;
+  }
+
+  .wb-cua-apps-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-cua-apps-title {
+    @apply text-[12px] font-semibold text-ink;
+  }
+
+  .wb-cua-revoke-all-btn {
+    @apply border-status-danger/35 text-status-danger;
+  }
+
+  .wb-cua-apps-list {
+    @apply m-0 flex list-none flex-col gap-1.5 p-0;
+  }
+
+  .wb-cua-app-item {
+    @apply flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-2;
+  }
+
+  .wb-cua-app-copy {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-cua-app-name {
+    @apply flex items-center gap-1.5 text-[12px] font-medium text-ink;
+  }
+
+  .wb-cua-app-path {
+    @apply truncate font-mono text-[11px] text-ink-muted;
   }
 
   .wb-theme-trigger {
@@ -8000,7 +8239,13 @@
     }
 
     .wb-agent-activity-pill {
-      max-width: 148px;
+      max-width: 132px;
+    }
+
+    .wb-perception-trigger {
+      min-width: 30px;
+      padding-left: 4px;
+      padding-right: 4px;
     }
   }
 

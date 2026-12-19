@@ -51,7 +51,19 @@ const MENU_COPY = Object.freeze({
     canvasMode: '画布模式',
     sessionMode: '会话模式',
     fitCanvasView: '适应视图',
+    startVoiceListening: '开始实时语音监听',
+    pauseVoiceListening: '暂停实时语音监听',
+    startScreenInk: '开始屏幕圈图',
     pauseAllPerception: '暂停全部桌面感知与操控',
+    perceptionStatusPrefix: '状态：',
+    perceptionStatusOff: '桌面感知与操控已关闭',
+    perceptionStatusSafeMode: '安全模式（感知与操控已全部停用）',
+    perceptionVoiceActive: '实时语音监听中',
+    perceptionTimelineActive: '桌面时间轴记忆录制中',
+    perceptionCuaActive: '受控桌面操控中',
+    trayBadgeVoice: '语音',
+    trayBadgeTimeline: '记忆',
+    trayBadgeCua: '操控',
     zoomIn: '界面放大',
     zoomOut: '界面缩小',
     resetZoom: '重置界面缩放',
@@ -107,7 +119,19 @@ const MENU_COPY = Object.freeze({
     canvasMode: 'Canvas Mode',
     sessionMode: 'Session Mode',
     fitCanvasView: 'Fit View',
+    startVoiceListening: 'Start Live Voice Listening',
+    pauseVoiceListening: 'Pause Live Voice Listening',
+    startScreenInk: 'Start Screen Ink',
     pauseAllPerception: 'Pause All Perception & CUA',
+    perceptionStatusPrefix: 'Status: ',
+    perceptionStatusOff: 'Perception & CUA off',
+    perceptionStatusSafeMode: 'Safe Mode (all perception & CUA disabled)',
+    perceptionVoiceActive: 'Voice listening',
+    perceptionTimelineActive: 'Timeline recording',
+    perceptionCuaActive: 'CUA active',
+    trayBadgeVoice: 'MIC',
+    trayBadgeTimeline: 'REC',
+    trayBadgeCua: 'CUA',
     zoomIn: 'Zoom In Interface',
     zoomOut: 'Zoom Out Interface',
     resetZoom: 'Reset Interface Zoom',
@@ -141,12 +165,77 @@ export function getDesktopMenuCopy(locale = 'zh') {
   return MENU_COPY[normalizeMenuLocale(locale)];
 }
 
+function normalizeCapabilitiesMenuState(raw) {
+  const source = raw && typeof raw === 'object' ? (raw.effective && typeof raw.effective === 'object' ? raw.effective : raw) : {};
+  const safeMode = Boolean(raw?.safeMode);
+  const voiceListeningEnabled = !safeMode && source.voiceListeningEnabled === true;
+  const timelineMemoryEnabled = !safeMode && source.timelineMemoryEnabled === true;
+  const cuaEnabled = !safeMode && source.cuaEnabled === true;
+  return Object.freeze({
+    safeMode,
+    voiceListeningEnabled,
+    timelineMemoryEnabled,
+    cuaEnabled,
+  });
+}
+
+export function formatDesktopTrayPresentation({
+  platform = process.platform,
+  locale = 'zh',
+  capabilitiesState = null,
+} = {}) {
+  const effectiveLocale = normalizeMenuLocale(locale);
+  const copy = getDesktopMenuCopy(effectiveLocale);
+  const state = normalizeCapabilitiesMenuState(capabilitiesState);
+  const appLabel = effectiveLocale === 'en' ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH;
+
+  if (state.safeMode) {
+    return Object.freeze({
+      hasActivePerception: false,
+      statusLabel: `${copy.perceptionStatusPrefix}${copy.perceptionStatusSafeMode}`,
+      tooltip: `${appLabel} — ${copy.perceptionStatusSafeMode}`,
+      title: '',
+      state,
+    });
+  }
+
+  const activeDetails = [];
+  const badges = [];
+  if (state.voiceListeningEnabled) {
+    activeDetails.push(copy.perceptionVoiceActive);
+    badges.push(copy.trayBadgeVoice);
+  }
+  if (state.timelineMemoryEnabled) {
+    activeDetails.push(copy.perceptionTimelineActive);
+    badges.push(copy.trayBadgeTimeline);
+  }
+  if (state.cuaEnabled) {
+    activeDetails.push(copy.perceptionCuaActive);
+    badges.push(copy.trayBadgeCua);
+  }
+
+  const hasActivePerception = activeDetails.length > 0;
+  const summary = hasActivePerception ? activeDetails.join(' · ') : copy.perceptionStatusOff;
+  const statusLabel = `${copy.perceptionStatusPrefix}${summary}`;
+  const tooltip = hasActivePerception ? `${appLabel} — ${summary}` : appLabel;
+  const title = platform === 'darwin' && hasActivePerception ? `● ${badges.join('·')}` : '';
+
+  return Object.freeze({
+    hasActivePerception,
+    statusLabel,
+    tooltip,
+    title,
+    state,
+  });
+}
+
 export function buildDesktopMenuTemplate({
   platform = process.platform,
   locale,
   isPackaged = false,
   surface = 'app',
   menuState = DEFAULT_DESKTOP_MENU_STATE,
+  capabilitiesState = null,
   onCommand,
   onAbout,
   onOpenReleases,
@@ -163,6 +252,7 @@ export function buildDesktopMenuTemplate({
   const effectiveLocale = normalizeMenuLocale(locale ?? normalizedState.locale);
   const copy = getDesktopMenuCopy(effectiveLocale);
   const enablement = resolveDesktopMenuEnablement({ surface, menuState: normalizedState });
+  const capState = normalizeCapabilitiesMenuState(capabilitiesState);
   const isMac = platform === 'darwin';
 
   const commandItem = (id, label, extra = {}) => ({
@@ -254,6 +344,11 @@ export function buildDesktopMenuTemplate({
       { type: 'separator' },
       commandItem('fit-canvas-view', copy.fitCanvasView),
       { type: 'separator' },
+      commandItem(
+        'toggle-voice-listening',
+        capState.voiceListeningEnabled ? copy.pauseVoiceListening : copy.startVoiceListening,
+      ),
+      commandItem('start-screen-ink', copy.startScreenInk),
       commandItem('pause-all-perception', copy.pauseAllPerception),
       { type: 'separator' },
       { role: 'zoomIn', label: copy.zoomIn, accelerator: 'CommandOrControl+=' },
@@ -351,9 +446,11 @@ export function buildDesktopMenuTemplate({
 }
 
 export function buildDesktopTrayMenuTemplate({
+  platform = process.platform,
   locale,
   surface = 'app',
   menuState = DEFAULT_DESKTOP_MENU_STATE,
+  capabilitiesState = null,
   onShowWindow,
   onCommand,
   onRestartEngine,
@@ -364,8 +461,39 @@ export function buildDesktopTrayMenuTemplate({
   const effectiveLocale = normalizeMenuLocale(locale ?? normalizedState.locale);
   const copy = getDesktopMenuCopy(effectiveLocale);
   const enablement = resolveDesktopMenuEnablement({ surface, menuState: normalizedState });
+  const presentation = formatDesktopTrayPresentation({
+    platform,
+    locale: effectiveLocale,
+    capabilitiesState,
+  });
 
   return [
+    {
+      id: 'perception-status',
+      label: presentation.statusLabel,
+      enabled: false,
+    },
+    {
+      id: 'toggle-voice-listening',
+      label: presentation.state.voiceListeningEnabled
+        ? copy.pauseVoiceListening
+        : copy.startVoiceListening,
+      enabled: enablement.commands['toggle-voice-listening'],
+      click: () => onCommand?.('toggle-voice-listening'),
+    },
+    {
+      id: 'start-screen-ink',
+      label: copy.startScreenInk,
+      enabled: enablement.commands['start-screen-ink'],
+      click: () => onCommand?.('start-screen-ink'),
+    },
+    {
+      id: 'pause-all-perception',
+      label: copy.pauseAllPerception,
+      enabled: enablement.commands['pause-all-perception'],
+      click: () => onCommand?.('pause-all-perception'),
+    },
+    { type: 'separator' },
     { id: 'show-main-window', label: copy.showMainWindow, click: () => onShowWindow?.() },
     {
       id: 'new-canvas',
@@ -384,6 +512,12 @@ export function buildDesktopTrayMenuTemplate({
       label: copy.switchToSessionMode,
       enabled: enablement.commands['switch-session-mode'],
       click: () => onCommand?.('switch-session-mode'),
+    },
+    {
+      id: 'open-settings',
+      label: copy.settings,
+      enabled: enablement.commands['open-settings'],
+      click: () => onCommand?.('open-settings'),
     },
     { type: 'separator' },
     { id: 'restart-engine', label: copy.restartEngine, click: () => onRestartEngine?.() },

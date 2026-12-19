@@ -50,6 +50,8 @@ const ALLOWED_MENU_COMMANDS = new Set([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
+  'toggle-voice-listening',
+  'start-screen-ink',
   'pause-all-perception',
 ]);
 

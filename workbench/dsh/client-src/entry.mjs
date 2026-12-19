@@ -152,9 +152,11 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     let remoteCredentialsSvc = hasCordisInject ? null : (ctx.remote?.credentials ?? null)
     let remoteLlmSvc = hasCordisInject ? null : (ctx.remote?.llm ?? null)
     let remoteAccountSvc = hasCordisInject ? null : (ctx.remote?.account ?? null)
+    let remoteCuaAccessSvc = hasCordisInject ? null : (ctx.remote?.cuaAccess ?? null)
     let onRemoteConnectionServicesChanged = null
     let onRemoteAccountServiceReady = null
     let onSessionStatusChanged = null
+    let onCuaAccessChanged = null
 
     if (hasCordisInject) {
       try {
@@ -239,6 +241,25 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
           onRemoteAccountServiceReady?.()
         })
       } catch { /* optional */ }
+      try {
+        ctx.inject(['remote', 'remote.cuaAccess'], (rCtx) => {
+          let svc = null
+          try { svc = rCtx.remote?.cuaAccess ?? null } catch { svc = null }
+          if (!svc && typeof rCtx.get === 'function') {
+            try { svc = rCtx.get('remote.cuaAccess') ?? null } catch { svc = null }
+          }
+          remoteCuaAccessSvc = svc
+          onCuaAccessChanged?.()
+          if (typeof rCtx.effect === 'function') {
+            rCtx.effect(() => () => {
+              if (remoteCuaAccessSvc === svc) {
+                remoteCuaAccessSvc = null
+                onCuaAccessChanged?.()
+              }
+            }, 'dsh-thoughtdag: remote.cuaAccess')
+          }
+        })
+      } catch { /* optional when ui-cua is disabled */ }
     }
 
     ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
@@ -261,12 +282,14 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemoteSkills: () => remoteSkillsSvc,
       getRemoteFileRefs: () => remoteFileRefsSvc,
       getRemoteWorkspace: () => remoteWorkspaceSvc,
+      getRemoteCuaAccess: () => remoteCuaAccessSvc,
       fetchImpl,
       tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,
     })
 
     onSessionStatusChanged = () => { hostBridge.syncSessionStatus() }
+    onCuaAccessChanged = () => { hostBridge.syncCuaAccess?.() }
 
     ctx.effect(() => {
       let storedLocale = null

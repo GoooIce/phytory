@@ -85,6 +85,7 @@ async function electronShellFixture(
   const clipboardWrites = [];
   const trayMenus = [];
   const trayTooltips = [];
+  const trayTitles = [];
   const trayInstances = [];
   const contextMenuPopups = [];
   const inspectElementCalls = [];
@@ -123,6 +124,7 @@ async function electronShellFixture(
       trayInstances.push(this);
     }
     setToolTip(tip) { trayTooltips.push(tip); }
+    setTitle(title) { trayTitles.push(title); }
     setContextMenu(menu) { trayMenus.push(menu); }
   }
 
@@ -177,8 +179,32 @@ async function electronShellFixture(
       writeText(text) { clipboardWrites.push(text); },
     },
     nativeImage: {
-      createFromPath: (p) => ({ path: p, isEmpty: () => false }),
-      createEmpty: () => ({ path: '', isEmpty: () => true }),
+      createFromPath: (p) => {
+        const img = {
+          path: p,
+          templateImage: false,
+          resized: null,
+          isEmpty: () => false,
+          resize(size) {
+            img.resized = size;
+            return img;
+          },
+          setTemplateImage(flag) {
+            img.templateImage = Boolean(flag);
+          },
+        };
+        return img;
+      },
+      createEmpty: () => {
+        const img = {
+          path: '',
+          templateImage: false,
+          isEmpty: () => true,
+          resize() { return img; },
+          setTemplateImage(flag) { img.templateImage = Boolean(flag); },
+        };
+        return img;
+      },
     },
     ipcMain: { on() {}, handle(channel, callback) { handlers.set(channel, callback); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
@@ -281,6 +307,7 @@ async function electronShellFixture(
     clipboardWrites,
     trayMenus,
     trayTooltips,
+    trayTitles,
     trayInstances,
     contextMenuPopups,
     inspectElementCalls,
@@ -1149,15 +1176,21 @@ test('Windows system tray menu syncs dynamically with locale/surface/readOnly, r
   assert.equal(fixture.trayInstances.length, 1);
   assert.ok(fixture.trayMenus.length >= 2, 'expected cold-start shell tray menu and post-boot app tray menu');
 
-  // 1. Cold-start shell tray menu had 7 items in 3 groups with workbench entries disabled
+  // 1. Cold-start shell tray menu has perception status/actions + workbench entries disabled
   const shellTray = fixture.trayMenus[0];
   assert.deepEqual(
     shellTray.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
     [
+      'perception-status:状态：桌面感知与操控已关闭',
+      'toggle-voice-listening:开始实时语音监听',
+      'start-screen-ink:开始屏幕圈图',
+      'pause-all-perception:暂停全部桌面感知与操控',
+      '---',
       'show-main-window:显示主窗口',
       'new-canvas:新建画布',
       'new-session:新建会话',
       'switch-session-mode:切换至会话模式',
+      'open-settings:设置…',
       '---',
       'restart-engine:重启后台引擎',
       'open-logs-dir:打开日志目录',
@@ -1165,9 +1198,13 @@ test('Windows system tray menu syncs dynamically with locale/surface/readOnly, r
       'quit:退出',
     ],
   );
+  assert.equal(findMenuItemById(shellTray, 'toggle-voice-listening').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'start-screen-ink').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'pause-all-perception').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'new-canvas').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'new-session').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'switch-session-mode').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'open-settings').enabled, false);
   assert.notEqual(findMenuItemById(shellTray, 'show-main-window').enabled, false);
   assert.notEqual(findMenuItemById(shellTray, 'restart-engine').enabled, false);
 
@@ -1567,4 +1604,68 @@ test('timelineMemory capability updates and pauseAll hot-sync /thoughtdag/api/ti
   assert.equal(hostPosts.length, 2);
   assert.equal(hostPosts[1].body.enabled, false);
   assert.equal(hostPosts[1].body.paused, true);
+});
+
+test('macOS menu bar Tray & Windows Tray mirror perception recording state without floating window and execute pause-all-perception (#311)', async (t) => {
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = await electronShellFixture(t, { platform, osLocale: 'zh-CN' });
+    await fixture.start();
+
+    assert.equal(fixture.trayInstances.length, 1, `expected Tray instance on ${platform}`);
+    if (platform === 'darwin') {
+      assert.equal(fixture.trayInstances[0].icon.templateImage, true, 'macOS menu bar tray icon must be a template image');
+      assert.equal(fixture.trayTitles.at(-1), '');
+    }
+
+    // Enabling ONLY Desktop Timeline Memory updates tray status/tooltip (and macOS menu bar title)
+    // WITHOUT opening any floating window (ADR-0040 §5)
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      timelineMemoryEnabled: true,
+      voiceListeningEnabled: false,
+      cuaEnabled: false,
+    });
+    assert.equal(fixture.windowOptions.length, 1, `${platform}: timeline-only must never spawn a floating window`);
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, { visible: true }),
+      false,
+      `${platform}: subtitle bar sync must stay closed when voice listening is off`,
+    );
+    assert.match(fixture.trayTooltips.at(-1), /时间轴记忆录制中/);
+    assert.match(findMenuItemById(fixture.latestTrayMenu, 'perception-status').label, /时间轴记忆录制中/);
+    if (platform === 'darwin') {
+      assert.match(fixture.trayTitles.at(-1), /记忆|REC/);
+    }
+
+    // Triggering pause-all-perception from tray while main window is hidden stops capabilities in main,
+    // resets tray back to idle, dispatches MENU_COMMAND to renderer, and does NOT force-show hidden window
+    fixture.window.hide();
+    fixture.windowEvents.length = 0;
+    fixture.sentEvents.length = 0;
+    findMenuItemById(fixture.latestTrayMenu, 'pause-all-perception').click();
+    await waitFor(() => !/时间轴记忆录制中/.test(fixture.trayTooltips.at(-1) ?? ''));
+    const afterPause = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET);
+    assert.equal(afterPause.effective.timelineMemoryEnabled, false);
+    assert.equal(afterPause.effective.voiceListeningEnabled, false);
+    assert.equal(afterPause.effective.cuaEnabled, false);
+    assert.equal(
+      fixture.sentEvents.some(
+        (evt) => evt.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND && evt.payload === 'pause-all-perception',
+      ),
+      true,
+    );
+    assert.equal(fixture.windowEvents.includes('show'), false, 'tray pause-all should not steal focus by showing hidden window');
+    if (platform === 'darwin') {
+      assert.equal(fixture.trayTitles.at(-1), '');
+    }
+
+    // Triggering open-settings from tray shows/focuses main window and dispatches open-settings
+    fixture.windowEvents.length = 0;
+    findMenuItemById(fixture.latestTrayMenu, 'open-settings').click();
+    assert.deepEqual(fixture.windowEvents, [
+      'show',
+      'focus',
+      `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:open-settings`,
+    ]);
+  }
 });

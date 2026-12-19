@@ -100,6 +100,8 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
+  'toggle-voice-listening',
+  'start-screen-ink',
   'pause-all-perception',
 ]);
 
@@ -296,6 +298,8 @@ export function resolveDesktopMenuEnablement(options = {}) {
     'switch-canvas-mode': isApp,
     'switch-session-mode': isApp && !effectiveReadOnly,
     'fit-canvas-view': isApp && isCanvas,
+    'toggle-voice-listening': isApp && !effectiveReadOnly,
+    'start-screen-ink': isApp && !effectiveReadOnly,
     'pause-all-perception': isApp && !effectiveReadOnly,
   });
 
