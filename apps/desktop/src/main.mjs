@@ -240,6 +240,25 @@ export function startDesktopApp({
     return buildCapabilitiesSnapshot();
   }
 
+  async function syncTimelineMemoryHostConfig(snapshot) {
+    if (!engine.getHostSession()) return;
+    try {
+      await engine.fetchHost('/thoughtdag/api/timeline-memory/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          enabled: snapshot.effective.timelineMemoryEnabled,
+          paused: !snapshot.effective.timelineMemoryEnabled,
+          timelineAppWhitelist: [...snapshot.prefs.timelineAppWhitelist],
+          timelineRetentionDays: snapshot.prefs.timelineRetentionDays,
+          timelineMaxBytes: snapshot.prefs.timelineMaxBytes,
+        }),
+      });
+    } catch {
+      /* best-effort hot sync; persisted prefs also apply on next host boot */
+    }
+  }
+
   async function applyCapabilitiesPatch(rawPatch) {
     const sanitized = sanitizeDesktopCapabilitiesPatch(rawPatch);
     const task = capabilitiesSaveChain.then(async () => {
@@ -249,6 +268,7 @@ export function startDesktopApp({
         currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
       }
       const snapshot = buildCapabilitiesSnapshot();
+      await syncTimelineMemoryHostConfig(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
       return snapshot;
     });

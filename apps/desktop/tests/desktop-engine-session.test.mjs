@@ -679,6 +679,9 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
     cuaEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
+    timelineAppWhitelist: ['Zotero'],
+    timelineRetentionDays: 3,
+    timelineMaxBytes: 256 * 1024 * 1024,
     voiceAsrProvider: 'sensevoice-local',
     voiceModelDirectory: join(root, 'voice-models'),
     voiceVadModelPath: join(root, 'silero_vad.onnx'),
@@ -704,6 +707,9 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
   assert.equal(captured[0].cuaEnabled, true);
   assert.equal(captured[0].voiceListeningEnabled, true);
   assert.equal(captured[0].timelineMemoryEnabled, false);
+  assert.deepEqual(captured[0].timelineAppWhitelist, ['Zotero']);
+  assert.equal(captured[0].timelineRetentionDays, 3);
+  assert.equal(captured[0].timelineMaxBytes, 256 * 1024 * 1024);
   assert.equal(captured[0].voiceAsrProvider, 'sensevoice-local');
   assert.equal(captured[0].voiceModelDirectory, join(root, 'voice-models'));
   assert.equal(captured[0].voiceVadModelPath, join(root, 'silero_vad.onnx'));

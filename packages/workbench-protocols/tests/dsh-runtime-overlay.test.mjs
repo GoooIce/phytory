@@ -290,6 +290,9 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     cuaEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: true,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
     voiceAsrProvider: 'sensevoice-local',
     voiceModelDirectory: join(root, 'offline-models', 'sensevoice'),
     voiceVadModelPath: join(root, 'offline-models', 'silero_vad.onnx'),
@@ -341,6 +344,12 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     cuaEnabled: true,
     blockSystemInput: true,
   });
+  assert.deepEqual(enabledTd.config.timelineMemory, {
+    enabled: true,
+    whitelist: ['Zotero', 'Preview'],
+    retentionDays: 5,
+    maxBytes: 512 * 1024 * 1024,
+  });
 
   // 3. safeMode: true forcefully disables all three capabilities and omits voice bundle
   const safeOut = await writeDesktopRuntimeConfig({
@@ -375,5 +384,11 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     timelineMemoryEnabled: false,
     cuaEnabled: false,
     blockSystemInput: true,
+  });
+  assert.deepEqual(safeTd.config.timelineMemory, {
+    enabled: false,
+    whitelist: [],
+    retentionDays: 7,
+    maxBytes: 2 * 1024 * 1024 * 1024,
   });
 });

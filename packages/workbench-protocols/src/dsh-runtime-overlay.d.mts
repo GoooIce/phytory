@@ -69,6 +69,9 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly cuaEnabled?: boolean;
   readonly voiceListeningEnabled?: boolean;
   readonly timelineMemoryEnabled?: boolean;
+  readonly timelineAppWhitelist?: readonly string[];
+  readonly timelineRetentionDays?: number;
+  readonly timelineMaxBytes?: number;
   readonly voiceAsrProvider?: 'auto' | 'sensevoice-local' | 'deepseek-asr' | null;
   readonly voiceModelDirectory?: string | null;
   readonly voiceVadModelPath?: string | null;

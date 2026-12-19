@@ -22,6 +22,7 @@ import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
 import { DesktopCapabilitiesSection } from './settings/DesktopCapabilitiesSection.tsx';
+import { DesktopTimelineMemorySection } from './settings/DesktopTimelineMemorySection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
@@ -31,6 +32,7 @@ import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConvention
 export {
   AutoTitlingSettingsCard,
   DesktopCapabilitiesSection,
+  DesktopTimelineMemorySection,
   DesktopReleaseSection,
   FastDecisionEngineSettingsCard,
 };
@@ -206,6 +208,19 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
         <DesktopCapabilitiesSection
           key="desktop-capabilities"
           focused={focusedSection === 'desktop-capabilities'}
+          locale={locale}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('desktop-timeline-memory')) {
+    visibleCards.push({
+      id: 'desktop-timeline-memory',
+      node: (
+        <DesktopTimelineMemorySection
+          key="desktop-timeline-memory"
+          focused={focusedSection === 'desktop-timeline-memory'}
           locale={locale}
           env={activeEnv}
         />

@@ -524,7 +524,7 @@ export function resetNodeExecutionChannelOverride(
 export type InlineCitationNavigateResult =
   | { navigated: true; action: 'focus-node'; nodeId: string }
   | { navigated: true; action: 'open-reader'; nodeId: string; anchor?: SourceExcerptAnchor }
-  | { navigated: false; reason: 'self-annotated' | 'missing-node' | 'unmounted-path' };
+  | { navigated: false; reason: 'self-annotated' | 'missing-node' | 'unmounted-path' | 'memory-receipt' };
 
 export interface NavigateInlineCitationOptions {
   notify?: (tone: 'success' | 'info' | 'error', message: string) => void;
@@ -630,6 +630,11 @@ export function navigateInlineCitation(
     }
     notify?.('info', '该资料摘录及其原资料已移出画布');
     return { navigated: false, reason: 'missing-node' };
+  }
+
+  if (citation.targetKind === 'memory') {
+    notify?.('info', citation.reason);
+    return { navigated: false, reason: 'memory-receipt' };
   }
 
   // source | mention | path

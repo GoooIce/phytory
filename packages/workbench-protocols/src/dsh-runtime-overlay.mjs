@@ -21,6 +21,11 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  DEFAULT_TIMELINE_MAX_BYTES,
+  DEFAULT_TIMELINE_RETENTION_DAYS,
+  sanitizeDesktopCapabilitiesPatch,
+} from './desktop-ipc-contract.mjs';
+import {
   assertNoSymlinkFileTarget,
   atomicWriteFile,
   atomicWriteJsonFile,
@@ -149,6 +154,9 @@ export function buildDshRuntimeOverlay({
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
+  timelineAppWhitelist = [],
+  timelineRetentionDays = DEFAULT_TIMELINE_RETENTION_DAYS,
+  timelineMaxBytes = DEFAULT_TIMELINE_MAX_BYTES,
   voiceAsrProvider = null,
   voiceModelDirectory = null,
   voiceVadModelPath = null,
@@ -188,6 +196,14 @@ export function buildDshRuntimeOverlay({
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
   const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
   const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
+  const sanitizedTimelinePrefs = sanitizeDesktopCapabilitiesPatch({
+    timelineAppWhitelist,
+    timelineRetentionDays,
+    timelineMaxBytes,
+  });
+  const resolvedTimelineAppWhitelist = sanitizedTimelinePrefs.timelineAppWhitelist ?? [];
+  const resolvedTimelineRetentionDays = sanitizedTimelinePrefs.timelineRetentionDays ?? DEFAULT_TIMELINE_RETENTION_DAYS;
+  const resolvedTimelineMaxBytes = sanitizedTimelinePrefs.timelineMaxBytes ?? DEFAULT_TIMELINE_MAX_BYTES;
   const resolvedVoiceAsrProvider = ALLOWED_VOICE_ASR_PROVIDERS.has(voiceAsrProvider) ? voiceAsrProvider : null;
   const resolvedVoiceModelDir = resolveAbsolutePath(voiceModelDirectory);
   const resolvedVoiceVadPath = resolveAbsolutePath(voiceVadModelPath);
@@ -228,6 +244,12 @@ export function buildDshRuntimeOverlay({
       timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
       cuaEnabled: effectiveCuaEnabled,
       blockSystemInput: true,
+    },
+    timelineMemory: {
+      enabled: effectiveTimelineMemoryEnabled,
+      whitelist: resolvedTimelineAppWhitelist,
+      retentionDays: resolvedTimelineRetentionDays,
+      maxBytes: resolvedTimelineMaxBytes,
     },
   };
 
@@ -330,6 +352,9 @@ export async function writeDesktopRuntimeConfig({
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
+  timelineAppWhitelist = [],
+  timelineRetentionDays = DEFAULT_TIMELINE_RETENTION_DAYS,
+  timelineMaxBytes = DEFAULT_TIMELINE_MAX_BYTES,
   voiceAsrProvider = null,
   voiceModelDirectory = null,
   voiceVadModelPath = null,
@@ -391,6 +416,9 @@ export async function writeDesktopRuntimeConfig({
     cuaEnabled,
     voiceListeningEnabled,
     timelineMemoryEnabled,
+    timelineAppWhitelist,
+    timelineRetentionDays,
+    timelineMaxBytes,
     voiceAsrProvider,
     voiceModelDirectory,
     voiceVadModelPath,
