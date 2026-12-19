@@ -19,6 +19,12 @@ interface InlineVoiceBarHarness {
     micDenied?: boolean;
   }) => string;
   renderSessionChatPaneWithVoice: () => string;
+  renderCanvasVoiceBar: (opts: {
+    locale: 'zh' | 'en';
+    phase?: 'idle' | 'listening_partial' | 'routing' | 'countdown_pending' | 'executing';
+    highImpact?: boolean;
+  }) => string;
+  renderFastDecisionEngineCard: (locale: 'zh' | 'en') => string;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -35,6 +41,7 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { InlineVoiceBar } from './InlineVoiceBar.tsx';
+      import { FastDecisionEngineSettingsCard } from '../evidence/settings/FastDecisionEngineSection.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { emptyHistory } from '../lib/history.ts';
       import {
@@ -154,6 +161,86 @@ const harnessPromise = (async () => {
           resetWorkbenchStore();
         }
       }
+
+      export function renderCanvasVoiceBar(opts: {
+        locale: 'zh' | 'en';
+        phase?: 'idle' | 'listening_partial' | 'routing' | 'countdown_pending' | 'executing';
+        highImpact?: boolean;
+      }) {
+        const highImpact = opts.highImpact ?? true;
+        const snap: VoiceOrchestratorSnapshot = {
+          listening: true,
+          mode: 'canvas',
+          phase: opts.phase ?? 'countdown_pending',
+          submitMode: 'auto-countdown',
+          boundSessionId: null,
+          boundWorkspaceId: 'ws-canvas-1',
+          partialText: '',
+          finalText: '删除异常样本分支',
+          countdownAction: (opts.phase ?? 'countdown_pending') === 'countdown_pending'
+            ? {
+                id: 'va-canvas-1',
+                kind: highImpact ? 'delete_node' : 'followup_node',
+                label: opts.locale === 'en'
+                  ? (highImpact ? 'Delete node' : 'Follow up (Session Carry)')
+                  : (highImpact ? '删除节点' : '追问（会话延续）'),
+                targetLabel: '异常检测：离群值分支',
+                targetNodeId: 'n-outlier',
+                sessionId: null,
+                workspaceId: 'ws-canvas-1',
+                text: '删除异常样本分支',
+                mode: 'canvas',
+                highImpact,
+              }
+            : null,
+          countdownTotalMs: 1200,
+          countdownRemainingMs: 1200,
+          countdownStartedAt: 2000,
+          softPaused: false,
+          softPauseReason: null,
+          heldClientStepsCount: 0,
+          interruptNotice: null,
+          approvalBlockedNotice: null,
+          error: null,
+          providerId: 'sensevoice-local',
+          ttsActive: false,
+        };
+        return renderToStaticMarkup(
+          React.createElement(InlineVoiceBar, {
+            snapshot: snap,
+            locale: opts.locale,
+            boundSessionTitle: '队列对比研究｜敏感性分析',
+            canvasTargets: [
+              { nodeId: 'n-outlier', title: '异常检测：离群值分支' },
+              { nodeId: 'n-baseline', title: '基线：样本特征汇总' },
+            ],
+            onToggleListening: () => {},
+            onCancelCountdown: () => {},
+            onSendNow: () => {},
+            onToggleSubmitMode: () => {},
+            onOverrideTargetNode: () => {},
+            onOverrideToCreateThought: () => {},
+            onOverrideToCreateNote: () => {},
+            onDismissNotices: () => {},
+          }),
+        );
+      }
+
+      export function renderFastDecisionEngineCard(locale: 'zh' | 'en') {
+        resetWorkbenchStore({ locale });
+        try {
+          return renderToStaticMarkup(
+            React.createElement(FastDecisionEngineSettingsCard, {
+              modelCatalog: { models: [], defaultModel: null, loading: false, error: null } as never,
+              resolvedHostDefault: { id: 'deepseek/deepseek-chat', label: 'DeepSeek Chat', provider: 'deepseek', reasoningEfforts: [] } as never,
+              modelsLoading: false,
+              locale,
+            }),
+          );
+        } finally {
+          resetWorkbenchStore();
+        }
+      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -209,4 +296,31 @@ test('InlineVoiceBar renders bilingual live captions, 1.2s countdown actions, so
   assert.match(paneHtml, /data-session-trigger-voice=""/);
   assert.match(paneHtml, /data-inline-voice-bar=""/);
   assert.match(paneHtml, /实时流式字幕预览/);
+});
+
+test('Slice 5: InlineVoiceBar Canvas Mode renders semantic title, high-impact warning badge, routing indicator, quick target/action overrides, and FastDecisionEngineSettingsCard covers canvas voice routing', async () => {
+  const ui = await harnessPromise;
+
+  const canvasHighImpactZh = ui.renderCanvasVoiceBar({ locale: 'zh', phase: 'countdown_pending', highImpact: true });
+  assert.match(canvasHighImpactZh, /data-voice-bound-canvas=""/);
+  assert.match(canvasHighImpactZh, /队列对比研究｜敏感性分析/);
+  assert.match(canvasHighImpactZh, /is-high-impact/);
+  assert.match(canvasHighImpactZh, /data-voice-high-impact-badge=""/);
+  assert.match(canvasHighImpactZh, /高影响动作/);
+  assert.match(canvasHighImpactZh, /data-voice-countdown-target=""/);
+  assert.match(canvasHighImpactZh, /异常检测：离群值分支/);
+  assert.match(canvasHighImpactZh, /data-voice-countdown-action=""/);
+  assert.match(canvasHighImpactZh, /删除节点/);
+  assert.match(canvasHighImpactZh, /data-voice-override-target=""/);
+  assert.match(canvasHighImpactZh, /data-voice-override-create-thought=""/);
+  assert.match(canvasHighImpactZh, /data-voice-override-create-note=""/);
+
+  const canvasRoutingEn = ui.renderCanvasVoiceBar({ locale: 'en', phase: 'routing' });
+  assert.match(canvasRoutingEn, /data-voice-routing-indicator=""/);
+  assert.match(canvasRoutingEn, /Canvas Voice|Fast Decision Engine|Routing canvas/i);
+
+  const settingsZh = ui.renderFastDecisionEngineCard('zh');
+  assert.match(settingsZh, /画布语音意图路由/);
+  const settingsEn = ui.renderFastDecisionEngineCard('en');
+  assert.match(settingsEn, /Canvas Voice Intent Routing/);
 });

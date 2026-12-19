@@ -120,8 +120,8 @@ export function FastDecisionEngineSettingsCard({
 
       <p className="wb-settings-note">
         {locale === 'en'
-          ? 'Handles pre-turn zero-generation routing for Dynamic Skill Mounting and Exploration Stage view routing; independent from Auto-Titling and fail-open when unavailable.'
-          : '专责回合前零生成快选（技能动态挂载与探索舞台视图路由），与后台自动命名解耦，不可用时自动无阻断放行。'}
+          ? 'Handles pre-turn zero-generation routing for Dynamic Skill Mounting, Exploration Stage view routing, and Canvas Voice Intent Routing; independent from Auto-Titling and falls back safely when unavailable.'
+          : '专责回合前零生成快选（技能动态挂载、探索舞台视图路由与画布语音意图路由），与后台自动命名解耦，不可用时自动无阻断放行或落安全默认。'}
       </p>
 
       <div className="wb-card-view-head-actions">

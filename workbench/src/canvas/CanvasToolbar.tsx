@@ -40,6 +40,8 @@ export interface CanvasToolbarProps {
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
+  voiceListening?: boolean;
+  onToggleLiveVoice?: () => void;
   pdfInputRef?: RefObject<HTMLInputElement | null>;
   fileInputRef?: RefObject<HTMLInputElement | null>;
   initialToolbarWidth?: number;
@@ -96,6 +98,8 @@ export function CanvasToolbar({
   onNewQuestion,
   onImportMaterials,
   onQuickSearch,
+  voiceListening = false,
+  onToggleLiveVoice,
   initialToolbarWidth,
   defaultMoreOpen = false,
 }: CanvasToolbarProps) {
@@ -522,6 +526,27 @@ export function CanvasToolbar({
           }}
         >
           <Icon name="paperclip" />
+        </button>
+      ) : null}
+      {onToggleLiveVoice ? (
+        <button
+          type="button"
+          className={`wb-toolbar-icon-btn${voiceListening ? ' is-pressed' : ''}`}
+          data-canvas-voice-toggle=""
+          aria-pressed={voiceListening}
+          data-tooltip={
+            voiceListening
+              ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+              : (isEn ? 'Start Live Voice Listening on canvas' : '开启画布实时语音监听')
+          }
+          aria-label={
+            voiceListening
+              ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+              : (isEn ? 'Live Voice Listening' : '实时语音监听')
+          }
+          onClick={onToggleLiveVoice}
+        >
+          <Icon name={voiceListening ? 'mic-off' : 'mic'} />
         </button>
       ) : null}
       {!canvasBlocked ? (

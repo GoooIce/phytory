@@ -136,6 +136,16 @@ export type VoiceCanvasRouterHook = (input: {
 }) => Promise<Omit<VoicePendingAction, 'id' | 'text' | 'mode' | 'sessionId' | 'workspaceId'>>
   | Omit<VoicePendingAction, 'id' | 'text' | 'mode' | 'sessionId' | 'workspaceId'>;
 
+export interface VoiceCanvasApprovalCheck {
+  readonly pending: boolean;
+  readonly count: number;
+  readonly includesCuaAppAccess: boolean;
+  readonly sessionId?: string | null;
+}
+
+export type VoiceCanvasApprovalInspector = () => VoiceCanvasApprovalCheck;
+export type VoiceCanvasRunningInspector = () => boolean;
+
 export interface VoiceFinalOutcome {
   readonly outcome:
     | 'ignored_not_listening'
@@ -159,6 +169,8 @@ export interface CreateVoiceOrchestratorOptions {
   softPauseRecoveryMs?: number;
   resolveTurnContext?: VoiceTurnContextResolver;
   canvasRouterHook?: VoiceCanvasRouterHook;
+  canvasApprovalInspector?: VoiceCanvasApprovalInspector;
+  canvasHasRunningTurn?: VoiceCanvasRunningInspector;
   onExecuteAction?: (action: VoicePendingAction) => Promise<void> | void;
   onDraftApplied?: (input: { workspaceId: string | null; sessionId: string | null; text: string }) => void;
   onOverlaySync?: (snapshot: VoiceOrchestratorSnapshot) => void;
@@ -178,6 +190,7 @@ export interface VoiceOrchestrator {
   setSubmitMode(mode: DesktopVoiceSubmitMode): void;
   setProviderId(providerId: string): void;
   setError(error: string | null): void;
+  recordInterruptNotice(sessionId?: string | null): void;
   dismissNotices(): void;
   setTurnContextResolver(resolver: VoiceTurnContextResolver | null): void;
   setDraftAppliedHandler(
@@ -186,6 +199,8 @@ export interface VoiceOrchestrator {
   setCanvasHooks(hooks: {
     router?: VoiceCanvasRouterHook | null;
     executor?: ((action: VoicePendingAction) => Promise<void> | void) | null;
+    approvalInspector?: VoiceCanvasApprovalInspector | null;
+    hasRunningTurn?: VoiceCanvasRunningInspector | null;
   }): void;
   handleVadEvent(event: VoiceVadEvent): void;
   handlePartialTranscript(text: string): void;
@@ -221,6 +236,8 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
 
   let resolveTurnContext: VoiceTurnContextResolver | null = options.resolveTurnContext ?? null;
   let canvasRouterHook: VoiceCanvasRouterHook | null = options.canvasRouterHook ?? null;
+  let canvasApprovalInspector: VoiceCanvasApprovalInspector | null = options.canvasApprovalInspector ?? null;
+  let canvasHasRunningTurn: VoiceCanvasRunningInspector | null = options.canvasHasRunningTurn ?? null;
   let onExecuteAction: ((action: VoicePendingAction) => Promise<void> | void) | null = options.onExecuteAction ?? null;
   let onDraftApplied: ((input: { workspaceId: string | null; sessionId: string | null; text: string }) => void) | null =
     options.onDraftApplied ?? null;
@@ -368,7 +385,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
     countdownEpoch += 1;
     clearCountdownTimer();
 
-    // Final safety re-check before session submission: never submit past a newly arrived Runtime Host Approval
+    // Final safety re-check before submission/execution: never run past a newly arrived Runtime Host Approval
     if (action.mode === 'session') {
       const liveSnap = sessionTurnPort.getSessionSnapshot(action.sessionId);
       const approvalCheck = hasPendingRuntimeHostApproval(liveSnap.approvals);
@@ -380,6 +397,25 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
           countdownStartedAt: null,
           approvalBlockedNotice: Object.freeze({
             sessionId: action.sessionId,
+            approvalCount: approvalCheck.count,
+            includesCuaAppAccess: approvalCheck.includesCuaAppAccess,
+            utterance: action.text,
+            verbalApprovalAttempt: isVoiceVerbalApprovalUtterance(action.text),
+            at: clock.now(),
+          }),
+        });
+        return;
+      }
+    } else if (action.mode === 'canvas' && canvasApprovalInspector) {
+      const approvalCheck = canvasApprovalInspector();
+      if (approvalCheck.pending) {
+        patchSnapshot({
+          phase: 'idle',
+          countdownAction: null,
+          countdownRemainingMs: 0,
+          countdownStartedAt: null,
+          approvalBlockedNotice: Object.freeze({
+            sessionId: approvalCheck.sessionId ?? action.sessionId,
             approvalCount: approvalCheck.count,
             includesCuaAppAccess: approvalCheck.includesCuaAppAccess,
             utterance: action.text,
@@ -528,6 +564,15 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
     setError(error) {
       patchSnapshot({ error });
     },
+    recordInterruptNotice(sessionId = null) {
+      patchSnapshot({
+        interruptNotice: Object.freeze({
+          kind: 'external-no-rollback',
+          sessionId: sessionId ?? snapshot.boundSessionId,
+          at: clock.now(),
+        }),
+      });
+    },
     dismissNotices() {
       patchSnapshot({
         interruptNotice: null,
@@ -541,9 +586,11 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
     setDraftAppliedHandler(handler) {
       onDraftApplied = handler;
     },
-    setCanvasHooks({ router, executor }) {
+    setCanvasHooks({ router, executor, approvalInspector, hasRunningTurn }) {
       if (router !== undefined) canvasRouterHook = router;
       if (executor !== undefined) onExecuteAction = executor;
+      if (approvalInspector !== undefined) canvasApprovalInspector = approvalInspector;
+      if (hasRunningTurn !== undefined) canvasHasRunningTurn = hasRunningTurn;
     },
     handleVadEvent(event) {
       if (!snapshot.listening || !event) return;
@@ -581,11 +628,20 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
           });
         }
 
-        // Session Mode Stage 1 Soft Pause when bound session is running (and has no pending approval)
+        // Stage 1 Soft Pause when bound session or active canvas node is running (and no pending approval)
         if (snapshot.mode === 'session') {
           const boundSnap = sessionTurnPort.getSessionSnapshot(snapshot.boundSessionId);
           const approvalCheck = hasPendingRuntimeHostApproval(boundSnap.approvals);
           if (boundSnap.sending && !approvalCheck.pending && !snapshot.softPaused) {
+            patchSnapshot({
+              softPaused: true,
+              softPauseReason: 'speech_detected',
+            });
+          }
+        } else if (snapshot.mode === 'canvas') {
+          const approvalPending = canvasApprovalInspector ? canvasApprovalInspector().pending : false;
+          const canvasRunning = canvasHasRunningTurn ? canvasHasRunningTurn() : false;
+          if (canvasRunning && !approvalPending && !snapshot.softPaused) {
             patchSnapshot({
               softPaused: true,
               softPauseReason: 'speech_detected',
@@ -739,7 +795,37 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         };
       }
 
-      // Canvas Mode unified pipeline (ready for #310 Fast Decision Engine routing hook)
+      // Canvas Mode unified pipeline (ADR-0040 §2 / #312)
+      if (canvasApprovalInspector) {
+        const approvalCheck = canvasApprovalInspector();
+        if (approvalCheck.pending) {
+          if (snapshot.softPaused) {
+            exitSoftPauseAndResume();
+          }
+          patchSnapshot({
+            phase: 'idle',
+            partialText: '',
+            finalText: text,
+            countdownAction: null,
+            countdownRemainingMs: 0,
+            countdownStartedAt: null,
+            approvalBlockedNotice: Object.freeze({
+              sessionId: approvalCheck.sessionId ?? targetSessionId,
+              approvalCount: approvalCheck.count,
+              includesCuaAppAccess: approvalCheck.includesCuaAppAccess,
+              utterance: text,
+              verbalApprovalAttempt: isVoiceVerbalApprovalUtterance(text),
+              at: clock.now(),
+            }),
+          });
+          return { outcome: 'blocked_pending_approval' };
+        }
+      }
+
+      if (snapshot.softPaused) {
+        exitSoftPauseAndResume();
+      }
+
       const routingEpoch = ++countdownEpoch;
       patchSnapshot({
         phase: 'routing',
