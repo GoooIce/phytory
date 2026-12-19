@@ -70,6 +70,11 @@ export interface CanvasHostLiveAnswer {
   attemptId: string;
   text: string;
 }
+export interface CanvasHostCuaApprovalMeta {
+  readonly approvalType: 'cua-app-access' | 'cua-system-input' | 'cua-approval';
+  readonly appName: string | null;
+  readonly toolName: string;
+}
 export interface CanvasHostSnapshot {
   openState: string;
   running: boolean;
@@ -79,7 +84,7 @@ export interface CanvasHostSnapshot {
   lastSeq?: number;
   tokenCount?: number;
   interaction: { key: string; kind: string; sessionId: string; toolName: string | null; callId: string | null; reason: string | null; answerable: boolean;
-    questions?: ResearchQuestion[]; questionState?: string } | null;
+    questions?: ResearchQuestion[]; questionState?: string; cuaApproval?: CanvasHostCuaApprovalMeta } | null;
 }
 export interface DshPresetOption {
   id: string;
@@ -299,8 +304,75 @@ export interface DbProbeFailure {
   error: string;
 }
 export type DbProbeResponse = DbProbeSuccess | DbProbeFailure;
+export interface HostCuaApplicationGrant {
+  readonly id: string;
+  readonly name: string;
+  readonly executablePath?: string;
+  readonly iconPath?: string;
+}
+export interface HostCuaActiveApp {
+  readonly sessionId: string;
+  readonly appId: string;
+  readonly appName: string;
+  readonly status: 'running' | 'done' | 'inactive';
+  readonly method?: string | null;
+  readonly windowId?: string;
+  readonly lastUsedAt: number;
+  readonly originWorkspaceId?: string | null;
+}
+export interface HostCuaPendingApproval {
+  readonly key: string;
+  readonly kind: 'approval' | 'question';
+  readonly approvalType: 'cua-app-access' | 'cua-system-input' | 'cua-approval';
+  readonly sessionId: string;
+  readonly appName: string | null;
+  readonly toolName: string;
+  readonly callId: string | null;
+  readonly reason: string | null;
+  readonly createdAt: number;
+  readonly originWorkspaceId?: string | null;
+}
+export type HostCuaSystemPermissionState =
+  | {
+      readonly platform: 'darwin';
+      readonly accessibility: boolean;
+      readonly screenRecording: boolean;
+      readonly helper?: { readonly pid?: number; readonly path?: string; readonly name?: string };
+      readonly parent?: { readonly pid?: number; readonly path?: string; readonly name?: string };
+    }
+  | {
+      readonly platform: 'windows';
+      readonly sessionLocked: boolean | null;
+      readonly captureAvailable: boolean;
+      readonly elevated: boolean;
+      readonly helper?: { readonly path?: string; readonly name?: string };
+    };
+export interface HostCuaBridgeSnapshot {
+  readonly available: boolean;
+  readonly blockSystemInput: true;
+  readonly systemInputWritable: false;
+  readonly activeApps: readonly HostCuaActiveApp[];
+  readonly pendingApprovals: readonly HostCuaPendingApproval[];
+  readonly allowedApps: readonly HostCuaApplicationGrant[];
+  readonly blockedApps: readonly HostCuaApplicationGrant[];
+  readonly persistentAvailable: boolean;
+  readonly systemStatus: HostCuaSystemPermissionState | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+export interface HostCuaBridge {
+  getSnapshot(): HostCuaBridgeSnapshot;
+  subscribe(listener: () => void): () => void;
+  refresh(): Promise<HostCuaBridgeSnapshot>;
+  revoke(appId: string): Promise<{ ok: boolean; revokedIds: string[] }>;
+  revokeAll(): Promise<{ ok: boolean; revokedIds: string[]; failedIds?: string[] }>;
+  openSettings(permission: 'accessibility' | 'screenRecording', locale?: WorkbenchLocale): Promise<boolean>;
+  requestPermission(permission: 'accessibility' | 'screenRecording', locale?: WorkbenchLocale): Promise<HostCuaSystemPermissionState | null>;
+  watchSessionApps(sessionId: string): () => void;
+}
 export interface ThoughtDagHost {
   openWorkbench?: () => void;
+  cua?: HostCuaBridge;
   researchMaterials?: {
     listWorkspaces(): HostWorkspaceSummary[];
     getWorkspacesState?(): HostWorkspacesState;

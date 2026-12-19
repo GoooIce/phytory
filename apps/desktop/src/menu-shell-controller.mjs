@@ -23,6 +23,7 @@ import {
   buildDesktopMenuTemplate,
   buildDesktopTrayMenuTemplate,
   DESKTOP_RELEASES_URL,
+  formatDesktopTrayPresentation,
 } from './menu.mjs';
 
 function parseCanonicalUrl(rawUrl) {
@@ -72,14 +73,39 @@ export function createDesktopMenuShellController({
   loadMainWindowUrl,
   resolveDesktopIconPath,
   onSkipQuitConfirmation,
+  getCapabilitiesSnapshot,
+  onPauseAllPerception,
 }) {
   let tray = null;
   let currentSurface = 'shell';
   let currentLocale = resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
   let persistedLocale = null;
   let currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
+  let currentCapabilitiesState = Object.freeze({
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    safeMode: Boolean(engine?.safeMode),
+  });
   let lastAppliedMenuSignature = null;
   let prefsSaveChain = Promise.resolve();
+
+  const BACKGROUND_TRAY_COMMANDS = new Set([
+    'pause-all-perception',
+    'toggle-voice-listening',
+    'start-screen-ink',
+  ]);
+
+  function normalizeCapabilitiesSnapshot(snapshot) {
+    const src = snapshot?.effective && typeof snapshot.effective === 'object' ? snapshot.effective : (snapshot ?? {});
+    const safeMode = Boolean(snapshot?.safeMode ?? engine?.safeMode);
+    return Object.freeze({
+      voiceListeningEnabled: !safeMode && src.voiceListeningEnabled === true,
+      timelineMemoryEnabled: !safeMode && src.timelineMemoryEnabled === true,
+      cuaEnabled: !safeMode && src.cuaEnabled === true,
+      safeMode,
+    });
+  }
 
   function getActiveMainWindow() {
     const win = getMainWindow();
@@ -146,17 +172,32 @@ export function createDesktopMenuShellController({
 
   function rebuildTrayMenu() {
     if (!tray) return;
-    tray.setToolTip(currentLocale === 'en' ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH);
+    const presentation = formatDesktopTrayPresentation({
+      platform,
+      locale: currentLocale,
+      capabilitiesState: currentCapabilitiesState,
+    });
+    tray.setToolTip(presentation.tooltip);
+    if (platform === 'darwin' && typeof tray.setTitle === 'function') {
+      tray.setTitle(presentation.title);
+    }
     const trayTemplate = buildDesktopTrayMenuTemplate({
+      platform,
       locale: currentLocale,
       surface: currentSurface,
       menuState: currentMenuState,
+      capabilitiesState: currentCapabilitiesState,
       onShowWindow: () => {
         showAndFocusMainWindow();
       },
       onCommand: (commandId) => {
         if (currentSurface !== 'app') return;
-        showAndFocusMainWindow();
+        if (!BACKGROUND_TRAY_COMMANDS.has(commandId)) {
+          showAndFocusMainWindow();
+        }
+        if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
+          void Promise.resolve(onPauseAllPerception()).catch(() => {});
+        }
         dispatchMenuCommand(commandId);
       },
       onRestartEngine: () => {
@@ -179,6 +220,7 @@ export function createDesktopMenuShellController({
       isPackaged: packaged,
       surface: currentSurface,
       menuState: currentMenuState,
+      capabilitiesState: currentCapabilitiesState,
     });
     if (!force && signature === lastAppliedMenuSignature) return false;
     lastAppliedMenuSignature = signature;
@@ -189,7 +231,11 @@ export function createDesktopMenuShellController({
       isPackaged: packaged,
       surface: currentSurface,
       menuState: currentMenuState,
+      capabilitiesState: currentCapabilitiesState,
       onCommand: (commandId) => {
+        if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
+          void Promise.resolve(onPauseAllPerception()).catch(() => {});
+        }
         dispatchMenuCommand(commandId);
       },
       onAbout: () => {
@@ -246,6 +292,11 @@ export function createDesktopMenuShellController({
     );
     prefsSaveChain = writeTask.then(() => {}, () => {});
     await writeTask;
+  }
+
+  function syncCapabilitiesState(snapshot) {
+    currentCapabilitiesState = normalizeCapabilitiesSnapshot(snapshot);
+    return rebuildApplicationMenu();
   }
 
   async function syncMenuState(rawState) {
@@ -387,14 +438,28 @@ export function createDesktopMenuShellController({
     currentLocale = persistedLocale
       ?? resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
     currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
+    currentCapabilitiesState = normalizeCapabilitiesSnapshot(
+      typeof getCapabilitiesSnapshot === 'function' ? getCapabilitiesSnapshot() : loadedPrefs,
+    );
     currentSurface = 'shell';
 
-    if (platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
-      tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
-      tray.on('double-click', () => {
-        showAndFocusMainWindow();
-      });
+    if ((platform === 'win32' || platform === 'darwin') && typeof Tray === 'function') {
+      const iconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
+      let trayIcon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+      if (platform === 'darwin' && trayIcon) {
+        if (typeof trayIcon.resize === 'function' && (typeof trayIcon.isEmpty !== 'function' || !trayIcon.isEmpty())) {
+          trayIcon = trayIcon.resize({ width: 16, height: 16 });
+        }
+        if (typeof trayIcon.setTemplateImage === 'function') {
+          trayIcon.setTemplateImage(true);
+        }
+      }
+      tray = new Tray(trayIcon);
+      if (platform === 'win32') {
+        tray.on('double-click', () => {
+          showAndFocusMainWindow();
+        });
+      }
     }
 
     rebuildApplicationMenu({ force: true });
@@ -405,6 +470,7 @@ export function createDesktopMenuShellController({
     attachWebContentsListeners,
     updateSurfaceFromUrl,
     syncMenuState,
+    syncCapabilitiesState,
     runFallbackEditAction,
     restartBackendEngine,
     restartInSafeMode,

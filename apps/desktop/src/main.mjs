@@ -249,6 +249,7 @@ export function startDesktopApp({
         currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
       }
       const snapshot = buildCapabilitiesSnapshot();
+      menuShell?.syncCapabilitiesState(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
       return snapshot;
     });
@@ -299,6 +300,12 @@ export function startDesktopApp({
     onSkipQuitConfirmation: () => {
       skipQuitConfirmation = true;
     },
+    getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
+    onPauseAllPerception: () => applyCapabilitiesPatch({
+      voiceListeningEnabled: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+    }),
   });
 
   app.on('second-instance', () => {
@@ -639,6 +646,7 @@ export function startDesktopApp({
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
     await menuShell.initializeShellControls();
+    menuShell.syncCapabilitiesState(buildCapabilitiesSnapshot());
 
     if (
       platform === 'darwin' &&

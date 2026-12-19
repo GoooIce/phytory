@@ -157,6 +157,8 @@ test('locks ADR-0031/0035/0039 desktop menu channels, 13 allowlisted commands, a
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'toggle-voice-listening',
+    'start-screen-ink',
     'pause-all-perception',
   ]);
   assert.equal(Object.isFrozen(DESKTOP_MENU_COMMAND_IDS), true);
@@ -261,6 +263,9 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(canvasWritable.commands['export-canvas-html'], true);
   assert.equal(canvasWritable.commands['toggle-sidebar'], true);
   assert.equal(canvasWritable.commands['fit-canvas-view'], true);
+  assert.equal(canvasWritable.commands['toggle-voice-listening'], true);
+  assert.equal(canvasWritable.commands['start-screen-ink'], true);
+  assert.equal(canvasWritable.commands['pause-all-perception'], true);
   assert.deepEqual(canvasWritable.checked, {
     canvasMode: true,
     sessionMode: false,
@@ -282,6 +287,9 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(genuineReadOnly.commands['new-session'], false);
   assert.equal(genuineReadOnly.commands['open-settings'], false);
   assert.equal(genuineReadOnly.commands['switch-session-mode'], false);
+  assert.equal(genuineReadOnly.commands['toggle-voice-listening'], false);
+  assert.equal(genuineReadOnly.commands['start-screen-ink'], false);
+  assert.equal(genuineReadOnly.commands['pause-all-perception'], false);
   assert.equal(genuineReadOnly.commands['export-canvas-json'], true);
   assert.equal(genuineReadOnly.commands['switch-canvas-mode'], true);
 
@@ -343,6 +351,8 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   const nullOpts = resolveDesktopMenuEnablement(null);
   assert.equal(nullOpts.isApp, true);
   assert.equal(nullOpts.commands['new-canvas'], true);
+  assert.equal(nullOpts.commands['toggle-voice-listening'], true);
+  assert.equal(nullOpts.commands['start-screen-ink'], true);
   assert.equal(nullOpts.commands['pause-all-perception'], true);
 });
 

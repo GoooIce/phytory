@@ -1,29 +1,151 @@
-import type { DesktopCapabilitiesSnapshot, HostEnvironmentPort } from '../../lib/host-environment-port.ts';
+import { useEffect, useState } from 'react';
+import {
+  cuaActivityStore,
+  useCuaActivitySnapshot,
+  type CuaActivityStore,
+} from '../../lib/cua-activity-slice.ts';
+import {
+  getDefaultHostEnvironmentPort,
+  type DesktopCapabilitiesSnapshot,
+  type DesktopMediaPermissionSnapshot,
+  type HostEnvironmentPort,
+} from '../../lib/host-environment-port.ts';
+import { executeEmergencyPauseAllPerception } from '../../lib/perception-emergency-stop.ts';
 import type { WorkbenchLocale } from '../../lib/settings.ts';
 import { useDesktopCapabilitiesController } from '../../lib/settings-slices/desktop-capabilities-slice.ts';
+
+function formatPermissionBadge(
+  granted: boolean | null | undefined,
+  isEn: boolean,
+): { label: string; className: string } {
+  if (granted === true) {
+    return {
+      label: isEn ? 'Granted' : '已授权',
+      className: 'wb-cua-perm-badge is-ok',
+    };
+  }
+  if (granted === false) {
+    return {
+      label: isEn ? 'Not granted' : '未授权',
+      className: 'wb-cua-perm-badge is-warn',
+    };
+  }
+  return {
+    label: isEn ? 'Unchecked' : '待查询',
+    className: 'wb-cua-perm-badge',
+  };
+}
 
 export function DesktopCapabilitiesSection({
   focused = false,
   locale = 'zh',
-  env,
+  env: providedEnv,
+  cuaStore = cuaActivityStore,
   initialSnapshot,
 }: {
   focused?: boolean;
   locale?: WorkbenchLocale;
   env?: HostEnvironmentPort;
+  cuaStore?: CuaActivityStore;
   initialSnapshot?: DesktopCapabilitiesSnapshot;
 }) {
+  const env = providedEnv ?? getDefaultHostEnvironmentPort();
   const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot });
+  const cuaSnap = useCuaActivitySnapshot(cuaStore);
+  const [mediaPermStatus, setMediaPermStatus] = useState<DesktopMediaPermissionSnapshot | null>(null);
+  const [pausingAll, setPausingAll] = useState(false);
+
   const isEn = locale === 'en';
   const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
   const { prefs, effective, safeMode, restartRequired } = capabilities;
 
-  const controlsLocked = !hasCapabilitiesBridge || safeMode || saving;
+  useEffect(() => {
+    if (!effective.cuaEnabled) return;
+    void cuaStore.refresh();
+  }, [cuaStore, effective.cuaEnabled]);
+
+  const controlsLocked = !hasCapabilitiesBridge || safeMode || saving || pausingAll;
   const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
+
+  const runningByAppId = new Set(
+    cuaSnap.activeApps.filter((app) => app.status === 'running').map((app) => app.appId),
+  );
+  const mergedAuthorizedApps = (() => {
+    const byId = new Map<string, { id: string; name: string; executablePath?: string; running: boolean }>();
+    for (const grant of cuaSnap.allowedApps) {
+      byId.set(grant.id, {
+        id: grant.id,
+        name: grant.name,
+        executablePath: grant.executablePath,
+        running: runningByAppId.has(grant.id),
+      });
+    }
+    for (const active of cuaSnap.activeApps) {
+      if (active.status !== 'running' || byId.has(active.appId)) continue;
+      byId.set(active.appId, {
+        id: active.appId,
+        name: active.appName,
+        running: true,
+      });
+    }
+    return [...byId.values()];
+  })();
+
   const anyActive =
     effective.voiceListeningEnabled
     || effective.timelineMemoryEnabled
-    || effective.cuaEnabled;
+    || effective.cuaEnabled
+    || runningByAppId.size > 0;
+
+  const handleRefreshCuaPermissions = async () => {
+    const tasks: Array<Promise<unknown>> = [cuaStore.refresh()];
+    const permBridge = env.getDesktopBridge()?.permissions;
+    if (permBridge && typeof permBridge.getMediaStatus === 'function') {
+      tasks.push(
+        permBridge.getMediaStatus()
+          .then((status) => { setMediaPermStatus(status); })
+          .catch(() => {}),
+      );
+    }
+    await Promise.allSettled(tasks);
+  };
+
+  const handleOpenSystemSettings = async (target: 'accessibility' | 'screen') => {
+    const cuaPerm = target === 'accessibility' ? 'accessibility' : 'screenRecording';
+    const openedViaCua = cuaSnap.available
+      ? await cuaStore.openSystemPermissionSettings(cuaPerm, locale)
+      : false;
+    if (!openedViaCua) {
+      const permBridge = env.getDesktopBridge()?.permissions;
+      if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+        await permBridge.openSystemSettings(target);
+      }
+    }
+  };
+
+  const handlePauseAll = async () => {
+    if (pausingAll) return;
+    setPausingAll(true);
+    try {
+      await executeEmergencyPauseAllPerception({
+        env,
+        cuaStore,
+        reason: 'settings-pause-all',
+      });
+      await controller.load();
+    } finally {
+      setPausingAll(false);
+    }
+  };
+
+  const sysStatus = cuaSnap.systemStatus;
+  const isWindowsCua = sysStatus?.platform === 'windows';
+  const darwinAccessibility = sysStatus?.platform === 'darwin' ? sysStatus.accessibility : null;
+  const darwinScreenRecording = sysStatus?.platform === 'darwin'
+    ? sysStatus.screenRecording
+    : (mediaPermStatus?.screen === 'granted' ? true : mediaPermStatus?.screen === 'denied' ? false : null);
+  const accBadge = formatPermissionBadge(darwinAccessibility, isEn);
+  const screenBadge = formatPermissionBadge(darwinScreenRecording, isEn);
 
   return (
     <section
@@ -213,6 +335,140 @@ export function DesktopCapabilitiesSection({
         </span>
       </div>
 
+      <div className="wb-cua-mgmt-panel" data-desktop-cap-cua-panel="">
+        <div className="wb-cua-mgmt-head">
+          <strong>
+            {isEn ? 'Controlled CUA Permissions & Authorized Apps' : '受控桌面操控权限与已授权应用'}
+          </strong>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={cuaSnap.loading}
+            onClick={() => { void handleRefreshCuaPermissions(); }}
+            data-cua-refresh-status=""
+          >
+            {cuaSnap.loading
+              ? (isEn ? 'Checking…' : '查询中…')
+              : (isEn ? 'Refresh status' : '刷新权限状态')}
+          </button>
+        </div>
+
+        <div className="wb-cua-perm-grid" data-desktop-cap-cua-permissions="">
+          {isWindowsCua ? (
+            <>
+              <div className="wb-cua-perm-row">
+                <span>{isEn ? 'Window capture' : '窗口画面捕获'}</span>
+                <span className={`wb-cua-perm-badge${sysStatus.captureAvailable ? ' is-ok' : ' is-warn'}`}>
+                  {sysStatus.captureAvailable
+                    ? (isEn ? 'Available' : '可用')
+                    : (isEn ? 'Unavailable' : '不可用')}
+                </span>
+              </div>
+              <div className="wb-cua-perm-row">
+                <span>{isEn ? 'Desktop session' : '桌面会话状态'}</span>
+                <span className={`wb-cua-perm-badge${sysStatus.sessionLocked === false ? ' is-ok' : ''}`}>
+                  {sysStatus.sessionLocked === true
+                    ? (isEn ? 'Locked' : '已锁定')
+                    : sysStatus.sessionLocked === false
+                      ? (isEn ? 'Active' : '正常活跃')
+                      : (isEn ? 'Unknown' : '未知')}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="wb-cua-perm-row">
+                <span>{isEn ? 'Accessibility' : '辅助功能'}</span>
+                <span className={accBadge.className}>{accBadge.label}</span>
+              </div>
+              <div className="wb-cua-perm-row">
+                <span>{isEn ? 'Screen Recording' : '屏幕录制'}</span>
+                <span className={screenBadge.className}>{screenBadge.label}</span>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="wb-cua-perm-actions">
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={!hasCapabilitiesBridge && !cuaSnap.available}
+            onClick={() => { void handleOpenSystemSettings('accessibility'); }}
+            data-cua-open-settings="accessibility"
+          >
+            {isEn ? 'Open Accessibility Settings' : '打开辅助功能设置'}
+          </button>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={!hasCapabilitiesBridge && !cuaSnap.available}
+            onClick={() => { void handleOpenSystemSettings('screen'); }}
+            data-cua-open-settings="screen"
+          >
+            {isEn ? 'Open Screen Recording Settings' : '打开屏幕录制设置'}
+          </button>
+        </div>
+
+        <div className="wb-cua-apps-section" data-desktop-cap-cua-apps="">
+          <div className="wb-cua-apps-head">
+            <span className="wb-cua-apps-title">
+              {isEn
+                ? `Authorized applications (${mergedAuthorizedApps.length})`
+                : `已授权外部应用（${mergedAuthorizedApps.length}）`}
+            </span>
+            {mergedAuthorizedApps.length > 0 ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-cua-revoke-all-btn"
+                disabled={cuaSnap.revoking}
+                onClick={() => { void cuaStore.revokeAllApps(); }}
+                data-cua-revoke-all=""
+              >
+                {isEn ? 'Revoke all app grants' : '一键撤销全部应用授权'}
+              </button>
+            ) : null}
+          </div>
+
+          {mergedAuthorizedApps.length === 0 ? (
+            <p className="wb-settings-note">
+              {isEn
+                ? 'No authorized external applications yet. Per-application Runtime Host Approval will prompt on first use.'
+                : '暂无已授权的外部应用；启用后首次操控外部软件时会触发按应用运行时宿主审批。'}
+            </p>
+          ) : (
+            <ul className="wb-cua-apps-list">
+              {mergedAuthorizedApps.map((app) => (
+                <li key={app.id} className="wb-cua-app-item" data-cua-app-id={app.id}>
+                  <div className="wb-cua-app-copy">
+                    <span className="wb-cua-app-name">
+                      {app.name}
+                      {app.running ? (
+                        <span className="wb-cua-perm-badge is-ok">
+                          {isEn ? 'Active' : '操控中'}
+                        </span>
+                      ) : null}
+                    </span>
+                    {app.executablePath ? (
+                      <span className="wb-cua-app-path">{app.executablePath}</span>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    disabled={cuaSnap.revoking}
+                    onClick={() => { void cuaStore.revokeApp(app.id); }}
+                    data-cua-revoke-app={app.id}
+                  >
+                    {isEn ? 'Revoke' : '撤销授权'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
       <div className="wb-auto-title-notice" data-desktop-cap-adr0041-disclosure="">
         <strong>
           {isEn
@@ -244,8 +500,8 @@ export function DesktopCapabilitiesSection({
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={saving}
-            onClick={() => { void controller.pauseAll(); }}
+            disabled={saving || pausingAll}
+            onClick={() => { void handlePauseAll(); }}
             data-desktop-cap-pause-all=""
           >
             {isEn ? 'Pause all perception & CUA' : '一键暂停全部感知与操控'}
@@ -253,9 +509,9 @@ export function DesktopCapabilitiesSection({
         </div>
       ) : null}
 
-      {error ? (
+      {error || cuaSnap.error ? (
         <div className="wb-index-warning" role="status" data-desktop-cap-error="">
-          {error}
+          {error ?? cuaSnap.error}
         </div>
       ) : null}
     </section>

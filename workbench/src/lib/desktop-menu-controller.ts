@@ -30,6 +30,7 @@ import {
   createSidebarCanvas,
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
+import { executeEmergencyPauseAllPerception } from './perception-emergency-stop.ts';
 import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
 
 export type WorkbenchStoreState = ReturnType<typeof useWorkbench.getState>;
@@ -288,11 +289,45 @@ export function createDesktopMenuController(
         store.getState().requestFit();
         return true;
       }
-      case 'pause-all-perception': {
+      case 'toggle-voice-listening': {
         const capBridge = env.getDesktopBridge()?.capabilities;
-        if (capBridge && typeof capBridge.pauseAll === 'function') {
-          await capBridge.pauseAll();
+        if (!capBridge || typeof capBridge.get !== 'function' || typeof capBridge.update !== 'function') {
+          return false;
         }
+        const current = await capBridge.get();
+        if (current.safeMode || !current.prefs.experimentalDesktopCapabilitiesEnabled) {
+          openWorkbench();
+          store.getState().openSettingsSection('desktop-capabilities');
+          store.getState().notify(
+            'info',
+            state.locale === 'en'
+              ? 'Enable experimental desktop capabilities in Settings before starting Live Voice Listening.'
+              : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再启用实时语音监听。',
+          );
+          return true;
+        }
+        const nextEnabled = !current.effective.voiceListeningEnabled;
+        await capBridge.update({ voiceListeningEnabled: nextEnabled });
+        store.getState().notify(
+          'info',
+          state.locale === 'en'
+            ? (nextEnabled ? 'Live Voice Listening enabled.' : 'Live Voice Listening paused.')
+            : (nextEnabled ? '已开启实时语音监听。' : '已暂停实时语音监听。'),
+        );
+        return true;
+      }
+      case 'start-screen-ink': {
+        const overlays = env.getDesktopBridge()?.overlays;
+        if (overlays && typeof overlays.dispatchScreenInk === 'function') {
+          await overlays.dispatchScreenInk({ action: 'start-capture', source: 'desktop-menu' });
+        }
+        return true;
+      }
+      case 'pause-all-perception': {
+        await executeEmergencyPauseAllPerception({
+          env,
+          reason: 'desktop-menu',
+        });
         store.getState().notify(
           'info',
           state.locale === 'en'

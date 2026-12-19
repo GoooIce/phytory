@@ -41,6 +41,7 @@ import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
 import { registerPhytoryUiPrompt } from './phytory-ui-prompt.mjs';
+import { registerCuaStatusBridge } from './cua-status-bridge.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -207,6 +208,7 @@ export async function apply(ctx, config) {
   registerWorkspaceReports(ctx, runtimeConfig);
   registerStageActionTool(ctx, runtimeConfig);
   registerPhytoryUiPrompt(ctx);
+  registerCuaStatusBridge(ctx, runtimeConfig);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(createHostContextWithModelCatalogCompat(ctx), config);
 }

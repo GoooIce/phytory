@@ -18,6 +18,15 @@ interface CapabilitiesUiHarness {
     withBridge?: boolean;
     safeMode?: boolean;
     initialPrefs?: Record<string, unknown>;
+    cuaSeed?: {
+      available?: boolean;
+      allowedApps?: Array<{ id: string; name: string; executablePath?: string }>;
+      activeApps?: Array<{ sessionId: string; appId: string; appName: string; status: 'running' | 'done' | 'inactive'; lastUsedAt: number }>;
+      systemStatus?:
+        | { platform: 'darwin'; accessibility: boolean; screenRecording: boolean }
+        | { platform: 'windows'; sessionLocked: boolean | null; captureAvailable: boolean; elevated: boolean }
+        | null;
+    };
   }) => string;
   renderSettingsAdvanced: () => string;
 }
@@ -37,6 +46,7 @@ const uiHarnessPromise = (async () => {
       import { renderToStaticMarkup } from 'react-dom/server';
       import { SettingsRoute } from '../../evidence/SettingsRoute.tsx';
       import { DesktopCapabilitiesSection } from '../../evidence/settings/DesktopCapabilitiesSection.tsx';
+      import { createCuaActivityStore } from '../cua-activity-slice.ts';
       import { emptyHistory } from '../history.ts';
       import {
         createInMemoryDesktopCapabilitiesBridge,
@@ -50,6 +60,15 @@ const uiHarnessPromise = (async () => {
         withBridge?: boolean;
         safeMode?: boolean;
         initialPrefs?: Record<string, unknown>;
+        cuaSeed?: {
+          available?: boolean;
+          allowedApps?: Array<{ id: string; name: string; executablePath?: string }>;
+          activeApps?: Array<{ sessionId: string; appId: string; appName: string; status: 'running' | 'done' | 'inactive'; lastUsedAt: number }>;
+          systemStatus?:
+            | { platform: 'darwin'; accessibility: boolean; screenRecording: boolean }
+            | { platform: 'windows'; sessionLocked: boolean | null; captureAvailable: boolean; elevated: boolean }
+            | null;
+        };
       }) {
         const capBridge = opts.withBridge !== false
           ? createInMemoryDesktopCapabilitiesBridge({
@@ -57,6 +76,10 @@ const uiHarnessPromise = (async () => {
               initialPrefs: opts.initialPrefs,
             })
           : null;
+        const cuaStore = createCuaActivityStore({ getHostCuaBridge: () => null, fetchImpl: null });
+        if (opts.cuaSeed) {
+          cuaStore.seedSnapshot(opts.cuaSeed);
+        }
         const env = createInMemoryHostEnvironmentPort({
           ...(capBridge ? { desktop: { capabilities: capBridge.bridge } } : {}),
         });
@@ -65,6 +88,7 @@ const uiHarnessPromise = (async () => {
             React.createElement(DesktopCapabilitiesSection, {
               locale: opts.locale,
               env,
+              cuaStore,
               initialSnapshot: capBridge ? capBridge.getSnapshotSync() : undefined,
             }),
           ),
@@ -209,4 +233,78 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
   // Appears inside SettingsRoute under the Advanced tab
   const advancedSettingsHtml = harness.renderSettingsAdvanced();
   assert.match(advancedSettingsHtml, /data-settings-section="desktop-capabilities"/);
+});
+
+test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app list, per-app & revoke-all controls, OS permission status + system settings links, and keeps blockSystemInput read-only locked', async () => {
+  const harness = await uiHarnessPromise;
+
+  const htmlZh = harness.renderSection({
+    locale: 'zh',
+    initialPrefs: {
+      experimentalDesktopCapabilitiesEnabled: true,
+      cuaEnabled: true,
+    },
+    cuaSeed: {
+      available: true,
+      allowedApps: [
+        { id: 'app-zotero', name: 'Zotero', executablePath: '/Applications/Zotero.app' },
+        { id: 'app-excel', name: 'Microsoft Excel', executablePath: '/Applications/Microsoft Excel.app' },
+      ],
+      activeApps: [
+        {
+          sessionId: 'sess-1',
+          appId: 'app-zotero',
+          appName: 'Zotero',
+          status: 'running',
+          lastUsedAt: 1_700_000_000_000,
+        },
+      ],
+      systemStatus: {
+        platform: 'darwin',
+        accessibility: true,
+        screenRecording: false,
+      },
+    },
+  });
+
+  assert.match(htmlZh, /data-desktop-cap-cua-panel=""/);
+  assert.match(htmlZh, /data-desktop-cap-cua-permissions=""/);
+  assert.match(htmlZh, /辅助功能/);
+  assert.match(htmlZh, /屏幕录制/);
+  assert.match(htmlZh, /已授权/);
+  assert.match(htmlZh, /未授权/);
+  assert.match(htmlZh, /data-cua-refresh-status=""/);
+  assert.match(htmlZh, /data-cua-open-settings="accessibility"/);
+  assert.match(htmlZh, /data-cua-open-settings="screen"/);
+  assert.match(htmlZh, /data-desktop-cap-cua-apps=""/);
+  assert.match(htmlZh, /Zotero/);
+  assert.match(htmlZh, /Microsoft Excel/);
+  assert.match(htmlZh, /data-cua-revoke-app="app-zotero"/);
+  assert.match(htmlZh, /data-cua-revoke-app="app-excel"/);
+  assert.match(htmlZh, /data-cua-revoke-all=""/);
+  assert.match(htmlZh, /一键撤销全部应用授权/);
+  assert.match(htmlZh, /data-desktop-cap-block-system-input-locked="true"/);
+
+  const htmlEn = harness.renderSection({
+    locale: 'en',
+    initialPrefs: {
+      experimentalDesktopCapabilitiesEnabled: true,
+      cuaEnabled: true,
+    },
+    cuaSeed: {
+      available: true,
+      allowedApps: [],
+      activeApps: [],
+      systemStatus: {
+        platform: 'windows',
+        sessionLocked: false,
+        captureAvailable: true,
+        elevated: false,
+      },
+    },
+  });
+  assert.match(htmlEn, /data-desktop-cap-cua-panel=""/);
+  assert.match(htmlEn, /Window capture/i);
+  assert.match(htmlEn, /No authorized external applications/i);
+  assert.doesNotMatch(htmlEn, /data-cua-revoke-all=""/);
 });

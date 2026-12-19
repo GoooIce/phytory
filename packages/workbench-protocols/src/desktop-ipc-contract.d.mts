@@ -57,6 +57,8 @@ export type DesktopMenuCommandId =
   | 'switch-canvas-mode'
   | 'switch-session-mode'
   | 'fit-canvas-view'
+  | 'toggle-voice-listening'
+  | 'start-screen-ink'
   | 'pause-all-perception';
 
 export type DesktopVoiceSubmitMode = 'auto-countdown' | 'draft-only';
