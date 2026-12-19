@@ -6,6 +6,7 @@
     "./generative-artifact-contract": "./src/generative-artifact-contract.mjs",
     "./local-data-policy-seams": "./src/local-data-policy-seams.mjs",
     "./turn-ui-routing-contract": "./src/turn-ui-routing-contract.mjs",
+    "./voice-runtime-contract": "./src/voice-runtime-contract.mjs",
     "./src/*": "./src/*",
     "./*": "./*"
   }

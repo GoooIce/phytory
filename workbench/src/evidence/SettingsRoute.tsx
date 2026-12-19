@@ -23,6 +23,7 @@ import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
 import { DesktopCapabilitiesSection } from './settings/DesktopCapabilitiesSection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
+import { VoiceModelSettingsSection } from './settings/VoiceModelSettingsSection.tsx';
 import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
@@ -33,6 +34,7 @@ export {
   DesktopCapabilitiesSection,
   DesktopReleaseSection,
   FastDecisionEngineSettingsCard,
+  VoiceModelSettingsSection,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -206,6 +208,19 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
         <DesktopCapabilitiesSection
           key="desktop-capabilities"
           focused={focusedSection === 'desktop-capabilities'}
+          locale={locale}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('voice-model')) {
+    visibleCards.push({
+      id: 'voice-model',
+      node: (
+        <VoiceModelSettingsSection
+          key="voice-model"
+          focused={focusedSection === 'voice-model'}
           locale={locale}
           env={activeEnv}
         />
