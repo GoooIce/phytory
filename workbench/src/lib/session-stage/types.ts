@@ -157,6 +157,7 @@ export interface SynthesizedStageContext {
   visibleCardIds: string[];
   activeViewLabel: string;
   sharedFilterSummary: string;
+  hasSemanticMissing: boolean;
   missingModeLabel: string;
   focusedEntityLabel: string | null;
   selectedVariableLabel: string | null;
@@ -216,7 +217,7 @@ export interface IsolatedPanelInitPayload {
   readOnly: true;
   focused?: true;
   compact?: boolean;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   workspaceId?: string;
   assetBases?: ConfinedAssetBases;
 }
@@ -225,9 +226,6 @@ export interface StageViewHistoryEntry {
   viewId: string;
   snapshots: ReportStageCard[];
   currentIndex: number;
-  savedFingerprint: string | null;
-  saving?: boolean;
-  saveError?: string | null;
 }
 
 export interface StageViewVersionMeta {
@@ -236,10 +234,6 @@ export interface StageViewVersionMeta {
   totalVersions: number;
   canUndo: boolean;
   canRedo: boolean;
-  isSaved: boolean;
-  hasSavedBefore: boolean;
-  saving: boolean;
-  saveError: string | null;
 }
 
 export interface UpsertGenerativeStageViewInput {
@@ -297,26 +291,6 @@ export interface UpsertGenerativeArtifactStageCardInput {
   pin?: boolean;
 }
 
-export interface SaveStageArtifactOverride {
-  artifactId: string;
-  viewId?: string | null;
-  title?: string | null;
-  subtitle?: string | null;
-  description?: string | null;
-  badge?: string | null;
-  entry?: string | null;
-  revision?: number | null;
-  hash?: string | null;
-  sourceScopeId?: string | null;
-}
-
-export interface SaveStageViewResult {
-  ok: boolean;
-  viewId?: string;
-  relativePath?: string | null;
-  error?: string;
-}
-
 export interface StageActiveTurnRoutingState {
   turnId: string;
   sessionId: string | null;
@@ -329,6 +303,7 @@ export interface StageActiveTurnRoutingState {
 }
 
 export interface WorkspaceStageSlice {
+  activeSessionId: string | null;
   cards: ReportStageCard[];
   loading: boolean;
   loadedOnce: boolean;
@@ -397,7 +372,7 @@ export interface SessionStageStoreState {
   getWorkspaceSlice: (workspaceId: string | null) => WorkspaceStageSlice;
   loadWorkspaceStage: (
     workspaceId: string | null,
-    options?: { forceRefresh?: boolean },
+    options?: { forceRefresh?: boolean; sessionId?: string | null },
   ) => Promise<void>;
   probeWorkspaceStageIndex: (
     workspaceId: string | null,
@@ -570,11 +545,6 @@ export interface SessionStageStoreState {
   undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => StageViewVersionMeta | null;
-  saveStageViewToWorkspace: (
-    workspaceId: string | null,
-    cardIdOrViewId: string,
-    artifactOverride?: SaveStageArtifactOverride,
-  ) => Promise<SaveStageViewResult>;
   ingestSessionLogEvents: (
     workspaceId: string | null,
     eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
@@ -677,6 +647,7 @@ export function stageTurnUiProjectionKey(
 
 export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
   return {
+    activeSessionId: null,
     cards: [],
     loading: false,
     loadedOnce: false,

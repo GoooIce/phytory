@@ -928,7 +928,6 @@ export function createWorkspaceBindingCoordinator(config: {
 
     if (
       !defaultInitAttempted
-      && !state.recordPresentation
       && typeof deps.host.initializeDefault === 'function'
     ) {
       defaultInitAttempted = true;
@@ -1115,7 +1114,6 @@ export function createWorkspaceBindingCoordinator(config: {
         || state.ready !== prev.ready
         || state.readOnly !== prev.readOnly
         || state.ungroupedReadOnly !== prev.ungroupedReadOnly
-        || state.recordPresentation !== prev.recordPresentation
         || state.switchingProject !== prev.switchingProject
         || state.projectRecovery !== prev.projectRecovery;
 

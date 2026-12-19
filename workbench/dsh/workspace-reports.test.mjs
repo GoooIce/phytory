@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -262,23 +262,38 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
 
   const handler = createWorkspaceReportsHandler(ctx)
 
-  // Bound workspace: gets db-probe card, workspace_progress card, and ws1's 3 safe artifacts (not other-ws, not xss, not mutating)
-  const listBound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
+  // Bound workspace without sessionId: zero auto db_probe/workspace_progress and zero cross-session leakage (ADR-0039)
+  const listBoundNoSession = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
+  assert.equal(listBoundNoSession.status, 200)
+  assert.equal(listBoundNoSession.json.workspaceBound, true)
+  assert.deepEqual(listBoundNoSession.json.cards, [])
+
+  // Bound workspace with matching sessionId: only that session's 3 safe artifacts (no db_probe, no workspace_progress, no other-ws, no xss, no mutating)
+  const listBound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1&sessionId=sess-in-ws'))
   assert.equal(listBound.status, 200)
   assert.equal(listBound.json.workspaceBound, true)
   const kinds = listBound.json.cards.map((c) => c.kind)
-  assert.ok(kinds.includes('db_probe'))
-  assert.ok(kinds.includes('workspace_progress'))
+  assert.equal(kinds.includes('db_probe'), false)
+  assert.equal(kinds.includes('workspace_progress'), false)
   const artifactIds = listBound.json.cards.filter((c) => c.kind === 'artifact').map((c) => c.id)
   assert.deepEqual(artifactIds.sort(), ['artifact:hist-chart-1', 'artifact:hist-composed-1', 'artifact:hist-prefixed-1'])
 
-  // Unbound workspace: gracefully returns recent session artifacts across sessions
+  // Bound workspace with session belonging to another workspace or empty session -> empty cards
+  const listCrossWsSession = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1&sessionId=sess-other-ws'))
+  assert.equal(listCrossWsSession.status, 200)
+  assert.deepEqual(listCrossWsSession.json.cards, [])
+  const listEmptySession = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1&sessionId=sess-empty-fresh'))
+  assert.equal(listEmptySession.status, 200)
+  assert.deepEqual(listEmptySession.json.cards, [])
+
+  // Unbound workspace without sessionId returns empty cards; with explicit sessionId returns only that session's cards
   const listUnbound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list'))
   assert.equal(listUnbound.status, 200)
   assert.equal(listUnbound.json.workspaceBound, false)
-  const unboundIds = listUnbound.json.cards.filter((c) => c.kind === 'artifact').map((c) => c.id)
-  assert.ok(unboundIds.includes('artifact:hist-chart-1'))
-  assert.ok(unboundIds.includes('artifact:other-chart'))
+  assert.deepEqual(listUnbound.json.cards, [])
+  const listUnboundSession = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?sessionId=sess-other-ws'))
+  assert.equal(listUnboundSession.status, 200)
+  assert.deepEqual(listUnboundSession.json.cards.map((c) => c.id), ['artifact:other-chart'])
 })
 
 test('registerWorkspaceReports mounts prefix route on webServer', () => {
@@ -756,306 +771,148 @@ test('POST /data-slice reads >64KB workspace CSV/TSV/JSON and Analysis Index sli
   assert.ok(badTableRes.status === 400 || badTableRes.status === 403)
 })
 
-test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug confinement and GET /list loads saved views without preset kind', async (t) => {
-  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-save-view-'))
+test('ADR-0039 retires POST /save-view (404), ignores .phytory/views/*.json, and scopes durable disk sessions strictly by sessionId', async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-adr0039-views-'))
   t.after(async () => {
     await rm(rootDir, { recursive: true, force: true })
   })
   const wsDir = join(rootDir, 'ws')
-  await mkdir(wsDir, { recursive: true })
+  const dshHome = join(rootDir, 'dsh')
+  await mkdir(join(wsDir, '.phytory', 'views'), { recursive: true })
+  await writeFile(
+    join(wsDir, '.phytory', 'views', 'legacy-saved-view.json'),
+    JSON.stringify({
+      schema_version: 'phytory-workspace-view/1',
+      viewId: 'legacy-saved-view',
+      title: '历史已保存视图',
+      blocks: [{ id: 's1', kind: 'summary', markdown: '应被忽略' }],
+      readOnly: true,
+    }),
+    'utf8',
+  )
+
+  const sessADir = join(dshHome, 'sessions', 'ws-hash', 'sess-a')
+  const sessBDir = join(dshHome, 'sessions', 'ws-hash', 'sess-b')
+  await mkdir(sessADir, { recursive: true })
+  await mkdir(sessBDir, { recursive: true })
+  const stageReport = (id, title) => ({
+    schema_version: 'stage-action/1',
+    action: 'emit_composed_report',
+    read_only: true,
+    report: {
+      id,
+      title,
+      blocks: [{ id: 's1', kind: 'summary', markdown: `${title} 摘要` }],
+    },
+  })
+  await writeFile(
+    join(sessADir, 'session.jsonl'),
+    [
+      JSON.stringify({ type: 'session', version: 1, id: 'sess-a', cwd: wsDir }),
+      JSON.stringify({ type: 'tool_result', seq: 1, data: { name: 'emit_stage_action', output: JSON.stringify(stageReport('view-a', '会话 A 视图')) } }),
+    ].join('\n') + '\n',
+    'utf8',
+  )
+  await writeFile(
+    join(sessBDir, 'session.jsonl'),
+    [
+      JSON.stringify({ type: 'session', version: 1, id: 'sess-b', cwd: wsDir }),
+      JSON.stringify({ type: 'tool_result', seq: 1, data: { name: 'emit_stage_action', output: JSON.stringify(stageReport('view-b', '会话 B 视图')) } }),
+    ].join('\n') + '\n',
+    'utf8',
+  )
 
   const handler = createWorkspaceReportsHandler(
     makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
+    { dshHome },
   )
 
-  const validCode = [
-    'd = WorkspaceData("datasets/cohort.csv", { limit: 100 })',
-    't = DataTable(["id", "score"], d, "队列视图")',
-    'root = Stack([t])',
-  ].join('\n')
-
-  // Reject unconfirmed save
-  const unconfirmed = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+  // Retired POST /save-view endpoint returns 404
+  const saveRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
     workspaceId: 'wsViews',
     viewId: 'cohort-overview',
-    confirmed: false,
+    confirmed: true,
     view: {
       title: '队列总览',
-      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'retired' }],
     },
   }))
-  assert.equal(unconfirmed.status, 400)
+  assert.equal(saveRes.status, 404)
 
-  // Reject traversal viewId
-  const badSlug = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsViews',
-    viewId: '../escape',
-    confirmed: true,
-    view: {
-      title: 'Bad',
-      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
-    },
-  }))
-  assert.equal(badSlug.status, 400)
+  // GET /list without sessionId ignores .phytory/views/*.json and does not scan historical sessions
+  const noSessRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
+  assert.equal(noSessRes.status, 200)
+  assert.deepEqual(noSessRes.json.cards, [])
+  assert.equal(Object.prototype.hasOwnProperty.call(noSessRes.json, 'savedViews'), false)
+  assert.deepEqual(noSessRes.json.warnings, [])
 
-  // Confirmed save persists .phytory/views/cohort-overview.json (accepting saveStageViewToWorkspace's schema_version + updatedAt)
-  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsViews',
-    viewId: 'cohort-overview',
-    confirmed: true,
-    view: {
-      schema_version: 'phytory-workspace-view/1',
-      title: '队列总览视图',
-      subtitle: '已保存工作区探索视图',
-      span: 'wide',
-      blocks: [{ id: 'g1', kind: 'generative_layout', title: '探索表', payload: { code: validCode } }],
-      updatedAt: '2026-12-14T22:00:00.000Z',
-    },
-  }))
-  assert.equal(saved.status, 201, JSON.stringify(saved.json))
-  assert.equal(saved.json.ok, true)
-  assert.equal(saved.json.relativePath, '.phytory/views/cohort-overview.json')
-  const persistedJson = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'cohort-overview.json'), 'utf8'))
-  assert.equal(persistedJson.viewId, 'cohort-overview')
-  assert.equal(persistedJson.readOnly, true)
+  // GET /list scoped to sess-a restores only sess-a's card (never sess-b, never legacy-saved-view)
+  const sessARes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews&sessionId=sess-a'))
+  assert.equal(sessARes.status, 200)
+  assert.deepEqual(sessARes.json.cards.map((c) => c.id), ['artifact:view-a'])
 
-  // Also save a Route B micro-app artifact view into .phytory/views/ via the unified /save-view route (#257)
-  const artifactDir = join(wsDir, '.phytory', 'artifacts', 'flow-field')
-  await mkdir(artifactDir, { recursive: true })
-  await writeFile(
-    join(artifactDir, 'index.html'),
-    '<!doctype html><html><head><title>涡量场微应用</title></head><body><canvas id="c"></canvas></body></html>',
-    'utf8',
-  )
+  // GET /list scoped to sess-b restores only sess-b's card
+  const sessBRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews&sessionId=sess-b'))
+  assert.equal(sessBRes.status, 200)
+  assert.deepEqual(sessBRes.json.cards.map((c) => c.id), ['artifact:view-b'])
 
-  // Guard 1: Reject unconfirmed micro-app view save
-  const unconfirmedRouteB = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsViews',
-    viewId: 'flow-field-saved',
-    confirmed: false,
-    view: {
-      kind: 'generative_artifact',
-      artifactId: 'flow-field',
-      title: '未确认微应用视图',
-    },
-  }))
-  assert.equal(unconfirmedRouteB.status, 400)
+  // Fresh session returns empty array
+  const freshRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews&sessionId=sess-fresh'))
+  assert.equal(freshRes.status, 200)
+  assert.deepEqual(freshRes.json.cards, [])
+})
 
-  // Guard 2: Reject all RESERVED_REPORT_SLUGS (stage / analysis-index / variable-dictionary) for micro-app views
-  for (const reservedSlug of ['stage', 'analysis-index', 'variable-dictionary', 'STAGE']) {
-    const reservedRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-      workspaceId: 'wsViews',
-      viewId: reservedSlug,
-      confirmed: true,
-      view: {
-        kind: 'generative_artifact',
-        artifactId: 'flow-field',
-        title: '试图覆盖保留名配置',
+test('workspace-reports bounds fallbackCandidates session log reads to the 32 newest directories', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-ws-fallback-cap-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'phytory-dsh-fallback-cap-'))
+  t.after(async () => {
+    await rm(wsDir, { recursive: true, force: true })
+    await rm(dshHome, { recursive: true, force: true })
+  })
+
+  const wsSessionsDir = join(dshHome, 'sessions', 'encoded-ws')
+  const baseMs = Date.now() - 100_000
+  const writeFallbackLog = async (dirName, sessionId, cardId, mtimeMs) => {
+    const dir = join(wsSessionsDir, dirName)
+    await mkdir(dir, { recursive: true })
+    const logPath = join(dir, 'session.jsonl')
+    const report = {
+      action: 'emit_composed_report',
+      read_only: true,
+      report: {
+        id: cardId,
+        title: `View ${cardId}`,
+        blocks: [{ id: 's1', kind: 'summary', markdown: cardId }],
       },
-    }))
-    assert.equal(reservedRes.status, 400, `Expected 400 for reserved slug ${reservedSlug}`)
+    }
+    await writeFile(
+      logPath,
+      [
+        JSON.stringify({ type: 'session', version: 1, id: sessionId, cwd: wsDir }),
+        JSON.stringify({ type: 'tool_result', seq: 1, data: { name: 'emit_stage_action', output: JSON.stringify(report) } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const sec = mtimeMs / 1000
+    await utimes(logPath, sec, sec)
   }
 
-  // Guard 3: Reject symlink escape on .phytory/views/<viewId>.json target file
-  const outsideTarget = join(rootDir, 'outside-hijack.json')
-  await writeFile(outsideTarget, '{"original":true}\n', 'utf8')
-  const symlinkedViewPath = join(wsDir, '.phytory', 'views', 'symlink-hijack.json')
-  await symlink(outsideTarget, symlinkedViewPath)
-  const symlinkEscapeRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsViews',
-    viewId: 'symlink-hijack',
-    confirmed: true,
-    view: {
-      kind: 'generative_artifact',
-      artifactId: 'flow-field',
-      title: '试图通过软链越界写盘',
-    },
-  }))
-  assert.equal(symlinkEscapeRes.status, 403)
-  assert.equal(await readFile(outsideTarget, 'utf8'), '{"original":true}\n')
-  await rm(symlinkedViewPath, { force: true })
+  await writeFallbackLog('dir-oldest', 'sess-too-old', 'old-card', baseMs)
+  for (let i = 1; i <= 32; i += 1) {
+    await writeFallbackLog(`dir-${String(i).padStart(2, '0')}`, `sess-filler-${i}`, `filler-${i}`, baseMs + i * 1000)
+  }
+  await writeFallbackLog('dir-newest', 'sess-newest', 'new-card', baseMs + 40_000)
 
-  // Confirmed micro-app save succeeds via /thoughtdag/api/workbench/reports/save-view
-  const savedRouteB = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsViews',
-    viewId: 'flow-field-saved',
-    confirmed: true,
-    view: {
-      kind: 'generative_artifact',
-      artifactId: 'flow-field',
-      title: '已保存涡量场微应用',
-      description: '三维流场切片交互微应用',
-    },
-  }))
-  assert.equal(savedRouteB.status, 201, JSON.stringify(savedRouteB.json))
-  assert.equal(savedRouteB.json.ok, true)
-  assert.equal(savedRouteB.json.relativePath, '.phytory/views/flow-field-saved.json')
-
-  // GET /list automatically loads BOTH Route A and Route B .phytory/views/*.json without validation warnings
-  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
-  assert.equal(listRes.status, 200)
-  assert.deepEqual(listRes.json.warnings, [])
-  assert.equal(listRes.json.savedViews.count, 2)
-  const loadedCard = listRes.json.cards.find((c) => c.id === 'cohort-overview')
-  assert.ok(loadedCard)
-  assert.equal(loadedCard.viewId, 'cohort-overview')
-  assert.equal(loadedCard.kind, 'saved_view')
-  assert.equal(loadedCard.badge, '已保存视图')
-  assert.equal(loadedCard.source, 'workspace_view')
-  assert.equal(loadedCard.blocks?.[0]?.kind, 'generative_layout')
-
-  const loadedArtifactCard = listRes.json.cards.find((c) => c.id === 'flow-field-saved')
-  assert.ok(loadedArtifactCard)
-  assert.equal(loadedArtifactCard.viewId, 'flow-field-saved')
-  assert.equal(loadedArtifactCard.kind, 'artifact')
-  assert.equal(loadedArtifactCard.source, 'workspace_view')
-  assert.equal(loadedArtifactCard.status, 'ready')
-  assert.equal(
-    loadedArtifactCard.isolatedPanelUrl,
-    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
-  )
-  assert.equal(loadedArtifactCard.provenance?.artifactId, 'flow-field')
-  assert.equal(loadedArtifactCard.provenance?.revision, 1)
-  assert.equal(
-    loadedArtifactCard.provenance?.panelUrl,
-    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsCap: { id: 'wsCap', path: wsDir } } }),
+    { dshHome },
   )
 
-  // Parity check: host /list card matches shared protocol buildReportStageCardFromArtifact shape
-  const { buildReportStageCardFromArtifact } = await import('../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs')
-  const expectedFromProtocol = buildReportStageCardFromArtifact({
-    scopeId: 'wsViews',
-    artifactId: 'flow-field',
-    viewId: 'flow-field-saved',
-    title: '已保存涡量场微应用',
-    description: '三维流场切片交互微应用',
-    entry: 'index.html',
-    revision: 1,
-    source: 'workspace_view',
-    fingerprint: loadedArtifactCard.fingerprint,
-    viewPath: '.phytory/views/flow-field-saved.json',
-    savedRevision: savedRouteB.json.view.savedRevision,
-    savedHash: savedRouteB.json.view.savedHash,
-    savedAt: savedRouteB.json.view.savedAt,
-  })
-  assert.deepEqual(loadedArtifactCard, expectedFromProtocol)
-})
+  const newestRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsCap&sessionId=sess-newest'))
+  assert.equal(newestRes.status, 200)
+  assert.deepEqual(newestRes.json.cards.map((c) => c.id), ['artifact:new-card'])
 
-test('POST /save-view migrates sandbox micro-app artifact (__session__:<sessionId>) into concrete workspace on explicit save while keeping external dir clean beforehand (#297)', async (t) => {
-  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
-  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-views-migrate-'))
-  t.after(() => rm(rootDir, { recursive: true, force: true }))
-
-  const stateDir = join(rootDir, 'state')
-  const extDir = join(rootDir, 'external-repo')
-  await mkdir(stateDir, { recursive: true })
-  await mkdir(extDir, { recursive: true })
-  await writeFile(join(extDir, 'main.py'), 'print("hello")\n', 'utf8')
-
-  const ctx = makeCtx({ workspaces: { wsExt: { id: 'wsExt', path: extDir } } })
-  const artifactsService = createGenerativeArtifactsService(ctx, { stateDir })
-  t.after(() => artifactsService.dispose())
-  const handler = createWorkspaceReportsHandler(ctx, {
-    dshHome: join(rootDir, 'dsh'),
-    generativeArtifactsService: artifactsService,
-  })
-
-  // Author micro-app in per-session sandbox
-  const ensured = await artifactsService.ensureSessionSandboxRoot('sess-ext-save-1')
-  const artDir = join(ensured.sandboxRoot, '.phytory', 'artifacts', 'phase-map')
-  await mkdir(artDir, { recursive: true })
-  await writeFile(
-    join(artDir, 'index.html'),
-    '<!doctype html><html><head><title>相图探索器</title></head><body><canvas id="pm"></canvas></body></html>',
-    'utf8',
-  )
-  await writeFile(join(artDir, 'app.js'), 'console.log("phase");\n', 'utf8')
-
-  // Before explicit save: GET /list reads cleanly and leaves external dir untouched
-  const beforeList = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsExt'))
-  assert.equal(beforeList.status, 200)
-  const { readdir } = await import('node:fs/promises')
-  assert.deepEqual(await readdir(extDir), ['main.py'], 'Zero files or .phytory/ created before explicit save')
-
-  // Explicit save with sourceScopeId migrates sandbox files & writes .phytory/views/phase-map-view.json
-  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
-    workspaceId: 'wsExt',
-    viewId: 'phase-map-view',
-    confirmed: true,
-    sourceScopeId: '__session__:sess-ext-save-1',
-    view: {
-      kind: 'generative_artifact',
-      artifactId: 'phase-map',
-      title: '相图探索器',
-      description: '从会话沙箱迁移保存的交互微应用',
-    },
-  }))
-  assert.equal(saved.status, 201, JSON.stringify(saved.json))
-  assert.equal(saved.json.ok, true)
-  assert.equal(saved.json.relativePath, '.phytory/views/phase-map-view.json')
-  assert.equal(
-    await readFile(join(extDir, '.phytory', 'artifacts', 'phase-map', 'app.js'), 'utf8'),
-    'console.log("phase");\n',
-  )
-
-  const afterList = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsExt'))
-  assert.equal(afterList.status, 200)
-  assert.deepEqual(afterList.json.warnings, [])
-  const hydrated = afterList.json.cards.find((c) => c.id === 'phase-map-view')
-  assert.ok(hydrated)
-  assert.equal(hydrated.status, 'ready')
-  assert.equal(hydrated.isolatedPanelUrl, '/workspace-assets/wsExt/.phytory/artifacts/phase-map/index.html?rev=1')
-})
-
-test('hydrateSavedViewStageCard rejects symlinked intermediate entry segments and symlinked .revisions directories', async (t) => {
-  const { hydrateSavedViewStageCard } = await import('./workspace-views-persistence.mjs')
-  const { symlink } = await import('node:fs/promises')
-  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-views-symlink-'))
-  t.after(() => rm(rootDir, { recursive: true, force: true }))
-
-  const wsDir = join(rootDir, 'ws')
-  const outsideDir = join(rootDir, 'outside')
-  await mkdir(join(outsideDir, 'nested'), { recursive: true })
-  await writeFile(join(outsideDir, 'nested', 'index.html'), '<!doctype html><title>escaped</title>', 'utf8')
-  await writeFile(join(outsideDir, 'manifest.json'), JSON.stringify({ currentRevision: 99 }), 'utf8')
-
-  // Case 1: nested entry with symlinked intermediate directory (`sub` -> outside/nested)
-  const nestedArtDir = join(wsDir, '.phytory', 'artifacts', 'nested-symlink')
-  await mkdir(nestedArtDir, { recursive: true })
-  await symlink(join(outsideDir, 'nested'), join(nestedArtDir, 'sub'))
-
-  const nestedCard = await hydrateSavedViewStageCard({
-    savedView: {
-      kind: 'generative_artifact',
-      viewId: 'nested-symlink-view',
-      artifactId: 'nested-symlink',
-      entry: 'sub/index.html',
-      title: '嵌套符号链接逃逸校验',
-      savedRevision: 2,
-    },
-    workspacePath: wsDir,
-    workspaceId: 'wsSym',
-  })
-  assert.equal(nestedCard.status, 'unavailable', 'symlinked intermediate entry directory must be rejected')
-
-  // Case 2: real entry file, but `.revisions` directory is a symlink pointing outside workspace
-  const revArtDir = join(wsDir, '.phytory', 'artifacts', 'rev-symlink')
-  await mkdir(revArtDir, { recursive: true })
-  await writeFile(join(revArtDir, 'index.html'), '<!doctype html><title>ok</title>', 'utf8')
-  await symlink(outsideDir, join(revArtDir, '.revisions'))
-
-  const revCard = await hydrateSavedViewStageCard({
-    savedView: {
-      kind: 'generative_artifact',
-      viewId: 'rev-symlink-view',
-      artifactId: 'rev-symlink',
-      entry: 'index.html',
-      title: '版本目录符号链接校验',
-      savedRevision: 3,
-    },
-    workspacePath: wsDir,
-    workspaceId: 'wsSym',
-  })
-  assert.equal(revCard.status, 'ready')
-  assert.equal(revCard.provenance?.revision, 3, 'symlinked .revisions/manifest.json must not be read')
+  const oldestRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsCap&sessionId=sess-too-old'))
+  assert.equal(oldestRes.status, 200)
+  assert.deepEqual(oldestRes.json.cards, [])
 })

@@ -245,7 +245,6 @@ export interface InspectorShellStoreSlice {
   readonly selectedId: string | null;
   readonly selectedIds: readonly string[];
   readonly sourceReader: SourceReaderSessionState | null;
-  readonly recordPresentation: boolean;
   readonly projectId: string | null;
   readonly source: 'project' | 'corpus' | 'share' | null;
   readonly focusRequest: {
@@ -320,7 +319,7 @@ export interface InspectorShellController {
   bindSurface: (binding: InspectorSurfaceBinding) => () => void;
   getSnapshot: () => InspectorShellSnapshot;
   getCardFullscreenSnapshot: (nodeId: string) => CardFullscreenSliceSnapshot;
-  resolveView: (storeState?: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader' | 'recordPresentation'>) => InspectorShellResolvedView;
+  resolveView: (storeState?: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader'>) => InspectorShellResolvedView;
   subscribe: (listener: () => void) => () => void;
   openDrawer: (request?: OpenInspectorDrawerRequest) => boolean;
   closeDrawer: (options?: { restoreFocus?: boolean }) => boolean;
@@ -374,18 +373,18 @@ export function resolvePortalRootFromTarget(
 
 export function resolveInspectorShellView(
   snapshot: InspectorShellSnapshot,
-  storeState: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader' | 'recordPresentation'>,
+  storeState: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader'>,
 ): InspectorShellResolvedView {
-  const { nodes, sourceReader, recordPresentation } = storeState;
+  const { nodes, sourceReader } = storeState;
   const sourceReaderNode = sourceReader !== null
     ? nodes.find((node) => node.id === sourceReader.nodeId && !node.data.archived && node.data.kind === 'file')
     : undefined;
-  const sourceReaderOpen = sourceReaderNode !== undefined && !recordPresentation;
+  const sourceReaderOpen = sourceReaderNode !== undefined;
 
   const drawerNode = snapshot.drawer !== null
     ? nodes.find((node) => node.id === snapshot.drawer!.nodeId && !node.data.archived && node.data.kind !== 'file')
     : undefined;
-  const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !recordPresentation;
+  const drawerOpen = drawerNode !== undefined && !sourceReaderOpen;
   const activeDrawerNodeId = drawerOpen && drawerNode ? drawerNode.id : null;
 
   const fullscreenNode = snapshot.fullscreen !== null
@@ -395,7 +394,7 @@ export function resolveInspectorShellView(
         && nodeSupportsCardFullscreenModal(node)
       ))
     : undefined;
-  const fullscreenOpen = fullscreenNode !== undefined && !recordPresentation;
+  const fullscreenOpen = fullscreenNode !== undefined;
   const activeFullscreenNodeId = fullscreenOpen && fullscreenNode ? fullscreenNode.id : null;
 
   return {
@@ -641,7 +640,6 @@ export function createInspectorShellController(
 
   const openCardFullscreen = (nodeId: string, fullscreenOptions?: OpenCardFullscreenOptions): boolean => {
     const state = store.getState();
-    if (state.recordPresentation) return false;
     const targetNode = state.nodes.find((node) => node.id === nodeId && !node.data.archived);
     if (!targetNode || !nodeSupportsCardFullscreenModal(targetNode)) return false;
 
@@ -756,8 +754,7 @@ export function createInspectorShellController(
     if (nextFullscreen !== null) {
       const fsTarget = state.nodes.find((node) => node.id === nextFullscreen!.nodeId);
       if (
-        state.recordPresentation
-        || !fsTarget
+        !fsTarget
         || fsTarget.data.archived
         || !nodeSupportsCardFullscreenModal(fsTarget)
       ) {
@@ -901,7 +898,7 @@ export function createInspectorShellController(
   };
 
   const resolveView = (
-    storeState?: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader' | 'recordPresentation'>,
+    storeState?: Pick<InspectorShellStoreSlice, 'nodes' | 'sourceReader'>,
   ): InspectorShellResolvedView => resolveInspectorShellView(snapshot, storeState ?? store.getState());
 
   const subscribe = (listener: () => void): (() => void) => {

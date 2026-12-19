@@ -8,7 +8,6 @@ import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
 import { SessionModeRoute } from './session/SessionModeRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
-import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
@@ -21,8 +20,8 @@ import {
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {
-  isPresentationActiveForContext,
-  usePresentationMode,
+  isStageFullscreenActiveForContext,
+  useStageFullscreen,
   workbenchPanelCoordinator,
 } from './lib/isolated-panel-coordinator.ts';
 import { LOCALE_KEY, THEME_KEY, normalizeWorkbenchTheme, type WorkbenchLocale } from './lib/settings.ts';
@@ -124,8 +123,6 @@ export function WorkbenchApp() {
   const source = useWorkbench((state) => state.source);
   const projectName = useWorkbench((state) => state.projectName);
   const corpusId = useWorkbench((state) => state.corpusId);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const presentationRecordId = useWorkbench((state) => state.presentationRecordId);
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
   const readOnly = useWorkbench((state) => state.readOnly);
@@ -138,30 +135,30 @@ export function WorkbenchApp() {
   const mainRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
-  const presentationState = usePresentationMode();
-  const isStagePresenting = isPresentationActiveForContext(presentationState, {
+  const fullscreenState = useStageFullscreen();
+  const isStageFullscreen = isStageFullscreenActiveForContext(fullscreenState, {
     route,
     workspaceId: sessionModeWorkspaceId,
   });
 
   useEffect(() => {
-    workbenchPanelCoordinator.reconcilePresentationContext({
+    workbenchPanelCoordinator.reconcileFullscreenContext({
       route,
       workspaceId: sessionModeWorkspaceId,
     });
   }, [route, sessionModeWorkspaceId]);
 
-  // Single modal-aware Escape listener for Presentation Mode in Session Mode.
+  // Single modal-aware Escape listener for Stage Fullscreen View in Session Mode.
   useEffect(() => {
-    if (!isStagePresenting) return undefined;
-    return workbenchPanelCoordinator.attachPresentationEscapeListener({
+    if (!isStageFullscreen) return undefined;
+    return workbenchPanelCoordinator.attachFullscreenEscapeListener({
       getRoot: () => (
         shellRef.current && typeof shellRef.current.getRootNode === 'function'
           ? (shellRef.current.getRootNode() as ModalDialogQueryRoot | null)
           : null
       ),
     });
-  }, [isStagePresenting]);
+  }, [isStageFullscreen]);
   const activePrimary = primaryOfRoute(route);
   const modeTabs: PrimaryTab[] = useMemo(() => (readOnly ? ['canvas'] : ['canvas', 'session']), [readOnly]);
   const secondaryTabs: PrimaryTab[] = useMemo(() => (readOnly ? [] : ['aux']), [readOnly]);
@@ -282,13 +279,12 @@ export function WorkbenchApp() {
   return (
     <div
       ref={shellRef}
-      className={`wb-shell${recordPresentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
+      className={`wb-shell${isStageFullscreen ? ' is-stage-fullscreen' : ''}`}
       data-workbench-shell=""
       data-paper={paper}
       data-theme={theme}
       data-workbench-theme={theme}
-      data-workbench-presentation={recordPresentation ? 'on' : 'off'}
-      data-stage-presentation={isStagePresenting ? 'on' : 'off'}
+      data-stage-fullscreen={isStageFullscreen ? 'on' : 'off'}
       data-workbench-route={route}
       data-workbench-selected={selectedId ?? ''}
       data-workbench-selected-count={selectedIds.length}
@@ -492,13 +488,11 @@ export function WorkbenchApp() {
                 </div>
               );
             })() : null}
-            {!recordPresentation ? (
-              <ThemeSwitcherPopover
-                theme={theme}
-                locale={locale}
-                onSelectTheme={setTheme}
-              />
-            ) : null}
+            <ThemeSwitcherPopover
+              theme={theme}
+              locale={locale}
+              onSelectTheme={setTheme}
+            />
           </div>
         </div>
       </header>
@@ -573,7 +567,6 @@ export function WorkbenchApp() {
         </RouteBoundary>
         )}
       </main>
-      {presentationRecordId ? <PresentationCard nodeId={presentationRecordId} /> : null}
       <WorkspaceInitDialog />
       <PhytoryInitConfirmDialog />
       <FeedbackLayer />

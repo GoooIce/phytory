@@ -138,7 +138,7 @@ export type GenerativeSurfaceHostTarget =
   | CanvasComposedHostTarget;
 
 export interface SessionSurfaceIntentPolicyOptions {
-  /** Caller-level read-only gate (e.g. Report Stage `presentationMode` or streaming). */
+  /** Caller-level read-only gate (e.g. streaming). */
   readOnly?: boolean;
   /** Session Mode composer write-lock override (blocks `prefill_followup` only). */
   writeBlocked?: boolean;
@@ -307,9 +307,8 @@ export function buildEntityCitationPayload(
 
 /**
  * Session-scoped read-only lock for non-mutating Session Mode intents (`stage_action`,
- * `cite_entity`, `locate_source`). Intentionally decoupled from Canvas-only
- * `recordPresentation`, while strictly honoring caller `readOnly` (including Stage
- * `presentationMode`), global `readOnly`, `switchingProject`, and `projectRecovery`.
+ * `cite_entity`, `locate_source`). Honors caller `readOnly`, global `readOnly`,
+ * `switchingProject`, and `projectRecovery`.
  */
 export function isSessionReadOnlyLocked(
   state: GraphWriteLockState,
@@ -324,8 +323,8 @@ export function isSessionReadOnlyLocked(
 
 /**
  * Write-lock predicate for `prefill_followup` in Session Mode. Strictly blocks
- * whenever caller `readOnly` (including Stage `presentationMode`), caller
- * `writeBlocked`, or the live store write-lock (`canWriteGraph`) is active.
+ * whenever caller `readOnly`, caller `writeBlocked`, or the live store write-lock
+ * (`canWriteGraph`) is active.
  */
 export function isSessionPrefillBlocked(
   state: GraphWriteLockState,

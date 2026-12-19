@@ -365,7 +365,17 @@ export function SessionChatPane({
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
-  const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  // Decouple Session Mode composing/sending from inactive background canvas `ungroupedReadOnly` (ADR-0039);
+  // keep blocking global read-only, non-project read-only sources, project switches, and recovery states.
+  const writeBlocked = useWorkbench((state) => (
+    state.readOnly
+    || state.source === 'corpus'
+    || state.source === 'share'
+    || state.switchingProject
+    || (state.projectRecovery !== null && state.projectRecovery !== undefined)
+  ));
+  // Sending a session turn back to Canvas mutates the graph, so honor full canvas write locks.
+  const canvasWriteBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
 
@@ -976,7 +986,7 @@ export function SessionChatPane({
             className={`wb-report-foot-btn${latestTurnSentNodeId ? ' is-active' : ''}`}
             data-session-chat-send-canvas=""
             data-session-chat-sent-node={latestTurnSentNodeId ?? undefined}
-            disabled={writeBlocked || !latestTurn}
+            disabled={canvasWriteBlocked || !latestTurn}
             onClick={() => {
               if (!latestTurn) return;
               if (latestTurnSentNodeId && onOpenCanvasNode) {
@@ -1102,8 +1112,8 @@ export function SessionChatPane({
                   {userParts.citedCount > 0 ? (
                     <div className="wb-session-msg-cited-note">
                       {isEn
-                        ? `Cited ${userParts.citedCount} report(s): ${userParts.citedTitles.join(', ')}`
-                        : `已引用 ${userParts.citedCount} 份报表：${userParts.citedTitles.join('、')}`}
+                        ? `Cited ${userParts.citedCount} view(s): ${userParts.citedTitles.join(', ')}`
+                        : `已引用 ${userParts.citedCount} 个视图：${userParts.citedTitles.join('、')}`}
                     </div>
                   ) : null}
                   <div className="wb-session-msg-text">{userParts.body}</div>
@@ -1220,7 +1230,7 @@ export function SessionChatPane({
                       className={`wb-report-foot-btn${sentTurnNodeId ? ' is-active' : ''}`}
                       data-chat-send-canvas={turn.index}
                       data-chat-sent-node={sentTurnNodeId ?? undefined}
-                      disabled={writeBlocked}
+                      disabled={canvasWriteBlocked}
                       onClick={() => {
                         if (sentTurnNodeId && onOpenCanvasNode) {
                           onOpenCanvasNode(sentTurnNodeId);
@@ -1318,16 +1328,26 @@ export function SessionChatPane({
                     {isEn ? 'Stage' : '当前舞台态'}
                   </span>
                   <span className="wb-session-stage-ctx-summary">
-                    {[
-                      stageContextSnapshot.activeViewLabel,
-                      stageContextSnapshot.sharedFilterSummary || null,
-                      stageContextSnapshot.payload.excludeSemanticMissing
-                        ? (isEn ? 'Missing excl.' : '排除缺失码')
-                        : (isEn ? 'Raw missing' : '含缺失码'),
-                      stageContextSnapshot.focusedEntityLabel
-                        ? `${isEn ? 'Focus' : '聚焦'}:${stageContextSnapshot.focusedEntityLabel}`
-                        : null,
-                    ].filter(Boolean).join(' · ')}
+                    {(() => {
+                      const summaryParts = [
+                        stageContextSnapshot.activeViewLabel || null,
+                        stageContextSnapshot.sharedFilterSummary || null,
+                        stageContextSnapshot.hasSemanticMissing
+                          ? (stageContextSnapshot.payload.excludeSemanticMissing
+                              ? (isEn ? 'Missing excl.' : '排除缺失码')
+                              : (isEn ? 'Raw missing' : '含缺失码'))
+                          : null,
+                        stageContextSnapshot.focusedEntityLabel
+                          ? `${isEn ? 'Focus' : '聚焦'}:${stageContextSnapshot.focusedEntityLabel}`
+                          : null,
+                      ].filter(Boolean);
+                      if (summaryParts.length > 0) return summaryParts.join(' · ');
+                      const count = stageContextSnapshot.visibleCardIds.length;
+                      if (count > 0) {
+                        return isEn ? `${count} active view(s)` : `${count} 个探索视图`;
+                      }
+                      return isEn ? 'Current stage' : '当前舞台';
+                    })()}
                   </span>
                 </button>
                 <button
@@ -1346,17 +1366,21 @@ export function SessionChatPane({
               </div>
               {stageCtxPreviewOpen ? (
                 <div className="wb-session-stage-ctx-preview" data-stage-context-preview="">
-                  <div className="wb-session-stage-ctx-preview-row">
-                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
-                    <span>
-                      {stageContextSnapshot.activeViewLabel}
-                      {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
-                    </span>
-                  </div>
-                  <div className="wb-session-stage-ctx-preview-row">
-                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Missing mode' : '语义缺失码'}</span>
-                    <span>{stageContextSnapshot.missingModeLabel}</span>
-                  </div>
+                  {stageContextSnapshot.activeViewLabel ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
+                      <span>
+                        {stageContextSnapshot.activeViewLabel}
+                        {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
+                      </span>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.hasSemanticMissing ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Missing mode' : '语义缺失码'}</span>
+                      <span>{stageContextSnapshot.missingModeLabel}</span>
+                    </div>
+                  ) : null}
                   {stageContextSnapshot.sharedFilterSummary ? (
                     <div className="wb-session-stage-ctx-preview-row">
                       <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Shared filters' : '共享筛选'}</span>
@@ -1478,46 +1502,37 @@ export function SessionChatPane({
           </div>
         ) : null}
 
-        {/* Removable cited view / report chips */}
+        {/* Removable cited view chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">
-            {slice.citedReports.map((chip) => {
-              const hasTargetView = Boolean(chip.viewId);
-              return (
-                <span
-                  key={chip.reportId}
-                  className="wb-session-cited-chip"
-                  data-cited-report-chip={chip.reportId}
-                  data-cited-view-id={chip.viewId ?? undefined}
-                  data-cited-surface={chip.surface ?? undefined}
-                >
-                  <span className="wb-session-cited-chip-label">
-                    {hasTargetView
-                      ? (isEn ? `Cited view: ${chip.title}` : `已引用视图：${chip.title}`)
-                      : (isEn ? `Cited report: ${chip.title}` : `已引用报表：${chip.title}`)}
-                    {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
-                  </span>
-                  {chip.viewId ? (
-                    <code className="wb-session-cited-chip-id" data-cited-view-id-badge="">
-                      {chip.viewId}
-                    </code>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="wb-session-cited-chip-remove"
-                    data-remove-cited-report={chip.reportId}
-                    aria-label={
-                      hasTargetView
-                        ? (isEn ? `Remove cited view ${chip.title}` : `移除引用视图 ${chip.title}`)
-                        : (isEn ? `Remove citation ${chip.title}` : `移除引用报表 ${chip.title}`)
-                    }
-                    onClick={() => removeCitedReport(workspaceId, chip.reportId)}
-                  >
-                    ×
-                  </button>
+            {slice.citedReports.map((chip) => (
+              <span
+                key={chip.reportId}
+                className="wb-session-cited-chip"
+                data-cited-report-chip={chip.reportId}
+                data-cited-view-id={chip.viewId ?? undefined}
+                data-cited-surface={chip.surface ?? undefined}
+              >
+                <span className="wb-session-cited-chip-label">
+                  {isEn ? `Cited view: ${chip.title}` : `已引用视图：${chip.title}`}
+                  {chip.selectedRowSummary ? (isEn ? ' · rows' : ' · 含选定行') : ''}
                 </span>
-              );
-            })}
+                {chip.viewId ? (
+                  <code className="wb-session-cited-chip-id" data-cited-view-id-badge="">
+                    {chip.viewId}
+                  </code>
+                ) : null}
+                <button
+                  type="button"
+                  className="wb-session-cited-chip-remove"
+                  data-remove-cited-report={chip.reportId}
+                  aria-label={isEn ? `Remove cited view ${chip.title}` : `移除引用视图 ${chip.title}`}
+                  onClick={() => removeCitedReport(workspaceId, chip.reportId)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
           </div>
         ) : null}
 

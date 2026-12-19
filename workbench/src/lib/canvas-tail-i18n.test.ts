@@ -1104,6 +1104,8 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
     assert.doesNotMatch(smartZoneHeaderLabel(130_000, 170_000, 'en').title, CJK_RE);
     assert.doesNotMatch(summarizeDecidedRound(qaRounds[0] as never, 'en'), CJK_RE);
     assert.match(wizardEn, /Human Wizard/);
+    assert.match(wizardEn, /data-wizard-empty-state=""/);
+    assert.doesNotMatch(wizardEn, /Loading wizard definition…/);
     assert.match(retroWorkEn, /Fresh read-only retro/);
     assert.match(handoffEn, /Handoff Packet/);
     assert.match(paperGateEn, /authoritative evidence/i);

@@ -1,11 +1,11 @@
 /**
  * Unified Isolated Panel Protocol Engine, Read-Only Return Executor, PNG Export Handoff,
- * Presentation Mode State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023 / ADR-0034).
+ * Stage Fullscreen State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023 / ADR-0034 / ADR-0039).
  *
  * Designed as one deep module backed directly by concrete Zustand stores
- * (`useWorkbench`, `useSessionStageStore`, `PresentationModeStore`) plus narrow
+ * (`useWorkbench`, `useSessionStageStore`, `StageFullscreenStore`) plus narrow
  * browser-edge hooks (origin, window keydown listeners, PNG download, modal dialog query):
- * - Single Presentation Mode truth shared by Workspace Report Stage (Session Mode)
+ * - Single Stage Fullscreen truth shared by Exploration Stage (Session Mode)
  *   and `sidebar-bridge.ts`.
  * - Single unified `parseSandboxReturnMessage` return executor serving Session Mode,
  *   Workspace Report Stage, and Canvas-hosted Generative Micro-App Artifacts with
@@ -54,7 +54,6 @@ import {
 } from './ui-slice.ts';
 import {
   asRecord,
-  stageWorkspaceKey,
   type CitedReportChip,
   type IsolatedPanelInitPayload,
   type StageFallbackNotice,
@@ -64,21 +63,21 @@ import {
   resolveEffectiveSharedFilterDefs,
 } from './session-stage/stage-filtering.ts';
 import {
-  INACTIVE_PRESENTATION_MODE_STATE,
-  createPresentationModeStore,
-  defaultPresentationModeStore,
-  enterStagePresentationForSlice,
-  handleStagePresentationKeyDown,
-  isPresentationActiveForContext,
-  sanitizePresentationNotice,
-  selectPrimaryPresentationCardId,
-  usePresentationMode,
-  type PresentationContextKind,
-  type PresentationModeState,
-  type PresentationModeStore,
-  type StagePresentationKeyEventLike,
-  type StagePresentationKeyOptions,
-} from './presentation-mode-store.ts';
+  INACTIVE_STAGE_FULLSCREEN_STATE,
+  createStageFullscreenStore,
+  defaultStageFullscreenStore,
+  enterStageFullscreenForSlice,
+  handleStageFullscreenKeyDown,
+  isStageFullscreenActiveForContext,
+  selectPrimaryFullscreenCardId,
+  useStageFullscreen,
+  type StageFullscreenExitResult,
+  type StageFullscreenFocusTarget,
+  type StageFullscreenKeyEventLike,
+  type StageFullscreenKeyOptions,
+  type StageFullscreenState,
+  type StageFullscreenStore,
+} from './stage-fullscreen-store.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
   useSessionStageStore,
@@ -87,21 +86,21 @@ import {
 import { useWorkbench } from '../store.ts';
 
 export {
-  INACTIVE_PRESENTATION_MODE_STATE,
-  createPresentationModeStore,
-  defaultPresentationModeStore,
-  enterStagePresentationForSlice,
-  handleStagePresentationKeyDown,
-  isPresentationActiveForContext,
-  sanitizePresentationNotice,
-  selectPrimaryPresentationCardId,
-  usePresentationMode,
+  INACTIVE_STAGE_FULLSCREEN_STATE,
+  createStageFullscreenStore,
+  defaultStageFullscreenStore,
+  enterStageFullscreenForSlice,
+  handleStageFullscreenKeyDown,
+  isStageFullscreenActiveForContext,
+  selectPrimaryFullscreenCardId,
+  useStageFullscreen,
   type IsolatedPanelInitPayload,
-  type PresentationContextKind,
-  type PresentationModeState,
-  type PresentationModeStore,
-  type StagePresentationKeyEventLike,
-  type StagePresentationKeyOptions,
+  type StageFullscreenExitResult,
+  type StageFullscreenFocusTarget,
+  type StageFullscreenKeyEventLike,
+  type StageFullscreenKeyOptions,
+  type StageFullscreenState,
+  type StageFullscreenStore,
 };
 
 // ── Return Event & Protocol Types ────────────────────────────────────────────
@@ -526,7 +525,7 @@ export function buildIsolatedPanelInitPayload(params: {
   excludeSemanticMissing?: boolean;
   focused?: boolean;
   compact?: boolean;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   workspaceId?: string | null;
   artifactId?: string | null;
   isolatedPanelUrl?: string | null;
@@ -547,7 +546,7 @@ export function buildIsolatedPanelInitPayload(params: {
     readOnly: true as const,
     ...(params.focused ? { focused: true as const } : {}),
     ...(typeof params.compact === 'boolean' ? { compact: params.compact } : {}),
-    ...(typeof params.presentationMode === 'boolean' ? { presentationMode: params.presentationMode } : {}),
+    ...(typeof params.fullscreenMode === 'boolean' ? { fullscreenMode: params.fullscreenMode } : {}),
     ...(normalizedWorkspaceId !== null ? { workspaceId: normalizedWorkspaceId } : {}),
     ...(assetBases ? { assetBases } : {}),
   };
@@ -1052,13 +1051,13 @@ export function attachIsolatedPanelBridge(
 export interface CreateWorkbenchPanelCoordinatorOptions {
   readonly workbenchStore?: typeof useWorkbench;
   readonly stageStore?: SessionStageStoreApi;
-  readonly presentationStore?: PresentationModeStore;
+  readonly fullscreenStore?: StageFullscreenStore;
   readonly getRuntimeOriginCtor?: () => RuntimeOriginCtor | null;
-  readonly addWindowKeyDownListener?: (listener: (event: StagePresentationKeyEventLike) => void) => () => void;
+  readonly addWindowKeyDownListener?: (listener: (event: StageFullscreenKeyEventLike) => void) => () => void;
   readonly downloadPngBytes?: PngDownloadAdapter;
   readonly hasOpenModalDialog?: (
     root: ModalDialogQueryRoot | null,
-    event: Pick<StagePresentationKeyEventLike, 'target' | 'composedPath'>,
+    event: Pick<StageFullscreenKeyEventLike, 'target' | 'composedPath'>,
   ) => boolean;
 }
 
@@ -1086,30 +1085,29 @@ export interface IsolatedPanelReturnTarget {
 }
 
 export interface IsolatedPanelCoordinator {
-  readonly presentationStore: PresentationModeStore;
+  readonly fullscreenStore: StageFullscreenStore;
 
-  // Presentation Mode state machine
-  getPresentationState: () => PresentationModeState;
-  subscribePresentation: (listener: () => void) => () => void;
-  isPresentationActive: (context?: { route?: string; workspaceId?: string | null }) => boolean;
-  enterStagePresentation: (
+  // Stage Fullscreen state machine (ADR-0039)
+  getFullscreenState: () => StageFullscreenState;
+  subscribeFullscreen: (listener: () => void) => () => void;
+  isFullscreenActive: (context?: { route?: string; workspaceId?: string | null }) => boolean;
+  enterStageFullscreen: (
     workspaceId: string | null,
-    options?: { reportId?: string | null; notice?: string | null },
+    options?: {
+      reportId?: string | null;
+      returnFocusTarget?: StageFullscreenFocusTarget | null;
+    },
   ) => boolean;
-  exitPresentation: () => boolean;
-  toggleStagePresentation: (
-    workspaceId: string | null,
-    options?: { reportId?: string | null; notice?: string | null },
-  ) => boolean;
-  reconcilePresentationContext: (context?: { route?: string; workspaceId?: string | null }) => boolean;
-  resetPresentation: () => void;
+  exitStageFullscreen: (options?: { restoreFocus?: boolean }) => StageFullscreenExitResult;
+  reconcileFullscreenContext: (context?: { route?: string; workspaceId?: string | null }) => StageFullscreenExitResult;
+  resetFullscreen: () => void;
 
   // Modal-aware Escape coordination
-  handlePresentationKeyDown: (
-    event: StagePresentationKeyEventLike,
+  handleFullscreenKeyDown: (
+    event: StageFullscreenKeyEventLike,
     options?: { root?: ModalDialogQueryRoot | null },
   ) => boolean;
-  attachPresentationEscapeListener: (
+  attachFullscreenEscapeListener: (
     options?: { getRoot?: () => ModalDialogQueryRoot | null },
   ) => () => void;
 
@@ -1150,17 +1148,17 @@ export interface IsolatedPanelCoordinator {
 
 /**
  * Create an `IsolatedPanelCoordinator` backed directly by concrete Zustand stores
- * (`useWorkbench`, `useSessionStageStore`, `PresentationModeStore`) and narrow
+ * (`useWorkbench`, `useSessionStageStore`, `StageFullscreenStore`) and narrow
  * browser-edge hooks.
  */
 export function createWorkbenchPanelCoordinator(
   options: CreateWorkbenchPanelCoordinatorOptions = {},
 ): IsolatedPanelCoordinator {
-  // Resolve default store bindings lazily so importing `defaultPresentationModeStore`
+  // Resolve default store bindings lazily so importing `defaultStageFullscreenStore`
   // from `store.ts` or `session-stage-store.ts` never hits ESM initialization TDZ.
   const getWorkbenchStore = () => options.workbenchStore ?? useWorkbench;
   const getStageStore = () => options.stageStore ?? useSessionStageStore;
-  const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
+  const fullscreenStore = options.fullscreenStore ?? defaultStageFullscreenStore;
 
   const openCanvasNode = (nodeId: string) => {
     const wb = getWorkbenchStore().getState();
@@ -1192,8 +1190,8 @@ export function createWorkbenchPanelCoordinator(
     });
     if (!result.ok || !result.nodeId) {
       const error = result.message ?? (isEn
-        ? `Could not send report "${card.title}" to canvas.`
-        : `无法将报表「${card.title}」发送到画布。`);
+        ? `Could not send view "${card.title}" to canvas.`
+        : `无法将视图「${card.title}」发送到画布。`);
       wb.notify('error', error);
       return { ok: false, error };
     }
@@ -1216,8 +1214,8 @@ export function createWorkbenchPanelCoordinator(
     wb.notify(
       'success',
       isEn
-        ? `Sent report "${card.title}" to canvas.`
-        : `已将报表「${card.title}」发送到画布。`,
+        ? `Sent view "${card.title}" to canvas.`
+        : `已将视图「${card.title}」发送到画布。`,
       {
         undoable: true,
         actionLabel: isEn ? 'View on Canvas' : '去画布查看',
@@ -1253,41 +1251,77 @@ export function createWorkbenchPanelCoordinator(
     return result;
   };
 
-  const enterStagePresentation: IsolatedPanelCoordinator['enterStagePresentation'] = (
+  const restoreFocusFromExit = (exited: StageFullscreenExitResult) => {
+    if (!exited.exited) return;
+    const focusAfterFrame = () => {
+      const target = exited.returnFocusTarget;
+      if (target && target.isConnected !== false) {
+        target.focus({ preventScroll: true });
+        return;
+      }
+      if (typeof document === 'undefined' || !exited.reportId) return;
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(exited.reportId)
+        : exited.reportId.replace(/["\\]/g, '\\$&');
+      const selector = exited.previousFocusedReportId
+        ? `[data-report-focused-more="${escaped}"]`
+        : `[data-report-card-more="${escaped}"]`;
+      const roots: Array<ParentNode> = [document];
+      const wbHost = document.querySelector('[data-workbench-root]') as HTMLElement | null;
+      if (wbHost?.shadowRoot) roots.unshift(wbHost.shadowRoot);
+      for (const root of roots) {
+        const el = root.querySelector<HTMLElement>(selector);
+        if (el) {
+          el.focus({ preventScroll: true });
+          return;
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focusAfterFrame);
+    } else {
+      focusAfterFrame();
+    }
+  };
+
+  const restorePreviousFocusedReport = (exited: StageFullscreenExitResult) => {
+    if (!exited.exited || !exited.workspaceKey) return;
+    const stage = getStageStore().getState();
+    stage.focusReport(exited.workspaceKey, exited.previousFocusedReportId);
+  };
+
+  fullscreenStore.onExit((exited) => {
+    restorePreviousFocusedReport(exited);
+  });
+
+  const enterStageFullscreen: IsolatedPanelCoordinator['enterStageFullscreen'] = (
     workspaceId,
-    presentOptions,
+    enterOptions,
   ) => {
     const stage = getStageStore().getState();
     const slice = stage.getWorkspaceSlice(workspaceId);
-    const hasNotice = Boolean(presentOptions && Object.prototype.hasOwnProperty.call(presentOptions, 'notice'));
-    return enterStagePresentationForSlice(presentationStore, workspaceId, slice, {
-      reportId: presentOptions?.reportId,
-      ...(hasNotice ? { notice: presentOptions?.notice } : {}),
+    return enterStageFullscreenForSlice(fullscreenStore, workspaceId, slice, {
+      reportId: enterOptions?.reportId,
+      ...(enterOptions && Object.prototype.hasOwnProperty.call(enterOptions, 'returnFocusTarget')
+        ? { returnFocusTarget: enterOptions.returnFocusTarget ?? null }
+        : {}),
       focusReport: (reportId) => stage.focusReport(workspaceId, reportId),
     });
   };
 
-  const exitPresentation: IsolatedPanelCoordinator['exitPresentation'] = () => presentationStore.exit();
-
-  const toggleStagePresentation: IsolatedPanelCoordinator['toggleStagePresentation'] = (
-    workspaceId,
-    presentOptions,
-  ) => {
-    const current = presentationStore.getSnapshot();
-    const isActiveHere = current.active
-      && current.kind === 'stage'
-      && current.workspaceKey === stageWorkspaceKey(workspaceId);
-    if (isActiveHere) {
-      return exitPresentation();
+  const exitStageFullscreen: IsolatedPanelCoordinator['exitStageFullscreen'] = (exitOptions) => {
+    const exited = fullscreenStore.exit();
+    if (exited.exited && exitOptions?.restoreFocus !== false) {
+      restoreFocusFromExit(exited);
     }
-    return enterStagePresentation(workspaceId, presentOptions);
+    return exited;
   };
 
-  const reconcilePresentationContext: IsolatedPanelCoordinator['reconcilePresentationContext'] = (
+  const reconcileFullscreenContext: IsolatedPanelCoordinator['reconcileFullscreenContext'] = (
     context,
   ) => {
     const wb = getWorkbenchStore().getState();
-    return presentationStore.reconcileContext({
+    return fullscreenStore.reconcileContext({
       route: context?.route ?? wb.route,
       workspaceId: context && Object.prototype.hasOwnProperty.call(context, 'workspaceId')
         ? (context.workspaceId ?? null)
@@ -1295,15 +1329,15 @@ export function createWorkbenchPanelCoordinator(
     });
   };
 
-  const handlePresentationKeyDown: IsolatedPanelCoordinator['handlePresentationKeyDown'] = (
+  const handleFullscreenKeyDown: IsolatedPanelCoordinator['handleFullscreenKeyDown'] = (
     event,
     keyOptions,
   ) => {
-    if (!presentationStore.getSnapshot().active) return false;
-    return handleStagePresentationKeyDown(
+    if (!fullscreenStore.getSnapshot().active) return false;
+    return handleStageFullscreenKeyDown(
       event,
       () => {
-        exitPresentation();
+        exitStageFullscreen({ restoreFocus: true });
       },
       {
         root: keyOptions?.root ?? null,
@@ -1312,11 +1346,11 @@ export function createWorkbenchPanelCoordinator(
     );
   };
 
-  const attachPresentationEscapeListener: IsolatedPanelCoordinator['attachPresentationEscapeListener'] = (
+  const attachFullscreenEscapeListener: IsolatedPanelCoordinator['attachFullscreenEscapeListener'] = (
     escOptions,
   ) => {
-    const listener = (event: StagePresentationKeyEventLike) => {
-      handlePresentationKeyDown(event, { root: escOptions?.getRoot?.() ?? null });
+    const listener = (event: StageFullscreenKeyEventLike) => {
+      handleFullscreenKeyDown(event, { root: escOptions?.getRoot?.() ?? null });
     };
     if (options.addWindowKeyDownListener) {
       return options.addWindowKeyDownListener(listener);
@@ -1325,7 +1359,7 @@ export function createWorkbenchPanelCoordinator(
       return () => {};
     }
     const domListener = (event: KeyboardEvent) => {
-      listener(event as unknown as StagePresentationKeyEventLike);
+      listener(event as unknown as StageFullscreenKeyEventLike);
     };
     window.addEventListener('keydown', domListener);
     return () => window.removeEventListener('keydown', domListener);
@@ -1500,15 +1534,14 @@ export function createWorkbenchPanelCoordinator(
       return { handled: true, event: verified };
     }
 
-    // 5. phytory:stage-presentation — unified single Presentation Mode state machine
+    // 5. phytory:stage-presentation — legacy micro-app bridge event mapped onto Stage Fullscreen (notice ignored)
     if (verified.type === 'phytory:stage-presentation') {
       if (verified.active) {
-        enterStagePresentation(target.workspaceId, {
+        enterStageFullscreen(target.workspaceId, {
           reportId: target.card.id,
-          notice: verified.notice ?? null,
         });
       } else {
-        exitPresentation();
+        exitStageFullscreen();
       }
       return { handled: true, event: verified };
     }
@@ -1580,25 +1613,24 @@ export function createWorkbenchPanelCoordinator(
   );
 
   return {
-    presentationStore,
-    getPresentationState: presentationStore.getSnapshot,
-    subscribePresentation: presentationStore.subscribe,
-    isPresentationActive: (context) => {
+    fullscreenStore,
+    getFullscreenState: fullscreenStore.getSnapshot,
+    subscribeFullscreen: fullscreenStore.subscribe,
+    isFullscreenActive: (context) => {
       const wb = getWorkbenchStore().getState();
-      return presentationStore.isActiveFor({
+      return fullscreenStore.isActiveFor({
         route: context?.route ?? wb.route,
         workspaceId: context && Object.prototype.hasOwnProperty.call(context, 'workspaceId')
           ? (context.workspaceId ?? null)
           : wb.sessionModeWorkspaceId,
       });
     },
-    enterStagePresentation,
-    exitPresentation,
-    toggleStagePresentation,
-    reconcilePresentationContext,
-    resetPresentation: presentationStore.reset,
-    handlePresentationKeyDown,
-    attachPresentationEscapeListener,
+    enterStageFullscreen,
+    exitStageFullscreen,
+    reconcileFullscreenContext,
+    resetFullscreen: fullscreenStore.reset,
+    handleFullscreenKeyDown,
+    attachFullscreenEscapeListener,
     handlePanelReturn,
     handoffReportCardToCanvas,
     exportPanelImage,
@@ -1606,7 +1638,7 @@ export function createWorkbenchPanelCoordinator(
   };
 }
 
-/** Default production coordinator sharing `defaultPresentationModeStore`. */
+/** Default production coordinator sharing `defaultStageFullscreenStore`. */
 export const workbenchPanelCoordinator: IsolatedPanelCoordinator = createWorkbenchPanelCoordinator({
-  presentationStore: defaultPresentationModeStore,
+  fullscreenStore: defaultStageFullscreenStore,
 });

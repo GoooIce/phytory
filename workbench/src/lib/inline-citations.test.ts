@@ -796,7 +796,6 @@ test('Slice A/B integration: sendDshTurn injects deterministic short-code legend
     projectId,
     projectName: 'Slice3 短码注入集成',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,

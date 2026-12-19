@@ -315,7 +315,6 @@ function createHarnessStore(initial?: Partial<InspectorShellStoreSlice>): {
     selectedId: null,
     selectedIds: [],
     sourceReader: null,
-    recordPresentation: false,
     projectId: 'p-1',
     source: 'project',
     focusRequest: null,
@@ -610,7 +609,7 @@ test('InspectorShellController enforces pin vs selection-follow, Source Reader m
   harness.setState({ selectedId: 'n-2', selectedIds: ['n-2'] });
   assert.equal(shell.getSnapshot().drawer, null);
 
-  // Width clamping, expand toggles, presentation suppression, and project switch reset
+  // Width clamping, expand toggles, and project switch reset
   assert.equal(clampInspectorDrawerWidth(200, 1440), 340);
   assert.equal(clampInspectorDrawerWidth(2000, 1000), 720);
   assert.equal(shell.toggleDrawerExpand(1440), 760);
@@ -622,8 +621,8 @@ test('InspectorShellController enforces pin vs selection-follow, Source Reader m
   shell.setPinned(true);
   shell.openCardFullscreen('n-1');
   assert.equal(
-    resolveInspectorShellView(shell.getSnapshot(), { ...harness.getState(), recordPresentation: true }).drawerOpen,
-    false,
+    resolveInspectorShellView(shell.getSnapshot(), harness.getState()).drawerOpen,
+    true,
   );
   harness.setState({ projectId: 'p-2' });
   assert.equal(shell.getSnapshot().drawer, null);
@@ -667,7 +666,7 @@ test('ActiveDrawerNodeContext exposes activeDrawerNodeId derived from resolveIns
       width: 380,
       fullscreen: null,
     },
-    { nodes: [n1], sourceReader: null, recordPresentation: false },
+    { nodes: [n1], sourceReader: null },
   );
   assert.equal(resolved.activeDrawerNodeId, 'n-1');
 
@@ -732,7 +731,6 @@ test('CanvasRightDrawer displays node identity, Pin toggle, Fullscreen bridge, h
       source: 'project',
       projectId: 'p-t1-drawer',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'zh',
       nodes: [thought, workItem],
@@ -792,7 +790,6 @@ test('CanvasRightDrawer displays node identity, Pin toggle, Fullscreen bridge, h
       source: 'project',
       projectId: 'p-t1-drawer',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'en',
       nodes: [thought, workItem],
@@ -906,7 +903,6 @@ test('ThoughtNodeCard, WorkItemNodeCard, ContentNodeCard, and CanvasComposedView
       source: 'project',
       projectId: 'p-inspect',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'zh',
       nodes: [thought, workItem, composed],
@@ -975,7 +971,6 @@ test('ThoughtNodeCard, WorkItemNodeCard, ContentNodeCard, and CanvasComposedView
       source: 'project',
       projectId: 'p-inspect',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'en',
       nodes: [thought, workItem, composed, noteNode, fileNode, frameNode],

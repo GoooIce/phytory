@@ -143,7 +143,6 @@ export function getWorkspaceDialogCopy(locale: WorkbenchLocale = 'zh') {
       confirmBtn: en ? 'Initialize & Continue' : '初始化并继续',
       busyBtn: en ? 'Initializing…' : '正在初始化…',
       actionLabels: {
-        'save-view': en ? 'Save to Workspace Views' : '保存为工作区视图',
         'work-item': en ? 'Write work item' : '写入工作项真源',
         promote: en ? 'Convert to work item' : '转为工作项',
         triage: en ? 'Create triage item' : '新建接诊单',

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type {
   FocusedEntityRef,
   ReportFilterValue,
@@ -30,7 +29,6 @@ import {
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
-import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import type { StageEntityCitePayload } from './stage-blocks.tsx';
@@ -38,7 +36,6 @@ import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
   badgeTextForCard,
-  isSavableGenerativeViewCard,
   resolveCardBlocks,
 } from './ReportStageCard.tsx';
 
@@ -62,18 +59,16 @@ export interface ReportFocusedViewProps {
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   workspaceId?: string | null;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   locale: WorkbenchLocale;
   viewVersionMeta?: StageViewVersionMeta | null;
   stageStore?: SessionStageStoreApi;
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
-  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
-  onEnterPresentation?: () => void;
+  onEnterFullscreen?: () => void;
   onBack: () => void;
   onTogglePin: () => void;
   onCite: () => void;
-  onOpenAudienceExport?: () => void;
   onSendToCanvas: () => void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onRefresh: () => void;
@@ -90,9 +85,9 @@ export interface ReportFocusedViewProps {
 }
 
 const PROVENANCE_SOURCE_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
-  session_artifact: { zh: '会话探索产物', en: 'Session exploration artifact' },
-  workspace_view: { zh: '工作区已保存视图', en: 'Saved workspace view' },
-  saved_view: { zh: '已保存视图', en: 'Saved view' },
+  session_artifact: { zh: '当前会话探索视图', en: 'Current session exploration view' },
+  workspace_view: { zh: '历史工作区视图', en: 'Historical workspace view' },
+  saved_view: { zh: '历史工作区视图', en: 'Historical workspace view' },
   db_probe: { zh: '只读数据探测', en: 'Read-only data probe' },
   phytory_work: { zh: '工作区进度', en: 'Workspace progress' },
   analysis_index: { zh: '分析索引库', en: 'Analysis index' },
@@ -193,18 +188,16 @@ export function ReportFocusedView({
   onQueryVariableDictionary,
   entityKeyHint = null,
   workspaceId = null,
-  presentationMode = false,
+  fullscreenMode = false,
   locale,
   viewVersionMeta = null,
   stageStore: propStageStore,
   onUndoViewRevision,
   onRedoViewRevision,
-  onSaveToWorkspaceViews,
-  onEnterPresentation,
+  onEnterFullscreen,
   onBack,
   onTogglePin,
   onCite,
-  onOpenAudienceExport,
   onSendToCanvas,
   onOpenCanvasNode,
   onRefresh,
@@ -221,7 +214,7 @@ export function ReportFocusedView({
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const [artifactInspection, setArtifactInspection] = useState<GenerativeArtifactInspection | null>(null);
   const [showArtifactSource, setShowArtifactSource] = useState(false);
-  const [artifactBusyAction, setArtifactBusyAction] = useState<'rollback' | 'save' | null>(null);
+  const [artifactBusyAction, setArtifactBusyAction] = useState<'rollback' | null>(null);
 
   useEffect(() => {
     setArtifactInspection(null);
@@ -245,31 +238,13 @@ export function ReportFocusedView({
     ?? 1;
   const effectiveArtifactViewId = card.viewId || generativeArtifactRef?.viewId || card.id;
   const isArtifactSessionSandbox = Boolean(generativeArtifactRef?.isSessionSandbox);
-  const effectiveSaveWorkspaceId = workspaceId && !isSessionArtifactScopeId(workspaceId)
-    ? workspaceId
-    : (generativeArtifactRef && !generativeArtifactRef.isSessionSandbox
-        ? generativeArtifactRef.scopeId
-        : null);
-  const storeArtifactViewMeta = activeStageStore((s) => {
-    if (!generativeArtifactRef || !effectiveSaveWorkspaceId) return null;
-    void s.byWorkspace;
-    return s.getStageViewVersionMeta(effectiveSaveWorkspaceId, effectiveArtifactViewId);
-  });
-  const effectiveViewVersionMeta = viewVersionMeta ?? storeArtifactViewMeta;
+  const effectiveViewVersionMeta = viewVersionMeta;
   const primaryArtifactHygieneWarning = effectiveArtifactInspection?.hygiene.warnings[0] ?? null;
   const canRollbackArtifact = Boolean(
     generativeArtifactRef
-      && !presentationMode
+      && !fullscreenMode
       && artifactBusyAction === null
       && (effectiveArtifactInspection?.revisions.length ?? 0) > 1,
-  );
-  const isSavingArtifactView = artifactBusyAction === 'save' || effectiveViewVersionMeta?.saving === true;
-  const canSaveArtifactView = Boolean(
-    generativeArtifactRef
-      && !presentationMode
-      && artifactBusyAction === null
-      && !isSavingArtifactView
-      && effectiveSaveWorkspaceId,
   );
 
   const handleArtifactRollback = useCallback(async () => {
@@ -300,69 +275,6 @@ export function ReportFocusedView({
     }
   }, [generativeArtifactRef, canRollbackArtifact, activeStageStore, isEn, card.title]);
 
-  const handleArtifactSaveView = useCallback(async () => {
-    if (!generativeArtifactRef || !canSaveArtifactView || !effectiveSaveWorkspaceId) return;
-    if (onSaveToWorkspaceViews) {
-      onSaveToWorkspaceViews(card);
-      return;
-    }
-    setArtifactBusyAction('save');
-    try {
-      const initGate = await ensureWorkspacePhytoryInitialized({
-        workspaceId: effectiveSaveWorkspaceId,
-        action: 'save-view',
-      });
-      if (!initGate.ok) {
-        if (initGate.status === 'error' && initGate.error) {
-          useWorkbench.getState().notify('error', initGate.error);
-        }
-        return;
-      }
-      const res = await activeStageStore.getState().saveStageViewToWorkspace(
-        effectiveSaveWorkspaceId,
-        effectiveArtifactViewId,
-        {
-          artifactId: generativeArtifactRef.artifactId,
-          viewId: effectiveArtifactViewId,
-          title: card.title,
-          subtitle: card.subtitle,
-          description: card.description,
-          entry: generativeArtifactRef.entry,
-          revision: effectiveArtifactRevision,
-          hash: effectiveArtifactInspection?.hash,
-          ...(isArtifactSessionSandbox ? { sourceScopeId: generativeArtifactRef.scopeId } : {}),
-        },
-      );
-      if (res.ok) {
-        const relPath = res.relativePath ?? `.phytory/views/${res.viewId ?? effectiveArtifactViewId}.json`;
-        useWorkbench.getState().notify(
-          'success',
-          isEn
-            ? `Saved view to ${relPath}`
-            : `已保存为工作区视图（${relPath}）`,
-        );
-      } else {
-        useWorkbench.getState().notify(
-          'error',
-          res.error || (isEn ? 'Failed to save workspace view.' : '保存工作区视图失败。'),
-        );
-      }
-    } finally {
-      setArtifactBusyAction(null);
-    }
-  }, [
-    generativeArtifactRef,
-    canSaveArtifactView,
-    effectiveSaveWorkspaceId,
-    isArtifactSessionSandbox,
-    onSaveToWorkspaceViews,
-    card,
-    activeStageStore,
-    effectiveArtifactViewId,
-    effectiveArtifactRevision,
-    effectiveArtifactInspection?.hash,
-    isEn,
-  ]);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const hasCompanionTable = Boolean(card.table && card.table.columns.length > 0);
   const resolvedEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -379,7 +291,7 @@ export function ReportFocusedView({
       excludeSemanticMissing: effectiveExcludeMissing,
       focused: true,
       compact: false,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
@@ -390,7 +302,7 @@ export function ReportFocusedView({
       resolvedSharedFilters,
       focusedEntity,
       effectiveExcludeMissing,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
     ],
   );
@@ -415,9 +327,9 @@ export function ReportFocusedView({
 
   return (
     <section
-      className={`wb-report-focused${presentationMode ? ' is-stage-presenting' : ''}`}
+      className={`wb-report-focused${fullscreenMode ? ' is-stage-fullscreen' : ''}`}
       data-report-focused-view={card.id}
-      data-stage-presentation={presentationMode ? 'on' : 'off'}
+      data-stage-fullscreen={fullscreenMode ? 'on' : 'off'}
       aria-label={card.title}
     >
       {/* Breadcrumb & title header */}
@@ -538,39 +450,17 @@ export function ReportFocusedView({
               </button>
               {generativeArtifactRef ? (
                 <>
-                  {!presentationMode ? (
-                    <>
-                      <button
-                        type="button"
-                        role={overflowItemRole}
-                        className={`wb-stage-overflow-item${effectiveViewVersionMeta?.isSaved ? ' is-active' : ''}`}
-                        data-report-save-view={effectiveArtifactViewId}
-                        data-artifact-save-view={generativeArtifactRef.artifactId}
-                        disabled={!canSaveArtifactView}
-                        title={
-                          !effectiveSaveWorkspaceId
-                            ? (isEn ? 'Assign a workspace to persist saved views to .phytory/views/' : '先归属工作区后可保存至 .phytory/views/')
-                            : (isEn ? 'Save to workspace views (.phytory/views/)' : '保存为工作区视图（.phytory/views/）')
-                        }
-                        onClick={() => { void handleArtifactSaveView(); }}
-                      >
-                        {actionLabels.saveView({
-                          saving: isSavingArtifactView,
-                          isSaved: effectiveViewVersionMeta?.isSaved === true,
-                          hasSavedBefore: effectiveViewVersionMeta?.hasSavedBefore === true,
-                        })}
-                      </button>
-                      <button
-                        type="button"
-                        role={overflowItemRole}
-                        className="wb-stage-overflow-item"
-                        data-artifact-rollback={generativeArtifactRef.artifactId}
-                        disabled={!canRollbackArtifact}
-                        onClick={() => { void handleArtifactRollback(); }}
-                      >
-                        {actionLabels.rollback(artifactBusyAction === 'rollback')}
-                      </button>
-                    </>
+                  {!fullscreenMode ? (
+                    <button
+                      type="button"
+                      role={overflowItemRole}
+                      className="wb-stage-overflow-item"
+                      data-artifact-rollback={generativeArtifactRef.artifactId}
+                      disabled={!canRollbackArtifact}
+                      onClick={() => { void handleArtifactRollback(); }}
+                    >
+                      {actionLabels.rollback(artifactBusyAction === 'rollback')}
+                    </button>
                   ) : null}
                   <button
                     type="button"
@@ -585,23 +475,7 @@ export function ReportFocusedView({
                 </>
               ) : (
                 <>
-                  {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-                    <button
-                      type="button"
-                      role={overflowItemRole}
-                      className={`wb-stage-overflow-item${effectiveViewVersionMeta?.isSaved ? ' is-active' : ''}`}
-                      data-report-save-view={card.viewId ?? card.id}
-                      disabled={!workspaceId || effectiveViewVersionMeta?.saving === true}
-                      onClick={() => onSaveToWorkspaceViews(card)}
-                    >
-                      {actionLabels.saveView({
-                        saving: effectiveViewVersionMeta?.saving === true,
-                        isSaved: effectiveViewVersionMeta?.isSaved === true,
-                        hasSavedBefore: effectiveViewVersionMeta?.hasSavedBefore === true,
-                      })}
-                    </button>
-                  ) : null}
-                  {!presentationMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
+                  {!fullscreenMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
                     <>
                       <button
                         type="button"
@@ -645,27 +519,15 @@ export function ReportFocusedView({
               >
                 {actionLabels.sendToCanvas(Boolean(sentCanvasNodeId))}
               </button>
-              {onEnterPresentation ? (
-                <button
-                  type="button"
-                  role={overflowItemRole}
-                  className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
-                  data-report-focused-presentation=""
-                  aria-pressed={presentationMode}
-                  onClick={onEnterPresentation}
-                >
-                  {actionLabels.presentation(presentationMode)}
-                </button>
-              ) : null}
-              {onOpenAudienceExport ? (
+              {!fullscreenMode && onEnterFullscreen ? (
                 <button
                   type="button"
                   role={overflowItemRole}
                   className="wb-stage-overflow-item"
-                  data-report-focused-audience-export=""
-                  onClick={() => onOpenAudienceExport()}
+                  data-report-focused-fullscreen=""
+                  onClick={onEnterFullscreen}
                 >
-                  {actionLabels.exportBrief}
+                  {actionLabels.fullscreen(false)}
                 </button>
               ) : null}
             </StageActionOverflowMenu>
@@ -686,7 +548,7 @@ export function ReportFocusedView({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={14} />
               <span>
-                {isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}
+                {isEn ? 'Exploration view unavailable' : '探索视图当前不可用（已隔离降级）'}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
@@ -712,7 +574,7 @@ export function ReportFocusedView({
             onToggleSource={() => setShowArtifactSource((prev) => !prev)}
             onInspectionChange={setArtifactInspection}
             compact={false}
-            presentationMode={presentationMode}
+            fullscreenMode={fullscreenMode}
             pinned={pinned}
             initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
@@ -725,12 +587,13 @@ export function ReportFocusedView({
                 cardTitle={card.title}
                 blocks={blocks}
                 focused
+                fullscreenMode={fullscreenMode}
                 locale={locale}
-                readOnly={presentationMode || isStreaming}
+                readOnly={isStreaming}
                 isStreaming={isStreaming}
                 workspaceId={workspaceId}
                 selectedRows={selectedRows}
-                onToggleRow={onToggleRow}
+                onToggleRow={fullscreenMode ? undefined : onToggleRow}
                 focusedEntity={focusedEntity}
                 onFocusEntity={onFocusEntity}
                 selectedVariable={selectedVariable}
@@ -748,34 +611,38 @@ export function ReportFocusedView({
               <section className="wb-report-focused-table-section" data-report-focused-table="">
                 <div className="wb-report-focused-table-head">
                   <h3 className="wb-report-block-title">
-                    {isEn ? 'Read-only data rows' : '明细数据表（点击行可勾选用于追问）'}
+                    {fullscreenMode
+                      ? (isEn ? 'Read-only data rows' : '明细数据表')
+                      : (isEn ? 'Read-only data rows' : '明细数据表（点击行可勾选用于追问）')}
                   </h3>
-                  <div className="wb-report-focused-table-selection">
-                    <span
-                      className="wb-report-selected-count"
-                      data-report-selected-rows-count={selectedRows.length}
-                    >
-                      {isEn
-                        ? `${selectedRows.length} rows selected for follow-up`
-                        : `已选 ${selectedRows.length} 行用于追问`}
-                    </span>
-                    {selectedRows.length > 0 ? (
-                      <button
-                        type="button"
-                        className="wb-report-foot-btn"
-                        data-report-clear-rows=""
-                        onClick={onClearRows}
+                  {!fullscreenMode ? (
+                    <div className="wb-report-focused-table-selection">
+                      <span
+                        className="wb-report-selected-count"
+                        data-report-selected-rows-count={selectedRows.length}
                       >
-                        {isEn ? 'Clear' : '清空选择'}
-                      </button>
-                    ) : null}
-                  </div>
+                        {isEn
+                          ? `${selectedRows.length} rows selected for follow-up`
+                          : `已选 ${selectedRows.length} 行用于追问`}
+                      </span>
+                      {selectedRows.length > 0 ? (
+                        <button
+                          type="button"
+                          className="wb-report-foot-btn"
+                          data-report-clear-rows=""
+                          onClick={onClearRows}
+                        >
+                          {isEn ? 'Clear' : '清空选择'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
                 <ReportStageDataTable
                   table={card.table}
-                  selectable
-                  selectedRows={selectedRows}
-                  onToggleRow={onToggleRow}
+                  selectable={!fullscreenMode}
+                  selectedRows={fullscreenMode ? [] : selectedRows}
+                  onToggleRow={fullscreenMode ? undefined : onToggleRow}
                   entityKeyHint={resolvedEntityKey}
                   focusedEntity={focusedEntity}
                   onFocusEntity={onFocusEntity}

@@ -39,7 +39,6 @@ import {
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
 import {
-  isIsolatedPanelCard,
   type SelectedVariableRef,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
@@ -67,6 +66,7 @@ interface StageSurfaceRenderContext {
   cardId: string;
   cardTitle?: string | null;
   focused: boolean;
+  fullscreenMode?: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
   isStreaming?: boolean;
@@ -494,9 +494,9 @@ function StageTableBlockRenderer({
       <ReportStageDataTable
         table={table}
         maxPreviewRows={ctx.focused ? undefined : 6}
-        selectable={ctx.focused && Boolean(ctx.onToggleRow)}
-        selectedRows={ctx.selectedRows}
-        onToggleRow={ctx.onToggleRow}
+        selectable={ctx.focused && !ctx.fullscreenMode && Boolean(ctx.onToggleRow)}
+        selectedRows={ctx.fullscreenMode ? [] : ctx.selectedRows}
+        onToggleRow={ctx.fullscreenMode ? undefined : ctx.onToggleRow}
         entityKeyHint={ctx.entityKeyHint}
         focusedEntity={ctx.focusedEntity}
         onFocusEntity={ctx.onFocusEntity}
@@ -804,6 +804,7 @@ export function ReportStageBlocksSurface({
   cardTitle = null,
   blocks,
   focused = false,
+  fullscreenMode = false,
   locale = 'zh',
   readOnly = false,
   isStreaming = false,
@@ -826,6 +827,7 @@ export function ReportStageBlocksSurface({
   cardTitle?: string | null;
   blocks: readonly ReportStageBlock[];
   focused?: boolean;
+  fullscreenMode?: boolean;
   locale?: WorkbenchLocale;
   readOnly?: boolean;
   isStreaming?: boolean;
@@ -846,7 +848,6 @@ export function ReportStageBlocksSurface({
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const wbReadOnly = useWorkbench((state) => state.readOnly);
-  const wbRecordPresentation = useWorkbench((state) => state.recordPresentation);
   const wbSwitchingProject = useWorkbench((state) => state.switchingProject);
   const wbProjectRecovery = useWorkbench((state) => state.projectRecovery);
   const callerReadOnly = Boolean(readOnly);
@@ -854,7 +855,6 @@ export function ReportStageBlocksSurface({
   const stageHostBinding = useMemo(
     () => {
       void wbReadOnly;
-      void wbRecordPresentation;
       void wbSwitchingProject;
       void wbProjectRecovery;
       return resolveGenerativeSurfaceHostBinding({
@@ -877,7 +877,6 @@ export function ReportStageBlocksSurface({
       onSurfaceIntent,
       wbProjectRecovery,
       wbReadOnly,
-      wbRecordPresentation,
       wbSwitchingProject,
       workspaceId,
     ],
@@ -887,6 +886,7 @@ export function ReportStageBlocksSurface({
     cardId,
     cardTitle,
     focused,
+    fullscreenMode,
     locale,
     readOnly: stageHostBinding.readOnly,
     isStreaming,
@@ -968,17 +968,9 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
     return resolveDefaultGenerativeExplorationBadge(locale);
   }
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
-  if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
-  if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
+  if (card.kind === 'artifact') return isEn ? 'Generative Block' : '生成式探索块';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
-  return isEn ? 'Saved View' : '已保存视图';
-}
-
-export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
-  if (extractGenerativeArtifactRefFromCard(card)) return true;
-  if (isIsolatedPanelCard(card)) return false;
-  if (card.viewId) return true;
-  return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
+  return isEn ? 'Exploration View' : '探索视图';
 }
 
 export interface ReportStageCardProps {
@@ -1001,13 +993,12 @@ export interface ReportStageCardProps {
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   workspaceId?: string | null;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   locale: WorkbenchLocale;
   viewVersionMeta?: StageViewVersionMeta | null;
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
-  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
-  onEnterPresentation?: (card: ReportStageCard) => void;
+  onEnterFullscreen?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
   onTogglePin: (card: ReportStageCard) => void;
@@ -1054,13 +1045,12 @@ export function ReportStageCard({
   onQueryVariableDictionary,
   entityKeyHint = null,
   workspaceId = null,
-  presentationMode = false,
+  fullscreenMode = false,
   locale,
   viewVersionMeta = null,
   onUndoViewRevision,
   onRedoViewRevision,
-  onSaveToWorkspaceViews,
-  onEnterPresentation,
+  onEnterFullscreen,
   onFocus,
   onCite,
   onTogglePin,
@@ -1103,7 +1093,7 @@ export function ReportStageCard({
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
       compact: true,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
@@ -1114,7 +1104,7 @@ export function ReportStageCard({
       resolvedCardSharedFilters,
       focusedEntity,
       effectiveCardExcludeMissing,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
     ],
   );
@@ -1147,7 +1137,7 @@ export function ReportStageCard({
           panelId={card.id}
           locale={locale}
           compact
-          presentationMode={presentationMode}
+          fullscreenMode={fullscreenMode}
           pinned={pinned}
           sentCanvasNodeId={sentCanvasNodeId}
           initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
@@ -1164,12 +1154,16 @@ export function ReportStageCard({
                 ? () => onViewInCanvas()
                 : undefined
           }
-          onTogglePresentation={() => {
-            if (onEnterPresentation) {
-              onEnterPresentation(card);
+          onToggleFullscreen={() => {
+            if (onEnterFullscreen) {
+              onEnterFullscreen(card);
               return;
             }
-            workbenchPanelCoordinator.toggleStagePresentation(workspaceId, { reportId: card.id });
+            if (fullscreenMode) {
+              workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: true });
+            } else {
+              workbenchPanelCoordinator.enterStageFullscreen(workspaceId, { reportId: card.id });
+            }
           }}
         />
       </article>
@@ -1180,7 +1174,6 @@ export function ReportStageCard({
     <article
       className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}${isStreaming ? ' is-streaming' : ''}`}
       data-report-stage-card={card.id}
-      data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
       data-card-span={resolvedSpan}
       data-report-card-pinned={pinned ? 'true' : 'false'}
@@ -1272,23 +1265,6 @@ export function ReportStageCard({
             >
               {actionLabels.pin(pinned)}
             </button>
-            {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-              <button
-                type="button"
-                role={overflowItemRole}
-                className={`wb-stage-overflow-item${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
-                data-report-save-view={card.viewId ?? card.id}
-                disabled={!workspaceId || viewVersionMeta?.saving === true}
-                title={!workspaceId ? (isEn ? 'Assign a workspace to save this view' : '先归属工作区后即可保存为工作区视图') : undefined}
-                onClick={() => onSaveToWorkspaceViews(card)}
-              >
-                {actionLabels.saveView({
-                  saving: viewVersionMeta?.saving === true,
-                  isSaved: viewVersionMeta?.isSaved === true,
-                  hasSavedBefore: viewVersionMeta?.hasSavedBefore === true,
-                })}
-              </button>
-            ) : null}
             <button
               type="button"
               role={overflowItemRole}
@@ -1317,7 +1293,7 @@ export function ReportStageCard({
                 {actionLabels.viewOnCanvas}
               </button>
             ) : null}
-            {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+            {!fullscreenMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
               <>
                 <button
                   type="button"
@@ -1342,16 +1318,16 @@ export function ReportStageCard({
                 ) : null}
               </>
             ) : null}
-            {onEnterPresentation ? (
+            {onEnterFullscreen ? (
               <button
                 type="button"
                 role={overflowItemRole}
-                className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
-                data-report-card-presentation={card.id}
-                aria-pressed={presentationMode}
-                onClick={() => onEnterPresentation(card)}
+                className={`wb-stage-overflow-item${fullscreenMode ? ' is-active' : ''}`}
+                data-report-card-fullscreen={card.id}
+                aria-pressed={fullscreenMode}
+                onClick={() => onEnterFullscreen(card)}
               >
-                {actionLabels.presentation(presentationMode)}
+                {actionLabels.fullscreen(fullscreenMode)}
               </button>
             ) : null}
           </StageActionOverflowMenu>
@@ -1378,8 +1354,8 @@ export function ReportStageCard({
               <Icon name="alert" size={13} />
               <span>
                 {card.status === 'error'
-                  ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
-                  : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
+                  ? (isEn ? 'View validation failed' : '视图校验或加载异常')
+                  : (isEn ? 'Exploration view temporarily degraded' : '当前探索视图已降级（不影响会话继续）')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
@@ -1392,8 +1368,9 @@ export function ReportStageCard({
             cardTitle={card.title}
             blocks={blocks}
             focused={false}
+            fullscreenMode={fullscreenMode}
             locale={locale}
-            readOnly={presentationMode || isStreaming}
+            readOnly={isStreaming}
             isStreaming={isStreaming}
             workspaceId={workspaceId}
             focusedEntity={focusedEntity}

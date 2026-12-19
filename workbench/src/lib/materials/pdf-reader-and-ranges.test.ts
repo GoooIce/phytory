@@ -73,7 +73,6 @@ beforeEach(() => {
     projectId: 'p-pdf-102',
     projectName: 'PDF 测试',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-pdf',
@@ -357,7 +356,6 @@ test('workspace-ref PDF supports text/image excerpting, jump-back highlight & dr
           source: 'project',
           projectId: 'p-ssr',
           readOnly: false,
-          recordPresentation: false,
           phytoryWorkspaceId: 'ws-1',
         });
         const wsPdfNode = {

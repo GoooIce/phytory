@@ -49,7 +49,6 @@ test('two createWorkbenchStore() instances keep title action handlers completely
       source: 'project' as const,
       readOnly: false,
       switchingProject: false,
-      recordPresentation: false,
       projectRecovery: null,
       projectId,
       projectName: '未命名画布',
@@ -245,7 +244,6 @@ test('convertTriageWorkItemToDiagnostic writes provenance edge onto injected sto
       readOnly: false,
       projectRecovery: null,
       switchingProject: false,
-      recordPresentation: false,
       phytoryWorkspaceId: 'ws-iso',
       bindingEpoch: 1,
       nodes: decodeGraph({

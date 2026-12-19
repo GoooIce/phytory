@@ -35,7 +35,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   const restoredRecovery = useRef<string | null>(null);
   const quotedMaterial = useRef<VerificationQuotedMaterial | null>(null);
   const canvas = useWorkbench(useShallow(state => ({ projectId: state.projectId, source: state.source, nodes: state.nodes,
-    readOnly: state.readOnly, recordPresentation: state.recordPresentation, switchingProject: state.switchingProject,
+    readOnly: state.readOnly, switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
     selectedId: state.selectedIds.length === 1 ? state.selectedId : null, focus: state.focusRequest })));
   const views = useCanvasExecutions(state => state.views);

@@ -336,7 +336,6 @@ test('Family 5c: host-backed triage->diagnostic conversion and domain-doc propos
       projectId: 'proj-diag',
       bindingEpoch: liveEpoch,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh' as const,

@@ -40,7 +40,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -48,7 +48,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -56,7 +56,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -64,7 +64,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -72,7 +72,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -80,7 +80,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -88,7 +88,7 @@ interface DualModeHarness {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
-        stagePresentation: boolean;
+        stageFullscreen: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
       };
@@ -113,7 +113,7 @@ interface DualModeHarness {
     sessionCollapsedBoundHtml: string;
     sessionCollapsedAllHtml: string;
     sessionCollapsedAllEnHtml: string;
-    stagePresentationHtml: string;
+    stageFullscreenHtml: string;
   };
 }
 
@@ -283,20 +283,20 @@ const harnessPromise = (async () => {
           sidebarBridge.createSessionInMode('ws-cache');
           const modeAfterCreateNew = sidebarBridge.readWorkbenchMode();
 
-          // Empty stage refuses to enter Presentation Mode (#F7)
-          workbenchPanelCoordinator.enterStagePresentation('ws-cache');
+          // Empty stage refuses to enter Stage Fullscreen
+          workbenchPanelCoordinator.enterStageFullscreen('ws-cache');
           const modeDuringEmptyStageAttempt = sidebarBridge.readWorkbenchMode();
 
-          // Stage Presentation Mode updates WorkbenchModeSnapshot.stagePresentation and triggers subscribeWorkbenchMode
+          // Stage Fullscreen updates WorkbenchModeSnapshot.stageFullscreen and triggers subscribeWorkbenchMode
           const notificationsBeforePresent = modeNotifications;
-          workbenchPanelCoordinator.enterStagePresentation('ws-cache', { reportId: 'report-1' });
+          workbenchPanelCoordinator.enterStageFullscreen('ws-cache', { reportId: 'report-1' });
           const modeDuringPresentation = sidebarBridge.readWorkbenchMode();
           const notificationsAfterEnterPresent = modeNotifications;
 
-          // Switching route away from session immediately drops stagePresentation to false
+          // Switching route away from session immediately drops stageFullscreen to false
           sidebarBridge.openCanvas();
           const modeAfterLeaveSession = sidebarBridge.readWorkbenchMode();
-          workbenchPanelCoordinator.exitPresentation();
+          workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
           offMode();
 
           // 6. Global keyboard shortcuts Cmd/Ctrl+1 & Cmd/Ctrl+2
@@ -386,7 +386,6 @@ const harnessPromise = (async () => {
             projectId: 'proj-1',
             projectName: '延迟突增排查｜根因定位',
             readOnly: false,
-            recordPresentation: false,
             locale: 'zh',
             nodes: [],
             edges: [],
@@ -465,13 +464,12 @@ const harnessPromise = (async () => {
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 5. Stage Presentation Mode renders non-overlapping presentation bar
-          workbenchPanelCoordinator.enterStagePresentation('ws-perf', {
+          // 5. Stage Fullscreen renders minimal top strip without disclaimer notice
+          workbenchPanelCoordinator.enterStageFullscreen('ws-perf', {
             reportId: 'throughput-trend',
-            notice: '演示态 · 仅用于结构展示',
           });
           syncStageInitial();
-          const stagePresentationHtml = withWorkbenchSsrState(
+          const stageFullscreenHtml = withWorkbenchSsrState(
             {
               ...baseState,
               route: 'session',
@@ -480,7 +478,7 @@ const harnessPromise = (async () => {
             },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          workbenchPanelCoordinator.exitPresentation();
+          workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
           useSessionStageStore.getState().reset();
           syncStageInitial();
 
@@ -493,7 +491,7 @@ const harnessPromise = (async () => {
             sessionCollapsedBoundHtml,
             sessionCollapsedAllHtml,
             sessionCollapsedAllEnHtml,
-            stagePresentationHtml,
+            stageFullscreenHtml,
           };
         });
       }
@@ -543,7 +541,7 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-cache',
-    stagePresentation: false,
+    stageFullscreen: false,
     settingsCategory: null,
     settingsSection: null,
   });
@@ -551,7 +549,7 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-perf',
-    stagePresentation: false,
+    stageFullscreen: false,
     settingsCategory: null,
     settingsSection: null,
   });
@@ -559,7 +557,7 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'canvas',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-perf',
-    stagePresentation: false,
+    stageFullscreen: false,
     settingsCategory: null,
     settingsSection: null,
   });
@@ -567,22 +565,22 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     route: 'session',
     sessionId: null,
     workspaceId: 'ws-cache',
-    stagePresentation: false,
+    stageFullscreen: false,
     settingsCategory: null,
     settingsSection: null,
   });
-  assert.equal(result.bridgeChecks.modeDuringEmptyStageAttempt.stagePresentation, false);
+  assert.equal(result.bridgeChecks.modeDuringEmptyStageAttempt.stageFullscreen, false);
   assert.equal(result.bridgeChecks.presentNotificationsDelta, 1);
   assert.deepEqual(result.bridgeChecks.modeDuringPresentation, {
     route: 'session',
     sessionId: null,
     workspaceId: 'ws-cache',
-    stagePresentation: true,
+    stageFullscreen: true,
     settingsCategory: null,
     settingsSection: null,
   });
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.route, 'canvas');
-  assert.equal(result.bridgeChecks.modeAfterLeaveSession.stagePresentation, false);
+  assert.equal(result.bridgeChecks.modeAfterLeaveSession.stageFullscreen, false);
 
   assert.equal(result.shortcutChecks.cmd2Route, 'session');
   assert.equal(result.shortcutChecks.cmd2Prevented, true);
@@ -611,7 +609,7 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
     sessionCollapsedBoundHtml,
     sessionCollapsedAllHtml,
     sessionCollapsedAllEnHtml,
-    stagePresentationHtml,
+    stageFullscreenHtml,
   } = harness.renderHeaderAndSessionViews();
 
   const headerOf = (html: string) => html.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
@@ -646,10 +644,11 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.doesNotMatch(sessionPresetsHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
   assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
   assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-stage-preset-count=/, 'retired preset count badge must not render');
-  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-tab="views"[^>]*>已保存视图<\/button>/);
-  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="throughput-trend"/);
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-stage-tab=/, 'ADR-0039 removes default category tabs on Exploration Stage');
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-saved-view-card=/, 'ADR-0039 retires saved-view card attribute');
+  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-card="throughput-trend"/);
   assert.match(sessionBoundWithPresetsHtml, /批次吞吐与失败率趋势/);
-  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="tail-latency"/);
+  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-card="tail-latency"/);
 
   // 4. Session mode without concrete workspace: no persistent "Viewing all workspaces" stage banner (ADR-0038 Clause 5)
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);
@@ -681,12 +680,12 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.doesNotMatch(sessionCollapsedAllEnHtml, /data-session-unbound-banner=/);
   assert.doesNotMatch(sessionCollapsedAllEnHtml, /No workspace bound for Session Mode/);
 
-  // 5. Stage Presentation Mode renders non-overlapping top strip
-  assert.match(stagePresentationHtml, /class="wb-shell is-stage-presenting"/);
-  assert.match(stagePresentationHtml, /data-stage-presentation="on"/);
-  assert.match(stagePresentationHtml, /data-stage-presentation-bar=""/);
-  assert.match(stagePresentationHtml, /演示态 · 仅用于结构展示/);
-  assert.match(stagePresentationHtml, /data-stage-presentation-exit=""/);
+  // 5. Stage Fullscreen renders minimal top strip without disclaimer or export controls
+  assert.match(stageFullscreenHtml, /class="wb-shell is-stage-fullscreen"/);
+  assert.match(stageFullscreenHtml, /data-stage-fullscreen="on"/);
+  assert.match(stageFullscreenHtml, /data-stage-fullscreen-bar=""/);
+  assert.match(stageFullscreenHtml, /data-stage-fullscreen-exit=""/);
+  assert.doesNotMatch(stageFullscreenHtml, /data-stage-presentation|演示态|导出受众摘要/);
 
   // 6. Strict zero CopilotKit / A2UI brand leakage across all rendered views
   for (const html of [
@@ -697,7 +696,7 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
     sessionCollapsedBoundHtml,
     sessionCollapsedAllHtml,
     sessionCollapsedAllEnHtml,
-    stagePresentationHtml,
+    stageFullscreenHtml,
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI/i, 'rendered workbench UI must never expose CopilotKit, A2UI, or OpenUI brand strings');
   }

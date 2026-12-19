@@ -19,8 +19,6 @@ import {
 } from '../lib/dsh-host-drift.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
-import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
-import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
 import { useHostModelCatalog } from '../lib/host-environment-port.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
@@ -112,9 +110,6 @@ export function CanvasToolbar({
   const toggleCanvasLens = useWorkbench((state) => state.toggleCanvasLens);
   const hiddenWorkItemIds = useWorkbench((state) => state.hiddenWorkItemIds);
   const restoreHiddenWorkItems = useWorkbench((state) => state.restoreHiddenWorkItems);
-  const openTriageCreatePrompt = useWorkbench((state) => state.openTriageCreatePrompt);
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const phytoryInitialized = useWorkbench((state) => state.phytorySnapshot?.initialized === true);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
@@ -142,13 +137,13 @@ export function CanvasToolbar({
   );
 
   const showHostDrift = hostDrift.drifted && !hostDrift.dismissed;
-  const hasWorkspaceTools = Boolean(phytoryWorkspaceId && phytoryInitialized);
   const overflowViewHelpers = !canvasBlocked && shouldCollapseCanvasToolbarHelpers(toolbarWidth, {
     hasHostDrift: showHostDrift,
   });
   const foldHostDrift = showHostDrift && overflowViewHelpers;
   const hasActiveOverflowHelper = overflowViewHelpers && ((hasNodes && canvasLens === 'all') || lineageActive);
-  const showMoreMenu = !canvasBlocked;
+  const hasMoreMenuItems = overflowViewHelpers || hiddenWorkItemIds.length > 0 || foldHostDrift;
+  const showMoreMenu = !canvasBlocked && hasMoreMenuItems;
 
   useEffect(() => {
     void probeHostDriftOnce();
@@ -254,61 +249,6 @@ export function CanvasToolbar({
     });
   };
 
-  const handleOpenRetro = () => {
-    closeMoreAndFocusTrigger();
-    if (canvasBlocked || !phytoryWorkspaceId) return;
-    const startState = useWorkbench.getState();
-    const capturedProjectId = startState.projectId;
-    const capturedWorkspaceId = phytoryWorkspaceId;
-    const capturedEpoch = startState.bindingEpoch;
-    void (async () => {
-      try {
-        const listed = await listPhytoryRetrosApi(capturedWorkspaceId);
-        const report = listed.reports.length > 0
-          ? listed.reports[0]
-          : (await runPhytoryRetroApi({ workspaceId: capturedWorkspaceId })).retro;
-        const tx = useWorkbench.getState().transactGraph(
-          'graph-edit',
-          {
-            projectId: capturedProjectId,
-            workspaceId: capturedWorkspaceId,
-            bindingEpoch: capturedEpoch,
-          },
-          (state) => ({
-            nodes: upsertRetroCanvasNode(state.nodes, capturedWorkspaceId, report),
-            markDirty: true,
-            bumpRevision: true,
-          }),
-        );
-        if (tx.ok) {
-          notify(
-            'success',
-            isEn
-              ? `Projected read-only retro proposal card: ${report.artifactPath}`
-              : `已投影只读复盘提案卡：${report.artifactPath}`,
-          );
-        }
-      } catch (error) {
-        notify(
-          'error',
-          error instanceof Error ? error.message : (isEn ? 'Failed to run /retro proposal' : '发起 /retro 复盘失败'),
-        );
-      }
-    })();
-  };
-
-  const handleOpenTriage = () => {
-    setMoreOpen(false);
-    if (canvasBlocked) return;
-    openTriageCreatePrompt();
-  };
-
-  const handleOpenWizard = () => {
-    setMoreOpen(false);
-    if (canvasBlocked) return;
-    openPhytoryWizardDrawer({});
-  };
-
   const handleRestoreHidden = () => {
     closeMoreAndFocusTrigger();
     if (canvasBlocked) return;
@@ -410,9 +350,8 @@ export function CanvasToolbar({
     }] : []),
   ];
 
-  const moreMenuLabel = overflowViewHelpers
-    ? (isEn ? 'More canvas & workspace tools' : '更多画布与工作区工具')
-    : (isEn ? 'More workspace tools' : '更多工作区工具');
+  const moreMenuLabel = isEn ? 'More canvas actions' : '更多画布操作';
+  const showHiddenSection = hiddenWorkItemIds.length > 0;
 
   const moreMenuNode = showMoreMenu && moreOpen ? (
     <div
@@ -452,53 +391,12 @@ export function CanvasToolbar({
               <span className="wb-toolbar-more-item-desc">{action.menuDesc}</span>
             </button>
           ))}
-          <div className="wb-toolbar-more-sep" role="separator" />
         </>
       ) : null}
-      <button
-        type="button"
-        role="menuitem"
-        className="wb-toolbar-more-item"
-        data-canvas-new-triage=""
-        onClick={handleOpenTriage}
-      >
-        <span className="wb-toolbar-more-item-title">{isEn ? 'New triage item' : '新建接诊单'}</span>
-        <span className="wb-toolbar-more-item-desc">
-          {isEn ? 'Create a triage item or run /triage' : '手动新建接诊单，或直接输入 /triage 分诊'}
-        </span>
-      </button>
-      {hasWorkspaceTools ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-toolbar-more-item"
-            data-canvas-open-retro=""
-            onClick={handleOpenRetro}
-          >
-            <span className="wb-toolbar-more-item-title">{isEn ? 'Retro proposal' : '复盘提案'}</span>
-            <span className="wb-toolbar-more-item-desc">
-              {isEn ? 'Run read-only /retro proposal' : '发起 /retro 只读复盘提案'}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-toolbar-more-item"
-            data-canvas-open-wizard=""
-            onClick={handleOpenWizard}
-          >
-            <span className="wb-toolbar-more-item-title">{isEn ? 'Human wizard' : '人工向导'}</span>
-            <span className="wb-toolbar-more-item-desc">
-              {isEn ? 'Open zero-touch /wizard setup' : '打开 /wizard 密钥零经手向导'}
-            </span>
-          </button>
-        </>
-      ) : null}
-      {hiddenWorkItemIds.length > 0 ? (
+      {overflowViewHelpers && showHiddenSection ? (
         <div className="wb-toolbar-more-sep" role="separator" />
       ) : null}
-      {hiddenWorkItemIds.length > 0 ? (
+      {showHiddenSection ? (
         <button
           type="button"
           role="menuitem"
@@ -518,7 +416,9 @@ export function CanvasToolbar({
       ) : null}
       {foldHostDrift ? (
         <>
-          <div className="wb-toolbar-more-sep" role="separator" />
+          {overflowViewHelpers || showHiddenSection ? (
+            <div className="wb-toolbar-more-sep" role="separator" />
+          ) : null}
           <button
             type="button"
             role="menuitem"

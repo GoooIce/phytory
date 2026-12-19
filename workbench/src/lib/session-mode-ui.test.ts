@@ -24,11 +24,10 @@ interface SessionModeUiHarness {
     extendedStageActionsHtml: string;
     focusedIsolatedPanelHtml: string;
     nonOverwritingPrefillHtml: string;
-    presentationModeHtml: string;
-    presentationDefaultNoticeHtml: string;
-    presentationAppShellHtml: string;
+    fullscreenModeHtml: string;
+    fullscreenAppShellHtml: string;
   };
-  testPresentationEscape: () => {
+  testFullscreenEscape: () => {
     plainEscapeExited: boolean;
     plainEscapePrevented: boolean;
     composingExited: boolean;
@@ -67,7 +66,7 @@ const harnessPromise = (async () => {
       import { ReactFlowProvider } from '@xyflow/react';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import {
-        handleStagePresentationKeyDown,
+        handleStageFullscreenKeyDown,
         workbenchPanelCoordinator,
       } from './isolated-panel-coordinator.ts';
       import { WorkbenchApp } from '../App.tsx';
@@ -158,7 +157,6 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           route: 'session',
           locale: 'zh',
@@ -948,40 +946,28 @@ const harnessPromise = (async () => {
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
-          // Presentation Mode (ADR-0022): custom notice + mounted iframe + mounted SessionChatPane draft
+          // Stage Fullscreen (ADR-0039): minimal exit bar, mounted iframe + mounted SessionChatPane draft
           useSessionStageStore.getState().setComposerPrefillDraft(wsT3, null);
           setSessionComposerDraft(wsT3, 'sess-t3', '保留中的未发送草稿');
-          workbenchPanelCoordinator.enterStagePresentation(wsT3, {
+          workbenchPanelCoordinator.enterStageFullscreen(wsT3, {
             reportId: 'mini-net-card',
-            notice: '演示态 · 仅用于结构展示',
           });
-          const presentationModeHtml = renderRoute(
+          const fullscreenModeHtml = renderRoute(
             {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
-          // Presentation Mode with default fallback notice
-          workbenchPanelCoordinator.enterStagePresentation(wsT3, {
-            reportId: 'mini-net-card',
-            notice: null,
-          });
-          const presentationDefaultNoticeHtml = renderRoute(
-            {},
-            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
-          );
-
-          // WorkbenchApp shell reflects data-stage-presentation="on" while keeping Canvas presentation="off"
-          const presentationAppShellHtml = renderAppShell({
+          // WorkbenchApp shell reflects data-stage-fullscreen="on"
+          const fullscreenAppShellHtml = renderAppShell({
             route: 'session',
-            recordPresentation: false,
             sessionModeWorkspaceId: wsT3,
             sessionModeSessionId: 'sess-t3',
           });
 
-          workbenchPanelCoordinator.exitPresentation();
+          workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
           resetSessionComposerDrafts();
 
-          // Empty stage scenario (0 saved views, 0 artifacts): Presentation toggle must be disabled (#F7)
+          // Empty stage scenario (0 saved views, 0 artifacts)
           clearDomainExtensions();
           const wsEmpty = 'ws-empty-stage';
           useSessionStageStore.getState().seedCards(wsEmpty, []);
@@ -1012,16 +998,15 @@ const harnessPromise = (async () => {
             extendedStageActionsHtml,
             focusedIsolatedPanelHtml,
             nonOverwritingPrefillHtml,
-            presentationModeHtml,
-            presentationDefaultNoticeHtml,
-            presentationAppShellHtml,
+            fullscreenModeHtml,
+            fullscreenAppShellHtml,
           };
         });
       }
-      export function testPresentationEscape() {
+      export function testFullscreenEscape() {
         let plainEscapeExited = false;
         let plainEscapePrevented = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1036,7 +1021,7 @@ const harnessPromise = (async () => {
         );
 
         let composingExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1051,7 +1036,7 @@ const harnessPromise = (async () => {
         );
 
         let modifiedExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1066,7 +1051,7 @@ const harnessPromise = (async () => {
         );
 
         let otherKeyExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Enter',
             defaultPrevented: false,
@@ -1087,7 +1072,7 @@ const harnessPromise = (async () => {
           },
         };
         let openDetailsExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1103,7 +1088,7 @@ const harnessPromise = (async () => {
 
         let openDialogTargetExited = false;
         let openDialogTargetPrevented = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1122,7 +1107,7 @@ const harnessPromise = (async () => {
         );
 
         let openDialogPathExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1138,7 +1123,7 @@ const harnessPromise = (async () => {
         );
 
         let openDialogShadowRootExited = false;
-        handleStagePresentationKeyDown(
+        handleStageFullscreenKeyDown(
           {
             key: 'Escape',
             defaultPrevented: false,
@@ -1170,7 +1155,7 @@ const harnessPromise = (async () => {
         });
         let openDialogDocumentExited = false;
         try {
-          handleStagePresentationKeyDown(
+          handleStageFullscreenKeyDown(
             {
               key: 'Escape',
               defaultPrevented: false,
@@ -1248,15 +1233,14 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,
-    presentationModeHtml,
-    presentationDefaultNoticeHtml,
-    presentationAppShellHtml,
+    fullscreenModeHtml,
+    fullscreenAppShellHtml,
   } = harness.renderScenarios();
 
   // 1. Bound workspace WITH domain pack (grid state)
   assert.match(boundWithPackGridHtml, /data-report-stage-mode="grid"/);
   assert.match(boundWithPackGridHtml, /data-report-stage-grid=""/);
-  assert.match(boundWithPackGridHtml, /data-report-saved-view-card="throughput-trend"/);
+  assert.match(boundWithPackGridHtml, /data-report-stage-card="throughput-trend"/);
   assert.doesNotMatch(boundWithPackGridHtml, /data-report-stage-preset-count=/);
   assert.doesNotMatch(boundWithPackGridHtml, /预设报表/);
   assert.match(boundWithPackGridHtml, /data-report-card-pinned="true"/);
@@ -1276,10 +1260,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-report-card-pin="throughput-trend"/);
   assert.match(boundWithPackGridHtml, /data-report-card-send-canvas="throughput-trend"/);
 
-  // 2. Bound neutral workspace WITHOUT domain packs (MIT base)
-  assert.match(boundNeutralGridHtml, /data-report-saved-view-card="local-sqlite-report"/);
-  assert.match(boundNeutralGridHtml, /已保存视图 · 只读/);
-  assert.match(boundNeutralGridHtml, /data-report-stage-tab="views"/);
+  // 2. Bound neutral workspace without stage.json: zero default category tabs
+  assert.match(boundNeutralGridHtml, /data-report-stage-card="local-sqlite-report"/);
+  assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab=/);
   assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab="presets"/);
   assert.doesNotMatch(boundNeutralGridHtml, /预设报表/);
   assert.match(boundNeutralGridHtml, /data-report-stage-card="workspace-progress"/);
@@ -1300,10 +1283,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(focusedViewHtml, /data-report-focused-view="throughput-trend"/);
   assert.match(focusedViewHtml, /data-report-focused-back=""/);
   assert.match(focusedViewHtml, /← 返回总览网格/);
-  // #F6 chrome deduplication: no duplicate Present/Refresh buttons in focused header, and single AudienceExportDialog owned by stage
-  assert.doesNotMatch(focusedViewHtml, /data-report-focused-present=""/, 'duplicate 进入演示态 button must be removed from ReportFocusedView');
+  // Retired Stage Presentation Mode & Audience Export Dialog must not mount
+  assert.doesNotMatch(focusedViewHtml, /data-report-focused-present=""/);
   assert.doesNotMatch(focusedViewHtml, /data-report-focused-refresh=""/, 'duplicate 刷新 button must be removed from ReportFocusedView');
-  assert.equal((focusedViewHtml.match(/data-audience-export-dialog=""/g) ?? []).length, 1, 'WorkspaceReportStage must mount only a single AudienceExportDialog');
+  assert.doesNotMatch(focusedViewHtml, /data-audience-export-dialog/);
   assert.doesNotMatch(boundWithPackGridHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from WorkspaceReportStage');
   assert.match(focusedViewHtml, /data-report-selected-rows-count="2"/);
   assert.match(focusedViewHtml, /已选 2 行用于追问/);
@@ -1325,7 +1308,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-stage-chip="sess-2:stage:8"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-chat-send-canvas="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-cited-chips=""/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /已引用报表：本地 SQLite 汇总报表/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /已引用视图：本地 SQLite 汇总报表/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-remove-cited-report="local-sqlite-report"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-toolbar-channel-trigger=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-approval-card="appr-1"/);
@@ -1426,38 +1409,33 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation,stage-export-image"/);
   assert.match(focusedIsolatedPanelHtml, /sandbox="allow-scripts"/);
 
-  // 10b. Workspace Report Stage Presentation Mode (ADR-0022): toolbar toggle, compact presentation top bar, CSS-only hide preserving iframe & chat draft, Escape helper
-  assert.match(boundWithPackGridHtml, /data-stage-presentation="off"/);
-  assert.match(boundWithPackGridHtml, /data-stage-presentation-toggle=""/);
-  assert.match(boundWithPackGridHtml, /aria-pressed="false"/);
-  assert.match(boundWithPackGridHtml, /演示态/);
-  assert.doesNotMatch(boundWithPackGridHtml, /data-stage-presentation-bar=""/);
+  // 10b. Stage Fullscreen (ADR-0039): top-bar Presentation button & Audience Export retired; clean fullscreen strip keeps iframe & chat draft mounted
+  assert.match(boundWithPackGridHtml, /data-stage-fullscreen="off"/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-stage-presentation|演示态|导出受众摘要/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-stage-fullscreen-bar=""/);
 
-  assert.match(presentationModeHtml, /class="wb-session-stage-shell is-stage-presenting"/);
-  assert.match(presentationModeHtml, /data-stage-presentation="on"/);
-  assert.match(presentationModeHtml, /class="wb-report-stage is-stage-presenting"/);
-  assert.match(presentationModeHtml, /data-stage-presentation-bar=""/);
-  assert.match(presentationModeHtml, /role="toolbar"/);
-  assert.match(presentationModeHtml, /data-stage-presentation-title=""[^>]*>关联拓扑微面板</);
-  assert.match(presentationModeHtml, /data-stage-presentation-notice=""[^>]*>演示态 · 仅用于结构展示</);
-  assert.match(presentationModeHtml, /data-stage-presentation-exit=""[^>]*>退出演示态 \(Esc\)</);
-  assert.match(presentationModeHtml, /data-report-shared-filter-bar=""/);
-  assert.match(presentationModeHtml, /data-shared-filter="site"/);
-  assert.match(presentationModeHtml, /data-isolated-domain-panel="mini-net-card"/);
-  assert.match(presentationModeHtml, /data-session-chat-pane=""/);
-  assert.match(presentationModeHtml, /保留中的未发送草稿/);
+  assert.match(fullscreenModeHtml, /class="wb-session-stage-shell is-stage-fullscreen"/);
+  assert.match(fullscreenModeHtml, /data-stage-fullscreen="on"/);
+  assert.match(fullscreenModeHtml, /class="wb-report-stage is-stage-fullscreen"/);
+  assert.match(fullscreenModeHtml, /data-stage-fullscreen-bar=""/);
+  assert.match(fullscreenModeHtml, /role="toolbar"/);
+  assert.match(fullscreenModeHtml, /data-stage-fullscreen-title=""[^>]*>关联拓扑微面板</);
+  assert.match(fullscreenModeHtml, /data-stage-fullscreen-exit=""[^>]*>退出全屏 \(Esc\)</);
+  assert.doesNotMatch(fullscreenModeHtml, /data-stage-presentation|演示态|导出受众摘要|仅供展示参考/);
+  assert.match(fullscreenModeHtml, /data-report-shared-filter-bar=""/);
+  assert.match(fullscreenModeHtml, /data-shared-filter="site"/);
+  assert.match(fullscreenModeHtml, /data-isolated-domain-panel="mini-net-card"/);
+  assert.match(fullscreenModeHtml, /data-session-chat-pane=""/);
+  assert.match(fullscreenModeHtml, /保留中的未发送草稿/);
 
-  assert.match(presentationDefaultNoticeHtml, /data-stage-presentation-notice=""[^>]*>演示态 · 仅供展示参考</);
+  assert.match(fullscreenAppShellHtml, /class="wb-shell is-stage-fullscreen"/);
+  assert.match(fullscreenAppShellHtml, /data-stage-fullscreen="on"/);
+  assert.doesNotMatch(fullscreenAppShellHtml, /data-workbench-presentation/);
 
-  assert.match(presentationAppShellHtml, /class="wb-shell is-stage-presenting"/);
-  assert.match(presentationAppShellHtml, /data-stage-presentation="on"/);
-  assert.match(presentationAppShellHtml, /data-workbench-presentation="off"/);
+  // Empty stage does not render any retired presentation toggle button
+  assert.doesNotMatch(emptyStageHtml, /data-stage-presentation-toggle/);
 
-  // Empty stage disables Presentation Mode toggle with helpful localized title (#F7)
-  assert.match(emptyStageHtml, /data-stage-presentation-toggle=""[^>]*disabled=""/);
-  assert.match(emptyStageHtml, /title="暂无可演示报表或产物"/);
-
-  const escCheck = harness.testPresentationEscape();
+  const escCheck = harness.testFullscreenEscape();
   assert.equal(escCheck.plainEscapeExited, true);
   assert.equal(escCheck.plainEscapePrevented, true);
   assert.equal(escCheck.composingExited, false);
@@ -1504,9 +1482,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,
-    presentationModeHtml,
-    presentationDefaultNoticeHtml,
-    presentationAppShellHtml,
+    fullscreenModeHtml,
+    fullscreenAppShellHtml,
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, OpenUI, or CopilotReadable brand strings');
     assert.doesNotMatch(
@@ -1558,7 +1535,6 @@ test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, R
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh',
@@ -1783,6 +1759,7 @@ test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, R
   }
 });
 
+
 test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.target.viewId stays collapsed to Stage Anchor Card during streaming and after settle', async () => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -1818,7 +1795,6 @@ test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.ta
       locale: 'zh',
       route: 'session',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       sessionModeWorkspaceId: wsId,
@@ -1975,6 +1951,7 @@ test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.ta
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across stage surfaces and structured target viewId chip above composer without mutating textarea', async () => {
   const React = await import('react');
@@ -2185,6 +2162,7 @@ test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across
   }
 });
 
+
 test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app header slimdown with unified overflow menu', async () => {
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -2223,7 +2201,6 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh',
@@ -2275,8 +2252,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         viewVersionMeta: versionMeta,
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
-        onSaveToWorkspaceViews: () => {},
-        onEnterPresentation: () => {},
+        onEnterFullscreen: () => {},
         onFocus: () => {},
         onCite: () => {},
         onTogglePin: () => {},
@@ -2291,14 +2267,14 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(stageCardHtml, /data-report-card-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
     const stageOverflow = extractOverflowMenuHtml(stageCardHtml);
     assert.match(stageOverflow, /data-report-card-pin="cohort-overview"[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(stageOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(stageOverflow, /data-report-save-view=|保存为工作区视图/);
     assert.match(stageOverflow, /data-report-card-send-canvas="cohort-overview"[^>]*>发送到画布<\/button>/);
     assert.match(stageOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
     assert.match(stageOverflow, /data-report-view-redo="cohort-overview"/);
-    assert.match(stageOverflow, /data-report-card-presentation="cohort-overview"[^>]*>进入演示态<\/button>/);
-    assert.doesNotMatch(stageOverflow, /data-report-card-export-brief|导出受众摘要/, 'Overview ReportStageCard must not add unrequested Export Brief');
+    assert.match(stageOverflow, /data-report-card-fullscreen="cohort-overview"[^>]*>全屏查看<\/button>/);
+    assert.doesNotMatch(stageOverflow, /data-report-card-presentation|进入演示态|data-report-card-export-brief|导出受众摘要/);
 
-    // 2. ReportFocusedView (Route A): single left breadcrumb Back (no duplicate right overview button), Presentation Mode + Export Brief in overflow menu
+    // 2. ReportFocusedView (Route A): single left breadcrumb Back (no duplicate right overview button), Fullscreen View in overflow menu (no Audience Export)
     const focusedHtml = renderLive(
       React.createElement(ReportFocusedView, {
         card: routeACard,
@@ -2311,12 +2287,10 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         viewVersionMeta: versionMeta,
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
-        onSaveToWorkspaceViews: () => {},
-        onEnterPresentation: () => {},
+        onEnterFullscreen: () => {},
         onBack: () => {},
         onTogglePin: () => {},
         onCite: () => {},
-        onOpenAudienceExport: () => {},
         onSendToCanvas: () => {},
         onRefresh: () => {},
         onToggleRow: () => {},
@@ -2330,13 +2304,13 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(focusedHtml, /data-report-focused-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
     const focusedOverflow = extractOverflowMenuHtml(focusedHtml);
     assert.match(focusedOverflow, /data-report-focused-pin=""[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(focusedOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(focusedOverflow, /data-report-save-view=|data-artifact-save-view=|保存为工作区视图/);
     assert.match(focusedOverflow, /data-report-focused-send-canvas=""[^>]*>发送到画布<\/button>/);
     assert.match(focusedOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
-    assert.match(focusedOverflow, /data-report-focused-presentation=""[^>]*>进入演示态<\/button>/);
-    assert.match(focusedOverflow, /data-report-focused-audience-export=""[^>]*>.*导出受众摘要.*<\/button>/);
+    assert.match(focusedOverflow, /data-report-focused-fullscreen=""[^>]*>全屏查看<\/button>/);
+    assert.doesNotMatch(focusedOverflow, /data-report-focused-presentation|进入演示态|data-report-focused-audience-export|导出受众摘要/);
 
-    // 2b. WorkspaceReportStage wires Presentation Mode into ReportFocusedView overflow menu cleanly
+    // 2b. WorkspaceReportStage wires Fullscreen View into ReportFocusedView overflow menu cleanly
     const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
     useSessionStageStore.getState().seedCards(wsId, [routeACard]);
     useSessionStageStore.getState().focusReport(wsId, routeACard.id);
@@ -2350,10 +2324,10 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         onBindWorkspace: () => {},
       }),
     );
-    assert.match(liveFocusedStageHtml, /data-report-focused-presentation=""[^>]*>进入演示态<\/button>/);
-    assert.doesNotMatch(liveFocusedStageHtml, /data-report-focused-overview=/);
+    assert.match(liveFocusedStageHtml, /data-report-focused-fullscreen=""[^>]*>全屏查看<\/button>/);
+    assert.doesNotMatch(liveFocusedStageHtml, /data-report-focused-presentation|进入演示态|data-audience-export-dialog|data-report-focused-overview=/);
 
-    // 3. GenerativeArtifactSurface: slimmed from up to 8 visible buttons down to 3 primary actions + unified overflow menu (no unrequested Export Brief)
+    // 3. GenerativeArtifactSurface: slimmed to 3 primary actions + unified overflow menu with Fullscreen View
     const artifactHtml = renderLive(
       React.createElement(GenerativeArtifactSurface, {
         artifactId: 'vortex-sim',
@@ -2368,7 +2342,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         onFocusExpand: () => {},
         onPinToStage: () => {},
         onSendToCanvas: () => {},
-        onTogglePresentation: () => {},
+        onToggleFullscreen: () => {},
       }),
     );
     assert.deepEqual(countPrimaryActions(artifactHtml), ['cite', 'focus', 'more']);
@@ -2377,17 +2351,18 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(artifactHtml, /data-artifact-more="vortex-sim"[^>]*>更多 ⋯<\/button>/);
     const artifactOverflow = extractOverflowMenuHtml(artifactHtml);
     assert.match(artifactOverflow, /data-artifact-pin-stage="vortex-sim"[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(artifactOverflow, /data-artifact-save-view="vortex-sim"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(artifactOverflow, /data-artifact-save-view=|保存为工作区视图/);
     assert.match(artifactOverflow, /data-artifact-send-canvas="vortex-sim"[^>]*>发送到画布<\/button>/);
     assert.match(artifactOverflow, /data-artifact-rollback="vortex-sim"[^>]*>回退上一版<\/button>/);
     assert.match(artifactOverflow, /data-artifact-view-source="vortex-sim"[^>]*>查看源码<\/button>/);
-    assert.match(artifactOverflow, /data-artifact-presentation="vortex-sim"[^>]*>进入演示态<\/button>/);
-    assert.doesNotMatch(artifactOverflow, /data-artifact-export-brief|导出受众摘要/, 'Micro-app header must not add unrequested Export Brief');
+    assert.match(artifactOverflow, /data-artifact-fullscreen="vortex-sim"[^>]*>全屏查看<\/button>/);
+    assert.doesNotMatch(artifactOverflow, /data-artifact-presentation|进入演示态|data-artifact-export-brief|导出受众摘要/);
   } finally {
     useSessionStageStore.getState().reset();
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable exploration starters and writeBlocked gating', async () => {
   const React = (await import('react')).default;
@@ -2425,7 +2400,6 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh',
@@ -2450,10 +2424,12 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
     assert.doesNotMatch(blankBoundHtml, /data-session-chat-empty=/);
     assert.doesNotMatch(blankBoundHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
 
-    // 3. writeBlocked (readOnly) disables starter prompt chips and blocks triggerStageStarterPrompt
+    // 3. Background canvas write lock (e.g., ungroupedReadOnly / readOnly canvas) does NOT block Session Mode starter prompts (ADR-0039 F4)
     useWorkbench.setState({ readOnly: true });
-    const readOnlyBlankHtml = renderLive(React.createElement(SessionModeRoute));
-    assert.match(readOnlyBlankHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    const withBackgroundCanvasReadOnlyHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /data-report-stage-tab=/, 'plain workspace renders zero category tabs');
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /已保存视图|会话产物/);
 
     const blockedResult = triggerStageStarterPrompt({
       workspaceId: 'ws-empty-278',
@@ -2477,6 +2453,98 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
       useSessionStageStore.getState().getWorkspaceSlice('ws-empty-278').composerPrefillDraft?.text,
       STAGE_EXPLORATION_STARTERS[0].prompt.zh,
     );
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0039 (#304): explicit stage.json stageViews render custom tabs only, ungrouped read-only canvas leaves starters enabled, and Stage Context chip omits missing-code/category noise', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionModeRoute } = await import('../session/SessionModeRoute.tsx');
+  const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const prevWb = useWorkbench.getState();
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    // 1. Background canvas is ungrouped read-only legacy canvas -> Session starter prompts remain clickable
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      ungroupedReadOnly: true,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: 'ws-active-304',
+      sessionModeSessionId: 'sess-active-304',
+    });
+    const ungroupedCanvasHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.doesNotMatch(ungroupedCanvasHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    assert.doesNotMatch(ungroupedCanvasHtml, /role="tablist"|data-report-stage-tab=/);
+
+    // 2. Plain workspace with a live card and NO variable dictionary / missing codes -> Stage Context chip omits 排除缺失码 & category noise
+    useSessionStageStore.getState().seedCards('ws-active-304', [{
+      id: 'live-card-304',
+      viewId: 'live-card-304',
+      kind: 'artifact',
+      title: '实时统计图',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'summary', markdown: '无字典普通工作区' }],
+    }]);
+    const plainCardSessionHtml = renderLive(React.createElement(SessionModeRoute));
+    const chipMatch = plainCardSessionHtml.match(/data-stage-context-chip=""[\s\S]*?<\/div>\s*<\/div>/);
+    assert.ok(chipMatch, 'Stage Context chip should mount when a live card is active');
+    assert.doesNotMatch(chipMatch[0], /排除缺失码|含缺失码|Exclude missing|Missing excl\.|总览|已保存视图|会话产物/);
+
+    // 3. Explicit `.phytory/reports/stage.json` stageViews -> renders custom stageViews tablist with roving tabIndex, still zero base category tabs
+    useSessionStageStore.getState().seedStageState('ws-active-304', {
+      stageViews: [
+        { id: 'cohort-main', title: '队列主视角', sharedFilters: [], readOnly: true },
+        { id: 'cohort-detail', title: '明细钻取', sharedFilters: [], readOnly: true },
+      ],
+      activeStageViewId: 'cohort-main',
+    });
+    const customViewStageHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: 'ws-active-304',
+        sessionId: 'sess-active-304',
+        locale: 'zh',
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(customViewStageHtml, /role="tablist"/);
+    assert.match(customViewStageHtml, /role="tab"[^>]*aria-selected="true"[^>]*tabindex="0"[^>]*data-report-stage-view-tab="cohort-main"/);
+    assert.match(customViewStageHtml, /role="tab"[^>]*aria-selected="false"[^>]*tabindex="-1"[^>]*data-report-stage-view-tab="cohort-detail"/);
+    assert.doesNotMatch(customViewStageHtml, /data-report-stage-tab=/);
+    assert.doesNotMatch(customViewStageHtml, /已保存视图|会话产物/);
   } finally {
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
@@ -2561,14 +2629,13 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
   assert.equal(readPersistedSessionChatWidth(mockStorage), 412);
   assert.equal(readPersistedSessionChatCollapsed(mockStorage), true);
 
-  // 4. Rendered SessionModeRoute: expanded normal mode exposes separator + chat collapse toggle; collapsed normal mode hides separator & shows stage expand button (independent of presentation mode)
+  // 4. Rendered SessionModeRoute: expanded normal mode exposes separator + chat collapse toggle; collapsed normal mode hides separator & shows stage expand button (independent of fullscreen)
   const prevWb = useWorkbench.getState();
   const wsId = 'ws-layout-278';
   try {
     useWorkbench.setState({
       ready: true,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       locale: 'zh',
@@ -2577,13 +2644,13 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
     });
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
-    workbenchPanelCoordinator.exitPresentation();
+    workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
 
     const expandedHtml = renderLive(
       React.createElement(SessionModeRoute, { initialChatCollapsed: false, initialChatWidth: 360 }),
     );
     assert.match(expandedHtml, /data-session-chat-collapsed="false"/);
-    assert.match(expandedHtml, /data-stage-presentation="off"/);
+    assert.match(expandedHtml, /data-stage-fullscreen="off"/);
     assert.match(expandedHtml, /role="separator"[^>]*aria-orientation="vertical"[^>]*data-session-pane-splitter=""|data-session-pane-splitter=""/);
     assert.match(expandedHtml, /role="separator"/);
     assert.match(expandedHtml, /aria-orientation="vertical"/);
@@ -2594,7 +2661,7 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
       React.createElement(SessionModeRoute, { initialChatCollapsed: true, initialChatWidth: 360 }),
     );
     assert.match(collapsedNormalHtml, /data-session-chat-collapsed="true"/);
-    assert.match(collapsedNormalHtml, /data-stage-presentation="off"/);
+    assert.match(collapsedNormalHtml, /data-stage-fullscreen="off"/);
     assert.match(collapsedNormalHtml, /is-chat-collapsed/);
     assert.doesNotMatch(collapsedNormalHtml, /data-session-pane-splitter=""/);
     assert.match(collapsedNormalHtml, /data-session-chat-expand=""/);
@@ -2608,12 +2675,13 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
     assert.match(cssText, /\.wb-session-stage-shell\.is-chat-collapsed\s*>\s*\.wb-session-chat-pane/, 'workbench.css must collapse chat pane in normal mode');
     assert.match(cssText, /max-width:\s*min\(560px,\s*44%\)/, 'chat pane max-width must ensure Exploration Stage stays wider than Chat Pane');
   } finally {
-    workbenchPanelCoordinator.exitPresentation();
+    workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId does not collapse into a ghost Stage Anchor Card when absent from Exploration Stage', async () => {
   const React = (await import('react')).default;
@@ -2692,6 +2760,7 @@ test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId d
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('Issue #280 regression: Session Mode secondary composer row shrinks and truncates long ExecutionChannelPicker labels without clipping Send/Stop button', async () => {
   const { readFileSync } = await import('node:fs');
@@ -2828,4 +2897,137 @@ test('Issue #280 regression: Session Mode secondary composer row shrinks and tru
   const baseTriggerRule = cssText.match(/(?:^|\n)\s*\.wb-channel-trigger\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(basePickerRule, /\bshrink-0\b/, 'base .wb-channel-picker must preserve shrink-0 for Canvas toolbar');
   assert.match(baseTriggerRule, /max-w-\[290px\]/, 'base .wb-channel-trigger must preserve max-w-[290px] for Canvas toolbar');
+});
+
+test('ADR-0039 (#305): SessionChatPane decouples composing/sending from inactive canvas ungroupedReadOnly while keeping Send to Canvas and global readOnly locked', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionChatPane } = await import('../session/SessionChatPane.tsx');
+  const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const wsId = 'ws-ungrouped-305';
+  const sessId = 'sess-ungrouped-305';
+  const prevWb = useWorkbench.getState();
+  const prevDraft = getSessionComposerDraft(wsId, sessId);
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    setSessionComposerDraft(wsId, sessId, '探索当前工作区数据分布');
+
+    const chatEl = React.createElement(SessionChatPane, {
+      workspaceId: wsId,
+      sessionId: sessId,
+      locale: 'zh',
+      onSelectSession: () => {},
+      onSendTurnToCanvas: () => {},
+    });
+
+    // 1. Background canvas is ungroupedReadOnly (source: 'project', readOnly: false): Session composer/send stay ENABLED, Send to Canvas stays DISABLED
+    useWorkbench.setState({
+      ready: true,
+      source: 'project',
+      readOnly: false,
+      ungroupedReadOnly: true,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessId,
+    });
+    const ungroupedHtml = renderLive(chatEl);
+    assert.doesNotMatch(ungroupedHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-chat-send=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-slash=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-mention=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-chat-new=""[^>]*disabled/);
+    assert.match(ungroupedHtml, /<button[^>]*data-session-chat-send-canvas=""[^>]*disabled/);
+
+    // 2. True global readOnly still blocks Session composer and Send button
+    useWorkbench.setState({ readOnly: true, ungroupedReadOnly: false });
+    const readOnlyHtml = renderLive(chatEl);
+    assert.match(readOnlyHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/);
+    assert.match(readOnlyHtml, /<button[^>]*data-session-chat-send=""[^>]*disabled/);
+
+    // 3. Non-project read-only source ('corpus' / 'share') still blocks Session composer
+    for (const roSource of ['corpus', 'share'] as const) {
+      useWorkbench.setState({ readOnly: false, source: roSource, ungroupedReadOnly: false });
+      const roSourceHtml = renderLive(chatEl);
+      assert.match(roSourceHtml, /<textarea[^>]*data-session-chat-input=""[^>]*disabled/, `source=${roSource} must lock composer`);
+    }
+  } finally {
+    setSessionComposerDraft(wsId, sessId, prevDraft);
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0039 (#305): switching sessionModeSessionId within the same workspace cleanly exits stage fullscreen and restores grid focus', async () => {
+  const { defaultStageFullscreenStore, workbenchPanelCoordinator } = await import('./isolated-panel-coordinator.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const wsId = 'ws-fs-switch-305';
+  const prevWb = useWorkbench.getState();
+  try {
+    useSessionStageStore.getState().reset();
+    defaultStageFullscreenStore.reset();
+    useWorkbench.setState({
+      ready: true,
+      route: 'session',
+      readOnly: false,
+      source: 'project',
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: 'sess-fs-1',
+    });
+    useSessionStageStore.getState().seedCards(wsId, [{
+      id: 'card-fs-305',
+      viewId: 'card-fs-305',
+      kind: 'artifact',
+      title: '全屏测试视图',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'summary', markdown: '测试内容' }],
+    }]);
+
+    // Enter fullscreen from grid mode (focusedReportId === null)
+    const entered = workbenchPanelCoordinator.enterStageFullscreen(wsId, { reportId: 'card-fs-305' });
+    assert.equal(entered, true);
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, true);
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'card-fs-305');
+
+    // No-op re-selecting the same session keeps fullscreen active
+    useWorkbench.getState().setSessionModeSession('sess-fs-1');
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, true);
+
+    // Switching to a different session inside the same workspace exits fullscreen & restores grid (null)
+    useWorkbench.getState().setSessionModeSession('sess-fs-2');
+    assert.equal(defaultStageFullscreenStore.getSnapshot().active, false);
+    assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
+  } finally {
+    defaultStageFullscreenStore.reset();
+    useSessionStageStore.getState().reset();
+    useWorkbench.setState(prevWb);
+  }
 });

@@ -102,7 +102,6 @@ test('regression: startBranchSendQueue evicts stale waiting views keyed by JSON 
     projectId: activeProjectId,
     projectName: 'Eviction Regression',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: decodeGraph({

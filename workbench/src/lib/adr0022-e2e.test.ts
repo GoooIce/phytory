@@ -9,10 +9,10 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   buildIsolatedPanelInitPayload,
-  createPresentationModeStore,
+  createStageFullscreenStore,
   createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
-  handleStagePresentationKeyDown,
+  handleStageFullscreenKeyDown,
   workbenchPanelCoordinator,
   type IsolatedPanelMessageContext,
 } from './isolated-panel-coordinator.ts';
@@ -22,7 +22,6 @@ import { emptyHistory } from './history.ts';
 import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
 import { createSessionTurnRegistry } from './session-turn-registry.ts';
 import {
-  replayNodeViewInPresentationMode,
   replayNodeViewInSessionMode,
   resolveNodeReplayContext,
   sendReportCardToCanvas,
@@ -64,7 +63,7 @@ const INLINE_PANEL_BRIDGE_JS = `
   });
   window.addEventListener('keydown', function (ev) {
     if (!ev || ev.defaultPrevented || ev.isComposing) return;
-    if (ev.key === 'Escape' && state.payload && state.payload.presentationMode) {
+    if (ev.key === 'Escape' && state.payload && state.payload.fullscreenMode) {
       ev.preventDefault();
       window.parent.postMessage({
         type: 'phytory:stage-presentation',
@@ -104,11 +103,11 @@ const INLINE_PANEL_JS = `
     var bases = p.assetBases || {};
     if (byId('meta-panel-id')) byId('meta-panel-id').textContent = String(msg.panelId || '');
     if (byId('meta-workspace-id')) byId('meta-workspace-id').textContent = String(p.workspaceId || '');
-    if (byId('meta-presentation-mode')) byId('meta-presentation-mode').textContent = String(Boolean(p.presentationMode));
+    if (byId('meta-presentation-mode')) byId('meta-presentation-mode').textContent = String(Boolean(p.fullscreenMode));
     if (byId('meta-base-workspace')) byId('meta-base-workspace').textContent = String(bases.workspace || '');
     if (byId('meta-base-artifact')) byId('meta-base-artifact').textContent = String(bases.artifact || '');
     if (byId('presentation-badge')) {
-      byId('presentation-badge').textContent = p.presentationMode ? '演示态已开启' : '';
+      byId('presentation-badge').textContent = p.fullscreenMode ? '全屏已开启' : '';
     }
   });
   bridge.onThemeChanged(function (theme) {
@@ -200,7 +199,8 @@ interface Adr0022UiHarness {
     menuMutableHtml: string;
     menuReadOnlyHtml: string;
     sessionGridHtml: string;
-    sessionPresentationHtml: string;
+    sessionReplayedHtml: string;
+    sessionFullscreenHtml: string;
     sessionAfterExitHtml: string;
     sessionChatShellHtml: string;
   }>;
@@ -341,7 +341,6 @@ const harnessPromise = (async () => {
             edges: [],
             history: emptyHistory(),
             readOnly: false,
-            recordPresentation: false,
             switchingProject: false,
           });
 
@@ -414,18 +413,25 @@ const harnessPromise = (async () => {
             React.createElement(SessionModeRoute),
           ));
 
-          // One-click View Replay directly into Presentation Mode from frozen Canvas node
+          // One-click View Replay restores exact focused card in Session Mode (no presentation mode)
           useWorkbench.getState().enterCanvasMode();
           await replayNodeViewInSessionMode(composedNode.id, {
             refresh: false,
-            presentationMode: true,
           });
-          const sessionPresentationHtml = withStoreSsrSync(() => renderToStaticMarkup(
+          const sessionReplayedHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionModeRoute),
           ));
 
-          // Exit Presentation Mode -> restores 3-pane layout keeping focused card & draft
-          workbenchPanelCoordinator.exitPresentation();
+          // Enter Stage Fullscreen directly -> hides sidebar/chat chrome cleanly, preserves mounted iframe
+          workbenchPanelCoordinator.enterStageFullscreen(wsId, {
+            reportId: smokeCard.id,
+          });
+          const sessionFullscreenHtml = withStoreSsrSync(() => renderToStaticMarkup(
+            React.createElement(SessionModeRoute),
+          ));
+
+          // Exit Stage Fullscreen -> restores 3-pane layout keeping focused card & draft
+          workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
           const sessionAfterExitHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionModeRoute),
           ));
@@ -458,7 +464,8 @@ const harnessPromise = (async () => {
             menuMutableHtml,
             menuReadOnlyHtml,
             sessionGridHtml,
-            sessionPresentationHtml,
+            sessionReplayedHtml,
+            sessionFullscreenHtml,
             sessionAfterExitHtml,
             sessionChatShellHtml,
           };
@@ -481,8 +488,8 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
 
   const wsId = 'ws-smoke-e2e';
   const stageStore = createSessionStageStore();
-  const presentationStore = createPresentationModeStore();
-  const coordinator = createWorkbenchPanelCoordinator({ stageStore, presentationStore });
+  const fullscreenStore = createStageFullscreenStore();
+  const coordinator = createWorkbenchPanelCoordinator({ stageStore, fullscreenStore });
   const smokeCard = makeSmokePanelCard();
   stageStore.getState().seedCards(wsId, [smokeCard]);
   stageStore.getState().seedStageState(wsId, {
@@ -573,7 +580,7 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
       sharedFilters: slice.sharedFilters,
       focusedEntity: slice.focusedEntity,
       focused: slice.focusedReportId === smokeCard.id,
-      presentationMode: presentationStore.getSnapshot().active,
+      fullscreenMode: fullscreenStore.getSnapshot().active,
       workspaceId: wsId,
       isolatedPanelUrl: smokeCard.isolatedPanelUrl,
     });
@@ -687,7 +694,7 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
   iframeWindowProxy.dispatchWindowEvent('message', {
     source: { spoofed: true },
     origin: 'https://evil.example',
-    data: { type: 'phytory:panel-init', panelId: 'hijacked', payload: { presentationMode: true } },
+    data: { type: 'phytory:panel-init', panelId: 'hijacked', payload: { fullscreenMode: true } },
   });
   assert.equal(elements.get('meta-panel-id')?.textContent, 'smoke-stage-panel');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
@@ -718,14 +725,14 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
   );
   assert.match(elements.get('asset-result')?.textContent ?? '', /HTTP 200.*application\/json/);
 
-  // Toggle presentation mode from inside panel -> updates unified presentation state & reflects back via panel-init
+  // Legacy phytory:stage-presentation bridge event maps onto Stage Fullscreen (notice ignored)
   elements.get('btn-toggle-presentation')?.click();
-  assert.equal(presentationStore.getSnapshot().active, true);
-  assert.equal(presentationStore.getSnapshot().notice, '演示态 · 烟测微面板仅供展示参考');
+  assert.equal(fullscreenStore.getSnapshot().active, true);
+  assert.equal('notice' in fullscreenStore.getSnapshot(), false);
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'true');
-  assert.match(elements.get('presentation-badge')?.textContent ?? '', /演示态/);
+  assert.match(elements.get('presentation-badge')?.textContent ?? '', /全屏/);
 
-  // Escape key inside sandboxed iframe forwards phytory:stage-presentation active:false and preserves focusedReportId
+  // Escape key inside sandboxed iframe forwards phytory:stage-presentation active:false and restores pre-entry grid mode
   let escPrevented = false;
   iframeWindowProxy.dispatchWindowEvent('keydown', {
     key: 'Escape',
@@ -737,9 +744,8 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
     preventDefault: () => { escPrevented = true; },
   });
   assert.equal(escPrevented, true);
-  assert.equal(presentationStore.getSnapshot().active, false);
-  assert.equal(presentationStore.getSnapshot().notice, null);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
+  assert.equal(fullscreenStore.getSnapshot().active, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
 
   // Remaining read-only return buttons (stage-select, stage-cite, stage-send-canvas) also use targetOrigin '*'
@@ -758,7 +764,6 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -781,10 +786,9 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
   assert.equal(sentSnapshot.ok, true);
   assert.ok(sentSnapshot.nodeId);
   stageStore.getState().focusReport(wsId, null);
-  const replayedFromPanelSnapshot = await replayNodeViewInPresentationMode(sentSnapshot.nodeId, {
+  const replayedFromPanelSnapshot = await replayNodeViewInSessionMode(sentSnapshot.nodeId, {
     refresh: false,
     stageStore,
-    presentationStore,
   });
   assert.equal(replayedFromPanelSnapshot.ok, true);
   assert.equal(
@@ -792,10 +796,10 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
     'smoke-stage-panel',
     'View Replay of snapshot emitted by smoke panel must focus exact reportPreset id "smoke-stage-panel"',
   );
-  presentationStore.exit();
+  fullscreenStore.reset();
 });
 
-test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay enters Presentation Mode, coordinates outer sidebar bridge, exits via Escape, and keeps Canvas snapshot immutable', async () => {
+test('ADR-0022/0039 E2E (2): Frozen Canvas Composed View Node View Replay opens normal Session Mode, Stage Fullscreen coordinates sidebar bridge and Escape restores grid, Canvas snapshot stays immutable', async () => {
   const wsId = 'ws-replay-present';
   const stageStore = useSessionStageStore;
   stageStore.getState().reset();
@@ -823,7 +827,6 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -867,36 +870,33 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
 
   const modeSnapshots: boolean[] = [];
   const unsubscribe = subscribeWorkbenchMode(() => {
-    modeSnapshots.push(readWorkbenchMode().stagePresentation);
+    modeSnapshots.push(readWorkbenchMode().stageFullscreen);
   });
 
   try {
-    // One-click View Replay directly into Presentation Mode
-    const replayed = await replayNodeViewInPresentationMode(canvasNode.id, {
+    // Standard View Replay keeps normal 3-pane Session Mode
+    const replayed = await replayNodeViewInSessionMode(canvasNode.id, {
       refresh: false,
-      presentationNotice: '演示态 · 快照回放展示',
       stageStore,
     });
     assert.equal(replayed.ok, true);
-    assert.equal(replayed.presentationMode, true);
     assert.equal(replayed.workspaceId, wsId);
     assert.equal(replayed.sessionId, 'sess-replay-1');
-
-    // Session Mode active, Presentation Mode active, outer sidebar bridge notified
     assert.equal(useWorkbench.getState().route, 'session');
-    assert.equal(useWorkbench.getState().recordPresentation, false, 'Canvas read-only presentation must stay false');
+    assert.equal(workbenchPanelCoordinator.getFullscreenState().active, false);
+
     const sliceAfter = stageStore.getState().getWorkspaceSlice(wsId);
-    const presentationAfter = workbenchPanelCoordinator.getPresentationState();
-    assert.equal(presentationAfter.active, true);
-    assert.equal(presentationAfter.notice, '演示态 · 快照回放展示');
     assert.equal(sliceAfter.focusedReportId, 'smoke-stage-panel');
     assert.deepEqual(sliceAfter.sharedFilters, { region: 'R1' });
     assert.equal(sliceAfter.focusedEntity?.value, 'SMOKE-01');
-    assert.equal(readWorkbenchMode().stagePresentation, true);
-    assert.ok(modeSnapshots.includes(true), 'sidebar-bridge must notify stagePresentation=true');
 
-    // Escape exits Presentation Mode & restores sidebar bridge while preserving focusedReportId
-    const exited = handleStagePresentationKeyDown(
+    // Stage Fullscreen from focused view notifies sidebar-bridge and restores focused card on Escape
+    assert.equal(workbenchPanelCoordinator.enterStageFullscreen(wsId, { reportId: 'smoke-stage-panel' }), true);
+    assert.equal(workbenchPanelCoordinator.getFullscreenState().active, true);
+    assert.equal(readWorkbenchMode().stageFullscreen, true);
+    assert.ok(modeSnapshots.includes(true), 'sidebar-bridge must notify stageFullscreen=true');
+
+    const exited = handleStageFullscreenKeyDown(
       {
         key: 'Escape',
         defaultPrevented: false,
@@ -906,22 +906,12 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
         target: null,
         preventDefault: () => {},
       },
-      () => workbenchPanelCoordinator.exitPresentation(),
+      () => workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false }),
     );
     assert.equal(exited, true);
-    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
+    assert.equal(workbenchPanelCoordinator.getFullscreenState().active, false);
     assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
-    assert.equal(readWorkbenchMode().stagePresentation, false);
-
-    // Standard View Replay (without presentationMode) keeps 3-pane Session Mode (presentationMode: false)
-    useWorkbench.getState().enterCanvasMode();
-    const standardReplay = await replayNodeViewInSessionMode(canvasNode.id, {
-      refresh: false,
-      stageStore,
-    });
-    assert.equal(standardReplay.ok, true);
-    assert.equal(standardReplay.presentationMode, false);
-    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
+    assert.equal(readWorkbenchMode().stageFullscreen, false);
 
     // Original Canvas snapshot node, selection, and viewport remain strictly immutable
     const nodeAfter = useWorkbench.getState().nodes.find((n) => n.id === canvasNode.id)!;
@@ -929,11 +919,9 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     assert.equal(useWorkbench.getState().selectedId, canvasNode.id);
     assert.deepEqual(useWorkbench.getState().viewport, viewportBefore);
 
-    // Guard states fail closed for presentation replay as well
+    // Guard states fail closed for View Replay
     useWorkbench.setState({ readOnly: true });
-    assert.equal((await replayNodeViewInPresentationMode(canvasNode.id, { stageStore })).reason, 'read-only');
-    useWorkbench.setState({ readOnly: false, recordPresentation: true });
-    assert.equal((await replayNodeViewInPresentationMode(canvasNode.id, { stageStore })).reason, 'presentation');
+    assert.equal((await replayNodeViewInSessionMode(canvasNode.id, { stageStore })).reason, 'read-only');
   } finally {
     unsubscribe();
     stageStore.getState().reset();
@@ -1003,7 +991,7 @@ test('ADR-0034 Clauses 2 & 5 × ADR-0022 E2E (3): built-in preset dispatches fre
   }
 });
 
-test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation buttons in Drawer & ContextMenu, zero WebGL on Canvas card, wired assetBases in Report Stage, Presentation Mode non-unmount, and zero pre-send redaction chrome in SessionChatPane', async () => {
+test('ADR-0022/0039 E2E (4): Cross-pillar UI keeps View Replay intact, omits Replay-in-Presentation, wires assetBases, preserves iframe in Stage Fullscreen, and omits pre-send redaction chrome', async () => {
   const harness = await harnessPromise;
   const out = await harness.runCrossPillarUiSuite();
 
@@ -1014,12 +1002,12 @@ test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation butt
     /data-drawer-replay-presentation|data-context-replay-presentation|data-drawer-replay-view|data-context-replay-view/,
   );
 
-  // 2. CanvasRightDrawer & NodeContextMenu expose one-click「视角回放并进入演示态」only when mutable
+  // 2. CanvasRightDrawer & NodeContextMenu keep normal View Replay and omit retired「视角回放并进入演示态」
   assert.match(out.drawerMutableHtml, /data-drawer-replay-view=""[^>]*>在会话模式恢复此视角<\/button>/);
-  assert.match(out.drawerMutableHtml, /data-drawer-replay-presentation=""[^>]*>视角回放并进入演示态<\/button>/);
+  assert.doesNotMatch(out.drawerMutableHtml, /data-drawer-replay-presentation|视角回放并进入演示态/);
   assert.doesNotMatch(out.drawerReadOnlyHtml, /data-drawer-replay-presentation/);
   assert.match(out.menuMutableHtml, /data-context-replay-view=""[^>]*>.*在会话模式恢复此视角/);
-  assert.match(out.menuMutableHtml, /data-context-replay-presentation=""[^>]*>.*视角回放并进入演示态/);
+  assert.doesNotMatch(out.menuMutableHtml, /data-context-replay-presentation|视角回放并进入演示态/);
   assert.doesNotMatch(out.menuReadOnlyHtml, /data-context-replay-presentation/);
 
   // 3. ReportStageCard & ReportFocusedView wire workspaceId & assetBases into IsolatedDomainPanel
@@ -1027,18 +1015,23 @@ test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation butt
   assert.match(out.sessionGridHtml, /data-isolated-has-asset-bases="true"/);
   assert.match(out.sessionGridHtml, /data-isolated-workspace-id="ws-smoke-e2e"/);
 
-  // 4. Presentation Mode keeps IsolatedDomainPanel & SessionChatPane mounted while rendering presentation bar
-  assert.match(out.sessionPresentationHtml, /data-stage-presentation="on"/);
-  assert.match(out.sessionPresentationHtml, /data-stage-presentation-bar=""/);
-  assert.match(out.sessionPresentationHtml, /data-stage-presentation-exit=""/);
-  assert.match(out.sessionPresentationHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
-  assert.match(out.sessionPresentationHtml, /data-isolated-has-asset-bases="true"/);
-  assert.match(out.sessionPresentationHtml, /data-isolated-workspace-id="ws-smoke-e2e"/);
-  assert.match(out.sessionPresentationHtml, /sandbox="allow-scripts"/);
-  assert.match(out.sessionPresentationHtml, /保留中的草稿文本/, 'SessionChatPane must stay mounted with draft preserved');
+  // 3b. Standard View Replay stays in normal 3-pane Session Mode
+  assert.match(out.sessionReplayedHtml, /data-stage-fullscreen="off"/);
+  assert.match(out.sessionReplayedHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
 
-  // 5. After exiting Presentation Mode, 3-pane layout restores while preserving focused isolated panel & draft
-  assert.match(out.sessionAfterExitHtml, /data-stage-presentation="off"/);
+  // 4. Stage Fullscreen keeps IsolatedDomainPanel & SessionChatPane mounted while rendering minimal exit bar
+  assert.match(out.sessionFullscreenHtml, /data-stage-fullscreen="on"/);
+  assert.match(out.sessionFullscreenHtml, /data-stage-fullscreen-bar=""/);
+  assert.match(out.sessionFullscreenHtml, /data-stage-fullscreen-exit=""/);
+  assert.doesNotMatch(out.sessionFullscreenHtml, /data-stage-presentation|演示态|导出受众摘要/);
+  assert.match(out.sessionFullscreenHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
+  assert.match(out.sessionFullscreenHtml, /data-isolated-has-asset-bases="true"/);
+  assert.match(out.sessionFullscreenHtml, /data-isolated-workspace-id="ws-smoke-e2e"/);
+  assert.match(out.sessionFullscreenHtml, /sandbox="allow-scripts"/);
+  assert.match(out.sessionFullscreenHtml, /保留中的草稿文本/, 'SessionChatPane must stay mounted with draft preserved');
+
+  // 5. After exiting Stage Fullscreen, 3-pane layout restores while preserving focused isolated panel & draft
+  assert.match(out.sessionAfterExitHtml, /data-stage-fullscreen="off"/);
   assert.match(out.sessionAfterExitHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
   assert.match(out.sessionAfterExitHtml, /保留中的草稿文本/);
 

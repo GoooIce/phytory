@@ -823,7 +823,7 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   );
 });
 
-test('desktop main T2 menu integration: dispatches undo/redo/quick-search/toggle-sidebar/fit-view/presentation and updates dynamic view states', async (t) => {
+test('desktop main T2 menu integration: dispatches undo/redo/quick-search/toggle-sidebar/fit-view and omits retired toggle-presentation (ADR-0039)', async (t) => {
   const fixture = await electronShellFixture(t, { osLocale: 'zh-CN', platform: 'darwin' });
   await fixture.start();
   assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
@@ -839,12 +839,11 @@ test('desktop main T2 menu integration: dispatches undo/redo/quick-search/toggle
   assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, canvasState), true);
   assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-sidebar').enabled, true);
   assert.equal(findMenuItemById(fixture.latestMenu, 'fit-canvas-view').enabled, true);
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').label, '画布只读展示');
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').checked, false);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation'), null);
 
   // Clicking Edit + View T2 items emits exact allowlisted command IDs
   fixture.sentEvents.length = 0;
-  for (const id of ['undo', 'redo', 'quick-search', 'toggle-sidebar', 'fit-canvas-view', 'toggle-presentation']) {
+  for (const id of ['undo', 'redo', 'quick-search', 'toggle-sidebar', 'fit-canvas-view']) {
     findMenuItemById(fixture.latestMenu, id).click();
   }
   assert.deepEqual(
@@ -855,38 +854,21 @@ test('desktop main T2 menu integration: dispatches undo/redo/quick-search/toggle
       { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'quick-search' },
       { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'toggle-sidebar' },
       { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'fit-canvas-view' },
-      { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'toggle-presentation' },
     ],
   );
 
-  // Entering Canvas Read-Only Presentation disables Toggle Left Sidebar and checks presentation slot
-  assert.equal(
-    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
-      ...canvasState,
-      recordPresentation: true,
-      canWriteCanvas: false,
-    }),
-    true,
-  );
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-sidebar').enabled, false);
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').label, '画布只读展示');
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').checked, true);
-
-  // Switching to Session Mode + Stage Presentation updates label to 退出演示态 and disables Fit View & Toggle Left Sidebar
+  // Switching to Session Mode disables Fit View while keeping Toggle Left Sidebar enabled
   assert.equal(
     await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
       ...canvasState,
       route: 'session',
-      recordPresentation: false,
-      stagePresentation: true,
       canWriteCanvas: false,
     }),
     true,
   );
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-sidebar').enabled, false);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-sidebar').enabled, true);
   assert.equal(findMenuItemById(fixture.latestMenu, 'fit-canvas-view').enabled, false);
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').label, '退出演示态');
-  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').checked, true);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation'), null);
 });
 
 async function waitFor(predicate, timeoutMs = 2000) {

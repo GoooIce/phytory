@@ -647,7 +647,6 @@ test('SSR parity: SessionChatPane & ResearchCanvasDraftInput share grouped `/` p
             ready: true,
             source: 'project',
             readOnly: false,
-            recordPresentation: false,
             switchingProject: false,
             locale: 'zh',
             projectId: 'proj-parity',

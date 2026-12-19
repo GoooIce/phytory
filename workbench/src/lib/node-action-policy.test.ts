@@ -302,39 +302,36 @@ function makeFixtureByKind(archived: boolean): Record<string, { node: WorkbenchN
   };
 }
 
-test('policy matrix blocks every mutating and host-triggering capability under readOnly, presentation, switchingProject, or archived while preserving inspection and unarchive/delete rules', () => {
-  const modeMatrix: Array<{ readOnly: boolean; presentation: boolean; switchingProject: boolean; archived: boolean }> = [];
+test('policy matrix blocks every mutating and host-triggering capability under readOnly, switchingProject, or archived while preserving inspection and unarchive/delete rules', () => {
+  const modeMatrix: Array<{ readOnly: boolean; switchingProject: boolean; archived: boolean }> = [];
   for (const readOnly of [false, true]) {
-    for (const presentation of [false, true]) {
-      for (const switchingProject of [false, true]) {
-        for (const archived of [false, true]) {
-          modeMatrix.push({ readOnly, presentation, switchingProject, archived });
-        }
+    for (const switchingProject of [false, true]) {
+      for (const archived of [false, true]) {
+        modeMatrix.push({ readOnly, switchingProject, archived });
       }
     }
   }
 
   for (const mode of modeMatrix) {
     const fixtures = makeFixtureByKind(mode.archived);
-    const canvasReadOnly = mode.readOnly || mode.presentation || mode.switchingProject;
+    const canvasReadOnly = mode.readOnly || mode.switchingProject;
 
     for (const [label, fixture] of Object.entries(fixtures)) {
       const caps = resolveNodeActionCapabilities(fixture.node, {
         ...fixture.ctx,
         readOnly: mode.readOnly,
-        presentation: mode.presentation,
         switchingProject: mode.switchingProject,
       });
 
       assert.equal(caps.canvasReadOnly, canvasReadOnly, `${label} canvasReadOnly mismatch`);
       assert.equal(caps.isArchived, mode.archived, `${label} isArchived mismatch`);
 
-      // Inspection controls remain available across readOnly / presentation / archived.
+      // Inspection controls remain available across readOnly / archived.
       assert.equal(caps.canFocus, true, `${label} canFocus should stay true`);
       assert.equal(caps.canCopyContent, true, `${label} canCopyContent should stay true`);
 
       // Archive toggle and deletion are allowed on writable canvases (including archived nodes)
-      // and blocked on readOnly / presentation canvases.
+      // and blocked on readOnly canvases.
       assert.equal(caps.canToggleArchive, !canvasReadOnly, `${label} canToggleArchive mismatch`);
       assert.equal(caps.canDelete, !canvasReadOnly, `${label} canDelete mismatch`);
 
@@ -357,7 +354,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const completed = resolveNodeActionCapabilities(fixtures.thoughtCompleted.node, {
     ...fixtures.thoughtCompleted.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(completed.canBranchFollowUp, true);
   assert.equal(completed.canComparativeReplay, true);
@@ -379,7 +375,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const completedReadOnly = resolveNodeActionCapabilities(fixtures.thoughtCompleted.node, {
     ...fixtures.thoughtCompleted.ctx,
     readOnly: true,
-    presentation: false,
   });
   assert.equal(completedReadOnly.canLocateLinkedChartViewer, true);
   assert.equal(completedReadOnly.canExtractCharts, false);
@@ -388,7 +383,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const running = resolveNodeActionCapabilities(fixtures.thoughtRunning.node, {
     ...fixtures.thoughtRunning.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(running.canSyncDshTurn, true);
   assert.equal(running.canCancelDshTurn, true);
@@ -397,7 +391,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const errThought = resolveNodeActionCapabilities(fixtures.thoughtError.node, {
     ...fixtures.thoughtError.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(errThought.canSyncDshTurn, true);
   assert.equal(errThought.canCancelDshTurn, false);
@@ -405,7 +398,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const triage = resolveNodeActionCapabilities(fixtures.workItemTriage.node, {
     ...fixtures.workItemTriage.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(triage.canEditWorkItem, true);
   assert.equal(triage.canConvertTriageToDiagnostic, true);
@@ -417,7 +409,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const composed = resolveNodeActionCapabilities(fixtures.composedView.node, {
     ...fixtures.composedView.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(composed.canOpenComposedViewDrawer, true);
   assert.equal(composed.canOpenDetails, false);
@@ -429,7 +420,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const note = resolveNodeActionCapabilities(fixtures.stickyNote.node, {
     ...fixtures.stickyNote.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(note.canEditStickyNote, true);
   assert.equal(note.canBranchFollowUp, true);
@@ -440,7 +430,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const chartExcerpt = resolveNodeActionCapabilities(fixtures.chartExcerpt.node, {
     ...fixtures.chartExcerpt.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(chartExcerpt.canEditStickyNote, false);
   assert.equal(chartExcerpt.canExtractCharts, false);
@@ -452,7 +441,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const importedFile = resolveNodeActionCapabilities(fixtures.fileImported.node, {
     ...fixtures.fileImported.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(importedFile.canOpenSourceReader, true);
   assert.equal(importedFile.canToggleCollapse, false);
@@ -467,7 +455,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const folder = resolveNodeActionCapabilities(fixtures.fileFolder.node, {
     ...fixtures.fileFolder.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(folder.canDetachFolderEntry, true);
   assert.equal(folder.canReplaceSourceCopy, false);
@@ -476,7 +463,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   const frame = resolveNodeActionCapabilities(fixtures.frameNode.node, {
     ...fixtures.frameNode.ctx,
     readOnly: false,
-    presentation: false,
   });
   assert.equal(frame.canToggleCollapse, false);
   assert.equal(frame.canBranchFollowUp, false);
@@ -497,7 +483,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   });
   const regionFrameCaps = resolveNodeActionCapabilities(regionFrameNode, {
     readOnly: false,
-    presentation: false,
     projectId: 'proj-1',
   });
   assert.equal(regionFrameCaps.canEditFrameTitle, false);
@@ -523,7 +508,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
 
   const staticComposed = resolveNodeActionCapabilities(fixtures.composedView.node, {
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: null,
     workspaceId: 'ws-1',
@@ -546,7 +530,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
 
   const liveNullProject = resolveNodeActionCapabilities(liveComposedNode, {
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: null,
     workspaceId: 'ws-1',
@@ -556,7 +539,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
 
   const liveOtherProject = resolveNodeActionCapabilities(liveComposedNode, {
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: 'proj-other',
     workspaceId: 'ws-1',
@@ -566,7 +548,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
 
   const liveMatchingProject = resolveNodeActionCapabilities(liveComposedNode, {
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: 'proj-1',
     workspaceId: 'ws-1',
@@ -577,7 +558,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
   const importedFileNullProject = resolveNodeActionCapabilities(fixtures.fileImported.node, {
     ...fixtures.fileImported.ctx,
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: null,
   });
@@ -589,7 +569,6 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
   const folderNullProject = resolveNodeActionCapabilities(fixtures.fileFolder.node, {
     ...fixtures.fileFolder.ctx,
     readOnly: false,
-    presentation: false,
     switchingProject: false,
     projectId: null,
   });
@@ -599,17 +578,16 @@ test('projectId: null blocks live composed-view edits and project-scoped source 
   assert.equal(folderNullProject.canEditWorkspacePath, true);
 });
 
-test('read-only inspection capabilities stay preserved across readOnly, presentation, switchingProject, and archived', () => {
-  const gatedContexts: Array<Pick<NodeActionPolicyContext, 'readOnly' | 'presentation' | 'switchingProject'>> = [
-    { readOnly: true, presentation: false, switchingProject: false },
-    { readOnly: false, presentation: true, switchingProject: false },
-    { readOnly: false, presentation: false, switchingProject: true },
+test('read-only inspection capabilities stay preserved across readOnly, switchingProject, and archived', () => {
+  const gatedContexts: Array<Pick<NodeActionPolicyContext, 'readOnly' | 'switchingProject'>> = [
+    { readOnly: true, switchingProject: false },
+    { readOnly: false, switchingProject: true },
   ];
 
   for (const archived of [false, true]) {
     const fixtures = makeFixtureByKind(archived);
-    for (const ctx of [...gatedContexts, { readOnly: false, presentation: false, switchingProject: false }]) {
-      if (!ctx.readOnly && !ctx.presentation && !ctx.switchingProject && !archived) continue;
+    for (const ctx of [...gatedContexts, { readOnly: false, switchingProject: false }]) {
+      if (!ctx.readOnly && !ctx.switchingProject && !archived) continue;
 
       const completed = resolveNodeActionCapabilities(fixtures.thoughtCompleted.node, {
         ...fixtures.thoughtCompleted.ctx,
@@ -908,7 +886,6 @@ test('useNodeCapabilities and resolveNodeCapabilitiesFromState derive capabiliti
   assert.equal(
     resolveNodeCapabilitiesFromState(null, {
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'project',
@@ -922,7 +899,6 @@ test('useNodeCapabilities and resolveNodeCapabilitiesFromState derive capabiliti
     fixtures.fileImported.node,
     {
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       source: 'corpus',
@@ -959,7 +935,6 @@ test('useNodeCapabilities and resolveNodeCapabilitiesFromState derive capabiliti
       projectId: 'proj-1',
       phytoryWorkspaceId: 'ws-1',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       nodes: [fixtures.thoughtCompleted.node, fixtures.fileImported.node],
@@ -979,15 +954,14 @@ test('useNodeCapabilities and resolveNodeCapabilitiesFromState derive capabiliti
       source: 'project',
       projectId: 'proj-1',
       phytoryWorkspaceId: 'ws-1',
-      readOnly: false,
-      recordPresentation: true,
+      readOnly: true,
       switchingProject: false,
       projectRecovery: null,
       nodes: [fixtures.thoughtCompleted.node, fixtures.fileImported.node],
       edges: [],
     });
-    const htmlPresentation = renderToStaticMarkup(React.createElement(CapabilityProbe));
-    assert.match(htmlPresentation, /data-can-mutate="false"/);
+    const htmlReadOnly = renderToStaticMarkup(React.createElement(CapabilityProbe));
+    assert.match(htmlReadOnly, /data-can-mutate="false"/);
     assert.equal(capturedThought!.canMutateNode, false);
     assert.equal(capturedThought!.canOpenDetails, true);
   } finally {

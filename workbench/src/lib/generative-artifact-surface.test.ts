@@ -166,7 +166,7 @@ const harnessPromise = (async () => {
                 initialInspection: cleanInspection,
                 onPinToStage: () => {},
                 onSendToCanvas: () => {},
-                onTogglePresentation: () => {},
+                onToggleFullscreen: () => {},
               }),
             );
 
@@ -393,7 +393,7 @@ const harnessPromise = (async () => {
                 activeFilters: {},
                 selectedRows: [],
                 workspaceId: 'ws-int-1',
-                presentationMode: false,
+                fullscreenMode: false,
                 locale: 'zh',
                 onBack: () => {},
                 onCite: () => {},
@@ -529,7 +529,6 @@ const harnessPromise = (async () => {
               ready: true,
               source: 'project',
               readOnly: false,
-              recordPresentation: false,
               switchingProject: false,
               locale: 'zh',
               projectId: 'proj-fs-parity',
@@ -903,15 +902,16 @@ test('GenerativeArtifactSurface renders single-layer host header chrome, sandbox
   const harness = await harnessPromise;
   const res = harness.runSurfaceScenarios();
 
-  // 1. Single-layer host header chrome owns Pin, Save View, Send to Canvas, Rollback, Presentation, and View Source
+  // 1. Single-layer host header chrome owns Pin, Save View, Send to Canvas, Rollback, Fullscreen View, and View Source
   assert.match(res.fullChromeCleanHtml, /data-generative-artifact-surface="vortex-sim"/);
   assert.match(res.fullChromeCleanHtml, /data-generative-artifact-header="single-layer"/);
   assert.match(res.fullChromeCleanHtml, /data-artifact-revision="2"/);
   assert.match(res.fullChromeCleanHtml, /data-artifact-pin-stage="vortex-sim"/);
-  assert.match(res.fullChromeCleanHtml, /data-artifact-save-view="vortex-sim"/);
+  assert.doesNotMatch(res.fullChromeCleanHtml, /data-artifact-save-view="vortex-sim"/);
   assert.match(res.fullChromeCleanHtml, /data-artifact-send-canvas="vortex-sim"/);
   assert.match(res.fullChromeCleanHtml, /data-artifact-rollback="vortex-sim"/);
-  assert.match(res.fullChromeCleanHtml, /data-artifact-presentation="vortex-sim"/);
+  assert.match(res.fullChromeCleanHtml, /data-artifact-fullscreen="vortex-sim"/);
+  assert.doesNotMatch(res.fullChromeCleanHtml, /data-artifact-presentation|进入演示态/);
   assert.match(res.fullChromeCleanHtml, /data-artifact-view-source="vortex-sim"/);
   assert.match(res.fullChromeCleanHtml, /sandbox="allow-scripts"/);
   assert.doesNotMatch(res.fullChromeCleanHtml, /allow-same-origin/);
@@ -928,9 +928,9 @@ test('GenerativeArtifactSurface renders single-layer host header chrome, sandbox
   assert.match(res.sourceViewOpenHtml, /app\.js/);
   assert.match(res.sourceViewOpenHtml, /const RE = 2400;/);
 
-  // 4. Unbound session sandbox shows temporary sandbox indicator and disables Save to Views (.phytory/views/)
+  // 4. Unbound session sandbox shows temporary sandbox indicator without retired save-view button
   assert.match(res.unboundSessionHtml, /data-artifact-session-sandbox="true"/);
-  assert.match(res.unboundSessionHtml, /data-artifact-save-view="pendulum-sim"[^>]*disabled/);
+  assert.doesNotMatch(res.unboundSessionHtml, /data-artifact-save-view="pendulum-sim"/);
 
   // 5. Compact 408px canvas card mode protects WebGL context budget (no auto-mounted iframe on board)
   assert.match(res.compactCanvasCardHtml, /data-artifact-chrome-mode="compact-canvas-card"/);
@@ -980,8 +980,7 @@ test('Cross-surface integration: SafeMarkdownView phytory-artifact fences, singl
   assert.equal((res.reportFocusedArtifactHtml.match(/<header\b/g) ?? []).length, 1);
   assert.doesNotMatch(res.reportFocusedArtifactHtml, /wb-gen-artifact-head/);
   assert.doesNotMatch(res.reportFocusedArtifactHtml, /data-generative-artifact-header=/);
-  assert.match(res.reportFocusedArtifactHtml, /data-artifact-save-view="flow-slice"/);
-  assert.match(res.reportFocusedArtifactHtml, /data-report-save-view="view-flow-slice"/);
+  assert.doesNotMatch(res.reportFocusedArtifactHtml, /data-artifact-save-view="flow-slice"|data-report-save-view="view-flow-slice"/);
   assert.match(res.reportFocusedArtifactHtml, /data-artifact-rollback="flow-slice"/);
   assert.match(res.reportFocusedArtifactHtml, /data-artifact-view-source="flow-slice"/);
   assert.match(res.reportFocusedArtifactHtml, /sandbox="allow-scripts"/);

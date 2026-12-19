@@ -40,7 +40,6 @@ export function snapshotStoreTurnContext(
     projectId: state.projectId,
     projectName: state.projectName,
     readOnly: state.readOnly,
-    recordPresentation: state.recordPresentation,
     switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
     nodes: state.nodes,

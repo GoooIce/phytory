@@ -6,16 +6,16 @@ import {
   buildIsolatedPanelInitMessage,
   buildIsolatedPanelStageActionMessage,
   buildIsolatedPanelThemeMessage,
-  createPresentationModeStore,
+  createStageFullscreenStore,
   createWorkbenchPanelCoordinator,
   decodePngDataUrlToBytes,
   exportIsolatedPanelPngDataUrl,
   formatIsolatedPanelCitationFollowupPrompt,
-  isPresentationActiveForContext,
+  isStageFullscreenActiveForContext,
   resolveSafeIsolatedPanelUrl,
   type IsolatedPanelBridgeWindow,
   type IsolatedPanelMessageEventLike,
-  type StagePresentationKeyEventLike,
+  type StageFullscreenKeyEventLike,
 } from './isolated-panel-coordinator.ts';
 import type {
   ReportFilterDef,
@@ -106,7 +106,6 @@ function seedRealWorkbench(overrides: Partial<Parameters<typeof resetWorkbenchSt
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -257,7 +256,7 @@ test('isolated-panel-coordinator: opaque origin pinning, bridge lifecycle stabil
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore,
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
       getRuntimeOriginCtor: () => FakeRuntimeOrigin,
       downloadPngBytes: (filename, bytes) => {
         downloads.push({ filename, bytes });
@@ -408,19 +407,19 @@ test('isolated-panel-coordinator: opaque origin pinning, bridge lifecycle stabil
   }
 });
 
-test('isolated-panel-coordinator: unified Presentation Mode state machine and modal-aware Escape gating against real stores', () => {
+test('isolated-panel-coordinator: Stage Fullscreen state machine restores grid vs focused mode and enforces modal-aware Escape gating', () => {
   seedRealWorkbench();
   try {
     const wsId = 'ws-coord-1';
     const stageStore = createSessionStageStore();
-    const presentationStore = createPresentationModeStore();
+    const fullscreenStore = createStageFullscreenStore();
     let openModalDialog = false;
-    const keyDownListeners = new Set<(event: StagePresentationKeyEventLike) => void>();
+    const keyDownListeners = new Set<(event: StageFullscreenKeyEventLike) => void>();
 
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore,
-      presentationStore,
+      fullscreenStore,
       addWindowKeyDownListener: (listener) => {
         keyDownListeners.add(listener);
         return () => {
@@ -431,40 +430,41 @@ test('isolated-panel-coordinator: unified Presentation Mode state machine and mo
     });
 
     let notifications = 0;
-    const off = coordinator.subscribePresentation(() => {
+    const off = coordinator.subscribeFullscreen(() => {
       notifications += 1;
     });
 
     // Referentially stable snapshot across reads
-    const s0 = coordinator.getPresentationState();
-    assert.strictEqual(coordinator.getPresentationState(), s0);
+    const s0 = coordinator.getFullscreenState();
+    assert.strictEqual(coordinator.getFullscreenState(), s0);
     assert.equal(s0.active, false);
 
-    // Empty stage guard refuses to enter Presentation Mode without explicit reportId
-    assert.equal(coordinator.enterStagePresentation(wsId), false);
-    assert.equal(coordinator.getPresentationState().active, false);
+    // Empty stage guard refuses to enter Stage Fullscreen without explicit reportId
+    assert.equal(coordinator.enterStageFullscreen(wsId), false);
+    assert.equal(coordinator.getFullscreenState().active, false);
     assert.equal(notifications, 0);
 
-    // Seeding cards lets stage enter Presentation Mode and auto-focus primary isolated panel over plain card
+    // Seeding cards lets stage enter Stage Fullscreen from grid (focusedReportId === null)
+    // and auto-focus primary isolated panel over plain card
     stageStore.getState().seedCards(wsId, [SECONDARY_CARD, PANEL_CARD]);
-    assert.equal(coordinator.enterStagePresentation(wsId, { notice: '演示态 · 仅用于结构展示' }), true);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
+    assert.equal(coordinator.enterStageFullscreen(wsId), true);
     assert.equal(notifications, 1);
-    const s1 = coordinator.getPresentationState();
+    const s1 = coordinator.getFullscreenState();
     assert.equal(s1.active, true);
-    assert.equal(s1.kind, 'stage');
     assert.equal(s1.workspaceKey, stageWorkspaceKey(wsId));
     assert.equal(s1.reportId, PANEL_CARD.id);
-    assert.equal(s1.notice, '演示态 · 仅用于结构展示');
+    assert.equal(s1.previousFocusedReportId, null);
     assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, PANEL_CARD.id);
-    assert.equal(isPresentationActiveForContext(s1, { route: 'session', workspaceId: wsId }), true);
-    assert.equal(isPresentationActiveForContext(s1, { route: 'session', workspaceId: 'ws-other' }), false);
-    assert.equal(isPresentationActiveForContext(s1, { route: 'canvas', workspaceId: wsId }), false);
+    assert.equal(isStageFullscreenActiveForContext(s1, { route: 'session', workspaceId: wsId }), true);
+    assert.equal(isStageFullscreenActiveForContext(s1, { route: 'session', workspaceId: 'ws-other' }), false);
+    assert.equal(isStageFullscreenActiveForContext(s1, { route: 'canvas', workspaceId: wsId }), false);
 
     // Escape listener respects open modal dialog and open <details> before exiting
-    const disposeEsc = coordinator.attachPresentationEscapeListener();
-    const fireKey = (partial: Partial<StagePresentationKeyEventLike>) => {
+    const disposeEsc = coordinator.attachFullscreenEscapeListener();
+    const fireKey = (partial: Partial<StageFullscreenKeyEventLike>) => {
       let prevented = false;
-      const ev: StagePresentationKeyEventLike = {
+      const ev: StageFullscreenKeyEventLike = {
         key: 'Escape',
         defaultPrevented: false,
         isComposing: false,
@@ -479,41 +479,47 @@ test('isolated-panel-coordinator: unified Presentation Mode state machine and mo
       return { prevented };
     };
 
-    // Modal open -> Escape does NOT exit Presentation Mode and does NOT call preventDefault
+    // Modal open -> Escape does NOT exit Stage Fullscreen and does NOT call preventDefault
     openModalDialog = true;
     const modalEsc = fireKey({});
     assert.equal(modalEsc.prevented, false);
-    assert.equal(coordinator.getPresentationState().active, true);
+    assert.equal(coordinator.getFullscreenState().active, true);
 
-    // Open <details> -> first Escape closes <details> only without exiting Presentation Mode
+    // Open <details> -> first Escape closes <details> only without exiting Stage Fullscreen
     openModalDialog = false;
     const fakeDetails = { tagName: 'DETAILS', open: true };
     const detailsEsc = fireKey({ composedPath: () => [fakeDetails] });
     assert.equal(detailsEsc.prevented, true);
     assert.equal(fakeDetails.open, false);
-    assert.equal(coordinator.getPresentationState().active, true);
+    assert.equal(coordinator.getFullscreenState().active, true);
 
-    // Plain Escape -> exits Presentation Mode while preserving focusedReportId
+    // Plain Escape -> exits Stage Fullscreen and restores pre-entry grid mode (focusedReportId === null)
     const plainEsc = fireKey({});
     assert.equal(plainEsc.prevented, true);
-    assert.equal(coordinator.getPresentationState().active, false);
-    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, PANEL_CARD.id);
+    assert.equal(coordinator.getFullscreenState().active, false);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
     disposeEsc();
 
-    // Reconciling with invalidated route or invalidated workspace auto-exits stage presentation cleanly
-    assert.equal(coordinator.enterStagePresentation(wsId), true);
-    assert.equal(coordinator.reconcilePresentationContext({ route: 'session', workspaceId: wsId }), false);
-    assert.equal(coordinator.getPresentationState().active, true);
-    assert.equal(coordinator.reconcilePresentationContext({ route: 'canvas', workspaceId: wsId }), true);
-    assert.equal(coordinator.getPresentationState().active, false);
+    // Entering fullscreen from focused mode restores exact pre-entry focusedReportId on exit
+    stageStore.getState().focusReport(wsId, SECONDARY_CARD.id);
+    assert.equal(coordinator.enterStageFullscreen(wsId, { reportId: PANEL_CARD.id }), true);
+    assert.equal(coordinator.getFullscreenState().previousFocusedReportId, SECONDARY_CARD.id);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, PANEL_CARD.id);
+    coordinator.exitStageFullscreen({ restoreFocus: false });
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, SECONDARY_CARD.id);
 
-    assert.equal(coordinator.enterStagePresentation(wsId), true);
-    assert.equal(coordinator.reconcilePresentationContext({ route: 'session', workspaceId: 'ws-other' }), true);
-    assert.equal(coordinator.getPresentationState().active, false);
+    // Reconciling with invalidated route or invalidated workspace auto-exits Stage Fullscreen cleanly
+    assert.equal(coordinator.enterStageFullscreen(wsId), true);
+    assert.equal(coordinator.reconcileFullscreenContext({ route: 'session', workspaceId: wsId }).exited, false);
+    assert.equal(coordinator.getFullscreenState().active, true);
+    assert.equal(coordinator.reconcileFullscreenContext({ route: 'canvas', workspaceId: wsId }).exited, true);
+    assert.equal(coordinator.getFullscreenState().active, false);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, SECONDARY_CARD.id);
 
-    // Unsafe notice text is sanitized to null
-    assert.equal(coordinator.enterStagePresentation(wsId, { notice: '<script>alert(1)</script>' }), true);
-    assert.equal(coordinator.getPresentationState().notice, null);
+    assert.equal(coordinator.enterStageFullscreen(wsId), true);
+    assert.equal(coordinator.reconcileFullscreenContext({ route: 'session', workspaceId: 'ws-other' }).exited, true);
+    assert.equal(coordinator.getFullscreenState().active, false);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, SECONDARY_CARD.id);
 
     off();
   } finally {
@@ -562,7 +568,7 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore,
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
       downloadPngBytes: (filename, bytes) => {
         downloads.push({ filename, bytes });
         return { ok: true };
@@ -600,7 +606,7 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
     assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
     assert.equal(useWorkbench.getState().toasts.length, 0);
 
-    // 3. stage-presentation enters & exits unified stage presentation mode
+    // 3. legacy stage-presentation enters & exits Stage Fullscreen (notice ignored)
     const presentOn = coordinator.handlePanelReturn(stageTarget, {
       type: 'phytory:stage-presentation',
       panelId: PANEL_CARD.id,
@@ -608,8 +614,8 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
       notice: '演示提示',
     });
     assert.equal(presentOn.handled, true);
-    assert.equal(coordinator.getPresentationState().active, true);
-    assert.equal(coordinator.getPresentationState().notice, '演示提示');
+    assert.equal(coordinator.getFullscreenState().active, true);
+    assert.equal('notice' in coordinator.getFullscreenState(), false);
 
     const presentOff = coordinator.handlePanelReturn(stageTarget, {
       type: 'phytory:stage-presentation',
@@ -617,7 +623,7 @@ test('isolated-panel-coordinator: unified return executor handles all stage retu
       active: false,
     });
     assert.equal(presentOff.handled, true);
-    assert.equal(coordinator.getPresentationState().active, false);
+    assert.equal(coordinator.getFullscreenState().active, false);
 
     // 4. stage-export-image downloads PNG and emits bilingual success toast
     const stageExport = coordinator.handlePanelReturn(stageTarget, {
@@ -700,7 +706,7 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore,
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
       downloadPngBytes: () => (
         downloadFailMessage ? { ok: false, error: downloadFailMessage } : { ok: true }
       ),
@@ -760,7 +766,7 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
       },
     });
     assert.equal(okSend.handled, true);
-    assert.equal(useWorkbench.getState().toasts.at(-1)?.text, 'Sent report "English Snapshot" to canvas.');
+    assert.equal(useWorkbench.getState().toasts.at(-1)?.text, 'Sent view "English Snapshot" to canvas.');
     assert.equal(useWorkbench.getState().toasts.at(-1)?.actionLabel, 'View on Canvas');
 
     const okExport = coordinator.handlePanelReturn(stageTarget, {
@@ -845,7 +851,7 @@ test('isolated-panel-coordinator: 3-theme CSS tokens, surface-scoped Canvas stag
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore,
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
     });
 
     // 1. 3-theme token maps injected on init and theme-changed when includeThemeTokens is enabled
@@ -1001,7 +1007,7 @@ test('isolated-panel-coordinator: phytory:stage-read-asset mediates confined wor
     const coordinator = createWorkbenchPanelCoordinator({
       workbenchStore: useWorkbench,
       stageStore: createSessionStageStore(),
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
     });
     const replies: Array<Record<string, unknown>> = [];
     const fetchedUrls: string[] = [];

@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { computePopoverPosition } from './popover-menu.ts';
-import { createPresentationModeStore, defaultPresentationModeStore } from './presentation-mode-store.ts';
+import { createStageFullscreenStore, defaultStageFullscreenStore } from './stage-fullscreen-store.ts';
 import { FAST_DECISION_STRATEGY_OPTIONS } from './settings-slices/diagnostics-and-probes-slice.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
@@ -47,7 +47,7 @@ const harnessPromise = (async () => {
       import { FeedbackLayer } from '../FeedbackLayer.tsx';
       import { ReportFocusedView } from '../session/ReportFocusedView.tsx';
       import { createInMemoryHostEnvironmentPort, withHostEnvironmentPort } from './host-environment-port.ts';
-      import { createPresentationModeStore } from './presentation-mode-store.ts';
+      import { createStageFullscreenStore } from './stage-fullscreen-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
 
@@ -119,10 +119,10 @@ const harnessPromise = (async () => {
         toastUndoable?: boolean;
         toastText?: string;
       }): string {
-        const presentationStore = createPresentationModeStore();
+        const fullscreenStore = createStageFullscreenStore();
         const workspaceId = options.workspaceId ?? 'ws-f7';
         if (options.presenting) {
-          presentationStore.enterStage(workspaceId, 'card-1');
+          fullscreenStore.enterStage(workspaceId, 'card-1');
         }
         try {
           return withWorkbenchPatch({
@@ -143,11 +143,11 @@ const harnessPromise = (async () => {
               : [],
           }, () =>
             renderToStaticMarkup(
-              React.createElement(FeedbackLayer as any, { presentationStore }),
+              React.createElement(FeedbackLayer as any, { fullscreenStore }),
             ),
           );
         } finally {
-          presentationStore.reset();
+          fullscreenStore.reset();
           resetWorkbenchStore();
         }
       }
@@ -207,8 +207,8 @@ test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readab
   assert.doesNotMatch(enFooterSummaryOnly, /session_artifact/);
   assert.doesNotMatch(zhFooterSummaryOnly, /fp:viewfp:/);
   assert.doesNotMatch(enFooterSummaryOnly, /fp:viewfp:/);
-  assert.match(zhFooterSummaryOnly, /会话探索产物/);
-  assert.match(enFooterSummaryOnly, /Session exploration artifact/);
+  assert.match(zhFooterSummaryOnly, /当前会话探索视图/);
+  assert.match(enFooterSummaryOnly, /Current session exploration view/);
 
   // Fingerprint must live inside a collapsed-by-default <details> disclosure at the end of footer
   const zhDetailsMatch = zhFooter.match(/<details\b([^>]*)>([\s\S]*?)<\/details>/);
@@ -223,7 +223,7 @@ test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readab
 
   // Other known source enums also map cleanly when provenance path/engine fields are absent
   const knownSourceCases: Array<[string, RegExp, RegExp]> = [
-    ['workspace_view', /工作区已保存视图/, /Saved workspace view/],
+    ['workspace_view', /历史工作区视图/, /Historical workspace view/],
     ['db_probe', /只读数据探测/, /Read-only data probe/],
     ['phytory_work', /工作区进度/, /Workspace progress/],
   ];
@@ -269,9 +269,9 @@ test('F7-3: .wb-settings-cat-bar renders with 100% opaque surface background', (
   assert.match(rule, /\bbg-surface(?:\s|;|$)/, '.wb-settings-cat-bar must use fully opaque bg-surface');
 });
 
-test('F7-4: route switches and Presentation Mode clear transient toasts and suppress .wb-toasts Top Layer', async () => {
+test('F7-4: route switches and Stage Fullscreen clear transient toasts and suppress .wb-toasts Top Layer', async () => {
   // 1. Route transitions dismiss transient (info/success non-undoable) toasts
-  defaultPresentationModeStore.reset();
+  defaultStageFullscreenStore.reset();
   resetWorkbenchStore({
     ready: true,
     source: 'project',
@@ -315,17 +315,17 @@ test('F7-4: route switches and Presentation Mode clear transient toasts and supp
     useWorkbench.getState().enterSessionMode({ workspaceId: 'ws-f7' });
     assert.equal(useWorkbench.getState().toasts.length, 1, 'Critical error toast should survive plain route switch');
 
-    // 2. Entering Presentation Mode dismisses transient toasts immediately
+    // 2. Entering Stage Fullscreen dismisses transient toasts immediately
     useWorkbench.getState().notify('info', '切换会话模式');
     assert.equal(useWorkbench.getState().toasts.length, 1);
-    defaultPresentationModeStore.enterStage('ws-f7', 'card-1');
-    assert.equal(useWorkbench.getState().toasts.length, 0, 'Entering Presentation Mode must dismiss transient toasts');
+    defaultStageFullscreenStore.enterStage('ws-f7', 'card-1');
+    assert.equal(useWorkbench.getState().toasts.length, 0, 'Entering Stage Fullscreen must dismiss transient toasts');
   } finally {
-    defaultPresentationModeStore.reset();
+    defaultStageFullscreenStore.reset();
     resetWorkbenchStore();
   }
 
-  // 3. FeedbackLayer suppresses .wb-toasts in the Top Layer while Presentation Mode is active
+  // 3. FeedbackLayer suppresses .wb-toasts in the Top Layer while Stage Fullscreen is active
   const h = await harnessPromise;
   const activePresentingHtml = h.renderFeedbackLayer({
     route: 'session',
@@ -333,11 +333,11 @@ test('F7-4: route switches and Presentation Mode clear transient toasts and supp
     presenting: true,
     toastKind: 'error',
     toastUndoable: true,
-    toastText: '残留提示不应遮挡演示态控制条',
+    toastText: '残留提示不应遮挡全屏控制条',
   });
   assert.match(activePresentingHtml, /class="[^"]*\bwb-toasts\b[^"]*\bis-suppressed\b[^"]*"/);
   assert.match(activePresentingHtml, /data-wb-toasts-suppressed="true"/);
-  assert.doesNotMatch(activePresentingHtml, /残留提示不应遮挡演示态控制条/);
+  assert.doesNotMatch(activePresentingHtml, /残留提示不应遮挡全屏控制条/);
 
   // Outside Presentation Mode, toasts render normally
   const normalHtml = h.renderFeedbackLayer({
@@ -360,8 +360,8 @@ test('F7-4: route switches and Presentation Mode clear transient toasts and supp
   const suppressedBlock = css.slice(suppressedIdx, css.indexOf('}', suppressedIdx) + 1);
   assert.match(suppressedBlock, /display:\s*none/, '.wb-toasts.is-suppressed must set display: none');
 
-  // Ensure createPresentationModeStore helper import is exercised cleanly
-  const isolated = createPresentationModeStore();
+  // Ensure createStageFullscreenStore helper import is exercised cleanly
+  const isolated = createStageFullscreenStore();
   assert.equal(isolated.getSnapshot().active, false);
 });
 

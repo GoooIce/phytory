@@ -85,7 +85,6 @@ function mountTestGraph(rawGraph: { nodes: Array<Record<string, unknown>>; edges
     projectId: 'proj-ticket-113',
     projectName: '对照重跑与探索否定测试',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
@@ -497,7 +496,6 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
           source: 'project',
           projectId: 'proj-ui-113',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           nodes: graph.nodes,
           edges: graph.edges,
@@ -702,7 +700,6 @@ test('archived thought nodes enforce read-only gating across store, NodeContextM
     projectId: 'proj-arch-ro',
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     nodes: graph.nodes,
     edges: graph.edges,
@@ -908,21 +905,20 @@ test('context-menu branch exclusion emits one-click undo toast that clears rejec
   assert.equal(useWorkbench.getState().toasts[0]?.text, 'Restored branch');
   assert.equal(useWorkbench.getState().toasts[0]?.undoable, false);
 
-  // 4) Guarded read-only / archived / recordPresentation states emit ZERO toasts
+  // 4) Guarded read-only / archived states emit ZERO toasts
   for (const [label, nodeId, patch] of [
-    ['archived', 'undo-archived', { readOnly: false, recordPresentation: false }],
-    ['readOnly', 'undo-root', { readOnly: true, recordPresentation: false }],
-    ['recordPresentation', 'undo-root', { readOnly: false, recordPresentation: true }],
+    ['archived', 'undo-archived', { readOnly: false }],
+    ['readOnly', 'undo-root', { readOnly: true }],
   ] as const) {
     useWorkbench.setState({ ...patch, toasts: [] });
     const blocked = toggleNodeRejectedExplorationWithUndo(nodeId, 'zh');
     assert.deepEqual(blocked, { changed: false, rejected: false }, `expected no change under ${label}`);
     assert.equal(useWorkbench.getState().toasts.length, 0, `expected zero toasts under ${label}`);
   }
-  useWorkbench.setState({ readOnly: false, recordPresentation: false, toasts: [], locale: 'zh' });
+  useWorkbench.setState({ readOnly: false, toasts: [], locale: 'zh' });
 });
 
-test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived/presentation gates', async () => {
+test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived gates', async () => {
   const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const {
     createRejectedReasonAutoSaveSession,
@@ -1085,13 +1081,12 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
   assert.equal(sessionB2.unmount(), false);
   assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'rej-b')?.data.rejectedExploration, undefined);
 
-  // 6) Strict zero write-back under readOnly, archived, and recordPresentation
+  // 6) Strict zero write-back under readOnly and archived
   setNodeRejectedExploration('rej-a', true, '门禁基线说明');
   for (const [label, nodeId, propReadOnly, storePatch] of [
-    ['readOnly-prop', 'rej-a', true, { readOnly: false, recordPresentation: false }],
-    ['readOnly-store', 'rej-a', false, { readOnly: true, recordPresentation: false }],
-    ['recordPresentation', 'rej-a', false, { readOnly: false, recordPresentation: true }],
-    ['archived-node', 'rej-archived', false, { readOnly: false, recordPresentation: false }],
+    ['readOnly-prop', 'rej-a', true, { readOnly: false }],
+    ['readOnly-store', 'rej-a', false, { readOnly: true }],
+    ['archived-node', 'rej-archived', false, { readOnly: false }],
   ] as const) {
     useWorkbench.setState({ ...storePatch, dirty: false });
     const revBefore = useWorkbench.getState().revision;
@@ -1115,7 +1110,7 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
   }
 
   // 7) Bilingual zh/en SSR rendering of drawer auto-save hint (and zero Chinese leak in EN)
-  useWorkbench.setState({ readOnly: false, recordPresentation: false });
+  useWorkbench.setState({ readOnly: false });
   const nodeA = useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')!;
   const init = useWorkbench.getInitialState();
   const prevInitLocale = init.locale;
@@ -1144,7 +1139,7 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
     init.locale = prevInitLocale;
     init.nodes = prevInitNodes;
     init.readOnly = prevInitReadOnly;
-    useWorkbench.setState({ locale: 'zh', readOnly: false, recordPresentation: false, toasts: [] });
+    useWorkbench.setState({ locale: 'zh', readOnly: false, toasts: [] });
   }
 });
 
@@ -1218,7 +1213,6 @@ test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projec
     locale: 'zh',
     toasts: [],
     readOnly: false,
-    recordPresentation: false,
   });
 
   // 1) Switching projectId invalidates stale undo toast so it never mutates the new project's node

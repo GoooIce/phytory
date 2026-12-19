@@ -12,7 +12,6 @@ import {
   UNGROUPED_WORKSPACE_KEY,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
-  computePresentationCollapseTransition,
   computeResponsiveSidebarTransition,
   cwdMatchesWorkspace,
   deriveWorkspaceTreeGroups,
@@ -27,7 +26,7 @@ import {
   resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
-  shouldAutoCollapseForPresentation,
+  shouldHideForStageFullscreen,
   tWorkbench,
   workspaceDisplayTitle,
 } from './client-src/sidebar-shell.mjs'
@@ -41,7 +40,7 @@ import {
   textOf,
 } from './client-test-helpers.mjs'
 
-test('sidebar-shell pure helpers: 3-theme sync, Presentation Mode transitions, workspace filtering, archive activity, locale rebrand', () => {
+test('sidebar-shell pure helpers: 3-theme sync, Stage Fullscreen hide predicate, workspace filtering, archive activity, locale rebrand', () => {
   assert.equal(normalizePhytoryTheme('precision-dark'), 'precision-dark')
   assert.equal(normalizePhytoryTheme('command-dark'), 'command-dark')
   assert.equal(normalizePhytoryTheme('unknown-theme'), 'archival-light')
@@ -65,26 +64,11 @@ test('sidebar-shell pure helpers: 3-theme sync, Presentation Mode transitions, w
   applyHostPhytoryTheme('archival-light', { doc: fakeDoc, getThemeService: () => null })
   assert.equal(attrs.body.has('data-ds-dark-theme'), false)
 
-  assert.equal(shouldAutoCollapseForPresentation({ route: 'session', stagePresentation: true }), true)
-  assert.equal(shouldAutoCollapseForPresentation({ route: 'atlas-viewer', stagePresentation: true }), true)
-  assert.equal(shouldAutoCollapseForPresentation({ route: 'canvas', stagePresentation: true }), false)
-  assert.equal(shouldAutoCollapseForPresentation({ route: 'aux', stagePresentation: true }), false)
-
-  const enter = computePresentationCollapseTransition({
-    wasPresenting: false,
-    nextPresenting: true,
-    currentCollapsed: false,
-    collapsedBeforePresentation: null,
-  })
-  assert.deepEqual(enter, { stagePresenting: true, collapsedBeforePresentation: false, action: 'collapse', suppressFocus: true })
-
-  const exitRestore = computePresentationCollapseTransition({
-    wasPresenting: true,
-    nextPresenting: false,
-    currentCollapsed: true,
-    collapsedBeforePresentation: false,
-  })
-  assert.deepEqual(exitRestore, { stagePresenting: false, collapsedBeforePresentation: null, action: 'restore', suppressFocus: false })
+  assert.equal(shouldHideForStageFullscreen({ route: 'session', stageFullscreen: true }), true)
+  assert.equal(shouldHideForStageFullscreen({ route: 'session', stageFullscreen: false }), false)
+  assert.equal(shouldHideForStageFullscreen({ route: 'atlas-viewer', stageFullscreen: true }), false)
+  assert.equal(shouldHideForStageFullscreen({ route: 'canvas', stageFullscreen: true }), false)
+  assert.equal(shouldHideForStageFullscreen({ route: 'aux', stageFullscreen: true }), false)
 
   assert.equal(cwdMatchesWorkspace('/tmp/ws-1/sub', '/tmp/ws-1/'), true)
   assert.equal(cwdMatchesWorkspace('/tmp/ws-10/sub', '/tmp/ws-1'), false)
@@ -692,46 +676,49 @@ test('workspace group tree replaces top Workspace Scope switcher: light layering
   assert.ok(rail.focusLog.some(el => el.props?.id === 'td-sidebar-search'))
 })
 
-test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F7), handles canvas rename (#F8), and sidebar search (#F12/#F13)', async t => {
+test('CanvasSidebar sets data-phytory-stage-fullscreen to hide outer sidebar cleanly (ADR-0039), handles canvas rename (#F8), and sidebar search (#F12/#F13)', async t => {
   const expanded = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
-    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+    initialMode: { route: 'session', workspaceId: 'ws-1', stageFullscreen: false },
     projects: [
       { id: 'proj-1', name: '初始画布', archived: false },
       { id: 'proj-2', name: '对照画布', archived: false },
     ],
   })
 
-  // Presentation Mode enter/exit without focus steal
-  expanded.setWorkbenchMode({ stagePresentation: true })
+  // Stage Fullscreen toggles root attribute for zero-width CSS hiding without mutating collapsed state or stealing focus
+  assert.match(clientCssText, /html\[data-phytory-stage-fullscreen="on"\].*display:\s*none/s)
+  assert.match(clientCssText, /grid-template-columns:\s*0px minmax\(0,\s*1fr\) 0px/)
+  expanded.setWorkbenchMode({ stageFullscreen: true })
   await expanded.flush()
-  assert.equal(expanded.collapsed, true)
+  assert.equal(expanded.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), 'on')
+  assert.equal(expanded.collapsed, false, 'fullscreen hides outer sidebar via root attr without mutating collapsed rail state')
   assert.equal(expanded.focusLog.length, 0)
-  expanded.setWorkbenchMode({ stagePresentation: false })
+  expanded.setWorkbenchMode({ stageFullscreen: false })
   await expanded.flush()
+  assert.equal(expanded.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), null)
   assert.equal(expanded.collapsed, false)
 
-  // Extension Panel presentation mode (#F7)
-  expanded.setWorkbenchMode({ route: 'atlas-viewer', stagePresentation: true })
+  // Leaving session route clears fullscreen attr even if mode flag lingers
+  expanded.setWorkbenchMode({ route: 'canvas', stageFullscreen: true })
   await expanded.flush()
-  assert.equal(expanded.collapsed, true)
-  expanded.setWorkbenchMode({ route: 'canvas', stagePresentation: false })
-  await expanded.flush()
-  assert.equal(expanded.collapsed, false)
+  assert.equal(expanded.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), null)
 
-  // Pre-collapsed sidebar stays collapsed with zero toggleSidebar calls
+  // Pre-collapsed sidebar stays pre-collapsed across fullscreen enter/exit with zero toggleSidebar calls
   const preCollapsed = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: true,
-    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+    initialMode: { route: 'session', workspaceId: 'ws-1', stageFullscreen: false },
     source: 'corpus',
   })
   const togglesBefore = preCollapsed.calls.filter(c => c.kind === 'toggleSidebar').length
-  preCollapsed.setWorkbenchMode({ stagePresentation: true })
+  preCollapsed.setWorkbenchMode({ stageFullscreen: true })
   await preCollapsed.flush()
-  preCollapsed.setWorkbenchMode({ stagePresentation: false })
+  assert.equal(preCollapsed.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), 'on')
+  preCollapsed.setWorkbenchMode({ stageFullscreen: false })
   await preCollapsed.flush()
+  assert.equal(preCollapsed.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), null)
   assert.equal(preCollapsed.calls.filter(c => c.kind === 'toggleSidebar').length, togglesBefore)
 
   // #F8: workspace header quick-create lands directly without opening rename form; manual rename closes on Escape / outside pointerdown / nav
@@ -1777,11 +1764,11 @@ test('Q8=A & Q10=A: sidebar session rows render running/approval activity badges
   assert.deepEqual(renamedCalls, [{ sid: 'sess-1', source: 'workspaceOperation' }, { title: '新标题' }])
 })
 
-test('CanvasSidebar bridges live collapsed state to sidebarBridge across toggle, responsive, Presentation Mode, and deferred load, and aligns brand row to 52px (ADR-0029 T1)', async t => {
+test('CanvasSidebar bridges live collapsed state to sidebarBridge across toggle, responsive, Stage Fullscreen, and deferred load, and aligns brand row to 52px (ADR-0029 T1)', async t => {
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
-    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+    initialMode: { route: 'session', workspaceId: 'ws-1', stageFullscreen: false },
   })
   assert.equal(s.bridgedSidebarCollapsed, false)
   assert.ok(
@@ -1808,13 +1795,15 @@ test('CanvasSidebar bridges live collapsed state to sidebarBridge across toggle,
   await s.flush()
   assert.equal(s.bridgedSidebarCollapsed, false)
 
-  // Presentation Mode collapse & restore propagate live collapsed state
-  s.setWorkbenchMode({ stagePresentation: true })
+  // Stage Fullscreen sets root attr while keeping bridged collapsed state intact
+  s.setWorkbenchMode({ stageFullscreen: true })
   await s.flush()
-  assert.equal(s.collapsed, true)
-  assert.equal(s.bridgedSidebarCollapsed, true)
-  s.setWorkbenchMode({ stagePresentation: false })
+  assert.equal(s.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), 'on')
+  assert.equal(s.collapsed, false)
+  assert.equal(s.bridgedSidebarCollapsed, false)
+  s.setWorkbenchMode({ stageFullscreen: false })
   await s.flush()
+  assert.equal(s.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), null)
   assert.equal(s.collapsed, false)
   assert.equal(s.bridgedSidebarCollapsed, false)
 
@@ -1884,7 +1873,7 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: false,
     autoCollapsedByNarrow: false,
     userOverrodeNarrow: false,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.deepEqual(enterNarrow, {
     isNarrow: true,
@@ -1900,7 +1889,7 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: false,
     autoCollapsedByNarrow: false,
     userOverrodeNarrow: true,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.equal(stayNarrowOverridden.action, 'none')
   assert.equal(stayNarrowOverridden.userOverrodeNarrow, true)
@@ -1911,10 +1900,21 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: true,
     autoCollapsedByNarrow: true,
     userOverrodeNarrow: false,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.equal(leaveNarrowAuto.action, 'restore')
   assert.equal(leaveNarrowAuto.autoCollapsedByNarrow, false)
+
+  const stayDuringFullscreen = computeResponsiveSidebarTransition({
+    wasNarrow: false,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: false,
+    stageFullscreen: true,
+  })
+  assert.equal(stayDuringFullscreen.action, 'none')
+  assert.equal(stayDuringFullscreen.isNarrow, true)
 
   // 1. Initial mount at 1024x768 auto-collapses expanded sidebar without stealing focus
   const narrow = await mountSidebarDirect(t, {
@@ -1959,21 +1959,22 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
   await narrow.flush()
   assert.equal(narrow.collapsed, true, 'leaving <=1200px must NOT auto-expand when user had manually collapsed at wide width')
 
-  // 5. Presentation Mode coordination: enter presentation at 1440 (expanded) -> resize to 1024 -> exit presentation stays collapsed -> resize to 1440 restores expanded
+  // 5. Stage Fullscreen coordination: fullscreen hides via root attr without breaking narrow-viewport auto-collapse/restore
   findOne(narrow.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
   await narrow.flush()
   assert.equal(narrow.collapsed, false)
-  narrow.setWorkbenchMode({ stagePresentation: true })
+  narrow.setWorkbenchMode({ stageFullscreen: true })
   await narrow.flush()
-  assert.equal(narrow.collapsed, true)
+  assert.equal(narrow.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), 'on')
+  assert.equal(narrow.collapsed, false)
   narrow.setViewport({ width: 1024, height: 768 })
   await narrow.flush()
-  narrow.setWorkbenchMode({ stagePresentation: false })
+  narrow.setWorkbenchMode({ stageFullscreen: false })
   await narrow.flush()
-  assert.equal(narrow.collapsed, true, 'exiting presentation mode while viewport is <=1200px must keep sidebar collapsed')
+  assert.equal(narrow.doc.documentElement.getAttribute('data-phytory-stage-fullscreen'), null)
   narrow.setViewport({ width: 1440, height: 900 })
   await narrow.flush()
-  assert.equal(narrow.collapsed, false, 'returning to >1200px after narrow presentation exit must restore originally expanded sidebar')
+  assert.equal(narrow.collapsed, false)
 })
 
 test('blank new session (route=session, sessionId=null) must not highlight stale host currentSessionId in outer sidebar (#283)', async (t) => {

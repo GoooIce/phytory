@@ -74,7 +74,7 @@ test('ensureWorkspacePhytoryInitialized proceeds immediately for already-initial
   useWorkbench.setState({ phytoryWorkspaceId: null, phytorySnapshot: null });
   const res1 = await ensureWorkspacePhytoryInitialized({
     workspaceId: 'ws-ready',
-    action: 'save-view',
+    action: 'work-item',
     host,
     fetchSnapshot: async (wsId) => {
       fetchCalls += 1;
@@ -141,7 +141,7 @@ test('ensureWorkspacePhytoryInitialized silently initializes dsh default-workspa
 
   const res = await ensureWorkspacePhytoryInitialized({
     workspaceId: 'ws-dsh-default',
-    action: 'save-view',
+    action: 'work-item',
     host,
     fetchSnapshot: (wsId) => realSnapshotFor(wsId, defaultDir),
     initWorkspace: async (wsId) => {
@@ -189,7 +189,7 @@ test('ensureWorkspacePhytoryInitialized prompts lightweight native <dialog> for 
   // 1. Cancel path: opens lightweight confirmation naming target directory; cancel aborts cleanly with ZERO disk writes
   const cancelPromise = ensureWorkspacePhytoryInitialized({
     workspaceId: 'ws-ext',
-    action: 'save-view',
+    action: 'work-item',
     host,
     fetchSnapshot: (wsId) => realSnapshotFor(wsId, extDir),
     initWorkspace: async (wsId) => {
@@ -208,7 +208,7 @@ test('ensureWorkspacePhytoryInitialized prompts lightweight native <dialog> for 
   assert.ok(pendingCancel, 'Uninitialized external directory must open lightweight confirmation');
   assert.equal(pendingCancel.workspaceId, 'ws-ext');
   assert.equal(pendingCancel.workspacePath, extDir);
-  assert.equal(pendingCancel.action, 'save-view');
+  assert.equal(pendingCancel.action, 'work-item');
 
   // Verify bilingual native <dialog> rendering includes target directory path and actions
   const zhHtml = renderToStaticMarkup(React.createElement(PhytoryInitConfirmDialog, { locale: 'zh' }));
@@ -311,7 +311,6 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
     source: 'project',
     projectId: 'proj-act-297',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-ext-act',
@@ -418,7 +417,6 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
     readOnly: false,
     projectRecovery: null,
     switchingProject: false,
-    recordPresentation: false,
     phytoryWorkspaceId: 'ws-ext-work',
     bindingEpoch: 1,
     phytorySnapshot: null,
@@ -517,8 +515,7 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
       locale: 'zh',
     }),
   );
-  assert.match(concreteSandboxSurfaceHtml, /data-artifact-save-view="phase-lab"/);
-  assert.doesNotMatch(concreteSandboxSurfaceHtml, /data-artifact-save-view="phase-lab"[^>]*disabled/);
+  assert.doesNotMatch(concreteSandboxSurfaceHtml, /data-artifact-save-view="phase-lab"/);
 
   const ungroupedSandboxSurfaceHtml = renderToStaticMarkup(
     React.createElement(GenerativeArtifactSurface, {
@@ -530,7 +527,7 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
       locale: 'zh',
     }),
   );
-  assert.match(ungroupedSandboxSurfaceHtml, /data-artifact-save-view="phase-lab"[^>]*disabled/);
+  assert.doesNotMatch(ungroupedSandboxSurfaceHtml, /data-artifact-save-view="phase-lab"/);
 
   const sandboxCard = buildReportStageCardFromArtifact({
     scopeId: '__session__:sess-ext-297',
@@ -554,13 +551,11 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
       onBack: () => {},
       onTogglePin: () => {},
       onCite: () => {},
-      onOpenAudienceExport: () => {},
       onSendToCanvas: () => {},
       onRefresh: () => {},
       onToggleRow: () => {},
       onClearRows: () => {},
     }),
   );
-  assert.match(focusedConcreteHtml, /data-artifact-save-view="phase-lab"/);
-  assert.doesNotMatch(focusedConcreteHtml, /data-artifact-save-view="phase-lab"[^>]*disabled/);
+  assert.doesNotMatch(focusedConcreteHtml, /data-artifact-save-view="phase-lab"/);
 });

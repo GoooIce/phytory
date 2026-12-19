@@ -9,8 +9,7 @@
  *     revision directory `.phytory/artifacts/<artifactId>/.revisions/<rev>/` (hidden `.` prefix ensures
  *     `confined-asset-contract` deterministically blocks direct static HTTP access with 403).
  *   - Expose read-only list, inspect-source (with outer host-chrome & external-CDN hygiene checks),
- *     revision history, and non-destructive rollback (workspace view persistence lives in
- *     `workspace-views-persistence.mjs` via `/thoughtdag/api/workbench/reports/save-view`).
+ *     revision history, and non-destructive rollback.
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -365,8 +364,7 @@ async function buildArtifactDescriptorFromDir({
 }
 
 /**
- * Symlink-hardened workspace artifact inspection helper shared with `workspace-views-persistence.mjs`
- * when persisting a `generative_artifact` view into `<workspace>/.phytory/views/<viewId>.json`.
+ * Symlink-hardened workspace artifact inspection helper.
  */
 export async function inspectWorkspaceArtifactForSavedView({
   workspacePath,

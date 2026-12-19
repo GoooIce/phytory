@@ -110,7 +110,6 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
       workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
       sessionModeWorkspaceId: null,
-      recordPresentation: false,
       readOnly: false,
     });
   });
@@ -121,7 +120,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostWorkspaces = [{ workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
   hostDefaultWorkspaceId = 'ws-default';
   hostPhase = 'ready';
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
 
   const inheritedCanvasId = await useWorkbench.getState().createCanvas('继承默认画布');
   assert.ok(inheritedCanvasId);
@@ -172,14 +171,9 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
   assert.equal(storageEntries.has('phytory.workspace-onboarding-dismissed.v1'), false);
 
-  // 5. Never prompt in presentation mode or when host researchMaterials bridge is absent
-  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: true });
-  const presentationCanvasId = await useWorkbench.getState().createCanvas('演示画布');
-  assert.ok(presentationCanvasId);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
-
+  // 5. Never prompt when host researchMaterials bridge is absent
   hasResearchMaterials = false;
-  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
@@ -189,7 +183,7 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostPhase = 'loading';
   hostWorkspaces = [];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, recordPresentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
 
   const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
   assert.ok(lateInheritCanvasId);

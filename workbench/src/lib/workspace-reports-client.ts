@@ -26,7 +26,6 @@ import {
   type ReportStageCard,
   type StageViewDef,
   type VariableDictionarySlice,
-  type WorkspaceSavedViewDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 
 export type { VariableDictionarySlice };
@@ -34,10 +33,6 @@ export type { VariableDictionarySlice };
 const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const GENERATIVE_ARTIFACTS_HTTP_API_BASE = '/thoughtdag/api/workbench/generative-artifacts';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
-
-export interface WorkspaceReportsSavedViewCounts {
-  count: number;
-}
 
 export type HydratedStageViewDef = StageViewDef;
 
@@ -81,7 +76,6 @@ export interface WorkspaceReportsListResult {
   workspaceId: string | null;
   workspaceBound: boolean;
   cards: ReportStageCard[];
-  savedViews: WorkspaceReportsSavedViewCounts;
   stageViews: HydratedStageViewDef[];
   defaultStageViewId: string | null;
   sharedFilters: ReportFilterDef[];
@@ -140,26 +134,9 @@ export interface WorkspaceDataSliceResult {
   error?: string;
 }
 
-export interface WorkspaceReportSaveViewRequest {
-  workspaceId: string;
-  viewId: string;
-  view: Record<string, unknown>;
-  confirmed: boolean;
-  /** Optional confined session sandbox scope (`__session__:<sessionId>`) to migrate micro-app files from. */
-  sourceScopeId?: string;
-}
-
-export interface WorkspaceReportSaveViewResult {
-  ok: boolean;
-  status?: number;
-  viewId?: string;
-  relativePath?: string;
-  view?: WorkspaceSavedViewDef;
-  error?: string;
-}
-
 export interface WorkspaceReportsListOptions {
   signal?: AbortSignal;
+  sessionId?: string | null;
   dictQuery?: string;
   dictGroup?: string;
   dictOffset?: number;
@@ -256,10 +233,6 @@ export interface WorkspaceReportsTransport {
     request: WorkspaceDataSliceRequest,
     options?: { signal?: AbortSignal },
   ): Promise<WorkspaceDataSliceResult>;
-  saveView?(
-    request: WorkspaceReportSaveViewRequest,
-    options?: { signal?: AbortSignal },
-  ): Promise<WorkspaceReportSaveViewResult>;
   listArtifacts?(
     request: WorkspaceGenerativeArtifactsListRequest,
     options?: { signal?: AbortSignal },
@@ -408,7 +381,6 @@ export function createEmptyWorkspaceReportsListResult(
     workspaceId: normalizedWsId,
     workspaceBound: normalizedWsId !== null,
     cards: [],
-    savedViews: { count: 0 },
     stageViews: [],
     defaultStageViewId: null,
     sharedFilters: [],
@@ -447,12 +419,15 @@ export function createHttpWorkspaceReportsTransport(
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: 0,
-          error: '当前运行环境不可访问工作区报表服务',
+          error: '当前运行环境不可访问探索舞台服务',
         });
       }
 
       const params = new URLSearchParams();
       if (normalizedWsId) params.set('workspaceId', normalizedWsId);
+      if (typeof listOptions.sessionId === 'string' && listOptions.sessionId.trim()) {
+        params.set('sessionId', listOptions.sessionId.trim());
+      }
       if (listOptions.dictQuery) params.set('dictQuery', listOptions.dictQuery);
       if (listOptions.dictGroup) params.set('dictGroup', listOptions.dictGroup);
       if (typeof listOptions.dictOffset === 'number' && Number.isFinite(listOptions.dictOffset)) {
@@ -475,7 +450,7 @@ export function createHttpWorkspaceReportsTransport(
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: 0,
-          error: error instanceof Error && error.message ? error.message : '加载工作区报表列表失败',
+          error: error instanceof Error && error.message ? error.message : '加载探索舞台列表失败',
         });
       }
 
@@ -484,7 +459,7 @@ export function createHttpWorkspaceReportsTransport(
       if (!response.ok || !payload) {
         const msg = typeof payload?.error === 'string' && payload.error
           ? payload.error
-          : `加载工作区报表列表失败（HTTP ${response.status}）`;
+          : `加载探索舞台列表失败（HTTP ${response.status}）`;
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: response.status,
@@ -501,18 +476,12 @@ export function createHttpWorkspaceReportsTransport(
       for (const rawCard of rawCards) {
         const card = normalizeReportStageCard(rawCard);
         if (!card) {
-          warnings.push('已跳过未通过只读安全校验的报表卡片');
+          warnings.push('已跳过未通过只读安全校验的探索视图卡片');
           continue;
         }
         normalizedCards.push(card);
       }
 
-      const rawSavedViews = asRecord(payload.savedViews);
-      const savedViews: WorkspaceReportsSavedViewCounts = {
-        count: typeof rawSavedViews?.count === 'number'
-          ? rawSavedViews.count
-          : normalizedCards.filter((c) => c.source === 'workspace_view').length,
-      };
       const workspaceBound = typeof payload.workspaceBound === 'boolean'
         ? payload.workspaceBound
         : normalizedWsId !== null;
@@ -556,7 +525,6 @@ export function createHttpWorkspaceReportsTransport(
         workspaceId: responseWorkspaceId,
         workspaceBound,
         cards: normalizedCards,
-        savedViews,
         stageViews,
         defaultStageViewId,
         sharedFilters,
@@ -688,85 +656,6 @@ export function createHttpWorkspaceReportsTransport(
         limit: typeof payload.limit === 'number' && Number.isFinite(payload.limit) ? payload.limit : 200,
         truncated: payload.truncated === true,
         warnings,
-      };
-    },
-
-    async saveView(request, saveOptions = {}): Promise<WorkspaceReportSaveViewResult> {
-      if (request.confirmed !== true) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区视图需要人工显式确认（confirmed: true）',
-        };
-      }
-      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      if (!normalizedWsId || isSessionArtifactScopeId(normalizedWsId)) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区视图需要已绑定的本地工作区',
-        };
-      }
-      const viewId = typeof request.viewId === 'string' ? request.viewId.trim() : '';
-      if (!viewId) {
-        return {
-          ok: false,
-          status: 400,
-          error: '缺少有效的工作区视图标识（viewId）',
-        };
-      }
-      const fetchFn = resolveFetch();
-      if (typeof fetchFn !== 'function') {
-        return {
-          ok: false,
-          status: 0,
-          error: '当前运行环境不可访问工作区视图保存服务',
-        };
-      }
-
-      let response: Response;
-      try {
-        response = await fetchFn(`${apiBase}/save-view`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            workspaceId: normalizedWsId,
-            viewId,
-            view: request.view,
-            confirmed: true,
-            ...(typeof request.sourceScopeId === 'string' && request.sourceScopeId.trim()
-              ? { sourceScopeId: request.sourceScopeId.trim() }
-              : {}),
-          }),
-          ...(saveOptions.signal ? { signal: saveOptions.signal } : {}),
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          status: 0,
-          error: error instanceof Error && error.message ? error.message : '保存工作区视图失败',
-        };
-      }
-
-      const rawPayload = await response.json().catch(() => null);
-      const payload = asRecord(rawPayload);
-      if (!response.ok || !payload || payload.ok === false) {
-        return {
-          ok: false,
-          status: response.status,
-          error: typeof payload?.error === 'string' && payload.error
-            ? payload.error
-            : `保存工作区视图失败（HTTP ${response.status}）`,
-        };
-      }
-
-      return {
-        ok: true,
-        status: response.status,
-        ...(typeof payload.viewId === 'string' ? { viewId: payload.viewId } : { viewId }),
-        ...(typeof payload.relativePath === 'string' ? { relativePath: payload.relativePath } : {}),
-        ...(asRecord(payload.view) ? { view: payload.view as unknown as WorkspaceSavedViewDef } : {}),
       };
     },
 

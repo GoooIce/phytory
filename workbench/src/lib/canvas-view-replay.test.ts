@@ -40,7 +40,6 @@ function resetStores(): void {
     sessionModeWorkspaceId: 'ws-cohort-alpha',
     sessionModeSessionId: 'sess-alpha-1',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     nodes: [],
     edges: [],
@@ -433,7 +432,7 @@ test('Slice 2: node-action-policy exposes canReplayNodeViewInSessionMode indepen
     false,
   );
   assert.equal(
-    resolveNodeActionCapabilities(cvNode, { readOnly: false, recordPresentation: true, projectId: 'proj-replay-1' }).canReplayNodeViewInSessionMode,
+    resolveNodeActionCapabilities(cvNode, { readOnly: true, projectId: 'proj-replay-1' }).canReplayNodeViewInSessionMode,
     false,
   );
   assert.equal(
@@ -742,11 +741,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'read-only');
   assert.equal(useWorkbench.getState().route, 'canvas');
 
-  useWorkbench.setState({ route: 'canvas', readOnly: false, recordPresentation: true });
-  assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'presentation');
-  assert.equal(useWorkbench.getState().route, 'canvas');
-
-  useWorkbench.setState({ route: 'canvas', recordPresentation: false, switchingProject: true });
+  useWorkbench.setState({ route: 'canvas', readOnly: false, switchingProject: true });
   assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'switching-project');
   assert.equal(useWorkbench.getState().route, 'canvas');
 

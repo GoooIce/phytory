@@ -42,7 +42,6 @@ const ALLOWED_MENU_COMMANDS = new Set([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
-  'toggle-presentation',
 ]);
 
 function subscribe(channel, listener) {

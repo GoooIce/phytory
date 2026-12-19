@@ -17,7 +17,6 @@ import {
   extractArtifactTouchesFromPaths,
   extractGenerativeArtifactRefFromCard,
   isSessionArtifactScopeId,
-  normalizeArtifactEntryPath,
   resolveArtifactScopeId,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
@@ -36,12 +35,11 @@ import {
 import {
   DEFAULT_REPORTS_CACHE_TTL_MS,
   httpWorkspaceReportsTransport,
-  type GenerativeArtifactInspection,
   type VariableDictionarySlice,
   type WorkspaceReportsListResult,
   type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
-import { defaultPresentationModeStore } from './presentation-mode-store.ts';
+import { defaultStageFullscreenStore } from './stage-fullscreen-store.ts';
 import {
   DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH,
   normalizeGenerativeExplorationBadge,
@@ -58,8 +56,6 @@ import {
   type ApplyCanvasViewReplayResult,
   type ApplyStageActionResult,
   type CitedReportChip,
-  type SaveStageArtifactOverride,
-  type SaveStageViewResult,
   type SessionStageStoreState,
   type StageArtifactSkeletonEntry,
   type StageCategory,
@@ -116,8 +112,6 @@ export type {
   VariableDictionaryQueryOptions,
   ViewReplayStatus,
   WorkspaceStageSlice,
-  SaveStageArtifactOverride,
-  SaveStageViewResult,
   StageViewHistoryEntry,
   StageViewVersionMeta,
   UpsertGenerativeArtifactStageCardInput,
@@ -161,6 +155,7 @@ export {
   composeSessionTurnPrompt,
   extractGenerativeViewsFromMarkdown,
   hasActiveStageContextMetadata,
+  hasWorkspaceSemanticMissingDefinition,
   parseStageContextBlock,
   resolveFocusedStageViewId,
   resolvePrimaryCitedStageViewId,
@@ -200,11 +195,28 @@ function updateSlice(
   };
 }
 
+function createSessionSwitchTransientReset() {
+  return {
+    focusedReportId: null,
+    pinnedReportIds: [],
+    selectedRowsByReportId: {},
+    citedReports: [],
+    streamingCardsById: {},
+    streamingArtifactSkeletons: [],
+    activeRouting: null,
+    turnProjectedViewIds: {},
+    viewReplayBanner: null,
+  };
+}
+
 function reconcileWorkspaceListHydration(
   prev: WorkspaceStageSlice,
   result: WorkspaceReportsListResult,
   mode: 'load' | 'probe',
+  options: { sessionId?: string | null; switchedSession?: boolean } = {},
 ): WorkspaceStageSlice {
+  const switchedSession = options.switchedSession === true;
+  const resolvedSessionId = options.sessionId !== undefined ? options.sessionId : prev.activeSessionId;
   const nextStageViews = result.stageViews ?? [];
   const currentViewStillExists = Boolean(
     prev.activeStageViewId && nextStageViews.some((view) => view.id === prev.activeStageViewId),
@@ -230,34 +242,29 @@ function reconcileWorkspaceListHydration(
     : (mode === 'probe' ? prev.excludeSemanticMissingDefault : true);
   const nextExclude = prev.loadedOnce ? prev.excludeSemanticMissing : nextDefaultExclude;
 
-  const mergedCards = mergeCardsPreservingState(result.cards, prev);
-  const nextHistoryByViewId: Record<string, StageViewHistoryEntry> = {
-    ...prev.viewHistoryByViewId,
-  };
+  const mergedCards = mergeCardsPreservingState(result.cards, prev, {
+    sessionId: resolvedSessionId,
+    switchedSession,
+  });
+  const nextHistoryByViewId: Record<string, StageViewHistoryEntry> = switchedSession
+    ? {}
+    : { ...prev.viewHistoryByViewId };
   for (const incomingCard of result.cards) {
     if (!incomingCard.viewId) continue;
     const fp = incomingCard.fingerprint ?? computeStageViewContentFingerprint(incomingCard);
     const cardWithFp: ReportStageCard = { ...incomingCard, fingerprint: fp };
-    const existingEntry = nextHistoryByViewId[incomingCard.viewId];
-    if (!existingEntry) {
+    if (!nextHistoryByViewId[incomingCard.viewId]) {
       nextHistoryByViewId[incomingCard.viewId] = {
         viewId: incomingCard.viewId,
         snapshots: [cardWithFp],
         currentIndex: 0,
-        savedFingerprint: incomingCard.source === 'workspace_view' ? fp : null,
-        saving: false,
-        saveError: null,
-      };
-    } else if (incomingCard.source === 'workspace_view' && !existingEntry.savedFingerprint) {
-      nextHistoryByViewId[incomingCard.viewId] = {
-        ...existingEntry,
-        savedFingerprint: fp,
       };
     }
   }
 
   return {
     ...prev,
+    activeSessionId: resolvedSessionId,
     ...(mode === 'load' ? { loading: false, error: null } : {}),
     loadedOnce: true,
     warnings: result.warnings,
@@ -266,6 +273,7 @@ function reconcileWorkspaceListHydration(
         ? { ...c, fingerprint: computeStageViewContentFingerprint(c) }
         : c
     )),
+    ...(switchedSession ? createSessionSwitchTransientReset() : {}),
     viewHistoryByViewId: nextHistoryByViewId,
     stageViews: nextStageViews,
     activeStageViewId: nextActiveViewId,
@@ -298,11 +306,20 @@ export function createSessionStageStore(
 
   const listCacheByWorkspace = new Map<string, WorkspaceListCacheEntry>();
   const inFlightListByWorkspace = new Map<string, Promise<WorkspaceReportsListResult>>();
+  const listGenerationByWorkspace = new Map<string, number>();
   const replayGenerationByWorkspace = new Map<string, number>();
   const dictQueryGenerationByWorkspace = new Map<string, number>();
 
-  function readFreshListCache(wsKey: string, now: number): WorkspaceReportsListResult | null {
-    const entry = listCacheByWorkspace.get(wsKey);
+  function normalizeSessionIdOpt(raw: string | null | undefined): string | null {
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  }
+
+  function listCacheKey(wsKey: string, sessionId: string | null): string {
+    return `${wsKey}::${sessionId ?? ''}`;
+  }
+
+  function readFreshListCache(cacheKey: string, now: number): WorkspaceReportsListResult | null {
+    const entry = listCacheByWorkspace.get(cacheKey);
     if (!entry) return null;
     if (now - entry.fetchedAt > cacheTtlMs) return null;
     return { ...entry.result, cached: true };
@@ -311,23 +328,28 @@ export function createSessionStageStore(
   async function fetchWorkspaceList(
     workspaceId: string | null,
     forceRefresh: boolean,
+    sessionId: string | null = null,
   ): Promise<WorkspaceReportsListResult> {
     const normalizedWsId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
-    const wsKey = stageWorkspaceKey(normalizedWsId);
+    const normalizedSessionId = normalizeSessionIdOpt(sessionId);
+    const cacheKey = listCacheKey(stageWorkspaceKey(normalizedWsId), normalizedSessionId);
     const now = nowFn();
 
     if (!forceRefresh) {
-      const cached = readFreshListCache(wsKey, now);
+      const cached = readFreshListCache(cacheKey, now);
       if (cached) return cached;
     }
 
-    const existingInFlight = inFlightListByWorkspace.get(wsKey);
+    const existingInFlight = inFlightListByWorkspace.get(cacheKey);
     if (existingInFlight) {
       return existingInFlight;
     }
 
     const run = async (): Promise<WorkspaceReportsListResult> => {
-      const result = await transport.fetchList(normalizedWsId);
+      const result = await transport.fetchList(
+        normalizedWsId,
+        normalizedSessionId ? { sessionId: normalizedSessionId } : undefined,
+      );
       const workspaceMatches = !normalizedWsId || !result.workspaceId || result.workspaceId === normalizedWsId;
       if (result.ok && !workspaceMatches) {
         return {
@@ -345,16 +367,16 @@ export function createSessionStageStore(
         ...result,
         cached: false,
       };
-      listCacheByWorkspace.set(wsKey, { result: reconciledResult, fetchedAt });
+      listCacheByWorkspace.set(cacheKey, { result: reconciledResult, fetchedAt });
       return reconciledResult;
     };
 
     const promise = run().finally(() => {
-      if (inFlightListByWorkspace.get(wsKey) === promise) {
-        inFlightListByWorkspace.delete(wsKey);
+      if (inFlightListByWorkspace.get(cacheKey) === promise) {
+        inFlightListByWorkspace.delete(cacheKey);
       }
     });
-    inFlightListByWorkspace.set(wsKey, promise);
+    inFlightListByWorkspace.set(cacheKey, promise);
     return promise;
   }
 
@@ -372,46 +394,79 @@ export function createSessionStageStore(
     async loadWorkspaceStage(workspaceId, options = {}) {
       const wsKey = stageWorkspaceKey(workspaceId);
       const forceRefresh = options.forceRefresh === true;
+      const hasExplicitSession = Object.prototype.hasOwnProperty.call(options, 'sessionId');
+      const prevSlice = get().getWorkspaceSlice(workspaceId);
+      const targetSessionId = hasExplicitSession
+        ? normalizeSessionIdOpt(options.sessionId)
+        : prevSlice.activeSessionId;
+      const switchedSession = hasExplicitSession
+        && targetSessionId !== prevSlice.activeSessionId
+        && (prevSlice.activeSessionId !== null || prevSlice.loadedOnce);
+      const cacheKey = listCacheKey(wsKey, targetSessionId);
+      const gen = (listGenerationByWorkspace.get(wsKey) ?? 0) + 1;
+      listGenerationByWorkspace.set(wsKey, gen);
 
       if (!forceRefresh) {
-        const cached = readFreshListCache(wsKey, nowFn());
+        const cached = readFreshListCache(cacheKey, nowFn());
         if (cached) {
-          set((state) => updateSlice(state, workspaceId, (prev) => reconcileWorkspaceListHydration(prev, cached, 'load')));
+          set((state) => updateSlice(state, workspaceId, (prev) => (
+            reconcileWorkspaceListHydration(prev, cached, 'load', {
+              sessionId: targetSessionId,
+              switchedSession,
+            })
+          )));
           return;
         }
       }
 
       set((state) => updateSlice(state, workspaceId, (prev) => ({
         ...prev,
+        activeSessionId: targetSessionId,
         loading: true,
         error: null,
+        ...(switchedSession ? {
+          cards: [],
+          viewHistoryByViewId: {},
+          ...createSessionSwitchTransientReset(),
+        } : {}),
       })));
 
-      const result = await fetchWorkspaceList(workspaceId, forceRefresh);
+      const result = await fetchWorkspaceList(workspaceId, forceRefresh, targetSessionId);
+      if (listGenerationByWorkspace.get(wsKey) !== gen) {
+        return;
+      }
       set((state) => updateSlice(state, workspaceId, (prev) => {
         if (!result.ok) {
           return {
             ...prev,
+            activeSessionId: targetSessionId,
             loading: false,
             loadedOnce: true,
-            error: result.error ?? '加载工作区报表失败',
+            error: result.error ?? '加载探索舞台失败',
             warnings: result.warnings,
           };
         }
-        return reconcileWorkspaceListHydration(prev, result, 'load');
+        return reconcileWorkspaceListHydration(prev, result, 'load', {
+          sessionId: targetSessionId,
+          switchedSession,
+        });
       }));
     },
 
     async probeWorkspaceStageIndex(workspaceId, options = {}) {
-      const result = await fetchWorkspaceList(workspaceId, options.forceRefresh !== false);
+      const currentSessionId = get().getWorkspaceSlice(workspaceId).activeSessionId;
+      const result = await fetchWorkspaceList(workspaceId, options.forceRefresh !== false, currentSessionId);
       if (result.ok) {
-        set((state) => updateSlice(state, workspaceId, (prev) => reconcileWorkspaceListHydration(prev, result, 'probe')));
+        set((state) => updateSlice(state, workspaceId, (prev) => reconcileWorkspaceListHydration(prev, result, 'probe', {
+          sessionId: currentSessionId,
+        })));
       }
       return result;
     },
 
     async queryVariableDictionary(workspaceId, options = {}) {
       const wsKey = stageWorkspaceKey(workspaceId);
+      const currentSessionId = get().getWorkspaceSlice(workspaceId).activeSessionId;
       const gen = (dictQueryGenerationByWorkspace.get(wsKey) ?? 0) + 1;
       dictQueryGenerationByWorkspace.set(wsKey, gen);
 
@@ -421,6 +476,7 @@ export function createSessionStageStore(
       })));
 
       const result = await transport.fetchList(workspaceId, {
+        ...(currentSessionId ? { sessionId: currentSessionId } : {}),
         ...(options.dictQuery ? { dictQuery: options.dictQuery } : {}),
         ...(options.dictGroup ? { dictGroup: options.dictGroup } : {}),
         dictOffset: typeof options.dictOffset === 'number' && Number.isFinite(options.dictOffset)
@@ -1611,313 +1667,20 @@ export function createSessionStageStore(
       const card = slice.cards.find((c) => c.viewId === cleanId || c.id === cleanId);
       if (!entry) {
         if (!card) return null;
-        const fp = card.fingerprint ?? computeStageViewContentFingerprint(card);
-        const saved = card.source === 'workspace_view';
         return {
           viewId: cleanId,
           versionNumber: 1,
           totalVersions: 1,
           canUndo: false,
           canRedo: false,
-          isSaved: saved && Boolean(fp),
-          hasSavedBefore: saved,
-          saving: false,
-          saveError: null,
         };
       }
-      const activeSnap = entry.snapshots[entry.currentIndex] ?? card;
-      const activeFp = activeSnap
-        ? (activeSnap.fingerprint ?? computeStageViewContentFingerprint(activeSnap))
-        : null;
       return {
         viewId: cleanId,
         versionNumber: entry.currentIndex + 1,
         totalVersions: entry.snapshots.length,
         canUndo: entry.currentIndex > 0,
         canRedo: entry.currentIndex < entry.snapshots.length - 1,
-        isSaved: Boolean(entry.savedFingerprint && activeFp && entry.savedFingerprint === activeFp),
-        hasSavedBefore: entry.savedFingerprint !== null,
-        saving: entry.saving === true,
-        saveError: entry.saveError ?? null,
-      };
-    },
-
-    async saveStageViewToWorkspace(
-      workspaceId,
-      cardIdOrViewId,
-      artifactOverride?: SaveStageArtifactOverride,
-    ): Promise<SaveStageViewResult> {
-      const wsTrimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-      if (!wsTrimmed || isSessionArtifactScopeId(wsTrimmed)) {
-        return { ok: false, error: '当前未绑定工作区，无法保存工作区视图。' };
-      }
-      if (!transport.saveView) {
-        return { ok: false, error: '当前传输层未启用工作区视图保存端点。' };
-      }
-      const lookup = typeof cardIdOrViewId === 'string' ? cardIdOrViewId.trim() : '';
-      const slice = get().getWorkspaceSlice(wsTrimmed);
-      const existingCard = slice.cards.find((c) => {
-        if (c.viewId === lookup || c.id === lookup) return true;
-        const ref = extractGenerativeArtifactRefFromCard(c);
-        return Boolean(ref && (ref.viewId === lookup || ref.artifactId === lookup));
-      });
-      const card = existingCard ?? (artifactOverride
-        ? buildReportStageCardFromArtifact({
-            scopeId: wsTrimmed,
-            workspaceId: wsTrimmed,
-            artifactId: artifactOverride.artifactId,
-            viewId: artifactOverride.viewId ?? (lookup || undefined),
-            title: artifactOverride.title,
-            subtitle: artifactOverride.subtitle,
-            description: artifactOverride.description,
-            badge: artifactOverride.badge,
-            entry: artifactOverride.entry,
-            revision: artifactOverride.revision ?? get().getArtifactRevision(wsTrimmed, artifactOverride.artifactId) ?? 1,
-          })
-        : null);
-      if (!card) {
-        return { ok: false, error: `未找到报表视图「${lookup}」` };
-      }
-
-      const extractedArtifactRef = extractGenerativeArtifactRefFromCard(card);
-      const artifactRef = artifactOverride
-        ? {
-            artifactId: artifactOverride.artifactId,
-            entry: normalizeArtifactEntryPath(artifactOverride.entry ?? extractedArtifactRef?.entry) || 'index.html',
-            revision: artifactOverride.revision ?? extractedArtifactRef?.revision,
-          }
-        : extractedArtifactRef;
-
-      const rawSlug = (artifactOverride?.viewId && artifactOverride.viewId.trim())
-        || card.viewId
-        || card.id
-          .replace(/^artifact:/i, '')
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 64);
-      const slugCheck = validateViewSlug(rawSlug);
-      if (!slugCheck.ok) {
-        return { ok: false, error: slugCheck.error };
-      }
-      const resolvedViewId = slugCheck.slug;
-      const cardFp = card.fingerprint ?? computeStageViewContentFingerprint(card);
-
-      set((state) => updateSlice(state, wsTrimmed, (prev) => {
-        const prevEntry = prev.viewHistoryByViewId[resolvedViewId] ?? {
-          viewId: resolvedViewId,
-          snapshots: [{ ...card, viewId: resolvedViewId, fingerprint: cardFp }],
-          currentIndex: 0,
-          savedFingerprint: null,
-        };
-        return {
-          ...prev,
-          viewHistoryByViewId: {
-            ...prev.viewHistoryByViewId,
-            [resolvedViewId]: {
-              ...prevEntry,
-              saving: true,
-              saveError: null,
-            },
-          },
-        };
-      }));
-
-      const nowIso = new Date(nowFn()).toISOString();
-      const sourceScopeId = artifactRef
-        ? (() => {
-            const candidate = (typeof artifactOverride?.sourceScopeId === 'string' && artifactOverride.sourceScopeId.trim())
-              ? artifactOverride.sourceScopeId.trim()
-              : (extractedArtifactRef?.isSessionSandbox ? extractedArtifactRef.scopeId : '');
-            return candidate && isSessionArtifactScopeId(candidate) ? candidate : undefined;
-          })()
-        : undefined;
-      let viewDefinition: Record<string, unknown>;
-      if (artifactRef) {
-        const lookupScope = sourceScopeId ?? wsTrimmed;
-        const knownInspection: GenerativeArtifactInspection | null = get().getArtifactInspection(
-          lookupScope,
-          artifactRef.artifactId,
-        ) ?? (lookupScope !== wsTrimmed ? get().getArtifactInspection(wsTrimmed, artifactRef.artifactId) : null);
-        const effectiveRevision = artifactOverride?.revision
-          ?? knownInspection?.revision
-          ?? get().getArtifactRevision(lookupScope, artifactRef.artifactId)
-          ?? (lookupScope !== wsTrimmed ? get().getArtifactRevision(wsTrimmed, artifactRef.artifactId) : undefined)
-          ?? artifactRef.revision;
-        const effectiveHash = artifactOverride?.hash ?? knownInspection?.hash;
-        const effectiveTitle = (artifactOverride?.title && artifactOverride.title.trim()) || card.title;
-        const effectiveSubtitle = artifactOverride?.subtitle ?? card.subtitle;
-        const effectiveDescription = artifactOverride?.description ?? card.description;
-        const effectiveBadge = artifactOverride?.badge ?? card.badge;
-        viewDefinition = {
-          schemaVersion: 'generative-artifact-view/1',
-          viewId: resolvedViewId,
-          id: resolvedViewId,
-          kind: 'generative_artifact',
-          artifactId: artifactRef.artifactId,
-          title: effectiveTitle,
-          ...(effectiveSubtitle ? { subtitle: effectiveSubtitle } : {}),
-          ...(effectiveDescription ? { description: effectiveDescription } : {}),
-          ...(effectiveBadge ? { badge: effectiveBadge } : {}),
-          ...(card.span ? { span: card.span } : {}),
-          entry: artifactRef.entry,
-          artifactPath: `.phytory/artifacts/${artifactRef.artifactId}/${artifactRef.entry}`,
-          ...(typeof effectiveRevision === 'number' && Number.isInteger(effectiveRevision) && effectiveRevision >= 1
-            ? { savedRevision: effectiveRevision }
-            : {}),
-          ...(effectiveHash ? { savedHash: effectiveHash } : {}),
-          updatedAt: nowIso,
-        };
-      } else {
-        viewDefinition = {
-          schema_version: 'phytory-workspace-view/1',
-          viewId: resolvedViewId,
-          title: card.title,
-          ...(card.subtitle ? { subtitle: card.subtitle } : {}),
-          ...(card.description ? { description: card.description } : {}),
-          ...(card.badge ? { badge: card.badge } : {}),
-          ...(card.span ? { span: card.span } : {}),
-          blocks: card.blocks ?? [],
-          updatedAt: nowIso,
-        };
-      }
-
-      const res = await transport.saveView({
-        workspaceId: wsTrimmed,
-        viewId: resolvedViewId,
-        view: viewDefinition,
-        confirmed: true,
-        ...(sourceScopeId ? { sourceScopeId } : {}),
-      });
-
-      if (!res.ok) {
-        const errMsg = res.error ?? '保存工作区视图失败';
-        set((state) => updateSlice(state, wsTrimmed, (prev) => {
-          const prevEntry = prev.viewHistoryByViewId[resolvedViewId];
-          return {
-            ...prev,
-            viewHistoryByViewId: prevEntry
-              ? {
-                  ...prev.viewHistoryByViewId,
-                  [resolvedViewId]: {
-                    ...prevEntry,
-                    saving: false,
-                    saveError: errMsg,
-                  },
-                }
-              : prev.viewHistoryByViewId,
-          };
-        }));
-        get().recordFallbackNotice(wsTrimmed, {
-          message: errMsg,
-          action: 'save_workspace_view',
-          dedupeKey: `save-view:${resolvedViewId}:${errMsg}`,
-        });
-        return { ok: false, viewId: resolvedViewId, error: errMsg };
-      }
-
-      listCacheByWorkspace.delete(stageWorkspaceKey(wsTrimmed));
-      const relPath = res.relativePath ?? `.phytory/views/${resolvedViewId}.json`;
-
-      set((state) => updateSlice(state, wsTrimmed, (prev) => {
-        const idx = prev.cards.findIndex((c) => {
-          if (c.viewId === resolvedViewId || c.id === card.id) return true;
-          if (artifactRef) {
-            const ref = extractGenerativeArtifactRefFromCard(c);
-            return ref?.artifactId === artifactRef.artifactId;
-          }
-          return false;
-        });
-        const nextCards = [...prev.cards];
-        const baseCard = idx >= 0 ? nextCards[idx]! : card;
-        let savedCard: ReportStageCard;
-        if (artifactRef) {
-          const rebuilt = buildReportStageCardFromArtifact({
-            scopeId: wsTrimmed,
-            artifactId: artifactRef.artifactId,
-            viewId: resolvedViewId,
-            id: idx >= 0 ? baseCard.id : resolvedViewId,
-            title: res.view?.title ?? ((artifactOverride?.title && artifactOverride.title.trim()) || baseCard.title),
-            subtitle: res.view?.subtitle ?? artifactOverride?.subtitle ?? baseCard.subtitle,
-            description: res.view?.description ?? artifactOverride?.description ?? baseCard.description,
-            badge: res.view?.badge ?? artifactOverride?.badge ?? baseCard.badge,
-            source: 'workspace_view',
-            span: baseCard.span,
-            stageViewId: baseCard.stageViewId,
-            entry: res.view?.entry ?? artifactRef.entry,
-            revision: res.view?.savedRevision ?? artifactRef.revision ?? 1,
-            pinned: baseCard.pinned,
-            viewPath: relPath,
-            savedRevision: res.view?.savedRevision,
-            savedHash: res.view?.savedHash,
-            savedAt: res.view?.savedAt,
-            provenance: {
-              ...(baseCard.provenance ?? {}),
-              sourcePath: relPath,
-            },
-          });
-          savedCard = rebuilt ?? {
-            ...baseCard,
-            viewId: resolvedViewId,
-            source: 'workspace_view',
-            fingerprint: baseCard.fingerprint ?? cardFp,
-            provenance: {
-              ...(baseCard.provenance ?? {}),
-              viewId: resolvedViewId,
-              viewPath: relPath,
-              sourcePath: relPath,
-            },
-          };
-        } else {
-          savedCard = {
-            ...baseCard,
-            viewId: resolvedViewId,
-            source: 'workspace_view',
-            fingerprint: baseCard.fingerprint ?? cardFp,
-            provenance: {
-              ...(baseCard.provenance ?? {}),
-              sourcePath: relPath,
-            },
-          };
-        }
-        const savedFp = savedCard.fingerprint ?? cardFp;
-        if (idx >= 0) {
-          nextCards[idx] = savedCard;
-        } else {
-          nextCards.unshift(savedCard);
-        }
-        const prevEntry = prev.viewHistoryByViewId[resolvedViewId];
-        const nextSnapshots = prevEntry ? [...prevEntry.snapshots] : [savedCard];
-        const activeSnapIdx = prevEntry ? prevEntry.currentIndex : 0;
-        if (nextSnapshots[activeSnapIdx]) {
-          nextSnapshots[activeSnapIdx] = {
-            ...nextSnapshots[activeSnapIdx]!,
-            ...savedCard,
-            fingerprint: savedFp,
-          };
-        }
-        return {
-          ...prev,
-          cards: nextCards,
-          viewHistoryByViewId: prevEntry
-            ? {
-                ...prev.viewHistoryByViewId,
-                [resolvedViewId]: {
-                  ...prevEntry,
-                  snapshots: nextSnapshots,
-                  savedFingerprint: savedFp,
-                  saving: false,
-                  saveError: null,
-                },
-              }
-            : prev.viewHistoryByViewId,
-        };
-      }));
-
-      return {
-        ok: true,
-        viewId: resolvedViewId,
-        relativePath: relPath,
       };
     },
 
@@ -2003,7 +1766,10 @@ export function createSessionStageStore(
       })));
 
       if (shouldReload) {
-        await get().loadWorkspaceStage(workspaceId, { forceRefresh: true }).catch(() => {});
+        await get().loadWorkspaceStage(workspaceId, {
+          forceRefresh: true,
+          sessionId: current.activeSessionId,
+        }).catch(() => {});
       }
 
       return [];
@@ -2025,6 +1791,7 @@ export function createSessionStageStore(
     reset() {
       listCacheByWorkspace.clear();
       inFlightListByWorkspace.clear();
+      listGenerationByWorkspace.clear();
       replayGenerationByWorkspace.clear();
       dictQueryGenerationByWorkspace.clear();
       set({
@@ -2043,7 +1810,7 @@ export const useSessionStageStore: SessionStageStoreApi = createSessionStageStor
   httpWorkspaceReportsTransport,
   {
     onReset: () => {
-      defaultPresentationModeStore.reset();
+      defaultStageFullscreenStore.reset();
     },
   },
 );

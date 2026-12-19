@@ -18,7 +18,12 @@ import {
   type WizardSecretReceipt,
 } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
+import { usePhytoryCollabUi, type WizardDrawerTarget } from '../lib/phytory-collab-ui-store.ts';
+import {
+  ensureWorkspacePhytoryInitialized,
+  type EnsureWorkspacePhytoryInitializedOptions,
+  type EnsureWorkspacePhytoryInitializedResult,
+} from '../lib/phytory-init-gate.ts';
 import {
   archivePhytoryWizard,
   completePhytoryWizardStep,
@@ -89,6 +94,88 @@ function buildDefaultWizardDraft(
   };
 }
 
+export interface WizardSummaryItem {
+  slug: string;
+  title: string;
+}
+
+export interface LoadWizardDrawerOnOpenOptions {
+  workspaceId: string;
+  target: WizardDrawerTarget;
+  fetchWizard?: typeof fetchPhytoryWizard;
+  listWizards?: typeof listPhytoryWizards;
+}
+
+/**
+ * Loads an existing wizard or lists saved wizards without silently writing a
+ * default template file to disk when no matching wizard exists (ADR-0039 / #303).
+ */
+export async function loadWizardDrawerOnOpen({
+  workspaceId,
+  target,
+  fetchWizard = fetchPhytoryWizard,
+  listWizards = listPhytoryWizards,
+}: LoadWizardDrawerOnOpenOptions): Promise<{
+  bundle: WizardBundleResponse | null;
+  savedWizards: WizardSummaryItem[];
+}> {
+  if (target.slug) {
+    const loaded = await fetchWizard(workspaceId, target.slug);
+    return { bundle: loaded, savedWizards: [] };
+  }
+  const list = await listWizards(workspaceId);
+  const savedWizards = list.map((w) => ({ slug: w.definition.slug, title: w.definition.title }));
+  const existingForWorkItem = target.workItemId
+    ? list.find((w) => w.definition.workItemId === target.workItemId)
+    : null;
+  if (!existingForWorkItem) {
+    return { bundle: null, savedWizards };
+  }
+  const loaded = await fetchWizard(workspaceId, existingForWorkItem.definition.slug);
+  return { bundle: loaded, savedWizards };
+}
+
+export interface CreateWizardAfterInitGateOptions {
+  workspaceId: string;
+  definition: WizardDefinitionInput;
+  actionLabel?: string;
+  ensureInitialized?: (
+    options: EnsureWorkspacePhytoryInitializedOptions,
+  ) => Promise<EnsureWorkspacePhytoryInitializedResult>;
+  saveWizard?: typeof savePhytoryWizard;
+}
+
+/**
+ * Ensures `.phytory/` is initialized under ADR-0038 before persisting a
+ * user-triggered wizard definition or executor preset.
+ */
+export async function createWizardAfterInitGate({
+  workspaceId,
+  definition,
+  actionLabel,
+  ensureInitialized = ensureWorkspacePhytoryInitialized,
+  saveWizard = savePhytoryWizard,
+}: CreateWizardAfterInitGateOptions): Promise<
+  | { ok: true; bundle: WizardBundleResponse }
+  | { ok: false; initGate: Exclude<EnsureWorkspacePhytoryInitializedResult, { ok: true }> }
+> {
+  const initGate = await ensureInitialized({
+    workspaceId,
+    action: 'init-workspace',
+    actionLabel,
+  });
+  if (!initGate.ok) {
+    return { ok: false, initGate };
+  }
+  const bundle = await saveWizard(workspaceId, definition);
+  return { ok: true, bundle };
+}
+
+function upsertSavedWizard(list: WizardSummaryItem[], entry: WizardSummaryItem): WizardSummaryItem[] {
+  const rest = list.filter((item) => item.slug !== entry.slug);
+  return [entry, ...rest];
+}
+
 export function PhytoryWizardDrawer() {
   const target = usePhytoryCollabUi((state) => state.wizardTarget);
   const closeWizardDrawer = usePhytoryCollabUi((state) => state.closeWizardDrawer);
@@ -116,9 +203,10 @@ export function PhytoryWizardDrawer() {
   };
 
   const [loading, setLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [busyStepId, setBusyStepId] = useState<string | null>(null);
   const [bundle, setBundle] = useState<WizardBundleResponse | null>(null);
-  const [savedWizards, setSavedWizards] = useState<Array<{ slug: string; title: string }>>([]);
+  const [savedWizards, setSavedWizards] = useState<WizardSummaryItem[]>([]);
 
   // Ephemeral in-memory only secret inputs (cleared right after host direct write)
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
@@ -133,43 +221,20 @@ export function PhytoryWizardDrawer() {
     let cancelled = false;
     setLoading(true);
     setBundle(null);
+    setSavedWizards([]);
     setSecretInputs({});
     setReceipts({});
     setGitignoreBlock(null);
     setPendingBoundaryStepId(null);
+    setShowScriptPreview(false);
 
     const boot = async () => {
       try {
-        if (target.slug) {
-          const loaded = await fetchPhytoryWizard(workspaceId, target.slug);
-          if (cancelled) return;
-          setBundle(loaded);
-          setParamInputs(loaded.state.nonSensitiveParams ?? {});
-        } else if (target.presetDefinition) {
-          const saved = await savePhytoryWizard(workspaceId, target.presetDefinition);
-          if (cancelled) return;
-          setBundle(saved);
-          setParamInputs(saved.state.nonSensitiveParams ?? {});
-        } else {
-          const list = await listPhytoryWizards(workspaceId);
-          if (cancelled) return;
-          setSavedWizards(list.map((w) => ({ slug: w.definition.slug, title: w.definition.title })));
-          const existingForWorkItem = target.workItemId
-            ? list.find((w) => w.definition.workItemId === target.workItemId)
-            : null;
-          if (existingForWorkItem) {
-            const loaded = await fetchPhytoryWizard(workspaceId, existingForWorkItem.definition.slug);
-            if (cancelled) return;
-            setBundle(loaded);
-            setParamInputs(loaded.state.nonSensitiveParams ?? {});
-          } else {
-            const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle, useWorkbench.getState().locale);
-            const saved = await savePhytoryWizard(workspaceId, draft);
-            if (cancelled) return;
-            setBundle(saved);
-            setParamInputs(saved.state.nonSensitiveParams ?? {});
-          }
-        }
+        const result = await loadWizardDrawerOnOpen({ workspaceId, target });
+        if (cancelled) return;
+        setSavedWizards(result.savedWizards);
+        setBundle(result.bundle);
+        setParamInputs(result.bundle?.state.nonSensitiveParams ?? {});
       } catch (error) {
         if (!cancelled) {
           notify('error', error instanceof Error ? error.message : String(error));
@@ -201,25 +266,68 @@ export function PhytoryWizardDrawer() {
     }
   };
 
-  const handleLoadExecutorPreset = async (executor: WizardExternalExecutorKind) => {
+  const applyLoadedBundle = (next: WizardBundleResponse) => {
+    setBundle(next);
+    setParamInputs(next.state.nonSensitiveParams ?? {});
+    setSecretInputs({});
+    setReceipts({});
+    setGitignoreBlock(null);
+    setPendingBoundaryStepId(null);
+    setShowScriptPreview(false);
+  };
+
+  const handleSelectWizard = async (slug: string) => {
     if (!workspaceId || isLiveBlocked()) return;
     setLoading(true);
     try {
-      const preset = buildExternalExecutorWizardPreset(executor, {
-        factorySlug: target.workItemId ?? 'local-factory',
-        workItemId: target.workItemId ?? null,
-      });
-      const saved = await savePhytoryWizard(workspaceId, preset);
-      setBundle(saved);
-      setParamInputs(saved.state.nonSensitiveParams ?? {});
-      setSecretInputs({});
-      setGitignoreBlock(null);
-      notify('success', copy.notifyPresetReady(executor));
+      const loaded = await fetchPhytoryWizard(workspaceId, slug);
+      applyLoadedBundle(loaded);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
       setLoading(false);
     }
+  };
+
+  const persistWizardWithInitGate = async (definition: WizardDefinitionInput, successMsg: string) => {
+    if (!workspaceId || isLiveBlocked() || creating) return;
+    setCreating(true);
+    try {
+      const created = await createWizardAfterInitGate({
+        workspaceId,
+        definition,
+        actionLabel: copy.initActionLabel,
+      });
+      if (!created.ok) {
+        if (created.initGate.status === 'error' && created.initGate.error) {
+          notify('error', created.initGate.error);
+        }
+        return;
+      }
+      applyLoadedBundle(created.bundle);
+      setSavedWizards((prev) => upsertSavedWizard(prev, {
+        slug: created.bundle.definition.slug,
+        title: created.bundle.definition.title,
+      }));
+      notify('success', successMsg);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreateDefaultWizard = async () => {
+    const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle, useWorkbench.getState().locale);
+    await persistWizardWithInitGate(draft, copy.notifyDefaultCreated);
+  };
+
+  const handleLoadExecutorPreset = async (executor: WizardExternalExecutorKind) => {
+    const preset = buildExternalExecutorWizardPreset(executor, {
+      factorySlug: target.workItemId ?? 'local-factory',
+      workItemId: target.workItemId ?? null,
+    });
+    await persistWizardWithInitGate(preset, copy.notifyPresetReady(executor));
   };
 
   const handleSubmitSecret = async (
@@ -363,7 +471,7 @@ export function PhytoryWizardDrawer() {
         <div className="wb-collab-head-title">
           <strong>{copy.drawerTitle}</strong>
           <span className="wb-collab-head-sub">
-            {bundle ? bundle.definition.title : copy.loadingDef}
+            {loading ? copy.loadingDef : bundle ? bundle.definition.title : copy.emptySubtitle}
           </span>
         </div>
         <button
@@ -445,14 +553,7 @@ export function PhytoryWizardDrawer() {
                       type="button"
                       className="wb-toolbar-btn"
                       data-wizard-switch={w.slug}
-                      onClick={() => {
-                        if (!workspaceId) return;
-                        void fetchPhytoryWizard(workspaceId, w.slug).then((loaded) => {
-                          setBundle(loaded);
-                          setParamInputs(loaded.state.nonSensitiveParams ?? {});
-                          setSecretInputs({});
-                        });
-                      }}
+                      onClick={() => void handleSelectWizard(w.slug)}
                     >
                       {w.title}
                     </button>
@@ -683,6 +784,70 @@ export function PhytoryWizardDrawer() {
                     type="button"
                     className="wb-toolbar-btn"
                     data-wizard-preset={execKind}
+                    disabled={creating}
+                    onClick={() => void handleLoadExecutorPreset(execKind)}
+                  >
+                    {execKind}
+                  </button>
+                ))}
+              </div>
+            </section>
+          </>
+        ) : null}
+
+        {!loading && !bundle ? (
+          <>
+            <section className="wb-collab-section" data-wizard-empty-state="">
+              <div className="wb-collab-section-head">
+                <span>{copy.emptyHeading}</span>
+              </div>
+              <p style={{ margin: 0, color: 'var(--color-ink-muted)', fontSize: 12.5, lineHeight: 1.5 }}>
+                {target.workItemId ? copy.emptyBodyForWorkItem(target.workItemId) : copy.emptyBody}
+              </p>
+              <div className="wb-collab-row">
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary"
+                  data-wizard-create-default=""
+                  disabled={creating}
+                  onClick={() => void handleCreateDefaultWizard()}
+                >
+                  {creating ? copy.creatingBtn : copy.createDefaultBtn}
+                </button>
+              </div>
+            </section>
+
+            {savedWizards.length > 0 ? (
+              <section className="wb-collab-section">
+                <div className="wb-collab-section-head"><span>{copy.existingWizardsHeading}</span></div>
+                <div className="wb-collab-row">
+                  {savedWizards.map((w) => (
+                    <button
+                      key={w.slug}
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-wizard-switch={w.slug}
+                      onClick={() => void handleSelectWizard(w.slug)}
+                    >
+                      {w.title}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            <section className="wb-collab-section">
+              <div className="wb-collab-section-head">
+                <span>{copy.executorPresetsHeading}</span>
+              </div>
+              <div className="wb-collab-row">
+                {WIZARD_EXTERNAL_EXECUTORS.map((execKind) => (
+                  <button
+                    key={execKind}
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-wizard-preset={execKind}
+                    disabled={creating}
                     onClick={() => void handleLoadExecutorPreset(execKind)}
                   >
                     {execKind}

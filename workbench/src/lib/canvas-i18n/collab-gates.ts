@@ -73,6 +73,23 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       drawerAriaLabel: en ? 'Human Wizard drawer' : '人工向导抽屉',
       drawerTitle: en ? 'Human Wizard (/wizard)' : '人工向导（/wizard）',
       loadingDef: en ? 'Loading wizard definition…' : '加载向导定义…',
+      emptySubtitle: en ? 'No wizard created yet' : '尚未创建向导',
+      emptyHeading: en ? 'No human wizard exists yet' : '当前还没有人工向导',
+      emptyBody: en
+        ? 'Opening this drawer does not write template files to disk. Open an existing wizard below, or create one explicitly when ready.'
+        : '打开此抽屉不会自动向磁盘写入示例模板文件。可从下方切换已有向导，或在需要时显式创建。',
+      emptyBodyForWorkItem: (workItemId: string) => (
+        en
+          ? `No wizard is linked to ${workItemId} yet. Opening this drawer does not write template files to disk. Open an existing wizard below, or create one explicitly when ready.`
+          : `工作项 ${workItemId} 尚未关联人工向导；打开此抽屉不会自动向磁盘写入示例模板文件。可切换已有向导，或按需显式创建。`
+      ),
+      createDefaultBtn: en ? 'Create credentials wizard' : '创建凭证接入向导',
+      creatingBtn: en ? 'Creating…' : '创建中…',
+      initActionLabel: en ? 'Create Human Wizard' : '创建人工向导',
+      existingWizardsHeading: en ? 'Existing wizards (checkpoint resume)' : '已有向导（断点续跑）',
+      notifyDefaultCreated: en
+        ? 'Created credentials wizard (template.sh passed bash -n)'
+        : '已创建凭证接入向导（template.sh 已通过 bash -n 校验）',
       closeBtn: en ? 'Close' : '关闭',
       loadingProbes: en ? 'Loading Human Wizard and probing local credential keys…' : '正在加载人工向导并实时探查本地凭证键…',
       zeroSecretBadge: en ? 'Zero-secret context · Host direct-write' : '密钥零经手 · 宿主直写',
@@ -147,11 +164,11 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       statusApplied: en ? 'Applied atomically' : '已原子回写',
       statusBoundary: en ? 'Needs Boundary Confirmation' : '需边界确认',
       statusPending: en ? 'Pending selection' : '待勾选',
-      notifySelectFirst: en ? 'Select at least 1 retro proposal before applying.' : '请先勾选至少 1 条复盘提案再执行回写。',
+      notifySelectFirst: en ? 'Select at least 1 retro proposal before applying.' : '请先勾选至少 1 条复盘改进项再执行回写。',
       notifyAppliedAll: (n: number) => (
         en
           ? `Applied ${n} retro proposal(s) atomically; unchecked items remain untouched.`
-          : `已原子回写 ${n} 条复盘提案；未勾选条目保持未改动。`
+          : `已原子回写 ${n} 条复盘改进项；未勾选条目保持未改动。`
       ),
       notifyAppliedPartial: (applied: number, blocked: number) => (
         en
@@ -159,7 +176,7 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
           : `已回写 ${applied} 条提案，另有 ${blocked} 条需补充确认后才能写入。`
       ),
       notifyBlocked: (err: string) => (en ? `Write skipped: ${err}` : `未执行写入：${err}`),
-      notifyApplyFailed: en ? 'Failed to apply retro proposals' : '复盘提案回写失败',
+      notifyApplyFailed: en ? 'Failed to apply retro proposals' : '复盘改进项回写失败',
       notifyBrake1Failed: en ? 'Brake 1 read-only sandbox verification failed' : '刹车 1 只读沙箱校验失败',
       overviewSummary: (total: number, applied: number) => (
         en ? `${total} proposal(s) · ${applied} applied` : `${total} 条提案 · 已回写 ${applied}`

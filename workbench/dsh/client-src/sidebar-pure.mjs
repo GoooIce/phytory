@@ -1,5 +1,5 @@
 /**
- * Pure Sidebar State, Theme Sync, Presentation Transition & Filtering Helpers.
+ * Pure Sidebar State, Theme Sync, Stage Fullscreen & Filtering Helpers.
  *
  * Zero React or DOM-rendering dependencies; safe for direct Node unit testing.
  */
@@ -124,10 +124,10 @@ export function computeResponsiveSidebarTransition({
   currentCollapsed = false,
   autoCollapsedByNarrow = false,
   userOverrodeNarrow = false,
-  stagePresenting = false,
+  stageFullscreen = false,
 }) {
   const narrow = Boolean(nextNarrow)
-  if (stagePresenting) {
+  if (stageFullscreen) {
     if (narrow && wasNarrow !== true) {
       return {
         isNarrow: true,
@@ -202,47 +202,8 @@ export function computeResponsiveSidebarTransition({
   }
 }
 
-export function shouldAutoCollapseForPresentation(mode) {
-  const isStageOrLedgerRoute = Boolean(
-    mode
-    && typeof mode.route === 'string'
-    && mode.route !== ''
-    && mode.route !== 'canvas'
-    && mode.route !== 'aux',
-  )
-  return Boolean(mode && mode.stagePresentation === true && isStageOrLedgerRoute)
-}
-
-export function computePresentationCollapseTransition({
-  wasPresenting,
-  nextPresenting,
-  currentCollapsed,
-  collapsedBeforePresentation,
-  keepCollapsedForNarrow = false,
-}) {
-  if (nextPresenting === wasPresenting) {
-    return {
-      stagePresenting: wasPresenting,
-      collapsedBeforePresentation,
-      action: 'none',
-      suppressFocus: false,
-    }
-  }
-  if (nextPresenting) {
-    return {
-      stagePresenting: true,
-      collapsedBeforePresentation: currentCollapsed,
-      action: currentCollapsed ? 'none' : 'collapse',
-      suppressFocus: !currentCollapsed,
-    }
-  }
-  const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true && !keepCollapsedForNarrow
-  return {
-    stagePresenting: false,
-    collapsedBeforePresentation: null,
-    action: shouldRestore ? 'restore' : 'none',
-    suppressFocus: false,
-  }
+export function shouldHideForStageFullscreen(mode) {
+  return Boolean(mode && mode.stageFullscreen === true && mode.route === 'session')
 }
 
 export function resolveSessionTimeBucket(updatedAt, now = Date.now(), { t = null } = {}) {

@@ -124,7 +124,7 @@ const BLOCK_ALLOWED_KEYS = new Set([
 
 const DEFAULT_BADGE_BY_KIND = Object.freeze({
   saved_view: '已保存视图',
-  artifact: '会话产物',
+  artifact: '生成式探索块',
   db_probe: '数据概览',
   workspace_progress: '工作区进度',
 });

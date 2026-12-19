@@ -185,7 +185,6 @@ export interface ResolveOrInitializeCreationWorkspaceOptions {
   route?: 'canvas' | 'session' | 'aux';
   phytoryWorkspaceId?: string | null;
   sessionModeWorkspaceId?: string | null;
-  recordPresentation?: boolean;
   host?: HostResearchMaterialsReader | null;
   hasHostBridge?: boolean;
 }
@@ -223,7 +222,6 @@ export async function resolveOrInitializeCreationWorkspaceId(
     if (
       !workspaceId
       && wsState.items.length === 0
-      && !options.recordPresentation
       && typeof host?.initializeDefault === 'function'
     ) {
       const initialized = await host.initializeDefault().catch(() => null);

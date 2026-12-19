@@ -14,9 +14,9 @@ import { executeCanvasTitleRegeneration } from './title-actions.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import type { MoveCanvasWorkspaceResult } from './workspace-binding-coordinator.ts';
 import {
-  defaultPresentationModeStore,
-  isPresentationActiveForContext,
-} from './presentation-mode-store.ts';
+  defaultStageFullscreenStore,
+  isStageFullscreenActiveForContext,
+} from './stage-fullscreen-store.ts';
 import { sessionLabel } from './session-label.ts';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
@@ -73,7 +73,7 @@ export interface WorkbenchModeSnapshot {
   route: WorkbenchRoute;
   sessionId: string | null;
   workspaceId: string | null;
-  stagePresentation: boolean;
+  stageFullscreen: boolean;
   settingsCategory: SettingsCategory | null;
   settingsSection: string | null;
 }
@@ -194,8 +194,8 @@ export function createSessionInMode(workspaceId?: string | null): void {
   });
 }
 
-function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
-  return isPresentationActiveForContext(defaultPresentationModeStore.getSnapshot(), {
+function readStageFullscreenActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
+  return isStageFullscreenActiveForContext(defaultStageFullscreenStore.getSnapshot(), {
     route: state.route,
     workspaceId: state.sessionModeWorkspaceId,
   });
@@ -207,8 +207,8 @@ export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions
   if (!canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
-    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
-    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与工作区报表。';
+    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and the exploration stage.'
+    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与探索舞台。';
   state.openWorkspaceInitPrompt({
     mode,
     command: 'workspace-onboarding',
@@ -259,16 +259,16 @@ export function readWorkbenchMode(): WorkbenchModeSnapshot {
     route: state.route,
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
     workspaceId: derivedWorkspaceId,
-    stagePresentation: readStagePresentationActive(state),
+    stageFullscreen: readStageFullscreenActive(state),
     settingsCategory: onSettings ? state.settingsCategory : null,
     settingsSection: onSettings ? (state.settingsActiveSection ?? state.settingsFocusSection ?? null) : null,
   };
 }
 
 export function subscribeWorkbenchMode(listener: () => void): () => void {
-  let lastStagePresentation = readStagePresentationActive(useWorkbench.getState());
+  let lastStageFullscreen = readStageFullscreenActive(useWorkbench.getState());
   const offWorkbench = useWorkbench.subscribe((state, previous) => {
-    const nextStagePresentation = readStagePresentationActive(state);
+    const nextStageFullscreen = readStageFullscreenActive(state);
     const settingsChanged = (state.route === 'aux' || previous.route === 'aux')
       && (
         state.settingsCategory !== previous.settingsCategory
@@ -282,22 +282,22 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       || state.phytoryWorkspaceId !== previous.phytoryWorkspaceId
       || state.reading.session?.id !== previous.reading.session?.id
       || settingsChanged
-      || nextStagePresentation !== lastStagePresentation
+      || nextStageFullscreen !== lastStageFullscreen
     ) {
-      lastStagePresentation = nextStagePresentation;
+      lastStageFullscreen = nextStageFullscreen;
       listener();
     }
   });
-  const offPresentation = defaultPresentationModeStore.subscribe(() => {
-    const nextStagePresentation = readStagePresentationActive(useWorkbench.getState());
-    if (nextStagePresentation !== lastStagePresentation) {
-      lastStagePresentation = nextStagePresentation;
+  const offFullscreen = defaultStageFullscreenStore.subscribe(() => {
+    const nextStageFullscreen = readStageFullscreenActive(useWorkbench.getState());
+    if (nextStageFullscreen !== lastStageFullscreen) {
+      lastStageFullscreen = nextStageFullscreen;
       listener();
     }
   });
   return () => {
     offWorkbench();
-    offPresentation();
+    offFullscreen();
   };
 }
 
@@ -323,7 +323,6 @@ export async function createSidebarCanvas(
     route: state.route,
     phytoryWorkspaceId: state.phytoryWorkspaceId,
     sessionModeWorkspaceId: state.sessionModeWorkspaceId,
-    recordPresentation: state.recordPresentation,
   });
   const id = await createWorkbenchProject(name, {
     ...(isCustomName ? { source: 'user' as const, locked: true } : {}),

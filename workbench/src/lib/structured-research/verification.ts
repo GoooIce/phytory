@@ -1,4 +1,4 @@
-import { canWriteGraph, isRecordPresentationActive } from '../canvas-graph-transaction.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import { canvasViewRequest } from '../canvas-composed-view.ts';
 import type { ResearchComposition } from '../canvas-drafts.ts';
 import type { CanvasExecution } from '../canvas-execution-state.ts';
@@ -1014,9 +1014,6 @@ export type VerificationBranchSubmissionResult =
  * verify recovery and verbatim criterion consistency, and produce the verification branch draft. */
 export function buildVerificationBranchSubmission(input: {
   state: RecoveryCanvasSlice & {
-    recordPresentation?: boolean;
-    /** @deprecated Use `recordPresentation` (Q17=A). */
-    presentation?: boolean;
     selectedId: string | null;
     focusRequest?: { nonce: number } | null;
   };
@@ -1079,7 +1076,6 @@ export function buildVerificationBranchSubmission(input: {
     !canWriteGraph(
       {
         readOnly: Boolean(state.readOnly),
-        recordPresentation: isRecordPresentationActive(state),
         switchingProject: Boolean(state.switchingProject),
       },
       'graph-edit',

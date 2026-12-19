@@ -21,14 +21,12 @@ export interface StageActionLabels {
   more: string;
   moreAriaLabel: string;
   pin: (pinned: boolean) => string;
-  saveView: (options?: { saving?: boolean; isSaved?: boolean; hasSavedBefore?: boolean }) => string;
   sendToCanvas: (sent: boolean) => string;
   viewOnCanvas: string;
   rollback: (busy?: boolean) => string;
   redo: string;
   viewSource: (showing: boolean) => string;
-  presentation: (active: boolean) => string;
-  exportBrief: string;
+  fullscreen: (active: boolean) => string;
 }
 
 export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels {
@@ -50,12 +48,6 @@ export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels
     pin: (pinned) => (pinned
       ? (isEn ? 'Unpin' : '取消置顶')
       : (isEn ? 'Pin to stage' : '置顶到探索舞台')),
-    saveView: ({ saving = false, isSaved = false, hasSavedBefore = false } = {}) => {
-      if (saving) return isEn ? 'Saving…' : '保存中…';
-      if (isSaved) return isEn ? 'Saved View' : '已保存视图';
-      if (hasSavedBefore) return isEn ? 'Update Workspace View' : '更新工作区视图';
-      return isEn ? 'Save to Workspace Views' : '保存为工作区视图';
-    },
     sendToCanvas: (sent) => (sent
       ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
       : (isEn ? 'Send to Canvas' : '发送到画布')),
@@ -67,10 +59,9 @@ export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels
     viewSource: (showing) => (showing
       ? (isEn ? 'Hide Source' : '收起源码')
       : (isEn ? 'View Source' : '查看源码')),
-    presentation: (active) => (active
-      ? (isEn ? 'Exit Presentation' : '退出演示态')
-      : (isEn ? 'Presentation Mode' : '进入演示态')),
-    exportBrief: isEn ? 'Export Brief' : '导出受众摘要',
+    fullscreen: (active) => (active
+      ? (isEn ? 'Exit Fullscreen' : '退出全屏')
+      : (isEn ? 'Fullscreen View' : '全屏查看')),
   };
 }
 
