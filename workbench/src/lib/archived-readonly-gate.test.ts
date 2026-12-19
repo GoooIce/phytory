@@ -2246,7 +2246,8 @@ test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject 
     assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="redo")(?![^>]*\bdisabled\b)/);
     assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="layout")(?![^>]*\bdisabled\b)/);
     assert.match(out.writable.html, /data-canvas-new-question=""/);
-    assert.match(out.writable.html, /data-toolbar-more-menu=""[\s\S]*?data-canvas-new-triage=""/);
+    assert.match(out.writable.html, /data-toolbar-more-menu=""[\s\S]*?data-restore-hidden-work-items=""/);
+    assert.doesNotMatch(out.writable.html, /data-canvas-new-triage|data-canvas-open-retro|data-canvas-open-wizard|更多工作区工具/);
     assert.match(out.writable.html, /data-toolbar-more-trigger=""/);
 
     for (const key of CANVAS_LOCK_MODES) {

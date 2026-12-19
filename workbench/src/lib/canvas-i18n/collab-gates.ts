@@ -73,6 +73,23 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       drawerAriaLabel: en ? 'Human Wizard drawer' : '人工向导抽屉',
       drawerTitle: en ? 'Human Wizard (/wizard)' : '人工向导（/wizard）',
       loadingDef: en ? 'Loading wizard definition…' : '加载向导定义…',
+      emptySubtitle: en ? 'No wizard created yet' : '尚未创建向导',
+      emptyHeading: en ? 'No human wizard exists yet' : '当前还没有人工向导',
+      emptyBody: en
+        ? 'Opening this drawer does not write template files to disk. Open an existing wizard below, or create one explicitly when ready.'
+        : '打开此抽屉不会自动向磁盘写入示例模板文件。可从下方切换已有向导，或在需要时显式创建。',
+      emptyBodyForWorkItem: (workItemId: string) => (
+        en
+          ? `No wizard is linked to ${workItemId} yet. Opening this drawer does not write template files to disk. Open an existing wizard below, or create one explicitly when ready.`
+          : `工作项 ${workItemId} 尚未关联人工向导；打开此抽屉不会自动向磁盘写入示例模板文件。可切换已有向导，或按需显式创建。`
+      ),
+      createDefaultBtn: en ? 'Create credentials wizard' : '创建凭证接入向导',
+      creatingBtn: en ? 'Creating…' : '创建中…',
+      initActionLabel: en ? 'Create Human Wizard' : '创建人工向导',
+      existingWizardsHeading: en ? 'Existing wizards (checkpoint resume)' : '已有向导（断点续跑）',
+      notifyDefaultCreated: en
+        ? 'Created credentials wizard (template.sh passed bash -n)'
+        : '已创建凭证接入向导（template.sh 已通过 bash -n 校验）',
       closeBtn: en ? 'Close' : '关闭',
       loadingProbes: en ? 'Loading Human Wizard and probing local credential keys…' : '正在加载人工向导并实时探查本地凭证键…',
       zeroSecretBadge: en ? 'Zero-secret context · Host direct-write' : '密钥零经手 · 宿主直写',
