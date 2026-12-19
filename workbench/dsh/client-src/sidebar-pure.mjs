@@ -124,10 +124,10 @@ export function computeResponsiveSidebarTransition({
   currentCollapsed = false,
   autoCollapsedByNarrow = false,
   userOverrodeNarrow = false,
-  stagePresenting = false,
+  stageFullscreen = false,
 }) {
   const narrow = Boolean(nextNarrow)
-  if (stagePresenting) {
+  if (stageFullscreen) {
     if (narrow && wasNarrow !== true) {
       return {
         isNarrow: true,

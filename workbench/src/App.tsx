@@ -148,18 +148,6 @@ export function WorkbenchApp() {
     });
   }, [route, sessionModeWorkspaceId]);
 
-  useEffect(() => {
-    if (typeof document === 'undefined' || !document.documentElement) return undefined;
-    if (isStageFullscreen) {
-      document.documentElement.setAttribute('data-phytory-stage-fullscreen', 'on');
-    } else {
-      document.documentElement.removeAttribute('data-phytory-stage-fullscreen');
-    }
-    return () => {
-      document.documentElement?.removeAttribute('data-phytory-stage-fullscreen');
-    };
-  }, [isStageFullscreen]);
-
   // Single modal-aware Escape listener for Stage Fullscreen View in Session Mode.
   useEffect(() => {
     if (!isStageFullscreen) return undefined;

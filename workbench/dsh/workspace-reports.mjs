@@ -70,6 +70,7 @@ const MAX_DATA_SLICE_SCAN_ROWS = 250_000
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_SESSION_ARTIFACTS = 24
 const MAX_DISK_SESSION_BYTES = 4 * 1024 * 1024
+const MAX_FALLBACK_SESSION_CANDIDATES = 32
 
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
@@ -847,6 +848,7 @@ async function collectSessionSourceById(ctx, workspacePath, requestedSessionId, 
       const sDirs = await readdir(join(sessionsRoot, wsDir.name), { withFileTypes: true }).catch(() => [])
       for (const sDir of sDirs) {
         if (!sDir.isDirectory() || sDir.isSymbolicLink()) continue
+        if (sDir.name !== cleanSessionId && exactCandidates.length > 0) continue
         const files = await readdir(join(sessionsRoot, wsDir.name, sDir.name)).catch(() => [])
         const best = files
           .map((n) => ({ n, m: SESSION_LOG_RE.exec(n) }))
@@ -864,7 +866,11 @@ async function collectSessionSourceById(ctx, workspacePath, requestedSessionId, 
         }
       }
     }
-    const candidates = exactCandidates.length > 0 ? exactCandidates : fallbackCandidates
+    const candidates = exactCandidates.length > 0
+      ? exactCandidates
+      : fallbackCandidates
+          .sort((a, b) => b.mtime - a.mtime)
+          .slice(0, MAX_FALLBACK_SESSION_CANDIDATES)
     for (const cand of candidates) {
       const rawBuf = await readFile(cand.logPath).catch(() => null)
       if (!rawBuf) continue

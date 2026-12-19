@@ -1131,8 +1131,8 @@ export function WorkspaceReportStage({
         >
           <span className="wb-session-handoff-text">
             {isEn
-              ? `Sent ${handoffBanner.kind === 'report' ? 'report' : 'turn'} "${handoffBanner.title}" to the canvas.`
-              : `已将${handoffBanner.kind === 'report' ? '报表' : '本轮结论'}「${handoffBanner.title}」发送到画布。`}
+              ? `Sent ${handoffBanner.kind === 'report' ? 'view' : 'turn'} "${handoffBanner.title}" to the canvas.`
+              : `已将${handoffBanner.kind === 'report' ? '探索视图' : '本轮结论'}「${handoffBanner.title}」发送到画布。`}
           </span>
           <div className="wb-session-handoff-actions">
             <button

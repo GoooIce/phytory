@@ -548,7 +548,7 @@ export function ReportFocusedView({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={14} />
               <span>
-                {isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}
+                {isEn ? 'Exploration view unavailable' : '探索视图当前不可用（已隔离降级）'}
               </span>
             </div>
             <p className="wb-report-degraded-reason">

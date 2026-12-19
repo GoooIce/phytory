@@ -207,8 +207,8 @@ export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions
   if (!canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
-    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
-    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与工作区报表。';
+    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and the exploration stage.'
+    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与探索舞台。';
   state.openWorkspaceInitPrompt({
     mode,
     command: 'workspace-onboarding',

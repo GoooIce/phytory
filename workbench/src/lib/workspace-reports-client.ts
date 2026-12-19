@@ -419,7 +419,7 @@ export function createHttpWorkspaceReportsTransport(
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: 0,
-          error: '当前运行环境不可访问工作区报表服务',
+          error: '当前运行环境不可访问探索舞台服务',
         });
       }
 
@@ -450,7 +450,7 @@ export function createHttpWorkspaceReportsTransport(
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: 0,
-          error: error instanceof Error && error.message ? error.message : '加载工作区报表列表失败',
+          error: error instanceof Error && error.message ? error.message : '加载探索舞台列表失败',
         });
       }
 
@@ -459,7 +459,7 @@ export function createHttpWorkspaceReportsTransport(
       if (!response.ok || !payload) {
         const msg = typeof payload?.error === 'string' && payload.error
           ? payload.error
-          : `加载工作区报表列表失败（HTTP ${response.status}）`;
+          : `加载探索舞台列表失败（HTTP ${response.status}）`;
         return createEmptyWorkspaceReportsListResult(normalizedWsId, {
           ok: false,
           status: response.status,
@@ -476,7 +476,7 @@ export function createHttpWorkspaceReportsTransport(
       for (const rawCard of rawCards) {
         const card = normalizeReportStageCard(rawCard);
         if (!card) {
-          warnings.push('已跳过未通过只读安全校验的报表卡片');
+          warnings.push('已跳过未通过只读安全校验的探索视图卡片');
           continue;
         }
         normalizedCards.push(card);
