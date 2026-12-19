@@ -56,26 +56,21 @@ export type DesktopMenuCommandId =
   | 'toggle-sidebar'
   | 'switch-canvas-mode'
   | 'switch-session-mode'
-  | 'fit-canvas-view'
-  | 'toggle-presentation';
+  | 'fit-canvas-view';
 
 export type DesktopMenuLocale = 'zh' | 'en';
 export type DesktopMenuRoute = 'canvas' | 'session' | 'aux';
 export type DesktopMenuSurface = 'app' | 'shell';
 export type DesktopMenuFallbackEditAction = 'undo' | 'redo';
-export type DesktopMenuPresentationKind = 'canvas-record' | 'stage' | 'none';
 
 export interface DesktopMenuCheckedState {
   readonly canvasMode: boolean;
   readonly sessionMode: boolean;
-  readonly presentation: boolean;
 }
 
 export interface DesktopMenuEnablement {
   readonly isApp: boolean;
   readonly effectiveReadOnly: boolean;
-  readonly presenting: boolean;
-  readonly presentationKind: DesktopMenuPresentationKind;
   readonly commands: Readonly<Record<DesktopMenuCommandId, boolean>>;
   readonly checked: DesktopMenuCheckedState;
 }
@@ -89,8 +84,6 @@ export interface DesktopMenuState {
   readonly locale: DesktopMenuLocale;
   readonly route: DesktopMenuRoute;
   readonly readOnly: boolean;
-  readonly recordPresentation: boolean;
-  readonly stagePresentation: boolean;
   readonly hasActiveCanvas: boolean;
   readonly canWriteCanvas: boolean;
   readonly sidebarCollapsed: boolean;

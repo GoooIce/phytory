@@ -12,7 +12,6 @@ import {
   LOCALE_KEY,
   PAPER_KEY,
   THEME_KEY,
-  PRESENTATION_KEY,
   DEFAULT_WORKBENCH_THEME,
   DEFAULT_AGENT_MODEL,
   DEFAULT_AGENT_PRESET,
@@ -44,8 +43,6 @@ import {
   saveLocale,
   savePaper,
   saveTheme,
-  savePresentation,
-  saveRecordPresentation,
 } from './settings.ts';
 import * as settingsModule from './settings.ts';
 
@@ -73,8 +70,6 @@ test('settings default to the narrowed (model, reasoningEffort) channel, plain p
   assert.deepEqual(loadSettings(), {
     agentModel: DEFAULT_AGENT_MODEL,
     agentReasoningEffort: DEFAULT_AGENT_REASONING_EFFORT,
-    recordPresentation: false,
-    presentation: false,
     paper: 'plain',
     theme: DEFAULT_WORKBENCH_THEME,
     locale: 'zh',
@@ -87,13 +82,12 @@ test('settings default to the narrowed (model, reasoningEffort) channel, plain p
   });
 });
 
-test('model, reasoning effort, paper, presentation, auto-titling, and fast decision engine settings round-trip', () => {
+test('model, reasoning effort, paper, auto-titling, and fast decision engine settings round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentReasoningEffort('high');
   savePaper('grid');
   saveTheme('precision-dark');
-  saveRecordPresentation(true);
   saveLocale('en');
   saveAutoTitleEnabled(false);
   saveAutoTitleModel('deepseek-account::deepseek-chat');
@@ -104,8 +98,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and fast decis
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
     agentReasoningEffort: 'high',
-    recordPresentation: true,
-    presentation: true,
     paper: 'grid',
     theme: 'precision-dark',
     locale: 'en',
@@ -117,11 +109,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and fast decis
     cardViewCustomEndpoint: 'http://127.0.0.1:8094/v1/systemone',
   });
   saveAgentReasoningEffort('');
-  savePresentation(false);
-  assert.equal(loadSettings().recordPresentation, false);
-  saveRecordPresentation(true);
-  assert.equal(loadSettings().presentation, true);
-  saveRecordPresentation(false);
   saveAutoTitleEnabled(true);
   saveAutoTitleModel('');
   saveCardViewDecisionStrategy('auto');
@@ -130,8 +117,6 @@ test('model, reasoning effort, paper, presentation, auto-titling, and fast decis
   saveCardViewCustomEndpoint('');
   assert.equal(loadSettings().agentReasoningEffort, '');
   assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
-  assert.equal(loadSettings().recordPresentation, false);
-  assert.equal(loadSettings().presentation, false);
   assert.equal(loadSettings().autoTitleEnabled, true);
   assert.equal(loadSettings().autoTitleModel, '');
   assert.equal(values.has(AUTO_TITLE_MODEL_KEY), false);
@@ -232,7 +217,7 @@ test('legacy retired localStorage keys (agentPreset, agentRole, executionBudget,
   values.set('thoughtdag.workbench.tutorialDone', '1');
   values.set(PAPER_KEY, 'dotted');
   values.set(THEME_KEY, 'neon-violet');
-  values.set(PRESENTATION_KEY, 'yes');
+  values.set('thoughtdag.workbench.presentation', 'yes');
   const settings = loadSettings() as unknown as Record<string, unknown>;
   assert.equal('agentPreset' in settings, false);
   assert.equal('agentRole' in settings, false);
@@ -240,7 +225,6 @@ test('legacy retired localStorage keys (agentPreset, agentRole, executionBudget,
   assert.equal('tutorialDone' in settings, false);
   assert.equal(settings.paper, 'plain');
   assert.equal(settings.theme, DEFAULT_WORKBENCH_THEME);
-  assert.equal(settings.presentation, false);
 });
 
 test('native chat accepts harness and dsh provider::model catalog ids and rejects bare non-harness ids', () => {
@@ -267,7 +251,6 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     AGENT_REASONING_EFFORT_KEY,
     PAPER_KEY,
     THEME_KEY,
-    PRESENTATION_KEY,
     LOCALE_KEY,
     AUTO_TITLE_ENABLED_KEY,
     AUTO_TITLE_MODEL_KEY,

@@ -409,7 +409,7 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
         });
       },
       onCancelQuestion: async () => {
-        envQa.graph.setActiveState({ recordPresentation: true });
+        envQa.graph.setActiveState({ readOnly: true });
       },
     },
   });
@@ -435,14 +435,14 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
   await answerLiveSessionQuestion('n-qa', 'k-1', 'call-1', [{ id: 'q1', selected: ['A'] }], { ...envQa.deps });
   assert.equal(envQa.graph.livePatches.length, patchesBeforeAnswer, 'archived mid-flight must block post-await live patch');
 
-  // Pre-await presentation block on cancelLiveSessionQuestion
-  envQa.graph.setActiveState({ recordPresentation: true });
+  // Pre-await readOnly block on cancelLiveSessionQuestion
+  envQa.graph.setActiveState({ readOnly: true });
   await assert.rejects(
     cancelLiveSessionQuestion('n-qa', 'k-1', 'call-2', { ...envQa.deps }),
   );
   // Stop polling timer cleanly so Node event loop exits immediately
   envQa.graph.setActiveState({
-    recordPresentation: false,
+    readOnly: false,
     nodes: envQa.graph.getActiveContext().nodes.map(n => n.id === 'n-qa' ? { ...n, data: { ...n.data, archived: false } } : n),
   });
   await cancelDshTurn('n-qa', { ...envQa.deps });
@@ -1193,7 +1193,7 @@ test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on reque
     ...syncEnv.host,
     readSessionLog: async (sid: string) => {
       const res = await origReadLog(sid);
-      syncEnv.graph.setActiveState({ recordPresentation: true });
+      syncEnv.graph.setActiveState({ readOnly: true });
       return res;
     },
   };
@@ -1500,7 +1500,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
     let refEnv: ReturnType<typeof createTestCanvasTurnEnv> | undefined;
     const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2d', {
       onAnswerQuestion: async () => {
-        refEnv!.graph.setActiveState({ recordPresentation: true });
+        refEnv!.graph.setActiveState({ readOnly: true });
       },
     });
     refEnv = env;
@@ -1534,7 +1534,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId, nodes: g.nodes, edges: g.edges },
       host: {
         onCreateSession: async () => {
-          refEnv!.graph.setActiveState({ recordPresentation: true });
+          refEnv!.graph.setActiveState({ readOnly: true });
           return 'sess-3a-fresh';
         },
       },
@@ -1618,7 +1618,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       host: {
         onCreateSession: async () => 'sess-3c-create',
         onObserveSession: async () => {
-          createEnvRef!.graph.setActiveState({ recordPresentation: true });
+          createEnvRef!.graph.setActiveState({ readOnly: true });
         },
       },
     });
@@ -1664,7 +1664,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
     assert.equal(savedCreateArch.data.archived, true);
 
     // fresh fork during observeSession (presentation = true & archived = true)
-    for (const mode of ['presentation', 'archived'] as const) {
+    for (const mode of ['readOnly', 'archived'] as const) {
       const pid = `proj-bug3c-fork-${mode}`;
       const childId = `c-3c-fork-${mode}`;
       const freshSid = `sess-3c-fork-${mode}`;
@@ -1699,8 +1699,8 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
         host: {
           onForkSession: async () => freshSid,
           onObserveSession: async () => {
-            if (mode === 'presentation') {
-              forkEnvRef!.graph.setActiveState({ recordPresentation: true });
+            if (mode === 'readOnly') {
+              forkEnvRef!.graph.setActiveState({ readOnly: true });
             } else {
               const cur = forkEnvRef!.graph.getActiveContext();
               forkEnvRef!.graph.setActiveState({
@@ -1748,7 +1748,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId: 'proj-bug3c-cont', nodes: gCont.nodes, edges: gCont.edges },
       host: {
         onObserveSession: async () => {
-          contEnvRef!.graph.setActiveState({ recordPresentation: true });
+          contEnvRef!.graph.setActiveState({ readOnly: true });
         },
       },
     });
@@ -1770,7 +1770,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId: 'proj-bug3c-resume', nodes: gResume.nodes, edges: gResume.edges },
       host: {
         onObserveSession: async () => {
-          resEnvRef!.graph.setActiveState({ recordPresentation: true });
+          resEnvRef!.graph.setActiveState({ readOnly: true });
         },
       },
     });
@@ -3054,7 +3054,7 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
   // 1) Pre-fetch write locks fail closed before calling fetchVersion
   for (const lockPatch of [
     { readOnly: true },
-    { recordPresentation: true },
+    { readOnly: true },
     { switchingProject: true },
     { projectRecovery: 'missing' as const },
   ]) {
@@ -3075,7 +3075,7 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
     assert.equal(fetchCalls, 0, 'pre-fetch canWriteGraph lock must prevent network fetch');
   }
 
-  // 2) Post-fetch TOCTOU lock flip (recordPresentation flips true mid-fetch) aborts without mutating draft
+  // 2) Post-fetch TOCTOU lock flip (readOnly flips true mid-fetch) aborts without mutating draft
   const toctouEnv = createTestCanvasTurnEnv({
     graph: { projectId, nodes: base.nodes, edges: base.edges },
   });
@@ -3083,7 +3083,7 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
   const toctouRes = await fetchAndApplyDraftDatasetVersion(
     nodeId,
     async () => {
-      toctouEnv.graph.setActiveState({ recordPresentation: true });
+      toctouEnv.graph.setActiveState({ readOnly: true });
       return 'ds-v2-stale';
     },
     { store: toctouEnv.store },
@@ -3095,7 +3095,7 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
   );
 
   // 3) Writable project canvas applies fetched datasetVersion cleanly
-  toctouEnv.graph.setActiveState({ recordPresentation: false });
+  toctouEnv.graph.setActiveState({ readOnly: false });
   const updated = await fetchAndApplyDraftDatasetVersion(nodeId, async () => 'ds-v2-ok', {
     store: toctouEnv.store,
   });

@@ -749,22 +749,6 @@ export function NodeContextMenu({
       </button>,
     );
   }
-  if (capabilities.canReplayNodeViewInSessionMode) {
-    moreSubmenuItems.push(
-      <button
-        key="replay-presentation"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-context-replay-presentation=""
-        onClick={run(() => {
-          void replayNodeViewInSessionMode(node.id, { presentationMode: true });
-        }, false)}
-      >
-        <Icon name="fit" /><span>{copy.replayPresentation}</span>
-      </button>,
-    );
-  }
 
   const focusButton = (isTopLevel: boolean) => (
     <button

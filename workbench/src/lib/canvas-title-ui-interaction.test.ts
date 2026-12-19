@@ -28,7 +28,6 @@ beforeEach(() => {
     ready: false,
     source: null,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectId: null,
     projectName: null,
@@ -76,7 +75,6 @@ test('sidebar-bridge & store synchronize canvas title inline rename, default non
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectId: defaultId,
     projectName: DEFAULT_CANVAS_TITLE,
@@ -196,19 +194,19 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
         const headerUnlocked = withStoreState({
           ready: true, source: 'project', projectId: 'p1', projectName: '双层标题｜前端交互',
           projectTitleSource: 'auto', projectTitleLocked: false, readOnly: false,
-          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '双层标题｜前端交互' })));
 
         const headerLocked = withStoreState({
           ready: true, source: 'project', projectId: 'p1', projectName: '双层标题｜人工定稿',
           projectTitleSource: 'user', projectTitleLocked: true, readOnly: false,
-          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '双层标题｜人工定稿' })));
 
         const headerReadOnly = withStoreState({
           ready: true, source: 'share', projectId: null, projectName: '只读快照',
           projectTitleSource: null, projectTitleLocked: false, readOnly: true,
-          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '只读快照' })));
 
         // 2. ThoughtNodeCard: clean expanded, badged expanded, collapsed with status, overview
@@ -436,7 +434,7 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
 
         const commonWork = {
           ready: true, source: 'project', projectId: 'p1', projectName: '双层标题｜主线',
-          readOnly: false, recordPresentation: false, switchingProject: false,
+          readOnly: false, switchingProject: false,
           nodes: graph.nodes, edges: graph.edges, zoomTier: 'work', viewport: { x: 0, y: 0, zoom: 1 },
         };
 

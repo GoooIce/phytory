@@ -425,7 +425,6 @@ test('updating title metadata in place on a completed Thought Node does not muta
     nodes: [upstream, downCarry, downCite, workItem],
     edges,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
   });
 

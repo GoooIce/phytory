@@ -8,7 +8,7 @@ import {
 import {
   attachIsolatedPanelBridge,
   buildIsolatedPanelInitPayload,
-  createPresentationModeStore,
+  createStageFullscreenStore,
   createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   exportIsolatedPanelPngDataUrl,
@@ -75,7 +75,6 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -121,7 +120,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const iframeWindow = makeFakeWindow();
   const sentCanvasResults: Array<{ ok: boolean; nodeId?: string; deduplicated?: boolean }> = [];
@@ -255,7 +254,7 @@ test('IsolatedDomainPanel fails closed on unsupported types, source/origin misma
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const iframeWindow = makeFakeWindow();
   const otherWindow = { name: 'other-window' } as unknown as Window;
@@ -387,7 +386,7 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const iframeWindow = makeFakeWindow();
   const baseCtx: IsolatedPanelMessageContext = {
@@ -521,7 +520,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
     };
     const coordinator = createWorkbenchPanelCoordinator({
       stageStore,
-      presentationStore: createPresentationModeStore(),
+      fullscreenStore: createStageFullscreenStore(),
     });
     const panelIdRef = { current: 'mini-topology' };
     const rejected: Array<{ type: string; error: string }> = [];
@@ -630,17 +629,16 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
   }
 });
 
-test('Session stage store presentation mode auto-focuses primary isolated panel, handles phytory:stage-presentation round-trip, and stays independent of Canvas read-only presentation', () => {
+test('Session stage store fullscreen mode auto-focuses primary isolated panel, maps legacy phytory:stage-presentation round-trip, and restores grid/focused mode', () => {
   resetWorkbenchStore({
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
-    projectId: 'proj-present',
-    projectName: '演示态测试画布',
+    projectId: 'proj-fullscreen',
+    projectName: '全屏测试画布',
     sessionModeWorkspaceId: 'ws-present',
     sessionModeSessionId: 'sess-present-1',
     nodes: [],
@@ -652,48 +650,46 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   const stageStore = createSessionStageStore();
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   stageStore.getState().seedCards(wsId, [SUBSCRIBED_CARD, PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, { loadedOnce: true });
 
   const initial = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(coordinator.getPresentationState().active, false);
-  assert.equal(coordinator.getPresentationState().notice, null);
+  assert.equal(coordinator.getFullscreenState().active, false);
   assert.equal(initial.focusedReportId, null);
 
-  // Entering presentation mode from grid auto-focuses the isolated-panel card over non-isolated cards
-  coordinator.enterStagePresentation(wsId, { notice: '演示态 · 仅用于结构展示' });
-  const presenting = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(coordinator.getPresentationState().active, true);
-  assert.equal(coordinator.getPresentationState().notice, '演示态 · 仅用于结构展示');
-  assert.equal(presenting.focusedReportId, 'mini-topology');
-  assert.equal(useWorkbench.getState().recordPresentation, false, 'Canvas read-only presentation must remain untouched');
+  // Entering fullscreen from grid auto-focuses the isolated-panel card over non-isolated cards
+  coordinator.enterStageFullscreen(wsId);
+  const fullscreening = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(coordinator.getFullscreenState().active, true);
+  assert.equal(coordinator.getFullscreenState().previousFocusedReportId, null);
+  assert.equal(fullscreening.focusedReportId, 'mini-topology');
 
-  // buildIsolatedPanelInitPayload carries presentationMode without breaking readOnly
+  // buildIsolatedPanelInitPayload carries fullscreenMode without breaking readOnly
   const initPayload = buildIsolatedPanelInitPayload({
     reportId: PANEL_CARD.id,
     focused: true,
-    presentationMode: coordinator.getPresentationState().active,
+    fullscreenMode: coordinator.getFullscreenState().active,
   });
-  assert.equal(initPayload.presentationMode, true);
+  assert.equal(initPayload.fullscreenMode, true);
   assert.equal(initPayload.readOnly, true);
 
-  // Exiting restores presentationMode=false and clears notice while preserving focusedReportId
-  coordinator.toggleStagePresentation(wsId);
-  const afterToggleOff = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(coordinator.getPresentationState().active, false);
-  assert.equal(coordinator.getPresentationState().notice, null);
-  assert.equal(afterToggleOff.focusedReportId, 'mini-topology');
+  // Exiting restores fullscreenMode=false and exact pre-entry grid mode (focusedReportId === null)
+  coordinator.exitStageFullscreen({ restoreFocus: false });
+  const afterExit = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(coordinator.getFullscreenState().active, false);
+  assert.equal(afterExit.focusedReportId, null);
 
-  // Entering from grid when no isolated panel exists auto-focuses first visible card
+  // Entering from grid when no isolated panel exists auto-focuses first visible card and restores grid on exit
   const wsNeutral = 'ws-present-neutral';
   stageStore.getState().seedCards(wsNeutral, [SUBSCRIBED_CARD]);
-  coordinator.enterStagePresentation(wsNeutral);
+  coordinator.enterStageFullscreen(wsNeutral);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsNeutral).focusedReportId, SUBSCRIBED_CARD.id);
-  coordinator.exitPresentation();
+  coordinator.exitStageFullscreen({ restoreFocus: false });
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsNeutral).focusedReportId, null);
 
-  // IsolatedDomainPanel return event phytory:stage-presentation enter & exit (Esc from iframe)
+  // Legacy IsolatedDomainPanel return event phytory:stage-presentation maps onto fullscreen enter/exit (notice ignored)
   const iframeWindow = makeFakeWindow();
   const ctx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
@@ -726,11 +722,11 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     ctx,
   );
   assert.equal(enterRes.handled, true);
-  assert.equal(coordinator.getPresentationState().active, true);
-  assert.equal(coordinator.getPresentationState().notice, '演示态 · 仅供展示参考');
+  assert.equal(coordinator.getFullscreenState().active, true);
+  assert.equal('notice' in coordinator.getFullscreenState(), false);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
 
-  // Malformed presentation events fail closed without mutating presentationMode
+  // Malformed presentation events fail closed without mutating fullscreen state
   const badCases: unknown[] = [
     { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false' },
     { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: 'line1\nline2' },
@@ -741,10 +737,10 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     assert.equal(res.handled, false);
     assert.equal(res.rejected, true);
   }
-  assert.equal(coordinator.getPresentationState().active, true);
+  assert.equal(coordinator.getFullscreenState().active, true);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, badCases.length);
 
-  // Valid exit from iframe (e.g. Esc forwarded via postMessage)
+  // Valid exit from iframe (e.g. Esc forwarded via postMessage) restores pre-entry grid mode
   const exitRes = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -759,9 +755,8 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     ctx,
   );
   assert.equal(exitRes.handled, true);
-  assert.equal(coordinator.getPresentationState().active, false);
-  assert.equal(coordinator.getPresentationState().notice, null);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
+  assert.equal(coordinator.getFullscreenState().active, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, null);
 });
 
 test('IsolatedDomainPanel handles phytory:stage-export-image with host download helper and posts phytory:export-image-result back to iframe', () => {
@@ -780,7 +775,7 @@ test('IsolatedDomainPanel handles phytory:stage-export-image with host download 
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const exportedFiles: string[] = [];
   const ctx: IsolatedPanelMessageContext = {
@@ -926,7 +921,7 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
 
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
-    presentationStore: createPresentationModeStore(),
+    fullscreenStore: createStageFullscreenStore(),
   });
   const iframeWindow = makeFakeWindow();
   let stageReturnCalls = 0;

@@ -51,9 +51,6 @@ const MENU_COPY = Object.freeze({
     canvasMode: '画布模式',
     sessionMode: '会话模式',
     fitCanvasView: '适应视图',
-    enterPresentationMode: '进入演示态',
-    exitPresentationMode: '退出演示态',
-    canvasReadOnlyPresentation: '画布只读展示',
     zoomIn: '界面放大',
     zoomOut: '界面缩小',
     resetZoom: '重置界面缩放',
@@ -109,9 +106,6 @@ const MENU_COPY = Object.freeze({
     canvasMode: 'Canvas Mode',
     sessionMode: 'Session Mode',
     fitCanvasView: 'Fit View',
-    enterPresentationMode: 'Enter Presentation Mode',
-    exitPresentationMode: 'Exit Presentation Mode',
-    canvasReadOnlyPresentation: 'Canvas Read-Only Presentation',
     zoomIn: 'Zoom In Interface',
     zoomOut: 'Zoom Out Interface',
     resetZoom: 'Reset Interface Zoom',
@@ -240,12 +234,6 @@ export function buildDesktopMenuTemplate({
     ],
   };
 
-  const presentationLabel = enablement.presentationKind === 'canvas-record'
-    ? copy.canvasReadOnlyPresentation
-    : enablement.checked.presentation
-      ? copy.exitPresentationMode
-      : copy.enterPresentationMode;
-
   const viewMenu = {
     label: copy.viewMenu,
     submenu: [
@@ -263,10 +251,6 @@ export function buildDesktopMenuTemplate({
       }),
       { type: 'separator' },
       commandItem('fit-canvas-view', copy.fitCanvasView),
-      commandItem('toggle-presentation', presentationLabel, {
-        type: 'checkbox',
-        checked: enablement.checked.presentation,
-      }),
       { type: 'separator' },
       { role: 'zoomIn', label: copy.zoomIn, accelerator: 'CommandOrControl+=' },
       { role: 'zoomOut', label: copy.zoomOut, accelerator: 'CommandOrControl+-' },

@@ -396,7 +396,6 @@ test('createWorkItemCanvasWritebackController runs standalone over transactGraph
     readOnly: false,
     projectRecovery: null,
     switchingProject: false,
-    recordPresentation: false,
     phytoryWorkspaceId: 'ws-standalone',
     bindingEpoch: 1,
     phytorySnapshot: snapshot,

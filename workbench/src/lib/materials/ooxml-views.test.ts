@@ -179,7 +179,6 @@ test('SSR UI contracts: DocxPreviewView, PptxPreviewView, legacy .doc/.ppt degra
           source: 'project',
           projectId: 'p-ooxml-ssr',
           readOnly: false,
-          recordPresentation: false,
         });
 
         const htmlDocx = renderToString(React.createElement(DocxDocumentBody, {

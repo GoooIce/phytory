@@ -62,18 +62,17 @@ export interface ReportFocusedViewProps {
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   workspaceId?: string | null;
-  presentationMode?: boolean;
+  fullscreenMode?: boolean;
   locale: WorkbenchLocale;
   viewVersionMeta?: StageViewVersionMeta | null;
   stageStore?: SessionStageStoreApi;
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
   onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
-  onEnterPresentation?: () => void;
+  onEnterFullscreen?: () => void;
   onBack: () => void;
   onTogglePin: () => void;
   onCite: () => void;
-  onOpenAudienceExport?: () => void;
   onSendToCanvas: () => void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onRefresh: () => void;
@@ -193,18 +192,17 @@ export function ReportFocusedView({
   onQueryVariableDictionary,
   entityKeyHint = null,
   workspaceId = null,
-  presentationMode = false,
+  fullscreenMode = false,
   locale,
   viewVersionMeta = null,
   stageStore: propStageStore,
   onUndoViewRevision,
   onRedoViewRevision,
   onSaveToWorkspaceViews,
-  onEnterPresentation,
+  onEnterFullscreen,
   onBack,
   onTogglePin,
   onCite,
-  onOpenAudienceExport,
   onSendToCanvas,
   onOpenCanvasNode,
   onRefresh,
@@ -259,14 +257,14 @@ export function ReportFocusedView({
   const primaryArtifactHygieneWarning = effectiveArtifactInspection?.hygiene.warnings[0] ?? null;
   const canRollbackArtifact = Boolean(
     generativeArtifactRef
-      && !presentationMode
+      && !fullscreenMode
       && artifactBusyAction === null
       && (effectiveArtifactInspection?.revisions.length ?? 0) > 1,
   );
   const isSavingArtifactView = artifactBusyAction === 'save' || effectiveViewVersionMeta?.saving === true;
   const canSaveArtifactView = Boolean(
     generativeArtifactRef
-      && !presentationMode
+      && !fullscreenMode
       && artifactBusyAction === null
       && !isSavingArtifactView
       && effectiveSaveWorkspaceId,
@@ -379,7 +377,7 @@ export function ReportFocusedView({
       excludeSemanticMissing: effectiveExcludeMissing,
       focused: true,
       compact: false,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
@@ -390,7 +388,7 @@ export function ReportFocusedView({
       resolvedSharedFilters,
       focusedEntity,
       effectiveExcludeMissing,
-      presentationMode,
+      fullscreenMode,
       workspaceId,
     ],
   );
@@ -415,9 +413,9 @@ export function ReportFocusedView({
 
   return (
     <section
-      className={`wb-report-focused${presentationMode ? ' is-stage-presenting' : ''}`}
+      className={`wb-report-focused${fullscreenMode ? ' is-stage-fullscreen' : ''}`}
       data-report-focused-view={card.id}
-      data-stage-presentation={presentationMode ? 'on' : 'off'}
+      data-stage-fullscreen={fullscreenMode ? 'on' : 'off'}
       aria-label={card.title}
     >
       {/* Breadcrumb & title header */}
@@ -538,7 +536,7 @@ export function ReportFocusedView({
               </button>
               {generativeArtifactRef ? (
                 <>
-                  {!presentationMode ? (
+                  {!fullscreenMode ? (
                     <>
                       <button
                         type="button"
@@ -585,7 +583,7 @@ export function ReportFocusedView({
                 </>
               ) : (
                 <>
-                  {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+                  {!fullscreenMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
                     <button
                       type="button"
                       role={overflowItemRole}
@@ -601,7 +599,7 @@ export function ReportFocusedView({
                       })}
                     </button>
                   ) : null}
-                  {!presentationMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
+                  {!fullscreenMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
                     <>
                       <button
                         type="button"
@@ -645,27 +643,15 @@ export function ReportFocusedView({
               >
                 {actionLabels.sendToCanvas(Boolean(sentCanvasNodeId))}
               </button>
-              {onEnterPresentation ? (
-                <button
-                  type="button"
-                  role={overflowItemRole}
-                  className={`wb-stage-overflow-item${presentationMode ? ' is-active' : ''}`}
-                  data-report-focused-presentation=""
-                  aria-pressed={presentationMode}
-                  onClick={onEnterPresentation}
-                >
-                  {actionLabels.presentation(presentationMode)}
-                </button>
-              ) : null}
-              {onOpenAudienceExport ? (
+              {!fullscreenMode && onEnterFullscreen ? (
                 <button
                   type="button"
                   role={overflowItemRole}
                   className="wb-stage-overflow-item"
-                  data-report-focused-audience-export=""
-                  onClick={() => onOpenAudienceExport()}
+                  data-report-focused-fullscreen=""
+                  onClick={onEnterFullscreen}
                 >
-                  {actionLabels.exportBrief}
+                  {actionLabels.fullscreen(false)}
                 </button>
               ) : null}
             </StageActionOverflowMenu>
@@ -712,7 +698,7 @@ export function ReportFocusedView({
             onToggleSource={() => setShowArtifactSource((prev) => !prev)}
             onInspectionChange={setArtifactInspection}
             compact={false}
-            presentationMode={presentationMode}
+            fullscreenMode={fullscreenMode}
             pinned={pinned}
             initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
@@ -725,12 +711,13 @@ export function ReportFocusedView({
                 cardTitle={card.title}
                 blocks={blocks}
                 focused
+                fullscreenMode={fullscreenMode}
                 locale={locale}
-                readOnly={presentationMode || isStreaming}
+                readOnly={isStreaming}
                 isStreaming={isStreaming}
                 workspaceId={workspaceId}
                 selectedRows={selectedRows}
-                onToggleRow={onToggleRow}
+                onToggleRow={fullscreenMode ? undefined : onToggleRow}
                 focusedEntity={focusedEntity}
                 onFocusEntity={onFocusEntity}
                 selectedVariable={selectedVariable}
@@ -748,34 +735,38 @@ export function ReportFocusedView({
               <section className="wb-report-focused-table-section" data-report-focused-table="">
                 <div className="wb-report-focused-table-head">
                   <h3 className="wb-report-block-title">
-                    {isEn ? 'Read-only data rows' : '明细数据表（点击行可勾选用于追问）'}
+                    {fullscreenMode
+                      ? (isEn ? 'Read-only data rows' : '明细数据表')
+                      : (isEn ? 'Read-only data rows' : '明细数据表（点击行可勾选用于追问）')}
                   </h3>
-                  <div className="wb-report-focused-table-selection">
-                    <span
-                      className="wb-report-selected-count"
-                      data-report-selected-rows-count={selectedRows.length}
-                    >
-                      {isEn
-                        ? `${selectedRows.length} rows selected for follow-up`
-                        : `已选 ${selectedRows.length} 行用于追问`}
-                    </span>
-                    {selectedRows.length > 0 ? (
-                      <button
-                        type="button"
-                        className="wb-report-foot-btn"
-                        data-report-clear-rows=""
-                        onClick={onClearRows}
+                  {!fullscreenMode ? (
+                    <div className="wb-report-focused-table-selection">
+                      <span
+                        className="wb-report-selected-count"
+                        data-report-selected-rows-count={selectedRows.length}
                       >
-                        {isEn ? 'Clear' : '清空选择'}
-                      </button>
-                    ) : null}
-                  </div>
+                        {isEn
+                          ? `${selectedRows.length} rows selected for follow-up`
+                          : `已选 ${selectedRows.length} 行用于追问`}
+                      </span>
+                      {selectedRows.length > 0 ? (
+                        <button
+                          type="button"
+                          className="wb-report-foot-btn"
+                          data-report-clear-rows=""
+                          onClick={onClearRows}
+                        >
+                          {isEn ? 'Clear' : '清空选择'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
                 <ReportStageDataTable
                   table={card.table}
-                  selectable
-                  selectedRows={selectedRows}
-                  onToggleRow={onToggleRow}
+                  selectable={!fullscreenMode}
+                  selectedRows={fullscreenMode ? [] : selectedRows}
+                  onToggleRow={fullscreenMode ? undefined : onToggleRow}
                   entityKeyHint={resolvedEntityKey}
                   focusedEntity={focusedEntity}
                   onFocusEntity={onFocusEntity}

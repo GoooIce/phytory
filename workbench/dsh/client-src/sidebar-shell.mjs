@@ -1,9 +1,9 @@
 /**
- * Sidebar Shell, Workspace/Session Tree, Welcome Notice & Theme/Presentation Controller.
+ * Sidebar Shell, Workspace/Session Tree, Welcome Notice & Theme/Fullscreen Controller.
  *
  * Submodules (all public symbols re-exported here for backwards compatibility):
  * - `./sidebar-locale.mjs`     — constants, `WORKBENCH_LOCALE_DICTS`, `tWorkbench`, rebranding, untitled-session meta
- * - `./sidebar-pure.mjs`       — 3-theme sync, Presentation Mode transitions, archive/search/filtering pure helpers
+ * - `./sidebar-pure.mjs`       — 3-theme sync, Stage Fullscreen helpers, archive/search/filtering pure helpers
  * - `./sidebar-primitives.mjs` — `SidebarIcon`, `WorkbenchIcon`, `renderBrandVectorSvg`, `BoundaryConfirmDialog`
  *
  * Internal regions inside `createSidebarShellComponents(...)`:
@@ -48,7 +48,6 @@ import {
   NARROW_DESKTOP_MAX_WIDTH,
   NARROW_DESKTOP_MEDIA_QUERY,
   applyHostPhytoryTheme,
-  computePresentationCollapseTransition,
   computeResponsiveSidebarTransition,
   deriveWorkspaceTreeGroups,
   extractArchiveActivity,
@@ -61,7 +60,7 @@ import {
   resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
-  shouldAutoCollapseForPresentation,
+  shouldHideForStageFullscreen,
   writeSidebarGroupExpansion,
   writeSidebarSectionsState,
 } from './sidebar-pure.mjs'
@@ -87,7 +86,6 @@ export {
   WELCOME_NOTICE_VERSION,
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
-  computePresentationCollapseTransition,
   computeResponsiveSidebarTransition,
   createSidebarPrimitives,
   cwdMatchesWorkspace,
@@ -109,7 +107,7 @@ export {
   resolveActiveSessionModeId,
   resolveSessionTimeBucket,
   sessionRowActive,
-  shouldAutoCollapseForPresentation,
+  shouldHideForStageFullscreen,
   defaultTWorkbench as tWorkbench,
   workspaceDisplayTitle,
   writeSidebarGroupExpansion,
@@ -360,8 +358,7 @@ export function createSidebarShellComponents({
     const collapsedRef = React.useRef(collapsed)
     collapsedRef.current = collapsed
     const sidebarBridgeRef = React.useRef(null)
-    const stagePresentingRef = React.useRef(false)
-    const collapsedBeforePresentationRef = React.useRef(null)
+    const stageFullscreenRef = React.useRef(false)
     const narrowViewportRef = React.useRef(null)
     const autoCollapsedByNarrowRef = React.useRef(false)
     const userOverrodeNarrowRef = React.useRef(false)
@@ -474,9 +471,24 @@ export function createSidebarShellComponents({
     React.useEffect(() => {
       let alive = true
       let offMode = () => {}
+      const applyFullscreenAttr = (active) => {
+        const rootEl = doc?.documentElement
+        if (!rootEl) return
+        if (active) {
+          if (typeof rootEl.setAttribute === 'function') {
+            rootEl.setAttribute('data-phytory-stage-fullscreen', 'on')
+          } else if (rootEl.dataset) {
+            rootEl.dataset.phytoryStageFullscreen = 'on'
+          }
+        } else if (typeof rootEl.removeAttribute === 'function') {
+          rootEl.removeAttribute('data-phytory-stage-fullscreen')
+        } else if (rootEl.dataset) {
+          delete rootEl.dataset.phytoryStageFullscreen
+        }
+      }
       bridgeReady.then((bridge) => {
         if (!alive || !bridge) return
-        const syncStagePresentation = () => {
+        const syncStageFullscreen = () => {
           if (!alive) return
           try {
             const mode = typeof bridge.readWorkbenchMode === 'function' ? bridge.readWorkbenchMode() : null
@@ -488,39 +500,23 @@ export function createSidebarShellComponents({
                 settingsSection: typeof mode.settingsSection === 'string' ? mode.settingsSection : null,
               })
             }
-            const nextPresenting = shouldAutoCollapseForPresentation(mode)
-            const prevBeforePresentation = collapsedBeforePresentationRef.current
-            const keepCollapsedForNarrow = Boolean(
-              narrowViewportRef.current === true && !userOverrodeNarrowRef.current,
-            )
-            const transition = computePresentationCollapseTransition({
-              wasPresenting: stagePresentingRef.current,
-              nextPresenting,
-              currentCollapsed: collapsedRef.current,
-              collapsedBeforePresentation: prevBeforePresentation,
-              keepCollapsedForNarrow,
-            })
-            if (stagePresentingRef.current && !nextPresenting && keepCollapsedForNarrow && prevBeforePresentation === false && collapsedRef.current === true) {
-              autoCollapsedByNarrowRef.current = true
-            }
-            stagePresentingRef.current = transition.stagePresenting
-            collapsedBeforePresentationRef.current = transition.collapsedBeforePresentation
-            if (transition.action === 'collapse') {
-              suppressCollapsedFocusRef.current = transition.suppressFocus
-              ctx.layout.toggleSidebar()
-            } else if (transition.action === 'restore') {
-              ctx.layout.toggleSidebar()
-            }
+            const nextFullscreen = shouldHideForStageFullscreen(mode)
+            stageFullscreenRef.current = nextFullscreen
+            applyFullscreenAttr(nextFullscreen)
           } catch { /* ignore */ }
         }
-        syncStagePresentation()
+        syncStageFullscreen()
         if (typeof bridge.subscribeWorkbenchMode === 'function') {
-          offMode = bridge.subscribeWorkbenchMode(syncStagePresentation) || (() => {})
+          offMode = bridge.subscribeWorkbenchMode(syncStageFullscreen) || (() => {})
         }
       }).catch(() => {})
       return () => {
         alive = false
         offMode()
+        if (stageFullscreenRef.current) {
+          stageFullscreenRef.current = false
+          applyFullscreenAttr(false)
+        }
       }
     }, [])
 
@@ -536,7 +532,7 @@ export function createSidebarShellComponents({
           currentCollapsed: collapsedRef.current,
           autoCollapsedByNarrow: autoCollapsedByNarrowRef.current,
           userOverrodeNarrow: userOverrodeNarrowRef.current,
-          stagePresenting: stagePresentingRef.current,
+          stagePresenting: stageFullscreenRef.current,
         })
         narrowViewportRef.current = transition.isNarrow
         autoCollapsedByNarrowRef.current = transition.autoCollapsedByNarrow

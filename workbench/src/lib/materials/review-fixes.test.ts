@@ -188,7 +188,6 @@ test('Finding 5 & 8 & 11: updateNodePageRanges preserves unknown fields on struc
     edges: [],
     projectId: 'p-rf-5',
     readOnly: false,
-    recordPresentation: false,
   });
 
   // Clearing pageRanges on standalone node omits ONLY pageRanges and preserves unknown fields
@@ -330,7 +329,6 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],
@@ -604,7 +602,6 @@ test('Findings 1, 2, 3, 7, 8, 10, 11: SSR UI contracts for read-only/archived ga
           source: 'project',
           projectId: 'p-rf-ui',
           readOnly: false,
-          recordPresentation: false,
           switchingProject: false,
           phytoryWorkspaceId: 'ws-rf-ui',
           nodes,

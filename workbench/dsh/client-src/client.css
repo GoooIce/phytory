@@ -2747,3 +2747,20 @@ dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {
     opacity: 0.5;
   }
 }
+
+/* === Stage Fullscreen View (ADR-0039): zero-width hide outer left sidebar (no 56px rail) === */
+html[data-phytory-stage-fullscreen="on"] div[style*="grid-template-columns"]:has(.dsh-td-sidebar) {
+  grid-template-columns: 0px minmax(0, 1fr) 0px !important;
+}
+
+html[data-phytory-stage-fullscreen="on"] div[style*="grid-template-columns"]:has(.dsh-td-sidebar) > div:has(.dsh-td-sidebar),
+html[data-phytory-stage-fullscreen="on"] .dsh-td-sidebar,
+html[data-phytory-stage-fullscreen="on"] [data-sidebar-mask] {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+}
+
+html[data-phytory-stage-fullscreen="on"] .dsh-td-native-workbench {
+  padding-top: 0 !important;
+}

@@ -128,10 +128,10 @@ test('Edit menu provides custom undo/redo + quick-search, keeps native clipboard
     }
   }
 
-  // Undo, redo, and quick-search stay enabled across all app routes even when readOnly/empty history/presenting
+  // Undo, redo, and quick-search stay enabled across all app routes even when readOnly/empty history
   for (const menuState of [
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, hasActiveCanvas: false, canWriteCanvas: false },
-    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session' },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'aux' },
   ]) {
     const template = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState });
@@ -193,18 +193,16 @@ test('View menu uses explicit interface zoom labels and radio checkmarks for Can
   assert.equal(findItemById(auxView, 'switch-session-mode').checked, false);
 });
 
-test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B), Fit View (no bare F), and route-aware single-slot presentation toggle', () => {
-  // 1. Canvas route: Toggle Left Sidebar enabled, Fit View enabled without bare F, Canvas Read-Only Presentation unchecked
+test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B) and Fit View (no bare F), and omits retired toggle-presentation (ADR-0039)', () => {
   for (const locale of ['zh', 'en']) {
     const canvasIdle = buildDesktopMenuTemplate({
       platform: 'darwin',
       locale,
       surface: 'app',
-      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', recordPresentation: false },
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas' },
     });
     const toggleSidebar = findItemById(canvasIdle, 'toggle-sidebar');
     const fitView = findItemById(canvasIdle, 'fit-canvas-view');
-    const presentation = findItemById(canvasIdle, 'toggle-presentation');
     assert.equal(toggleSidebar.label, locale === 'zh' ? '切换左侧边栏' : 'Toggle Left Sidebar');
     assert.equal(toggleSidebar.accelerator, 'CommandOrControl+B');
     assert.equal(toggleSidebar.enabled, true);
@@ -212,68 +210,27 @@ test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B), Fit View (no bare F), an
     assert.equal(fitView.label, locale === 'zh' ? '适应视图' : 'Fit View');
     assert.equal(fitView.accelerator, undefined);
     assert.equal(fitView.enabled, true);
+    assert.equal(findItemById(canvasIdle, 'toggle-presentation'), null);
 
-    assert.equal(presentation.type, 'checkbox');
-    assert.equal(presentation.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
-    assert.equal(presentation.enabled, true);
-    assert.equal(presentation.checked, false);
-    assert.equal(presentation.accelerator, undefined);
-
-    // Canvas recordPresentation active -> checked true AND Toggle Left Sidebar disabled
-    const canvasPresenting = buildDesktopMenuTemplate({
-      platform: 'win32',
+    const sessionTemplate = buildDesktopMenuTemplate({
+      platform: 'linux',
       locale,
       surface: 'app',
-      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', recordPresentation: true },
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'session' },
     });
-    assert.equal(findItemById(canvasPresenting, 'toggle-sidebar').enabled, false);
-    assert.equal(findItemById(canvasPresenting, 'fit-canvas-view').enabled, true);
-    const canvasPresItem = findItemById(canvasPresenting, 'toggle-presentation');
-    assert.equal(canvasPresItem.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
-    assert.equal(canvasPresItem.enabled, true);
-    assert.equal(canvasPresItem.checked, true);
+    assert.equal(findItemById(sessionTemplate, 'toggle-sidebar').enabled, true);
+    assert.equal(findItemById(sessionTemplate, 'fit-canvas-view').enabled, false);
+    assert.equal(findItemById(sessionTemplate, 'toggle-presentation'), null);
 
-    // 2. Session route: Fit View disabled; single slot shows Enter/Exit Presentation Mode linked to stagePresentation
-    for (const route of ['session']) {
-      const stageOff = buildDesktopMenuTemplate({
-        platform: 'darwin',
-        locale,
-        surface: 'app',
-        menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route, stagePresentation: false, recordPresentation: true },
-      });
-      assert.equal(findItemById(stageOff, 'fit-canvas-view').enabled, false);
-      const stageOffPres = findItemById(stageOff, 'toggle-presentation');
-      assert.equal(stageOffPres.type, 'checkbox');
-      assert.equal(stageOffPres.label, locale === 'zh' ? '进入演示态' : 'Enter Presentation Mode');
-      assert.equal(stageOffPres.enabled, true);
-      assert.equal(stageOffPres.checked, false);
-
-      const stageOn = buildDesktopMenuTemplate({
-        platform: 'linux',
-        locale,
-        surface: 'app',
-        menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route, stagePresentation: true, recordPresentation: false },
-      });
-      assert.equal(findItemById(stageOn, 'toggle-sidebar').enabled, false);
-      assert.equal(findItemById(stageOn, 'fit-canvas-view').enabled, false);
-      const stageOnPres = findItemById(stageOn, 'toggle-presentation');
-      assert.equal(stageOnPres.label, locale === 'zh' ? '退出演示态' : 'Exit Presentation Mode');
-      assert.equal(stageOnPres.enabled, true);
-      assert.equal(stageOnPres.checked, true);
-    }
-
-    // 3. Settings (aux) route: Fit View disabled AND presentation slot disabled
     const auxTemplate = buildDesktopMenuTemplate({
       platform: 'darwin',
       locale,
       surface: 'app',
-      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'aux', stagePresentation: false },
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'aux' },
     });
     assert.equal(findItemById(auxTemplate, 'toggle-sidebar').enabled, true);
     assert.equal(findItemById(auxTemplate, 'fit-canvas-view').enabled, false);
-    const auxPres = findItemById(auxTemplate, 'toggle-presentation');
-    assert.equal(auxPres.enabled, false);
-    assert.equal(auxPres.checked, false);
+    assert.equal(findItemById(auxTemplate, 'toggle-presentation'), null);
   }
 });
 
@@ -352,7 +309,6 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
-    'toggle-presentation',
   ]) {
     const item = findItemById(template, wbId);
     assert.ok(item, `expected menu item ${wbId}`);
@@ -360,7 +316,7 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
   }
   assert.equal(findItemById(template, 'switch-canvas-mode').checked, false);
   assert.equal(findItemById(template, 'switch-session-mode').checked, false);
-  assert.equal(findItemById(template, 'toggle-presentation').checked, false);
+  assert.equal(findItemById(template, 'toggle-presentation'), null);
 
   for (const shellSafeId of [
     'about',
@@ -380,7 +336,7 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
   }
 });
 
-test('enforces readOnly snapshot and presentation enablement rules across menu items', () => {
+test('enforces readOnly snapshot enablement rules across menu items', () => {
   const readOnlyState = {
     ...DEFAULT_DESKTOP_MENU_STATE,
     route: 'canvas',
@@ -409,16 +365,6 @@ test('enforces readOnly snapshot and presentation enablement rules across menu i
   assert.equal(findItemById(roTemplate, 'switch-session-mode').enabled, false);
   assert.equal(findItemById(roTemplate, 'open-settings').enabled, false);
   assert.equal(findItemById(roTemplate, 'switch-canvas-mode').enabled, true);
-
-  // Presentation mode disables toggle-sidebar (for T2 seam verification)
-  const presentingEnablement = resolveDesktopMenuEnablement({
-    surface: 'app',
-    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
-  });
-  assert.equal(presentingEnablement.commands['toggle-sidebar'], false);
-  assert.equal(presentingEnablement.commands['toggle-presentation'], true);
-  assert.equal(presentingEnablement.checked.presentation, true);
-  assert.equal(presentingEnablement.presentationKind, 'stage');
 });
 
 test('menu clicks invoke expected command IDs and desktop shell callbacks', () => {
@@ -454,7 +400,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
-    'toggle-presentation',
     'about',
     'open-releases',
     'open-data-dir',
@@ -485,7 +430,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'switch-canvas-mode'],
     ['command', 'switch-session-mode'],
     ['command', 'fit-canvas-view'],
-    ['command', 'toggle-presentation'],
     ['about'],
     ['releases'],
     ['data-dir'],
@@ -572,40 +516,17 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I) and export-canvas su
     assert.equal(findItemById(template, 'export-canvas-html').enabled, true, `expected export-canvas-html enabled on ${route}`);
   }
 
-  // Record presentation on Canvas Mode disables import-reference-sources even if canWriteCanvas is stale, while keeping export enabled
-  const recordPresTemplate = buildDesktopMenuTemplate({
-    platform: 'darwin',
-    locale: 'zh',
+  // Defense-in-depth: stale canWriteCanvas=true alongside readOnly still disables import-reference-sources
+  const roRes = resolveDesktopMenuEnablement({
     surface: 'app',
     menuState: {
       ...DEFAULT_DESKTOP_MENU_STATE,
       route: 'canvas',
-      recordPresentation: true,
-      hasActiveCanvas: true,
-      canWriteCanvas: false,
+      canWriteCanvas: true,
+      readOnly: true,
     },
   });
-  assert.equal(findItemById(recordPresTemplate, 'import-reference-sources').enabled, false);
-  assert.equal(findItemById(recordPresTemplate, 'export-canvas').enabled, true);
-  assert.equal(findItemById(recordPresTemplate, 'export-canvas-json').enabled, true);
-  assert.equal(findItemById(recordPresTemplate, 'export-canvas-html').enabled, true);
-
-  // Defense-in-depth: stale canWriteCanvas=true alongside recordPresentation/readOnly still disables import-reference-sources
-  for (const override of [
-    { recordPresentation: true },
-    { readOnly: true },
-  ]) {
-    const res = resolveDesktopMenuEnablement({
-      surface: 'app',
-      menuState: {
-        ...DEFAULT_DESKTOP_MENU_STATE,
-        route: 'canvas',
-        canWriteCanvas: true,
-        ...override,
-      },
-    });
-    assert.equal(res.commands['import-reference-sources'], false);
-  }
+  assert.equal(roRes.commands['import-reference-sources'], false);
 
   // No active canvas (e.g. projectRecovery / unloaded): export submenu and items disabled
   const noCanvasTemplate = buildDesktopMenuTemplate({

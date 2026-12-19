@@ -10,7 +10,7 @@ import {
 } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
-  usePresentationMode,
+  useStageFullscreen,
   workbenchPanelCoordinator,
   type IsolatedPanelCanvasHandoffResult,
 } from '../lib/isolated-panel-coordinator.ts';
@@ -66,10 +66,9 @@ export function SessionModeRoute({
   const recordCanvasHandoff = useSessionStageStore((state) => state.recordCanvasHandoff);
   const clearCanvasHandoff = useSessionStageStore((state) => state.clearCanvasHandoff);
   const stageWsKey = stageWorkspaceKey(sessionModeWorkspaceId);
-  const presentationState = usePresentationMode();
-  const stagePresentationMode = presentationState.active
-    && presentationState.kind === 'stage'
-    && presentationState.workspaceKey === stageWsKey;
+  const fullscreenState = useStageFullscreen();
+  const stageFullscreenMode = fullscreenState.active
+    && fullscreenState.workspaceKey === stageWsKey;
 
   const chatPaneId = useId();
   const shellRef = useRef<HTMLDivElement>(null);
@@ -129,7 +128,7 @@ export function SessionModeRoute({
   }, []);
 
   const handleSplitterPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || stagePresentationMode || chatCollapsed) return;
+    if (event.button !== 0 || stageFullscreenMode || chatCollapsed) return;
     event.preventDefault();
     const startX = event.clientX;
     const measuredShellWidth = shellRef.current?.getBoundingClientRect().width || containerWidth;
@@ -167,10 +166,10 @@ export function SessionModeRoute({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', finishDrag);
     window.addEventListener('pointercancel', finishDrag);
-  }, [stagePresentationMode, chatCollapsed, containerWidth, savedChatWidth]);
+  }, [stageFullscreenMode, chatCollapsed, containerWidth, savedChatWidth]);
 
   const handleSplitterKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (stagePresentationMode || chatCollapsed) return;
+    if (stageFullscreenMode || chatCollapsed) return;
     const nextWidth = resolveSessionSplitterKeyWidth(
       event.key,
       effectiveChatWidth,
@@ -180,19 +179,19 @@ export function SessionModeRoute({
     if (nextWidth === null) return;
     event.preventDefault();
     commitChatWidth(nextWidth);
-  }, [stagePresentationMode, chatCollapsed, effectiveChatWidth, containerWidth, commitChatWidth]);
+  }, [stageFullscreenMode, chatCollapsed, effectiveChatWidth, containerWidth, commitChatWidth]);
 
   const handleSplitterReset = useCallback(() => {
     commitChatWidth(bounds.defaultChatWidth);
   }, [bounds.defaultChatWidth, commitChatWidth]);
 
-  // Defensive cleanup if SessionModeRoute unmounts or workspace switches while presenting.
+  // Defensive cleanup if SessionModeRoute unmounts or workspace switches while in fullscreen.
   useEffect(() => {
     const activeKey = stageWsKey;
     return () => {
-      const current = workbenchPanelCoordinator.getPresentationState();
-      if (current.active && current.kind === 'stage' && current.workspaceKey === activeKey) {
-        workbenchPanelCoordinator.exitPresentation();
+      const current = workbenchPanelCoordinator.getFullscreenState();
+      if (current.active && current.workspaceKey === activeKey) {
+        workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
       }
     };
   }, [stageWsKey]);
@@ -313,13 +312,13 @@ export function SessionModeRoute({
       ref={shellRef}
       className={[
         'wb-session-stage-shell',
-        stagePresentationMode ? 'is-stage-presenting' : '',
+        stageFullscreenMode ? 'is-stage-fullscreen' : '',
         chatCollapsed ? 'is-chat-collapsed' : '',
         draggingSplitter ? 'is-resizing-panes' : '',
       ].filter(Boolean).join(' ')}
       style={shellStyle}
       data-session-mode-route=""
-      data-stage-presentation={stagePresentationMode ? 'on' : 'off'}
+      data-stage-fullscreen={stageFullscreenMode ? 'on' : 'off'}
       data-session-chat-collapsed={chatCollapsed ? 'true' : 'false'}
       data-session-workspace-id={sessionModeWorkspaceId ?? ''}
       data-session-active-id={sessionModeSessionId ?? ''}
@@ -341,7 +340,7 @@ export function SessionModeRoute({
         onBindWorkspace={handleBindWorkspace}
       />
 
-      {!stagePresentationMode && !chatCollapsed ? (
+      {!stageFullscreenMode && !chatCollapsed ? (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -364,7 +363,7 @@ export function SessionModeRoute({
         workspaceId={sessionModeWorkspaceId}
         sessionId={sessionModeSessionId}
         locale={locale}
-        collapsed={chatCollapsed || stagePresentationMode}
+        collapsed={chatCollapsed || stageFullscreenMode}
         onCollapseChat={() => updateChatCollapsed(true)}
         onSelectSession={(nextId) => setSessionModeSession(nextId)}
         onSendTurnToCanvas={handleSendTurnToCanvas}

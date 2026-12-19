@@ -78,8 +78,6 @@ test('preload menu bridge exposes frozen command subscription, state sync, and e
     locale: 'zh',
     route: 'canvas',
     readOnly: false,
-    recordPresentation: false,
-    stagePresentation: false,
     hasActiveCanvas: true,
     canWriteCanvas: true,
     sidebarCollapsed: false,

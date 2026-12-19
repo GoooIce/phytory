@@ -442,7 +442,6 @@ function ExtensionBlock({
   owner: ComposedOwner;
 }) {
   useWorkbench(state => state.readOnly);
-  useWorkbench(state => state.recordPresentation);
   useWorkbench(state => state.switchingProject);
   useWorkbench(state => state.projectRecovery);
   useWorkbench(state => state.phytoryWorkspaceId);
@@ -475,7 +474,7 @@ function ExtensionBlock({
             readOnly={hostBinding.readOnly}
             chromeMode={ctxMode === 'canvas-card' ? 'compact-canvas-card' : 'embedded-controls'}
             compact={ctxMode === 'drawer'}
-            presentationMode={ctxMode === 'fullscreen'}
+            fullscreenMode={ctxMode === 'fullscreen'}
             onPrefillFollowup={hostBinding.onArtifactPrefillFollowup}
             onCite={hostBinding.onArtifactCite}
             onOpenDetails={() => {

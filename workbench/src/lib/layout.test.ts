@@ -538,7 +538,6 @@ test('autoLayoutGraph refits free frames and avoids fixed content in a single un
     ready: true,
     source: 'project',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectId: 'proj-layout-undo',
     nodes: initialNodes,

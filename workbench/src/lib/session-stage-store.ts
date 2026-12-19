@@ -41,7 +41,7 @@ import {
   type WorkspaceReportsListResult,
   type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
-import { defaultPresentationModeStore } from './presentation-mode-store.ts';
+import { defaultStageFullscreenStore } from './stage-fullscreen-store.ts';
 import {
   DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH,
   normalizeGenerativeExplorationBadge,
@@ -2043,7 +2043,7 @@ export const useSessionStageStore: SessionStageStoreApi = createSessionStageStor
   httpWorkspaceReportsTransport,
   {
     onReset: () => {
-      defaultPresentationModeStore.reset();
+      defaultStageFullscreenStore.reset();
     },
   },
 );

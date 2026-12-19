@@ -41,7 +41,7 @@ const TASK_LABELS = { active: '研究进行中', finished: '研究已结束', pa
   exhausted: '预算已耗尽', disposed: '执行会话已释放', unknown: '执行状态未知' };
 
 export function CanvasExecutionPanel({ readOnly: readOnlyProp }: { readOnly?: boolean } = {}) {
-  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly, state.recordPresentation, Boolean(readOnlyProp)]));
+  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly, Boolean(readOnlyProp)]));
   // A different request gets fresh UI state. Starting its first native attempt
   // must not remount the panel or cancel work that was already authorized.
   return <OwnedCanvasExecutionPanel key={owner} panelOwner={owner} readOnly={readOnlyProp} />;
@@ -53,7 +53,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const storeReadOnly = useWorkbench(state => state.readOnly);
-  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
   const selectedFocus = useWorkbench(state => state.focusRequest?.id === state.selectedId ? state.focusRequest : null);
@@ -65,7 +64,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const canMutate = capabilities
     ? (capabilities.canMutateNode && !readOnlyProp)
     : !Boolean(readOnlyProp) && canWriteGraph(
-        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery },
+        { readOnly: storeReadOnly, switchingProject, projectRecovery },
         'graph-edit',
       ).ok;
   const readOnly = !canMutate;
@@ -91,7 +90,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   };
   const matchesLiveAttempt = (expected = attemptId) => {
     const canvas = useWorkbench.getState();
-    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly, canvas.recordPresentation, Boolean(readOnlyProp)])
+    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly, Boolean(readOnlyProp)])
       && canvas.nodes.some(item => item.id === selectedId) && currentAttempt() === expected;
   };
   const ownsAttempt = (expected = attemptId) => mounted.current && matchesLiveAttempt(expected);

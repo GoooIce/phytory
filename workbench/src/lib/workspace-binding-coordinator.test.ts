@@ -418,7 +418,7 @@ test('Q13=A: post-bind pipeline deduplicates concurrent flushes and commits comp
   }
 });
 
-test('Q20=A: exclusive projection-refresh preserves archived flags & hiddenWorkItemIds, allows readOnly/recordPresentation, and blocks external callers', () => {
+test('Q20=A: exclusive projection-refresh preserves archived flags & hiddenWorkItemIds, allows readOnly, and blocks external callers', () => {
   const graph = decodeGraph({
     nodes: [
       { id: 'work-item:WI-1', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Old Title', archived: true } },
@@ -446,7 +446,6 @@ test('Q20=A: exclusive projection-refresh preserves archived flags & hiddenWorkI
       projectId: 'proj-P',
       phytoryWorkspaceId: 'ws-P',
       readOnly: true,
-      recordPresentation: true,
       hiddenWorkItemIds: ['WI-HIDDEN'],
       nodes: graph.nodes,
       edges: graph.edges,
@@ -462,7 +461,7 @@ test('Q20=A: exclusive projection-refresh preserves archived flags & hiddenWorkI
     assert.equal(directRes.ok, false);
     assert.equal(directRes.reason, 'unauthorized-projection-caller');
 
-    // Coordinator succeeds even with readOnly + recordPresentation active, preserving archived & hiddenWorkItemIds!
+    // Coordinator succeeds even with readOnly active, preserving archived & hiddenWorkItemIds!
     const snap = makeSnapshot('ws-P', [
       makeWorkItem({ id: 'WI-1', title: 'Updated Title On Disk' }),
       makeWorkItem({ id: 'WI-HIDDEN', title: 'Should Stay Hidden' }),
@@ -761,7 +760,6 @@ test('coordinator startup invokes dsh initializeDefault on empty workspace list 
       projectId: 'proj-startup',
       phytoryWorkspaceId: null,
       readOnly: false,
-      recordPresentation: false,
       workspaceInitPrompt: null,
       nodes: [],
       edges: [],
@@ -953,7 +951,6 @@ test('moveCanvasToWorkspace migrates ownership, bumps bindingEpoch, re-subscribe
       projectId: 'proj-move',
       phytoryWorkspaceId: 'ws-a',
       readOnly: false,
-      recordPresentation: false,
       nodes: graph.nodes,
       edges: graph.edges,
     });
@@ -1101,7 +1098,6 @@ test('ungrouped canvas enters safe read-only mode and immediately restores full 
       projectId: 'proj-ungrouped',
       phytoryWorkspaceId: 'ws-removed',
       readOnly: false,
-      recordPresentation: false,
       nodes: graph.nodes,
       edges: graph.edges,
     });
@@ -1228,7 +1224,6 @@ test('canceling source excerpt persistence on an uninitialized external director
       phytoryWorkspaceId: 'ws-ext-uninit',
       phytorySnapshot: uninitializedSnap,
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       nodes: excerptNode,
@@ -1374,7 +1369,6 @@ test('moveCanvasToWorkspace to an uninitialized external directory probes refere
       phytoryWorkspaceId: 'ws-origin-init',
       phytorySnapshot: makeSnapshot('ws-origin-init', []),
       readOnly: false,
-      recordPresentation: false,
       nodes: graph.nodes,
       edges: graph.edges,
     });

@@ -5,7 +5,6 @@ import {
   createProjectionRefreshAuthority,
   executeGraphTransaction,
   isCanvasGraphWritable,
-  isRecordPresentationActive,
   type GraphTransactionStateSlice,
   type GraphWriteLockState,
 } from './canvas-graph-transaction.ts';
@@ -25,7 +24,6 @@ function makeWritableState(overrides: Partial<GraphWriteLockState> = {}): GraphW
   return {
     ready: true,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     source: 'project',
@@ -60,18 +58,6 @@ test('canWriteGraph matrix covers all 3 intents across every lock flag, source, 
       persist: { ok: false, reason: 'read-only', message: '当前画布处于只读状态' },
     },
   );
-
-  // recordPresentation (and legacy presentation fallback): blocks graph-edit, ALLOWS projection-refresh & persist
-  const recPresState = makeWritableState({ recordPresentation: true });
-  assert.equal(isRecordPresentationActive(recPresState), true);
-  assert.equal(canWriteGraph(recPresState, 'graph-edit').ok, false);
-  assert.equal((canWriteGraph(recPresState, 'graph-edit') as { reason?: string }).reason, 'record-presentation');
-  assert.equal(canWriteGraph(recPresState, 'projection-refresh').ok, true);
-  assert.equal(canWriteGraph(recPresState, 'persist').ok, true);
-
-  const legacyAliasState: GraphWriteLockState = { ...makeWritableState(), recordPresentation: undefined, presentation: true };
-  assert.equal(isRecordPresentationActive(legacyAliasState), true);
-  assert.equal((canWriteGraph(legacyAliasState, 'graph-edit') as { reason?: string }).reason, 'record-presentation');
 
   // Hard locks: switchingProject and projectRecovery reject ALL 3 intents
   for (const [label, patch, expectedReason] of [
@@ -127,7 +113,6 @@ test('node-action-policy derives editability flags from canWriteGraph without di
 
   const writablePolicy = resolveNodeActionCapabilities(openNode, {
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
   });
@@ -137,7 +122,6 @@ test('node-action-policy derives editability flags from canWriteGraph without di
 
   const archPolicy = resolveNodeActionCapabilities(archNode, {
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
   });
   assert.equal(archPolicy.canMutateNode, false);
@@ -146,7 +130,6 @@ test('node-action-policy derives editability flags from canWriteGraph without di
 
   for (const lock of [
     { readOnly: true },
-    { recordPresentation: true },
     { switchingProject: true },
     { projectRecovery: 'unreadable' as const },
   ]) {
@@ -207,7 +190,6 @@ test('executeGraphTransaction enforces projection authority, archived-node prote
   let state: GraphTransactionStateSlice = {
     ready: true,
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     source: 'project',
@@ -252,8 +234,8 @@ test('executeGraphTransaction enforces projection authority, archived-node prote
   assert.equal(forged.ok, false);
   assert.equal(forged.reason, 'unauthorized-projection-caller');
 
-  // 2. Authorized projection-refresh succeeds during recordPresentation without bumping revision/dirty
-  state = { ...state, recordPresentation: true };
+  // 2. Authorized projection-refresh succeeds during readOnly without bumping revision/dirty
+  state = { ...state, readOnly: true };
   const authorizedProj = executeGraphTransaction({
     intent: 'projection-refresh',
     expect: { projectionToken: authority.token, projectId: 'proj-tx', bindingEpoch: 4 },
@@ -272,7 +254,7 @@ test('executeGraphTransaction enforces projection authority, archived-node prote
   assert.equal(state.nodes[2].data.question, 'Updated Truth');
 
   // Restore editable mode
-  state = { ...state, recordPresentation: false };
+  state = { ...state, readOnly: false };
 
   // 3. Implicit mutation of an archived node is rejected unless allowArchivedMutation: true
   const implicitArchEdit = executeGraphTransaction({
@@ -463,10 +445,10 @@ test('Q19=A: createWorkbenchStore isolates mutable runtime state and timers acro
       data: gA.graph.nodes[0].data,
     };
     instA.rememberCardSize(extraNode.data, { width: 420, height: 240 });
-    instA.store.getState().setRecordPresentation(true);
-    assert.equal(instA.store.getState().recordPresentation, true);
-    assert.equal(instB.store.getState().recordPresentation, false);
-    instA.store.getState().setRecordPresentation(false);
+    instA.store.setState({ readOnly: true });
+    assert.equal(instA.store.getState().readOnly, true);
+    assert.equal(instB.store.getState().readOnly, false);
+    instA.store.setState({ readOnly: false });
 
     instA.store.getState().updateNodeData('proj-A-n1', { question: 'Mutated A' });
     assert.equal(instA.store.getState().nodes[0].data.question, 'Mutated A');

@@ -27,7 +27,6 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const readOnly = useWorkbench((state) => state.readOnly);
   const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const locale = useWorkbench((state) => state.locale);
@@ -43,7 +42,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const editableProjectId = canWriteGraph(
-    { source, projectId, readOnly, ungroupedReadOnly, recordPresentation, switchingProject, projectRecovery },
+    { source, projectId, readOnly, ungroupedReadOnly, switchingProject, projectRecovery },
     'graph-edit',
     { requireProject: true, allowUngrouped: true },
   ).ok

@@ -127,7 +127,7 @@ test('toSafeCredentialInfo strips plaintext values and returns minimal metadata'
   });
 });
 
-test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and strict 8-field menuState validation', () => {
+test('locks ADR-0031/0035/0039 desktop menu channels, 13 allowlisted commands, and strict 6-field menuState validation', () => {
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, 'phytory:menu:command');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, 'phytory:menu:sync-state');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, 'phytory:menu:fallback-edit-action');
@@ -146,7 +146,6 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
-    'toggle-presentation',
   ]);
   assert.equal(Object.isFrozen(DESKTOP_MENU_COMMAND_IDS), true);
   assert.deepEqual(DESKTOP_MENU_LOCALES, ['zh', 'en']);
@@ -157,8 +156,6 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
     'locale',
     'route',
     'readOnly',
-    'recordPresentation',
-    'stagePresentation',
     'hasActiveCanvas',
     'canWriteCanvas',
     'sidebarCollapsed',
@@ -167,6 +164,7 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
   for (const id of DESKTOP_MENU_COMMAND_IDS) {
     assert.equal(isValidDesktopMenuCommandId(id), true);
   }
+  assert.equal(isValidDesktopMenuCommandId('toggle-presentation'), false);
   assert.equal(isValidDesktopMenuCommandId('open-guided-tutorial'), false);
   assert.equal(isValidDesktopMenuCommandId('import-domain-pack'), false);
   assert.equal(isValidDesktopMenuCommandId('eval-arbitrary'), false);
@@ -196,8 +194,6 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
     locale: 'en',
     route: 'session',
     readOnly: false,
-    recordPresentation: false,
-    stagePresentation: true,
     hasActiveCanvas: true,
     canWriteCanvas: false,
     sidebarCollapsed: true,
@@ -207,10 +203,12 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
   assert.deepEqual(parsed, validState);
   assert.equal(Object.isFrozen(parsed), true);
   assert.equal(areDesktopMenuStatesEqual(parsed, { ...validState }), true);
-  assert.equal(areDesktopMenuStatesEqual(parsed, { ...validState, stagePresentation: false }), false);
+  assert.equal(areDesktopMenuStatesEqual(parsed, { ...validState, sidebarCollapsed: false }), false);
 
-  // Reject deprecated single `presentation` / retired `tutorialActive` fields and unknown extra keys
+  // Reject deprecated presentation fields and unknown extra keys
   assert.equal(isValidDesktopMenuState({ ...validState, presentation: true }), false);
+  assert.equal(isValidDesktopMenuState({ ...validState, recordPresentation: false }), false);
+  assert.equal(isValidDesktopMenuState({ ...validState, stagePresentation: false }), false);
   assert.equal(parseDesktopMenuState({ ...validState, presentation: false }), null);
   assert.equal(isValidDesktopMenuState({ ...validState, tutorialActive: false }), false);
   assert.equal(isValidDesktopMenuState({ ...validState, extra: 1 }), false);
@@ -228,7 +226,7 @@ test('locks ADR-0031/0035 desktop menu channels, 14 allowlisted commands, and st
   assert.equal(isValidDesktopMenuState([]), false);
 });
 
-test('resolveDesktopMenuEnablement derives frozen command and check states across routes, readOnly, presentations, and fail-closed surfaces', () => {
+test('resolveDesktopMenuEnablement derives frozen command and check states across routes, readOnly, and fail-closed surfaces', () => {
   // 1. Writable Canvas Mode on app surface
   const canvasWritable = resolveDesktopMenuEnablement({
     surface: 'app',
@@ -244,8 +242,6 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(Object.isFrozen(canvasWritable.checked), true);
   assert.equal(canvasWritable.isApp, true);
   assert.equal(canvasWritable.effectiveReadOnly, false);
-  assert.equal(canvasWritable.presenting, false);
-  assert.equal(canvasWritable.presentationKind, 'canvas-record');
   assert.equal(canvasWritable.commands['new-canvas'], true);
   assert.equal(canvasWritable.commands['new-session'], true);
   assert.equal(canvasWritable.commands['import-reference-sources'], true);
@@ -253,32 +249,12 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(canvasWritable.commands['export-canvas-html'], true);
   assert.equal(canvasWritable.commands['toggle-sidebar'], true);
   assert.equal(canvasWritable.commands['fit-canvas-view'], true);
-  assert.equal(canvasWritable.commands['toggle-presentation'], true);
   assert.deepEqual(canvasWritable.checked, {
     canvasMode: true,
     sessionMode: false,
-    presentation: false,
   });
 
-  // 2. Canvas recordPresentation locks import-reference-sources and toggle-sidebar while keeping fit/presentation active
-  const canvasPresenting = resolveDesktopMenuEnablement({
-    surface: 'app',
-    menuState: {
-      ...DEFAULT_DESKTOP_MENU_STATE,
-      route: 'canvas',
-      recordPresentation: true,
-      hasActiveCanvas: true,
-      canWriteCanvas: false,
-    },
-  });
-  assert.equal(canvasPresenting.presenting, true);
-  assert.equal(canvasPresenting.commands['import-reference-sources'], false);
-  assert.equal(canvasPresenting.commands['toggle-sidebar'], false);
-  assert.equal(canvasPresenting.commands['fit-canvas-view'], true);
-  assert.equal(canvasPresenting.commands['toggle-presentation'], true);
-  assert.equal(canvasPresenting.checked.presentation, true);
-
-  // 3. Read-only snapshot
+  // 2. Read-only snapshot
   const genuineReadOnly = resolveDesktopMenuEnablement({
     surface: 'app',
     menuState: {
@@ -296,26 +272,21 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(genuineReadOnly.commands['switch-session-mode'], false);
   assert.equal(genuineReadOnly.commands['export-canvas-json'], true);
   assert.equal(genuineReadOnly.commands['switch-canvas-mode'], true);
-  assert.equal(genuineReadOnly.commands['toggle-presentation'], true);
 
-  // 4. Session and aux routes
+  // 3. Session and aux routes
   const sessionStage = resolveDesktopMenuEnablement({
     surface: 'app',
     menuState: {
       ...DEFAULT_DESKTOP_MENU_STATE,
       route: 'session',
-      stagePresentation: true,
       hasActiveCanvas: true,
     },
   });
-  assert.equal(sessionStage.presentationKind, 'stage');
   assert.equal(sessionStage.commands['fit-canvas-view'], false);
-  assert.equal(sessionStage.commands['toggle-sidebar'], false);
-  assert.equal(sessionStage.commands['toggle-presentation'], true);
+  assert.equal(sessionStage.commands['toggle-sidebar'], true);
   assert.deepEqual(sessionStage.checked, {
     canvasMode: false,
     sessionMode: true,
-    presentation: true,
   });
 
   const auxState = resolveDesktopMenuEnablement({
@@ -323,15 +294,11 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
     menuState: {
       ...DEFAULT_DESKTOP_MENU_STATE,
       route: 'aux',
-      stagePresentation: false,
     },
   });
-  assert.equal(auxState.presentationKind, 'none');
   assert.equal(auxState.commands['fit-canvas-view'], false);
-  assert.equal(auxState.commands['toggle-presentation'], false);
-  assert.equal(auxState.checked.presentation, false);
 
-  // 5. Shell surface and unknown/invalid surfaces fail closed on all 14 commands
+  // 4. Shell surface and unknown/invalid surfaces fail closed on all 13 commands
   for (const nonAppSurface of ['shell', 'evil', '', null]) {
     const shellResult = resolveDesktopMenuEnablement({
       surface: nonAppSurface,
@@ -349,17 +316,15 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
     assert.deepEqual(shellResult.checked, {
       canvasMode: false,
       sessionMode: false,
-      presentation: false,
     });
   }
 
-  // 6. Malformed menuState or non-object options fall back safely to DEFAULT_DESKTOP_MENU_STATE
+  // 5. Malformed menuState or non-object options fall back safely to DEFAULT_DESKTOP_MENU_STATE
   const malformed = resolveDesktopMenuEnablement({
     surface: 'app',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, presentation: true },
   });
   assert.equal(malformed.isApp, true);
-  assert.equal(malformed.presentationKind, 'canvas-record');
   assert.equal(malformed.commands['new-canvas'], true);
   assert.equal(malformed.commands['import-reference-sources'], false);
 

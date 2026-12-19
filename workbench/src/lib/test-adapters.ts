@@ -419,7 +419,6 @@ export interface TestCanvasGraphSeed {
   source?: 'project' | 'corpus' | 'share' | null;
   ready?: boolean;
   readOnly?: boolean;
-  recordPresentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
   nodes?: WorkbenchNode[];
@@ -613,7 +612,6 @@ export function createTestCanvasTurnEnv(seed: {
     projectId: initialProjectId,
     projectName: initialProjectName,
     readOnly: g.readOnly ?? false,
-    recordPresentation: g.recordPresentation ?? false,
     switchingProject: g.switchingProject ?? false,
     projectRecovery: g.projectRecovery ?? null,
     nodes: structuredClone(g.nodes ?? []),

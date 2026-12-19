@@ -81,7 +81,6 @@ beforeEach(() => {
     projectId: 'p-104',
     projectName: 'Slice 104',
     readOnly: false,
-    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],
@@ -608,7 +607,6 @@ test('Slice 4: TablePreviewView SSR renders drift banner, encoding chip, sampled
           source: 'project',
           projectId: 'p-104-ui',
           readOnly: false,
-          recordPresentation: false,
         });
 
         const sheet1 = {

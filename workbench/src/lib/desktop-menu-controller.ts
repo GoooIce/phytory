@@ -20,19 +20,11 @@ import {
   hasOpenModalDialog,
   isNativeEditFocusTarget,
 } from './a11y.ts';
-import { canWriteGraph, isRecordPresentationActive } from './canvas-graph-transaction.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
 } from './host-environment-port.ts';
-import {
-  createWorkbenchPanelCoordinator,
-  defaultPresentationModeStore,
-  isPresentationActiveForContext,
-  workbenchPanelCoordinator,
-  type IsolatedPanelCoordinator,
-  type PresentationModeState,
-} from './isolated-panel-coordinator.ts';
 import {
   createSessionInMode,
   createSidebarCanvas,
@@ -58,11 +50,6 @@ export interface DesktopMenuHostAdapter {
 export interface DesktopMenuControllerOptions {
   env?: HostEnvironmentPort;
   store?: Pick<typeof useWorkbench, 'getState' | 'subscribe'>;
-  presentationStore?: Pick<typeof defaultPresentationModeStore, 'getSnapshot' | 'subscribe'>;
-  panelCoordinator?: Pick<
-    IsolatedPanelCoordinator,
-    'enterStagePresentation' | 'exitPresentation'
-  >;
   hostAdapter?: DesktopMenuHostAdapter;
   hasOpenModal?: () => boolean;
   getActiveElement?: () => unknown;
@@ -85,8 +72,8 @@ export function normalizeDesktopMenuRoute(route: unknown): DesktopMenuRoute {
 }
 
 /**
- * Compute the canonical 8-field read-only `DesktopMenuState` snapshot from the
- * workbench store and presentation coordinator (ADR-0031 §1 & §4, ADR-0035).
+ * Compute the canonical 6-field read-only `DesktopMenuState` snapshot from the
+ * workbench store (ADR-0031 §1 & §4, ADR-0035, ADR-0039).
  */
 export function computeDesktopMenuState(
   state: Pick<
@@ -94,16 +81,13 @@ export function computeDesktopMenuState(
     | 'locale'
     | 'route'
     | 'readOnly'
-    | 'recordPresentation'
     | 'ready'
     | 'source'
     | 'projectId'
     | 'projectRecovery'
     | 'switchingProject'
     | 'sidebarCollapsed'
-    | 'sessionModeWorkspaceId'
   >,
-  presentationSnapshot: PresentationModeState,
 ): DesktopMenuState {
   const hasActiveCanvas = Boolean(
     state.ready
@@ -112,17 +96,11 @@ export function computeDesktopMenuState(
     && (state.source !== 'project' || state.projectId !== null),
   );
   const canWriteCanvas = canWriteGraph(state, 'graph-edit', { requireReady: true }).ok;
-  const stagePresentation = isPresentationActiveForContext(presentationSnapshot, {
-    route: state.route,
-    workspaceId: state.sessionModeWorkspaceId,
-  });
 
   return Object.freeze({
     locale: state.locale === 'en' ? 'en' : 'zh',
     route: normalizeDesktopMenuRoute(state.route),
     readOnly: Boolean(state.readOnly),
-    recordPresentation: isRecordPresentationActive(state),
-    stagePresentation,
     hasActiveCanvas,
     canWriteCanvas,
     sidebarCollapsed: Boolean(state.sidebarCollapsed),
@@ -149,14 +127,6 @@ export function createDesktopMenuController(
 ): DesktopMenuController {
   const env = options.env ?? getDefaultHostEnvironmentPort();
   const store = options.store ?? useWorkbench;
-  const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
-  const panelCoordinator = options.panelCoordinator
-    ?? (presentationStore === defaultPresentationModeStore && store === useWorkbench
-      ? workbenchPanelCoordinator
-      : createWorkbenchPanelCoordinator({
-          presentationStore: presentationStore as typeof defaultPresentationModeStore,
-          workbenchStore: store as typeof useWorkbench,
-        }));
   const hasOpenModal = options.hasOpenModal ?? defaultHasOpenModal;
   const getActiveElement = options.getActiveElement ?? defaultGetActiveElement;
   const createCanvas = options.createCanvas ?? createSidebarCanvas;
@@ -165,12 +135,9 @@ export function createDesktopMenuController(
   let started = false;
   let lastSynced: DesktopMenuState | null = null;
   let offStore: (() => void) | null = null;
-  let offPresentation: (() => void) | null = null;
   let offCommand: (() => void) | null = null;
 
-  const getMenuState = (): DesktopMenuState => (
-    computeDesktopMenuState(store.getState(), presentationStore.getSnapshot())
-  );
+  const getMenuState = (): DesktopMenuState => computeDesktopMenuState(store.getState());
 
   const syncNow = (): boolean => {
     const menuBridge = env.getDesktopBridge()?.menu;
@@ -206,13 +173,13 @@ export function createDesktopMenuController(
 
     const modalOpen = Boolean(hasOpenModal()) || store.getState().confirmRequest !== null;
     // Blocking <dialog open> silently suppresses all navigation/creation/search/import/export/
-    // presentation/sidebar commands; undo/redo delegate to native webContents fallback.
+    // sidebar commands; undo/redo delegate to native webContents fallback.
     if (modalOpen && commandId !== 'undo' && commandId !== 'redo') {
       return false;
     }
 
     const state = store.getState();
-    const menuState = computeDesktopMenuState(state, presentationStore.getSnapshot());
+    const menuState = computeDesktopMenuState(state);
     const enablement = resolveDesktopMenuEnablement({ surface: 'app', menuState });
     if (!enablement.commands[commandId]) {
       return false;
@@ -321,29 +288,6 @@ export function createDesktopMenuController(
         store.getState().requestFit();
         return true;
       }
-      case 'toggle-presentation': {
-        if (enablement.presentationKind === 'canvas-record') {
-          const nextOn = !menuState.recordPresentation;
-          openWorkbench();
-          store.getState().setRecordPresentation(nextOn);
-          if (nextOn) {
-            store.getState().requestFit();
-          }
-          return true;
-        }
-
-        if (menuState.stagePresentation) {
-          openWorkbench();
-          return panelCoordinator.exitPresentation();
-        }
-
-        if (menuState.route === 'session') {
-          openWorkbench();
-          return panelCoordinator.enterStagePresentation(state.sessionModeWorkspaceId);
-        }
-
-        return false;
-      }
       default:
         return false;
     }
@@ -354,10 +298,8 @@ export function createDesktopMenuController(
     started = false;
     lastSynced = null;
     try { offStore?.(); } catch { /* ignore */ }
-    try { offPresentation?.(); } catch { /* ignore */ }
     try { offCommand?.(); } catch { /* ignore */ }
     offStore = null;
-    offPresentation = null;
     offCommand = null;
   };
 
@@ -370,9 +312,6 @@ export function createDesktopMenuController(
     lastSynced = null;
     syncNow();
     offStore = store.subscribe(() => {
-      syncNow();
-    });
-    offPresentation = presentationStore.subscribe(() => {
       syncNow();
     });
     const menuBridge = env.getDesktopBridge()?.menu;

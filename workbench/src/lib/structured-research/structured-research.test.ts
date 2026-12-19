@@ -1238,7 +1238,7 @@ test('verification revision, scope, criterion, branch submission (including Comp
   // Embedded inside Composed View Node: canvas selectedId is 'composed-view-card', NOT 'origin'
   const viewsMap = { [JSON.stringify(['p', 'origin'])]: originView };
   const embeddedSubmit = buildVerificationBranchSubmission({
-    state: { source: 'project', projectId: 'p', readOnly: false, presentation: false, switchingProject: false, selectedId: 'composed-view-card', nodes: invGraph.nodes, focusRequest: null },
+    state: { source: 'project', projectId: 'p', readOnly: false, switchingProject: false, selectedId: 'composed-view-card', nodes: invGraph.nodes, focusRequest: null },
     views: viewsMap,
     origin: invSource.origin,
     selectedPair: branchEval.selectedPair,
@@ -1257,7 +1257,7 @@ test('verification revision, scope, criterion, branch submission (including Comp
 
   // Without Composed View Node override, selecting another card fails closed
   const nonEmbeddedSubmit = buildVerificationBranchSubmission({
-    state: { source: 'project', projectId: 'p', readOnly: false, presentation: false, switchingProject: false, selectedId: 'composed-view-card', nodes: invGraph.nodes, focusRequest: null },
+    state: { source: 'project', projectId: 'p', readOnly: false, switchingProject: false, selectedId: 'composed-view-card', nodes: invGraph.nodes, focusRequest: null },
     views: viewsMap,
     origin: invSource.origin,
     selectedPair: branchEval.selectedPair,

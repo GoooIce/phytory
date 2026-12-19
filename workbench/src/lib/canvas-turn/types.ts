@@ -95,13 +95,12 @@ export type TurnSessionStrategy =
       canFallbackToOutputCitation: true;
     };
 
-export interface TurnGraphContextSnapshot extends Omit<GraphWriteLockState, 'presentation'> {
+export interface TurnGraphContextSnapshot extends GraphWriteLockState {
   ready: boolean;
   source: 'project' | 'corpus' | 'share' | null;
   projectId: string | null;
   projectName: string | null;
   readOnly: boolean;
-  recordPresentation?: boolean;
   switchingProject: boolean;
   projectRecovery: 'missing' | 'unreadable' | null;
   nodes: WorkbenchNode[];
@@ -398,7 +397,7 @@ export function isTurnContextWritable(
   }
   if (!options.allowOffscreenProject || ctx.source === 'share') return false;
   return canWriteGraph(
-    { ...ctx, recordPresentation: false },
+    { ...ctx },
     'graph-edit',
     { requireReady: false, requireProject: false },
   ).ok;

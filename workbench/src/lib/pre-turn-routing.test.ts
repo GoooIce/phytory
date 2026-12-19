@@ -337,7 +337,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         ready: true,
         source: 'project',
         readOnly: false,
-        recordPresentation: false,
         switchingProject: false,
         locale: 'zh',
         projectId: 'proj-domain-ui',

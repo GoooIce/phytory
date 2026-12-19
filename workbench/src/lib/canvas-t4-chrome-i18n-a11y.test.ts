@@ -207,7 +207,6 @@ test('F9 bottom-left HUD collapses static legend into compact toggle button, loc
       edges: graph.edges,
       viewport: { x: 0, y: 0, zoom: 0.5 },
       zoomTier: 'overview',
-      recordPresentation: true,
       phytorySnapshot: {
         workspaceId: 'ws-1',
         items: [],
@@ -221,7 +220,7 @@ test('F9 bottom-left HUD collapses static legend into compact toggle button, loc
     assert.equal(tierLabel('work', 'en'), 'Work');
     assert.equal(tierLabel('overview', 'en'), 'Overview');
     assert.match(enHtml, /data-workbench-tier="(?:overview|work)"[^>]*>(?:Overview|Work)</);
-    assert.match(enHtml, /data-presentation-exit=""[^>]*>Exit presentation</);
+    assert.doesNotMatch(enHtml, /data-presentation-exit=/);
     assert.match(enHtml, /data-wiki-stale-badge=""[^>]*>Stale Wiki \(1\)</);
   } finally {
     resetWorkbenchStore();
@@ -384,7 +383,6 @@ test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, co
       source: 'project',
       projectId: 'p-drawer',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'zh',
       nodes: graph.nodes,
@@ -411,7 +409,6 @@ test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, co
       source: 'project',
       projectId: 'p-drawer',
       readOnly: false,
-      recordPresentation: false,
       switchingProject: false,
       locale: 'en',
       nodes: graph.nodes,
