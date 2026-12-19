@@ -1524,3 +1524,47 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
     false,
   );
 });
+
+test('timelineMemory capability updates and pauseAll hot-sync /thoughtdag/api/timeline-memory/config without restartRequired', async (t) => {
+  const hostPosts = [];
+  const fixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    fetchFn: async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/thoughtdag/api/timeline-memory/config')) {
+        hostPosts.push({
+          url: urlStr,
+          method: init.method,
+          body: JSON.parse(String(init.body ?? '{}')),
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(null, { status: 303, headers: { 'set-cookie': 'dsh_session=hot-sync-token; HttpOnly' } });
+    },
+  });
+  await fixture.start();
+
+  const enabled = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    timelineMemoryEnabled: true,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
+  });
+  assert.equal(enabled.effective.timelineMemoryEnabled, true);
+  assert.equal(enabled.restartRequired, false);
+  assert.equal(hostPosts.length, 1);
+  assert.deepEqual(hostPosts[0].body, {
+    enabled: true,
+    paused: false,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
+  });
+
+  const paused = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(paused.effective.timelineMemoryEnabled, false);
+  assert.equal(hostPosts.length, 2);
+  assert.equal(hostPosts[1].body.enabled, false);
+  assert.equal(hostPosts[1].body.paused, true);
+});

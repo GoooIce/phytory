@@ -29,6 +29,7 @@ export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<Settings
   brand: 'appearance',
   'fast-decision-engine': 'advanced',
   'desktop-capabilities': 'advanced',
+  'desktop-timeline-memory': 'advanced',
   diagnostics: 'advanced',
   'desktop-release': 'advanced',
 });

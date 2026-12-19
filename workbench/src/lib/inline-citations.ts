@@ -29,6 +29,7 @@ import type { ResearchMaterialSnapshot } from './research-material-snapshot.ts';
 import {
   commandEntryReferencesWorkspacePath,
   hasVerifiedFileRead,
+  hasVerifiedMemoryRead,
   normalizeReceiptWorkspacePath,
 } from './tool-read-receipt.ts';
 
@@ -413,7 +414,7 @@ export function appendShortCodeLegendToPrompt(
 // ---------------------------------------------------------------------------
 
 export type InlineCitationTier = 'verified' | 'self-annotated';
-export type InlineCitationTargetKind = 'node' | 'source' | 'excerpt' | 'mention' | 'path' | 'unknown';
+export type InlineCitationTargetKind = 'node' | 'source' | 'excerpt' | 'mention' | 'path' | 'memory' | 'unknown';
 
 export interface ResolvedInlineCitation {
   /** Exact raw token as it appears in prose (e.g. `[S1:p3]`, `[N1]`, `@data/exp.csv`). */
@@ -499,6 +500,8 @@ const COMBINED_CITATION_SCAN_RE = new RegExp(
     String.raw`@"([^"\n]+)"(?::(p\.?|page|L|l|line|s\.?|slide)(\d+)(?:[-–](?:L|l|p\.?|s\.?)?(\d+))?)?`,
     // Branch 3: bare workspace mention `@dir/file.ext` (+ optional sub-anchor)
     String.raw`@([^\s@「」"'\n,，、。；;：:！？!?（）()[\]【】《》<>]+)(?::(p\.?|page|L|l|line|s\.?|slide)(\d+)(?:[-–](?:L|l|p\.?|s\.?)?(\d+))?)?`,
+    // Branch 4: Desktop Timeline Memory entry or keyframe citation `[TM:<entryId>]` / `[KF:<keyframeId>]`
+    String.raw`\[(TM|KF):([A-Za-z0-9][A-Za-z0-9._-]{0,127})\]`,
   ].join('|'),
   'g',
 );
@@ -1006,6 +1009,60 @@ function collectKnownWorkspacePaths(context: InlineCitationContext): Set<string>
   return known;
 }
 
+function resolveMemoryReceiptToken(
+  raw: string,
+  prefix: 'TM' | 'KF',
+  targetId: string,
+  context: InlineCitationContext,
+): ResolvedInlineCitation {
+  const filter = prefix === 'TM' ? { entryId: targetId } : { keyframeId: targetId };
+  const findVerifiedReceiptEntry = (receipt: TurnToolReadReceipt | undefined): ToolReadReceiptEntry | undefined => {
+    if (!receipt || !hasVerifiedMemoryRead(receipt, filter)) return undefined;
+    return receipt.entries.find(entry => (
+      entry.kind === 'memory-read'
+      && entry.status === 'ok'
+      && (prefix === 'TM'
+        ? (entry.memoryEntryIds ?? []).includes(targetId)
+        : (entry.keyframeIds ?? []).includes(targetId))
+    ));
+  };
+
+  const directHit = findVerifiedReceiptEntry(context.toolReadReceipt);
+  const ancestorHit = !directHit && Array.isArray(context.carriedAncestorReceipts)
+    ? context.carriedAncestorReceipts.map(findVerifiedReceiptEntry).find((item): item is ToolReadReceiptEntry => Boolean(item))
+    : undefined;
+  const hit = directHit ?? ancestorHit;
+
+  if (hit) {
+    const scopeLabel = directHit ? '本轮实读回执' : '延续会话上游实读回执';
+    const appDetail = hit.apps && hit.apps.length > 0 ? ` · ${hit.apps.join('、')}` : '';
+    const kindLabel = prefix === 'TM' ? '桌面时间轴记忆条目' : '桌面时间轴关键帧';
+    return {
+      raw,
+      displayLabel: raw,
+      code: `${prefix}:${targetId}`,
+      targetKind: 'memory',
+      tier: 'verified',
+      reason: `已核验：${scopeLabel}（${kindLabel}${appDetail}）`,
+      entryId: targetId,
+    };
+  }
+
+  const label = prefix === 'TM' ? `时间轴条目 ${targetId}` : `关键帧 ${targetId}`;
+  const reason = context.isStreaming && !context.toolReadReceipt
+    ? `${SELF_ANNOTATED_PREFIX}（本轮实读回执尚未生成）`
+    : `${SELF_ANNOTATED_PREFIX}（实读回执未命中${label}或读取已被策略阻断）`;
+  return {
+    raw,
+    displayLabel: raw,
+    code: `${prefix}:${targetId}`,
+    targetKind: 'memory',
+    tier: 'self-annotated',
+    reason,
+    entryId: targetId,
+  };
+}
+
 function resolveWorkspacePathToken(
   raw: string,
   rawPath: string,
@@ -1134,6 +1191,16 @@ export function tokenizeInlineCitations(
       const code = match[1];
       const subAnchor = parseSubAnchor(match[2], match[3], match[4]);
       const resolved = resolveShortCodeToken(match[0], code, subAnchor, context);
+      if (startIdx > cursor) pushText(text.slice(cursor, startIdx));
+      segments.push({ type: 'citation', citation: resolved });
+      cursor = endIdx;
+      continue;
+    }
+
+    // Branch 4: `[TM:<entryId>]` / `[KF:<keyframeId>]`
+    if (match[13] && match[14]) {
+      const prefix = match[13] as 'TM' | 'KF';
+      const resolved = resolveMemoryReceiptToken(match[0], prefix, match[14], context);
       if (startIdx > cursor) pushText(text.slice(cursor, startIdx));
       segments.push({ type: 'citation', citation: resolved });
       cursor = endIdx;

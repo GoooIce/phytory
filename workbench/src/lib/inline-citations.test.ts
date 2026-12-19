@@ -1162,3 +1162,138 @@ test('run_forma command summary write paths (--out/--render/--draw) do not grant
   assert.equal(resolveInlineCitation('@models/bracket_iso.png', ctx)?.tier, 'self-annotated');
   assert.equal(resolveInlineCitation('@models/bracket.svg', ctx)?.tier, 'self-annotated');
 });
+
+test('inline citation badges verify [TM:<entryId>] and [KF:<keyframeId>] strictly against ok memory-read Tool-Read Receipts', async () => {
+  const { extractToolReadReceiptFromLog } = await import('./tool-read-receipt.ts');
+  const log = [
+    { type: 'session', id: 'sess-tm-cite', cwd: '/work/proj' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'req-tm-1' }, content: [{ type: 'text', text: 'What did I see in Zotero?' }] } },
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: {
+        callId: 'c-search',
+        name: 'timeline_memory_search',
+        arguments: JSON.stringify({ query: 'IC50', apps: ['Zotero'] }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-search' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              apps: ['Zotero'],
+              timeRange: { start: '2026-12-19T10:00:00.000Z', end: '2026-12-19T10:15:00.000Z' },
+              entryIds: ['tm_101'],
+              keyframeIds: ['kf_201'],
+              entries: [{ id: 'tm_101', appName: 'Zotero', keyframeId: 'kf_201' }],
+            }),
+          }],
+        },
+      },
+    },
+    {
+      type: 'tool/call',
+      seq: 5,
+      data: {
+        callId: 'c-frame',
+        name: 'timeline_memory_get_frame',
+        arguments: JSON.stringify({ keyframeId: 'kf_201' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 6,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-frame' },
+          isError: false,
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                ok: true,
+                appName: 'Zotero',
+                entryId: 'tm_101',
+                keyframeId: 'kf_201',
+                capturedAt: '2026-12-19T10:08:00.000Z',
+              }),
+            },
+            { type: 'image', attachment: { attachmentId: 'att_1', mediaType: 'image/png', bytes: 320, width: 640, height: 360 } },
+          ],
+        },
+      },
+    },
+    {
+      type: 'tool/call',
+      seq: 7,
+      data: {
+        callId: 'c-denied',
+        name: 'timeline_memory_get_frame',
+        arguments: JSON.stringify({ keyframeId: 'kf_denied' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-denied' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({ ok: false, denied: true, policyDecision: 'deny', keyframeId: 'kf_denied', error: 'blocked by ReadPolicyHook' }),
+          }],
+        },
+      },
+    },
+    { type: 'turn/end', seq: 9, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
+  const receipt = extractToolReadReceiptFromLog(log, {
+    requestId: 'req-tm-1',
+    extractedAt: '2026-12-19T10:20:00.000Z',
+  });
+
+  const ctx: InlineCitationContext = { toolReadReceipt: receipt };
+  const tmVerified = resolveInlineCitation('[TM:tm_101]', ctx);
+  assert.ok(tmVerified);
+  assert.equal(tmVerified.targetKind, 'memory');
+  assert.equal(tmVerified.tier, 'verified');
+  assert.match(tmVerified.reason, /Zotero/);
+
+  const kfVerified = resolveInlineCitation('[KF:kf_201]', ctx);
+  assert.ok(kfVerified);
+  assert.equal(kfVerified.targetKind, 'memory');
+  assert.equal(kfVerified.tier, 'verified');
+
+  // Unread or policy-denied memory/keyframe citations MUST stay self-annotated
+  assert.equal(resolveInlineCitation('[TM:tm_999]', ctx)?.tier, 'self-annotated');
+  assert.equal(resolveInlineCitation('[KF:kf_denied]', ctx)?.tier, 'self-annotated');
+
+  // Code spans stay immune while prose citations extract cleanly
+  const extracted = extractInlineCitations(
+    'Observed curve [TM:tm_101] and frame [KF:kf_201], ignoring `[TM:tm_101]` in code, rejecting [TM:tm_fake].',
+    ctx,
+  );
+  assert.equal(extracted.length, 3);
+  assert.deepEqual(
+    extracted.map(item => [item.raw, item.tier]),
+    [
+      ['[TM:tm_101]', 'verified'],
+      ['[KF:kf_201]', 'verified'],
+      ['[TM:tm_fake]', 'self-annotated'],
+    ],
+  );
+
+  // Carried ancestor memory receipt verifies in uninterrupted session-carry follow-up
+  const carriedCtx: InlineCitationContext = { carriedAncestorReceipts: [receipt] };
+  assert.equal(resolveInlineCitation('[TM:tm_101]', carriedCtx)?.tier, 'verified');
+});
