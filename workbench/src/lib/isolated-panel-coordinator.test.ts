@@ -766,7 +766,7 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
       },
     });
     assert.equal(okSend.handled, true);
-    assert.equal(useWorkbench.getState().toasts.at(-1)?.text, 'Sent report "English Snapshot" to canvas.');
+    assert.equal(useWorkbench.getState().toasts.at(-1)?.text, 'Sent view "English Snapshot" to canvas.');
     assert.equal(useWorkbench.getState().toasts.at(-1)?.actionLabel, 'View on Canvas');
 
     const okExport = coordinator.handlePanelReturn(stageTarget, {

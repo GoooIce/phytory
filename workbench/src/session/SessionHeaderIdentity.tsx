@@ -18,8 +18,8 @@ export function openSessionWorkspaceCreatePrompt(locale: WorkbenchLocale): void 
     command: 'workspace-onboarding',
     preserveActiveCanvasBinding: true,
     reason: isEn
-      ? 'Create a local workspace directory or select an existing one to load its saved views and local datasets in Session Mode.'
-      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其已保存视图与本地数据概览。',
+      ? 'Create a local workspace directory or select an existing one to use the Exploration Stage and local datasets in Session Mode.'
+      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式使用探索舞台与本地数据概览。',
   });
 }
 
@@ -151,8 +151,8 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             popoverDataAttr="session"
             title={isEn ? 'Workspace' : '工作区'}
             description={isEn
-              ? 'Switch the active workspace in Session Mode to load its saved views, local datasets, and session working directory.'
-              : '切换会话模式当前所在的工作区，以加载对应的已保存视图、本地只读数据集与会话目录。'}
+              ? 'Switch the active workspace in Session Mode to scope the Exploration Stage, local datasets, and session working directory.'
+              : '切换会话模式当前所在的工作区，以切换到对应的探索舞台、本地只读数据集与会话目录。'}
             listAriaLabel={isEn ? 'Workspaces' : '工作区列表'}
             activeValue={activeWorkspaceId}
             workspaces={localizedWorkspaces}

@@ -7,6 +7,7 @@ import {
   summarizeActiveStageViewsForRouting,
 } from '../pre-turn-routing.ts';
 import {
+  BASE_STAGE_VIEWS,
   REPORT_ID_RE,
   validateStageContextChipPayload,
   type FocusedEntityRef,
@@ -21,7 +22,6 @@ import {
   type CitedReportChip,
   type ParsedStageContextHeader,
   type ParsedUserPromptParts,
-  type StageCategory,
   type SynthesizedStageContext,
   type WorkspaceStageSlice,
 } from './types.ts';
@@ -246,11 +246,23 @@ export function resolveFocusedStageViewId(
   return null;
 }
 
-function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' = 'zh'): string {
-  if (category === 'overview') return locale === 'en' ? 'Overview' : '总览';
-  if (category === 'views') return locale === 'en' ? 'Saved Views' : '已保存视图';
-  if (category === 'artifacts') return locale === 'en' ? 'Session Artifacts' : '会话产物';
-  return category;
+/** Determine whether the workspace defines a variable dictionary with semantic missing codes or a variable carrying missing codes. */
+export function hasWorkspaceSemanticMissingDefinition(
+  slice: Pick<WorkspaceStageSlice, 'variableDictionary' | 'variableDictionaries' | 'selectedVariable'>,
+): boolean {
+  if (slice.variableDictionary && slice.variableDictionary.defaultMissingCodes.length > 0) return true;
+  if (slice.variableDictionary?.variables.some((v) => (v.missingCodes?.length ?? 0) > 0)) return true;
+  if (Array.isArray(slice.variableDictionaries) && slice.variableDictionaries.some((d) => d.defaultMissingCodeCount > 0)) return true;
+  if (slice.selectedVariable?.missingCodes && slice.selectedVariable.missingCodes.length > 0) return true;
+  return false;
+}
+
+function resolveNonCategoryStageViewId(stageViewId: string | null | undefined): string | null {
+  if (typeof stageViewId !== 'string') return null;
+  const trimmed = stageViewId.trim();
+  if (!trimmed) return null;
+  if ((BASE_STAGE_VIEWS as readonly string[]).includes(trimmed)) return null;
+  return trimmed;
 }
 
 /** Determine whether active workspace stage metadata exists to mount the lightweight Stage Context chip. */
@@ -316,9 +328,9 @@ export function buildStageContextChipPayload(
   const cleanWorkspaceId = workspaceId!.trim();
   const activeView = resolveActiveStageView(slice);
   const visibleCards = resolveVisibleStageCards(slice);
-  const rawViewId = activeView?.id ?? slice.activeStageViewId ?? slice.category;
-  const safeViewId = typeof rawViewId === 'string' && REPORT_ID_RE.test(rawViewId) ? rawViewId : undefined;
-  const rawViewTitle = activeView?.title ?? stageCategoryDisplayTitle(slice.category, 'zh');
+  const explicitStageViewId = activeView?.id ?? resolveNonCategoryStageViewId(slice.activeStageViewId);
+  const safeViewId = explicitStageViewId && REPORT_ID_RE.test(explicitStageViewId) ? explicitStageViewId : undefined;
+  const rawViewTitle = activeView?.title;
   const safeActiveReportId = (
     slice.focusedReportId && REPORT_ID_RE.test(slice.focusedReportId)
       ? slice.focusedReportId
@@ -394,8 +406,8 @@ export function buildStageContextSnapshot(
 
   const isEn = locale === 'en';
   const activeView = resolveActiveStageView(slice);
-  const activeViewLabel = activeView?.title
-    ?? (slice.activeStageViewId ? slice.activeStageViewId : stageCategoryDisplayTitle(slice.category, locale));
+  const explicitStageViewId = activeView?.id ?? resolveNonCategoryStageViewId(slice.activeStageViewId);
+  const activeViewLabel = activeView?.title ?? (explicitStageViewId ?? '');
   const filterDefs = resolveEffectiveSharedFilterDefs(slice);
 
   const filterParts = Object.entries(payload.sharedFilters)
@@ -406,9 +418,12 @@ export function buildStageContextSnapshot(
     });
   const sharedFilterSummary = filterParts.join(' · ');
 
-  const missingModeLabel = payload.excludeSemanticMissing
-    ? (isEn ? 'Semantic missing excluded' : '已排除语义缺失码')
-    : (isEn ? 'Raw missing included' : '含原始语义缺失码');
+  const hasSemanticMissing = hasWorkspaceSemanticMissingDefinition(slice);
+  const missingModeLabel = hasSemanticMissing
+    ? (payload.excludeSemanticMissing
+        ? (isEn ? 'Semantic missing excluded' : '已排除语义缺失码')
+        : (isEn ? 'Raw missing included' : '含原始语义缺失码'))
+    : '';
 
   const focusedEntityLabel = payload.focusedEntity
     ? (payload.focusedEntity.label || `${payload.focusedEntity.key}=${payload.focusedEntity.value}`)
@@ -429,12 +444,15 @@ export function buildStageContextSnapshot(
 
   const viewPrefixText = payload.stageViewTitle
     ? `${payload.stageViewTitle}${payload.stageViewId && payload.stageViewId !== payload.stageViewTitle ? ` (${payload.stageViewId})` : ''}`
-    : (payload.stageViewId ?? stageCategoryDisplayTitle(slice.category, 'zh'));
+    : (payload.stageViewId ?? '');
 
-  const candidateLines: string[] = [
-    `- 视角：${viewPrefixText}`,
-    `- 语义缺失码：${payload.excludeSemanticMissing ? '已排除' : '含原始语义缺失码'}`,
-  ];
+  const candidateLines: string[] = [];
+  if (viewPrefixText) {
+    candidateLines.push(`- 视角：${viewPrefixText}`);
+  }
+  if (hasSemanticMissing) {
+    candidateLines.push(`- 语义缺失码：${payload.excludeSemanticMissing ? '已排除' : '含原始语义缺失码'}`);
+  }
   if (sharedFilterSummary) {
     candidateLines.push(`- 共享筛选：${sharedFilterSummary}`);
   }
@@ -487,6 +505,7 @@ export function buildStageContextSnapshot(
     visibleCardIds,
     activeViewLabel,
     sharedFilterSummary,
+    hasSemanticMissing,
     missingModeLabel,
     focusedEntityLabel,
     selectedVariableLabel,

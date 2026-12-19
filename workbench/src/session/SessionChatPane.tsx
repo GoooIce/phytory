@@ -1102,8 +1102,8 @@ export function SessionChatPane({
                   {userParts.citedCount > 0 ? (
                     <div className="wb-session-msg-cited-note">
                       {isEn
-                        ? `Cited ${userParts.citedCount} report(s): ${userParts.citedTitles.join(', ')}`
-                        : `已引用 ${userParts.citedCount} 份报表：${userParts.citedTitles.join('、')}`}
+                        ? `Cited ${userParts.citedCount} view(s): ${userParts.citedTitles.join(', ')}`
+                        : `已引用 ${userParts.citedCount} 个视图：${userParts.citedTitles.join('、')}`}
                     </div>
                   ) : null}
                   <div className="wb-session-msg-text">{userParts.body}</div>
@@ -1318,16 +1318,26 @@ export function SessionChatPane({
                     {isEn ? 'Stage' : '当前舞台态'}
                   </span>
                   <span className="wb-session-stage-ctx-summary">
-                    {[
-                      stageContextSnapshot.activeViewLabel,
-                      stageContextSnapshot.sharedFilterSummary || null,
-                      stageContextSnapshot.payload.excludeSemanticMissing
-                        ? (isEn ? 'Missing excl.' : '排除缺失码')
-                        : (isEn ? 'Raw missing' : '含缺失码'),
-                      stageContextSnapshot.focusedEntityLabel
-                        ? `${isEn ? 'Focus' : '聚焦'}:${stageContextSnapshot.focusedEntityLabel}`
-                        : null,
-                    ].filter(Boolean).join(' · ')}
+                    {(() => {
+                      const summaryParts = [
+                        stageContextSnapshot.activeViewLabel || null,
+                        stageContextSnapshot.sharedFilterSummary || null,
+                        stageContextSnapshot.hasSemanticMissing
+                          ? (stageContextSnapshot.payload.excludeSemanticMissing
+                              ? (isEn ? 'Missing excl.' : '排除缺失码')
+                              : (isEn ? 'Raw missing' : '含缺失码'))
+                          : null,
+                        stageContextSnapshot.focusedEntityLabel
+                          ? `${isEn ? 'Focus' : '聚焦'}:${stageContextSnapshot.focusedEntityLabel}`
+                          : null,
+                      ].filter(Boolean);
+                      if (summaryParts.length > 0) return summaryParts.join(' · ');
+                      const count = stageContextSnapshot.visibleCardIds.length;
+                      if (count > 0) {
+                        return isEn ? `${count} active view(s)` : `${count} 个探索视图`;
+                      }
+                      return isEn ? 'Current stage' : '当前舞台';
+                    })()}
                   </span>
                 </button>
                 <button
@@ -1346,17 +1356,21 @@ export function SessionChatPane({
               </div>
               {stageCtxPreviewOpen ? (
                 <div className="wb-session-stage-ctx-preview" data-stage-context-preview="">
-                  <div className="wb-session-stage-ctx-preview-row">
-                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
-                    <span>
-                      {stageContextSnapshot.activeViewLabel}
-                      {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
-                    </span>
-                  </div>
-                  <div className="wb-session-stage-ctx-preview-row">
-                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Missing mode' : '语义缺失码'}</span>
-                    <span>{stageContextSnapshot.missingModeLabel}</span>
-                  </div>
+                  {stageContextSnapshot.activeViewLabel ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
+                      <span>
+                        {stageContextSnapshot.activeViewLabel}
+                        {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
+                      </span>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.hasSemanticMissing ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Missing mode' : '语义缺失码'}</span>
+                      <span>{stageContextSnapshot.missingModeLabel}</span>
+                    </div>
+                  ) : null}
                   {stageContextSnapshot.sharedFilterSummary ? (
                     <div className="wb-session-stage-ctx-preview-row">
                       <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Shared filters' : '共享筛选'}</span>

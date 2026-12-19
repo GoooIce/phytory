@@ -207,8 +207,8 @@ test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readab
   assert.doesNotMatch(enFooterSummaryOnly, /session_artifact/);
   assert.doesNotMatch(zhFooterSummaryOnly, /fp:viewfp:/);
   assert.doesNotMatch(enFooterSummaryOnly, /fp:viewfp:/);
-  assert.match(zhFooterSummaryOnly, /会话探索产物/);
-  assert.match(enFooterSummaryOnly, /Session exploration artifact/);
+  assert.match(zhFooterSummaryOnly, /当前会话探索视图/);
+  assert.match(enFooterSummaryOnly, /Current session exploration view/);
 
   // Fingerprint must live inside a collapsed-by-default <details> disclosure at the end of footer
   const zhDetailsMatch = zhFooter.match(/<details\b([^>]*)>([\s\S]*?)<\/details>/);
@@ -223,7 +223,7 @@ test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readab
 
   // Other known source enums also map cleanly when provenance path/engine fields are absent
   const knownSourceCases: Array<[string, RegExp, RegExp]> = [
-    ['workspace_view', /工作区已保存视图/, /Saved workspace view/],
+    ['workspace_view', /历史工作区视图/, /Historical workspace view/],
     ['db_probe', /只读数据探测/, /Read-only data probe/],
     ['phytory_work', /工作区进度/, /Workspace progress/],
   ];

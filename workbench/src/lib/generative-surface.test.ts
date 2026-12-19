@@ -1746,7 +1746,7 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
   assert.match(stageCardHtml, /data-report-view-undo="cohort-overview"/);
   assert.match(stageCardHtml, /回退上一版/);
   assert.match(stageCardHtml, /data-report-view-redo="cohort-overview"/);
-  assert.match(stageCardHtml, /data-report-save-view="cohort-overview"/);
+  assert.doesNotMatch(stageCardHtml, /data-report-save-view="cohort-overview"/);
   assert.match(stageCardHtml, /\/workspace-assets\/ws-stage-9\/figures\/pre\.png/);
 
   const focusedHtml = await renderWithLiveStores(
@@ -1775,7 +1775,7 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
   );
   assert.match(focusedHtml, /data-report-view-version="2\/3"/);
   assert.match(focusedHtml, /data-report-view-undo="cohort-overview"/);
-  assert.match(focusedHtml, /data-report-save-view="cohort-overview"/);
+  assert.doesNotMatch(focusedHtml, /data-report-save-view="cohort-overview"/);
 
   // 3. Send to Canvas creates a Composed View Node that renders Workspace assets across Canvas card, Drawer, and Fullscreen
   const prevState = useWorkbench.getState();

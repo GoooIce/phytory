@@ -197,7 +197,7 @@ export function buildComposedReportArtifactCard(report, meta = {}) {
     kind: 'artifact',
     title: report.title,
     ...(report.subtitle ? { subtitle: report.subtitle } : {}),
-    badge: report.badge || '会话产物',
+    badge: report.badge || '生成式探索块',
     source: 'session_artifact',
     status: 'ready',
     pinned: meta?.pinned === true,

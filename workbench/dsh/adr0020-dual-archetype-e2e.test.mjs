@@ -473,14 +473,15 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   const ctx = makeCtx({ workspaces: { 'ws-cohort': { id: 'ws-cohort', path: wsDir } } })
   const handler = createWorkspaceReportsHandler(ctx, { dshHome, pythonBin })
 
-  // Step A1: GET /list returns /2 payload with zero domain packs, real Analysis Index, Variable Dictionary & saved view
-  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-cohort'))
+  // Step A1: GET /list returns /2 payload with real Analysis Index, Variable Dictionary & strictly session-scoped artifact (ADR-0039: no saved views)
+  const listRes = await callHandler(
+    handler,
+    mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-cohort&sessionId=sess-archetype-a'),
+  )
   assert.equal(listRes.status, 200)
   assert.equal(listRes.json.schemaVersion, WORKSPACE_REPORT_STAGE_SCHEMA_VERSION)
-  assert.equal(listRes.json.savedViews.count, 1)
-  const savedViewCard = listRes.json.cards.find((c) => c.id === 'cohort-overview-view')
-  assert.equal(savedViewCard?.kind, 'saved_view')
-  assert.equal(savedViewCard?.source, 'workspace_view')
+  assert.equal(Object.prototype.hasOwnProperty.call(listRes.json, 'savedViews'), false)
+  assert.equal(listRes.json.cards.some((c) => c.id === 'cohort-overview-view'), false, 'ADR-0039 ignores .phytory/views/*.json')
   assert.equal(listRes.json.stageViews.length, 1)
   assert.equal(listRes.json.defaultStageViewId, 'cohort-overview')
   assert.equal(listRes.json.excludeSemanticMissingDefault, true)
@@ -491,7 +492,7 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   assert.equal(listRes.json.variableDictionary.defaultMissingCodes.length, 5)
   assert.ok(
     listRes.json.cards.some((c) => c.id === 'artifact:cohort-ranked-vars' && c.blocks?.[0]?.kind === 'ranked_candidates'),
-    'durable session ranked_candidates artifact must be surfaced',
+    'current session ranked_candidates artifact must be surfaced when sessionId matches',
   )
 
   // Step A2: Variable Dictionary search via dictQuery & dictGroup
@@ -759,9 +760,8 @@ test('Multi-table Analysis Index E2E: /data-slice binned_metrics filtering, save
 
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-matrix'))
   assert.equal(listRes.status, 200)
-  const savedCard = listRes.json.cards.find((c) => c.id === 'feature-binned-scatter')
-  assert.equal(savedCard?.kind, 'saved_view')
-  assert.equal(savedCard?.status, 'ready')
+  assert.equal(listRes.json.cards.some((c) => c.id === 'feature-binned-scatter'), false, 'ADR-0039 ignores .phytory/views/*.json')
+  assert.equal(listRes.json.stageViews.length, 1)
 
   const t1Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
     workspaceId: 'ws-matrix',

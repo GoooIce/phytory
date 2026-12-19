@@ -657,7 +657,7 @@ test('order-independent route registration routes all 11 phytory namespaces clea
   }
 })
 
-test('workspace-reports buildWorkspaceProgressCard reads through shared hub read-only without mutating revision or disk', async (t) => {
+test('workspace-reports /list omits retired workspace_progress card and hub read-only snapshot stays non-mutating (ADR-0039)', async (t) => {
   const wsDir = await withTempWorkspace(t, { prefix: 'phytory-hub-reports-' })
   await initPhytoryWorkspace(wsDir)
   const wsId = 'ws-reports-hub'
@@ -673,7 +673,7 @@ test('workspace-reports buildWorkspaceProgressCard reads through shared hub read
   const created = await harness.host.post('/thoughtdag/api/phytory/work-items', {
     workspaceId: wsId,
     kind: 'triage',
-    title: '报表台只读进度卡测试',
+    title: '探索舞台不自动注入进度卡测试',
   })
   assert.equal(created.status, 201)
   const revBefore = hub.getWorkspaceRevision(wsId)
@@ -685,10 +685,11 @@ test('workspace-reports buildWorkspaceProgressCard reads through shared hub read
   const reportsHost = createInMemoryHost(reportsHandler)
   const listRes = await reportsHost.get(`/thoughtdag/api/workbench/reports/list?workspaceId=${wsId}`)
   assert.equal(listRes.status, 200)
-  const progressCard = listRes.json.cards.find(c => c.id === 'workspace-progress')
-  assert.ok(progressCard)
-  assert.equal(progressCard.provenance.workItemCount, 1)
-  assert.equal(hub.getWorkspaceRevision(wsId), revBefore, 'read-only progress card must not bump workspace revision')
+  assert.equal(listRes.json.cards.some((c) => c.kind === 'workspace_progress' || c.id === 'workspace-progress'), false)
+
+  const snapshot = await hub.getReadOnlySnapshot(wsId, wsDir)
+  assert.equal(snapshot.workItems.length, 1)
+  assert.equal(hub.getWorkspaceRevision(wsId), revBefore, 'read-only snapshot must not bump workspace revision')
 })
 
 test('Fetch-transport SSE (ctx.connection.fetch /api/phytory/events) streams initial snapshot and live hub mutations cleanly', async (t) => {

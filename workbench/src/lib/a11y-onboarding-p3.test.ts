@@ -880,8 +880,8 @@ test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including s
   const { drawerHtml, stageHtml } = harness.renderDrawerAndStageTabs();
   assert.match(drawerHtml, /data-drawer-tab="content"[^>]*tabindex="0"|tabindex="0"[^>]*data-drawer-tab="content"/);
   assert.match(drawerHtml, /data-drawer-tab="qa"[^>]*tabindex="-1"|tabindex="-1"[^>]*data-drawer-tab="qa"/);
-  assert.match(stageHtml, /role="tab"[^>]*aria-selected="true"[^>]*tabindex="0"/);
-  assert.match(stageHtml, /role="tab"[^>]*aria-selected="false"[^>]*tabindex="-1"/);
+  // ADR-0039: ordinary Exploration Stage without stage.json renders zero default category tabs or tablist
+  assert.doesNotMatch(stageHtml, /role="tablist"|role="tab"|data-report-stage-tab=/);
 });
 
 test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and IME guards on Enter inputs', async () => {

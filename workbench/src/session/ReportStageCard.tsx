@@ -39,7 +39,6 @@ import {
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
 import {
-  isIsolatedPanelCard,
   type SelectedVariableRef,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
@@ -969,17 +968,9 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
     return resolveDefaultGenerativeExplorationBadge(locale);
   }
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
-  if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
-  if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
+  if (card.kind === 'artifact') return isEn ? 'Generative Block' : '生成式探索块';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
-  return isEn ? 'Saved View' : '已保存视图';
-}
-
-export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
-  if (extractGenerativeArtifactRefFromCard(card)) return true;
-  if (isIsolatedPanelCard(card)) return false;
-  if (card.viewId) return true;
-  return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
+  return isEn ? 'Exploration View' : '探索视图';
 }
 
 export interface ReportStageCardProps {
@@ -1007,7 +998,6 @@ export interface ReportStageCardProps {
   viewVersionMeta?: StageViewVersionMeta | null;
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
-  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onEnterFullscreen?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
@@ -1060,7 +1050,6 @@ export function ReportStageCard({
   viewVersionMeta = null,
   onUndoViewRevision,
   onRedoViewRevision,
-  onSaveToWorkspaceViews,
   onEnterFullscreen,
   onFocus,
   onCite,
@@ -1185,7 +1174,6 @@ export function ReportStageCard({
     <article
       className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}${isStreaming ? ' is-streaming' : ''}`}
       data-report-stage-card={card.id}
-      data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
       data-card-span={resolvedSpan}
       data-report-card-pinned={pinned ? 'true' : 'false'}
@@ -1277,23 +1265,6 @@ export function ReportStageCard({
             >
               {actionLabels.pin(pinned)}
             </button>
-            {!fullscreenMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-              <button
-                type="button"
-                role={overflowItemRole}
-                className={`wb-stage-overflow-item${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
-                data-report-save-view={card.viewId ?? card.id}
-                disabled={!workspaceId || viewVersionMeta?.saving === true}
-                title={!workspaceId ? (isEn ? 'Assign a workspace to save this view' : '先归属工作区后即可保存为工作区视图') : undefined}
-                onClick={() => onSaveToWorkspaceViews(card)}
-              >
-                {actionLabels.saveView({
-                  saving: viewVersionMeta?.saving === true,
-                  isSaved: viewVersionMeta?.isSaved === true,
-                  hasSavedBefore: viewVersionMeta?.hasSavedBefore === true,
-                })}
-              </button>
-            ) : null}
             <button
               type="button"
               role={overflowItemRole}
