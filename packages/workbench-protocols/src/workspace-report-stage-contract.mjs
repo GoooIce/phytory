@@ -1,6 +1,7 @@
 /**
- * Shared pure protocol contract for ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036 Workspace Report
- * Stage (`工作区报表台`), Saved Exploration Views (`已保存视图`), and Read-Only Stage Actions (`舞台动作`).
+ * Shared pure protocol contract for ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036 / ADR-0039 Exploration
+ * Stage (`探索舞台`) and Read-Only Stage Actions (`舞台动作`), keeping backward-compatible parsers
+ * for historical frozen canvas nodes and saved-view payloads.
  *
  * Guarantees:
  * - Pure zero-dependency ESM module shared across browser workbench, host `workbench/dsh/`,

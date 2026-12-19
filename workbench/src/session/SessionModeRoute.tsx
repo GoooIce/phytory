@@ -185,7 +185,7 @@ export function SessionModeRoute({
     commitChatWidth(bounds.defaultChatWidth);
   }, [bounds.defaultChatWidth, commitChatWidth]);
 
-  // Defensive cleanup if SessionModeRoute unmounts or workspace switches while in fullscreen.
+  // Defensive cleanup if SessionModeRoute unmounts, workspace switches, or session switches while in fullscreen.
   useEffect(() => {
     const activeKey = stageWsKey;
     return () => {
@@ -194,7 +194,7 @@ export function SessionModeRoute({
         workbenchPanelCoordinator.exitStageFullscreen({ restoreFocus: false });
       }
     };
-  }, [stageWsKey]);
+  }, [stageWsKey, sessionModeSessionId]);
 
   const isEn = locale === 'en';
 

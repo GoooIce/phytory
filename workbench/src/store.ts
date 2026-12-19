@@ -125,6 +125,7 @@ import {
   type SessionCopyRuntime,
   type SessionCopyRuntimeDeps,
 } from './lib/session-copies.ts';
+import { stageWorkspaceKey } from './lib/session-stage/types.ts';
 import { defaultStageFullscreenStore } from './lib/stage-fullscreen-store.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { getDefaultHostTurnPort, type HostTurnRuntimePort } from './lib/host-turn-runtime.ts';
@@ -1215,6 +1216,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const normalized = normalizeOptionalId(sessionId);
     const ownedWorkspaceId = resolveWorkspaceIdForSession(normalized);
     const prevWorkspaceId = get().sessionModeWorkspaceId;
+    const prevSessionId = get().sessionModeSessionId;
     if (ownedWorkspaceId !== null) {
       sessionWorkspaceExplicitlySet = true;
       persistSessionModeWorkspace(ownedWorkspaceId);
@@ -1240,6 +1242,11 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         route: get().route,
         workspaceId: ownedWorkspaceId,
       });
+    } else if (normalized !== prevSessionId) {
+      const currentFs = defaultStageFullscreenStore.getSnapshot();
+      if (currentFs.active && currentFs.workspaceKey === stageWorkspaceKey(get().sessionModeWorkspaceId)) {
+        defaultStageFullscreenStore.exit();
+      }
     }
   },
   select: (id, additive = false) => {

@@ -297,7 +297,7 @@ export function getWorkItemCardCopy(locale: WorkbenchLocale = 'zh') {
   };
   const artifactCategoryLabels: Record<string, string> = {
     deliveries: en ? 'Delivery brief' : '交付摘要',
-    retros: en ? 'Retro proposal' : '复盘提案',
+    retros: en ? 'Retro proposal' : '复盘改进项',
     wizards: en ? 'Human wizard' : '人工向导',
     handoffs: en ? 'Context pointer' : '上下文指针',
     packs: en ? 'Domain artifact' : '领域成品',
