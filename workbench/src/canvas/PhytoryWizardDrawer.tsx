@@ -104,7 +104,6 @@ export interface LoadWizardDrawerOnOpenOptions {
   target: WizardDrawerTarget;
   fetchWizard?: typeof fetchPhytoryWizard;
   listWizards?: typeof listPhytoryWizards;
-  saveWizard?: typeof savePhytoryWizard;
 }
 
 /**
@@ -116,7 +115,6 @@ export async function loadWizardDrawerOnOpen({
   target,
   fetchWizard = fetchPhytoryWizard,
   listWizards = listPhytoryWizards,
-  saveWizard = savePhytoryWizard,
 }: LoadWizardDrawerOnOpenOptions): Promise<{
   bundle: WizardBundleResponse | null;
   savedWizards: WizardSummaryItem[];
@@ -124,13 +122,6 @@ export async function loadWizardDrawerOnOpen({
   if (target.slug) {
     const loaded = await fetchWizard(workspaceId, target.slug);
     return { bundle: loaded, savedWizards: [] };
-  }
-  if (target.presetDefinition) {
-    const saved = await saveWizard(workspaceId, target.presetDefinition);
-    return {
-      bundle: saved,
-      savedWizards: [{ slug: saved.definition.slug, title: saved.definition.title }],
-    };
   }
   const list = await listWizards(workspaceId);
   const savedWizards = list.map((w) => ({ slug: w.definition.slug, title: w.definition.title }));
@@ -298,14 +289,13 @@ export function PhytoryWizardDrawer() {
     }
   };
 
-  const handleCreateDefaultWizard = async () => {
+  const persistWizardWithInitGate = async (definition: WizardDefinitionInput, successMsg: string) => {
     if (!workspaceId || isLiveBlocked() || creating) return;
     setCreating(true);
     try {
-      const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle, useWorkbench.getState().locale);
       const created = await createWizardAfterInitGate({
         workspaceId,
-        definition: draft,
+        definition,
         actionLabel: copy.initActionLabel,
       });
       if (!created.ok) {
@@ -319,7 +309,7 @@ export function PhytoryWizardDrawer() {
         slug: created.bundle.definition.slug,
         title: created.bundle.definition.title,
       }));
-      notify('success', copy.notifyDefaultCreated);
+      notify('success', successMsg);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -327,36 +317,17 @@ export function PhytoryWizardDrawer() {
     }
   };
 
+  const handleCreateDefaultWizard = async () => {
+    const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle, useWorkbench.getState().locale);
+    await persistWizardWithInitGate(draft, copy.notifyDefaultCreated);
+  };
+
   const handleLoadExecutorPreset = async (executor: WizardExternalExecutorKind) => {
-    if (!workspaceId || isLiveBlocked() || creating) return;
-    setCreating(true);
-    try {
-      const preset = buildExternalExecutorWizardPreset(executor, {
-        factorySlug: target.workItemId ?? 'local-factory',
-        workItemId: target.workItemId ?? null,
-      });
-      const created = await createWizardAfterInitGate({
-        workspaceId,
-        definition: preset,
-        actionLabel: copy.initActionLabel,
-      });
-      if (!created.ok) {
-        if (created.initGate.status === 'error' && created.initGate.error) {
-          notify('error', created.initGate.error);
-        }
-        return;
-      }
-      applyLoadedBundle(created.bundle);
-      setSavedWizards((prev) => upsertSavedWizard(prev, {
-        slug: created.bundle.definition.slug,
-        title: created.bundle.definition.title,
-      }));
-      notify('success', copy.notifyPresetReady(executor));
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      setCreating(false);
-    }
+    const preset = buildExternalExecutorWizardPreset(executor, {
+      factorySlug: target.workItemId ?? 'local-factory',
+      workItemId: target.workItemId ?? null,
+    });
+    await persistWizardWithInitGate(preset, copy.notifyPresetReady(executor));
   };
 
   const handleSubmitSecret = async (

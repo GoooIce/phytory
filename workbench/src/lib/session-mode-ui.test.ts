@@ -1308,7 +1308,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-stage-chip="sess-2:stage:8"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-chat-send-canvas="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-cited-chips=""/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /已引用报表：本地 SQLite 汇总报表/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /已引用视图：本地 SQLite 汇总报表/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-remove-cited-report="local-sqlite-report"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-toolbar-channel-trigger=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-approval-card="appr-1"/);

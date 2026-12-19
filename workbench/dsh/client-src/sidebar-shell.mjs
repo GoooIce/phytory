@@ -532,7 +532,7 @@ export function createSidebarShellComponents({
           currentCollapsed: collapsedRef.current,
           autoCollapsedByNarrow: autoCollapsedByNarrowRef.current,
           userOverrodeNarrow: userOverrodeNarrowRef.current,
-          stagePresenting: stageFullscreenRef.current,
+          stageFullscreen: stageFullscreenRef.current,
         })
         narrowViewportRef.current = transition.isNarrow
         autoCollapsedByNarrowRef.current = transition.autoCollapsedByNarrow

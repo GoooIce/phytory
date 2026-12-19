@@ -1354,8 +1354,8 @@ export function ReportStageCard({
               <Icon name="alert" size={13} />
               <span>
                 {card.status === 'error'
-                  ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
-                  : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
+                  ? (isEn ? 'View validation failed' : '视图校验或加载异常')
+                  : (isEn ? 'Exploration view temporarily degraded' : '当前探索视图已降级（不影响会话继续）')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">

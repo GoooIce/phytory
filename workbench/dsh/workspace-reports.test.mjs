@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -860,4 +860,59 @@ test('ADR-0039 retires POST /save-view (404), ignores .phytory/views/*.json, and
   const freshRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews&sessionId=sess-fresh'))
   assert.equal(freshRes.status, 200)
   assert.deepEqual(freshRes.json.cards, [])
+})
+
+test('workspace-reports bounds fallbackCandidates session log reads to the 32 newest directories', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-ws-fallback-cap-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'phytory-dsh-fallback-cap-'))
+  t.after(async () => {
+    await rm(wsDir, { recursive: true, force: true })
+    await rm(dshHome, { recursive: true, force: true })
+  })
+
+  const wsSessionsDir = join(dshHome, 'sessions', 'encoded-ws')
+  const baseMs = Date.now() - 100_000
+  const writeFallbackLog = async (dirName, sessionId, cardId, mtimeMs) => {
+    const dir = join(wsSessionsDir, dirName)
+    await mkdir(dir, { recursive: true })
+    const logPath = join(dir, 'session.jsonl')
+    const report = {
+      action: 'emit_composed_report',
+      read_only: true,
+      report: {
+        id: cardId,
+        title: `View ${cardId}`,
+        blocks: [{ id: 's1', kind: 'summary', markdown: cardId }],
+      },
+    }
+    await writeFile(
+      logPath,
+      [
+        JSON.stringify({ type: 'session', version: 1, id: sessionId, cwd: wsDir }),
+        JSON.stringify({ type: 'tool_result', seq: 1, data: { name: 'emit_stage_action', output: JSON.stringify(report) } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const sec = mtimeMs / 1000
+    await utimes(logPath, sec, sec)
+  }
+
+  await writeFallbackLog('dir-oldest', 'sess-too-old', 'old-card', baseMs)
+  for (let i = 1; i <= 32; i += 1) {
+    await writeFallbackLog(`dir-${String(i).padStart(2, '0')}`, `sess-filler-${i}`, `filler-${i}`, baseMs + i * 1000)
+  }
+  await writeFallbackLog('dir-newest', 'sess-newest', 'new-card', baseMs + 40_000)
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsCap: { id: 'wsCap', path: wsDir } } }),
+    { dshHome },
+  )
+
+  const newestRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsCap&sessionId=sess-newest'))
+  assert.equal(newestRes.status, 200)
+  assert.deepEqual(newestRes.json.cards.map((c) => c.id), ['artifact:new-card'])
+
+  const oldestRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsCap&sessionId=sess-too-old'))
+  assert.equal(oldestRes.status, 200)
+  assert.deepEqual(oldestRes.json.cards, [])
 })

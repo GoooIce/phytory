@@ -142,10 +142,10 @@ test('PhytoryWizardDrawer does not write a default wizard on open and gates expl
   const harness = await loadTsxHarness<{
     loadWizardDrawerOnOpen: (args: {
       workspaceId: string;
-      target: { slug?: string | null; workItemId?: string | null; workItemTitle?: string | null };
+      target: { slug?: string | null; workItemId?: string | null; workItemTitle?: string | null; presetDefinition?: unknown };
       fetchWizard: (workspaceId: string, slug: string) => Promise<WizardBundleResponse>;
       listWizards: (workspaceId: string) => Promise<Array<Omit<WizardBundleResponse, 'templateSh'>>>;
-      saveWizard: (workspaceId: string, def: unknown) => Promise<WizardBundleResponse>;
+      saveWizard?: (workspaceId: string, def: unknown) => Promise<WizardBundleResponse>;
     }) => Promise<{ bundle: WizardBundleResponse | null; savedWizards: Array<{ slug: string; title: string }> }>;
     createWizardAfterInitGate: (args: {
       workspaceId: string;
@@ -208,10 +208,14 @@ test('PhytoryWizardDrawer does not write a default wizard on open and gates expl
     const existingMatch = makeWizardBundle('existing-wi-1', 'WI-1 Setup', 'WI-1');
     const savedCalls: unknown[] = [];
 
-    // 1. Opening with no slug and no matching work-item wizard must perform zero writes and return bundle: null
+    // 1. Opening with no slug and no matching work-item wizard (even with stray presetDefinition) must perform zero writes and return bundle: null
     const emptyOpen = await harness.exports.loadWizardDrawerOnOpen({
       workspaceId: 'ws-1',
-      target: { workItemId: 'WI-MISSING', workItemTitle: 'Missing' },
+      target: {
+        workItemId: 'WI-MISSING',
+        workItemTitle: 'Missing',
+        presetDefinition: { slug: 'should-not-auto-save', title: 'Should Not Auto Save' },
+      },
       listWizards: async () => [existingOther],
       fetchWizard: async () => {
         throw new Error('fetchWizard should not be called when no wizard matches');
@@ -221,7 +225,7 @@ test('PhytoryWizardDrawer does not write a default wizard on open and gates expl
         return makeWizardBundle('unexpected', 'Unexpected');
       },
     });
-    assert.equal(savedCalls.length, 0, 'opening without matching wizard must issue zero save calls');
+    assert.equal(savedCalls.length, 0, 'opening without matching wizard must issue zero save calls even if presetDefinition is passed');
     assert.equal(emptyOpen.bundle, null);
     assert.deepEqual(emptyOpen.savedWizards, [{ slug: 'existing-alpha', title: 'Alpha Setup' }]);
 

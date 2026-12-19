@@ -195,6 +195,20 @@ function updateSlice(
   };
 }
 
+function createSessionSwitchTransientReset() {
+  return {
+    focusedReportId: null,
+    pinnedReportIds: [],
+    selectedRowsByReportId: {},
+    citedReports: [],
+    streamingCardsById: {},
+    streamingArtifactSkeletons: [],
+    activeRouting: null,
+    turnProjectedViewIds: {},
+    viewReplayBanner: null,
+  };
+}
+
 function reconcileWorkspaceListHydration(
   prev: WorkspaceStageSlice,
   result: WorkspaceReportsListResult,
@@ -259,17 +273,7 @@ function reconcileWorkspaceListHydration(
         ? { ...c, fingerprint: computeStageViewContentFingerprint(c) }
         : c
     )),
-    ...(switchedSession ? {
-      focusedReportId: null,
-      pinnedReportIds: [],
-      selectedRowsByReportId: {},
-      citedReports: [],
-      streamingCardsById: {},
-      streamingArtifactSkeletons: [],
-      activeRouting: null,
-      turnProjectedViewIds: {},
-      viewReplayBanner: null,
-    } : {}),
+    ...(switchedSession ? createSessionSwitchTransientReset() : {}),
     viewHistoryByViewId: nextHistoryByViewId,
     stageViews: nextStageViews,
     activeStageViewId: nextActiveViewId,
@@ -422,16 +426,8 @@ export function createSessionStageStore(
         error: null,
         ...(switchedSession ? {
           cards: [],
-          focusedReportId: null,
-          pinnedReportIds: [],
-          selectedRowsByReportId: {},
-          citedReports: [],
           viewHistoryByViewId: {},
-          streamingCardsById: {},
-          streamingArtifactSkeletons: [],
-          activeRouting: null,
-          turnProjectedViewIds: {},
-          viewReplayBanner: null,
+          ...createSessionSwitchTransientReset(),
         } : {}),
       })));
 

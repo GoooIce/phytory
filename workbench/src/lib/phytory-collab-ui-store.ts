@@ -5,7 +5,6 @@
  * transient drawer state strictly in memory (zero browser-persisted secrets).
  */
 import { create } from 'zustand';
-import type { WizardDefinitionInput } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { workItemNodeId } from './phytory-projection.ts';
 
@@ -13,7 +12,6 @@ export interface WizardDrawerTarget {
   slug?: string | null;
   workItemId?: string | null;
   workItemTitle?: string | null;
-  presetDefinition?: WizardDefinitionInput | null;
 }
 
 interface PhytoryCollabUiState {

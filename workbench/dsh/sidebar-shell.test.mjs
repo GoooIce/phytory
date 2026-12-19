@@ -1873,7 +1873,7 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: false,
     autoCollapsedByNarrow: false,
     userOverrodeNarrow: false,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.deepEqual(enterNarrow, {
     isNarrow: true,
@@ -1889,7 +1889,7 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: false,
     autoCollapsedByNarrow: false,
     userOverrodeNarrow: true,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.equal(stayNarrowOverridden.action, 'none')
   assert.equal(stayNarrowOverridden.userOverrodeNarrow, true)
@@ -1900,10 +1900,21 @@ test('ADR-0037 #278: narrow desktop (<=1200px) auto-collapses left sidebar, resp
     currentCollapsed: true,
     autoCollapsedByNarrow: true,
     userOverrodeNarrow: false,
-    stagePresenting: false,
+    stageFullscreen: false,
   })
   assert.equal(leaveNarrowAuto.action, 'restore')
   assert.equal(leaveNarrowAuto.autoCollapsedByNarrow, false)
+
+  const stayDuringFullscreen = computeResponsiveSidebarTransition({
+    wasNarrow: false,
+    nextNarrow: true,
+    currentCollapsed: false,
+    autoCollapsedByNarrow: false,
+    userOverrodeNarrow: false,
+    stageFullscreen: true,
+  })
+  assert.equal(stayDuringFullscreen.action, 'none')
+  assert.equal(stayDuringFullscreen.isNarrow, true)
 
   // 1. Initial mount at 1024x768 auto-collapses expanded sidebar without stealing focus
   const narrow = await mountSidebarDirect(t, {
