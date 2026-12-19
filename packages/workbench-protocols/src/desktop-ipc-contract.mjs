@@ -50,6 +50,40 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   MENU_COMMAND: 'phytory:menu:command',
   MENU_SYNC_STATE: 'phytory:menu:sync-state',
   MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action',
+  CAPABILITIES_GET: 'phytory:capabilities:get',
+  CAPABILITIES_UPDATE: 'phytory:capabilities:update',
+  CAPABILITIES_PAUSE_ALL: 'phytory:capabilities:pause-all',
+  CAPABILITIES_ON_CHANGE: 'phytory:capabilities:on-change',
+  PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status',
+  PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
+  SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
+  SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
+});
+
+export const DESKTOP_CUA_BLOCK_SYSTEM_INPUT = true;
+export const DESKTOP_VOICE_SUBMIT_MODES = Object.freeze(['auto-countdown', 'draft-only']);
+export const DESKTOP_VOICE_ASR_PROVIDERS = Object.freeze(['auto', 'sensevoice-local', 'deepseek-asr']);
+export const DESKTOP_PERMISSION_SETTINGS_TARGETS = Object.freeze(['microphone', 'screen', 'accessibility']);
+export const DEFAULT_TIMELINE_RETENTION_DAYS = 7;
+export const MIN_TIMELINE_RETENTION_DAYS = 1;
+export const MAX_TIMELINE_RETENTION_DAYS = 90;
+export const DEFAULT_TIMELINE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+export const MIN_TIMELINE_MAX_BYTES = 64 * 1024 * 1024;
+export const MAX_TIMELINE_MAX_BYTES = 20 * 1024 * 1024 * 1024;
+
+export const DEFAULT_DESKTOP_CAPABILITIES_PREFS = Object.freeze({
+  experimentalDesktopCapabilitiesEnabled: false,
+  voiceListeningEnabled: false,
+  timelineMemoryEnabled: false,
+  cuaEnabled: false,
+  voiceSubmitMode: 'auto-countdown',
+  voiceAsrProvider: 'auto',
+  voiceModelDirectory: null,
+  voiceVadModelPath: null,
+  timelineAppWhitelist: Object.freeze([]),
+  timelineRetentionDays: DEFAULT_TIMELINE_RETENTION_DAYS,
+  timelineMaxBytes: DEFAULT_TIMELINE_MAX_BYTES,
+  screenInkShortcut: null,
 });
 
 export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
@@ -66,6 +100,7 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
+  'pause-all-perception',
 ]);
 
 export const DESKTOP_MENU_LOCALES = Object.freeze(['zh', 'en']);
@@ -261,6 +296,7 @@ export function resolveDesktopMenuEnablement(options = {}) {
     'switch-canvas-mode': isApp,
     'switch-session-mode': isApp && !effectiveReadOnly,
     'fit-canvas-view': isApp && isCanvas,
+    'pause-all-perception': isApp && !effectiveReadOnly,
   });
 
   const checked = Object.freeze({
@@ -273,5 +309,152 @@ export function resolveDesktopMenuEnablement(options = {}) {
     effectiveReadOnly,
     commands,
     checked,
+  });
+}
+
+const VOICE_SUBMIT_MODE_SET = new Set(DESKTOP_VOICE_SUBMIT_MODES);
+const VOICE_ASR_PROVIDER_SET = new Set(DESKTOP_VOICE_ASR_PROVIDERS);
+const PERMISSION_SETTINGS_TARGET_SET = new Set(DESKTOP_PERMISSION_SETTINGS_TARGETS);
+const FORBIDDEN_SCREEN_INK_SHORTCUT_RE = /^(?:esc(?:ape)?|(?:alt|option)\+d)$/i;
+const MAX_WHITELIST_ENTRIES = 128;
+const MAX_PATH_CHARS = 1024;
+const MAX_SHORTCUT_CHARS = 64;
+
+export function isValidDesktopPermissionSettingsTarget(value) {
+  return typeof value === 'string' && PERMISSION_SETTINGS_TARGET_SET.has(value);
+}
+
+/**
+ * Validate custom Screen Ink shortcut string (ADR-0031: never hard-grab bare Esc or macOS Alt/Option+D).
+ */
+export function isValidScreenInkShortcut(value) {
+  if (value === null) return true;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_SHORTCUT_CHARS) return false;
+  if (/[\0\r\n\t]/.test(trimmed)) return false;
+  const normalized = trimmed.replace(/\s+/g, '');
+  if (FORBIDDEN_SCREEN_INK_SHORTCUT_RE.test(normalized)) return false;
+  return true;
+}
+
+function sanitizeOptionalFilePath(value) {
+  if (value === null) return { valid: true, value: null };
+  if (typeof value !== 'string') return { valid: false, value: null };
+  if (value.includes('\0') || value.length > MAX_PATH_CHARS) return { valid: false, value: null };
+  const trimmed = value.trim();
+  return { valid: true, value: trimmed === '' ? null : trimmed };
+}
+
+function sanitizeTimelineAppWhitelist(value) {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 160 || /[\0\r\n]/.test(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_WHITELIST_ENTRIES) break;
+  }
+  return out;
+}
+
+/**
+ * Sanitize a partial desktop capabilities update patch.
+ * Strictly drops unknown keys and NEVER exposes `blockSystemInput` as a writable field (ADR-0040 §1).
+ */
+export function sanitizeDesktopCapabilitiesPatch(rawPatch) {
+  if (!isPlainObject(rawPatch)) return {};
+  const patch = {};
+
+  for (const boolKey of [
+    'experimentalDesktopCapabilitiesEnabled',
+    'voiceListeningEnabled',
+    'timelineMemoryEnabled',
+    'cuaEnabled',
+  ]) {
+    if (typeof rawPatch[boolKey] === 'boolean') {
+      patch[boolKey] = rawPatch[boolKey];
+    }
+  }
+
+  if (typeof rawPatch.voiceSubmitMode === 'string' && VOICE_SUBMIT_MODE_SET.has(rawPatch.voiceSubmitMode)) {
+    patch.voiceSubmitMode = rawPatch.voiceSubmitMode;
+  }
+
+  if (typeof rawPatch.voiceAsrProvider === 'string' && VOICE_ASR_PROVIDER_SET.has(rawPatch.voiceAsrProvider)) {
+    patch.voiceAsrProvider = rawPatch.voiceAsrProvider;
+  }
+
+  if (Object.hasOwn(rawPatch, 'voiceModelDirectory')) {
+    const parsed = sanitizeOptionalFilePath(rawPatch.voiceModelDirectory);
+    if (parsed.valid) patch.voiceModelDirectory = parsed.value;
+  }
+
+  if (Object.hasOwn(rawPatch, 'voiceVadModelPath')) {
+    const parsed = sanitizeOptionalFilePath(rawPatch.voiceVadModelPath);
+    if (parsed.valid) patch.voiceVadModelPath = parsed.value;
+  }
+
+  if (Object.hasOwn(rawPatch, 'timelineAppWhitelist')) {
+    const cleaned = sanitizeTimelineAppWhitelist(rawPatch.timelineAppWhitelist);
+    if (cleaned !== null) patch.timelineAppWhitelist = cleaned;
+  }
+
+  if (
+    typeof rawPatch.timelineRetentionDays === 'number'
+    && Number.isInteger(rawPatch.timelineRetentionDays)
+    && rawPatch.timelineRetentionDays >= MIN_TIMELINE_RETENTION_DAYS
+    && rawPatch.timelineRetentionDays <= MAX_TIMELINE_RETENTION_DAYS
+  ) {
+    patch.timelineRetentionDays = rawPatch.timelineRetentionDays;
+  }
+
+  if (
+    typeof rawPatch.timelineMaxBytes === 'number'
+    && Number.isSafeInteger(rawPatch.timelineMaxBytes)
+    && rawPatch.timelineMaxBytes >= MIN_TIMELINE_MAX_BYTES
+    && rawPatch.timelineMaxBytes <= MAX_TIMELINE_MAX_BYTES
+  ) {
+    patch.timelineMaxBytes = rawPatch.timelineMaxBytes;
+  }
+
+  if (Object.hasOwn(rawPatch, 'screenInkShortcut') && isValidScreenInkShortcut(rawPatch.screenInkShortcut)) {
+    patch.screenInkShortcut = rawPatch.screenInkShortcut === null ? null : rawPatch.screenInkShortcut.trim();
+  }
+
+  return patch;
+}
+
+/**
+ * Normalize a persisted desktop capabilities object onto `DEFAULT_DESKTOP_CAPABILITIES_PREFS`.
+ */
+export function normalizeDesktopCapabilitiesPrefs(raw) {
+  const sanitized = sanitizeDesktopCapabilitiesPatch(raw);
+  const whitelist = sanitized.timelineAppWhitelist ?? [...DEFAULT_DESKTOP_CAPABILITIES_PREFS.timelineAppWhitelist];
+  return Object.freeze({
+    ...DEFAULT_DESKTOP_CAPABILITIES_PREFS,
+    ...sanitized,
+    timelineAppWhitelist: Object.freeze([...whitelist]),
+  });
+}
+
+/**
+ * Resolve effective runtime desktop capability switches given persisted prefs and `safeMode`.
+ * Enforces opt-in gating behind the experimental master switch, forces all switches off in
+ * `safeMode`, and permanently locks `blockSystemInput: true` (ADR-0040 §1).
+ */
+export function resolveEffectiveDesktopCapabilities(rawPrefs, { safeMode = false } = {}) {
+  const normalized = normalizeDesktopCapabilitiesPrefs(rawPrefs);
+  const masterOn = !Boolean(safeMode) && normalized.experimentalDesktopCapabilitiesEnabled === true;
+  return Object.freeze({
+    experimentalDesktopCapabilitiesEnabled: masterOn,
+    voiceListeningEnabled: masterOn && normalized.voiceListeningEnabled === true,
+    timelineMemoryEnabled: masterOn && normalized.timelineMemoryEnabled === true,
+    cuaEnabled: masterOn && normalized.cuaEnabled === true,
+    blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   });
 }

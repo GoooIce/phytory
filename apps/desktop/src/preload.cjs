@@ -26,6 +26,14 @@ const CHANNELS = {
   MENU_COMMAND: 'phytory:menu:command',
   MENU_SYNC_STATE: 'phytory:menu:sync-state',
   MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action',
+  CAPABILITIES_GET: 'phytory:capabilities:get',
+  CAPABILITIES_UPDATE: 'phytory:capabilities:update',
+  CAPABILITIES_PAUSE_ALL: 'phytory:capabilities:pause-all',
+  CAPABILITIES_ON_CHANGE: 'phytory:capabilities:on-change',
+  PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status',
+  PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
+  SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
+  SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
 };
 
 const ALLOWED_MENU_COMMANDS = new Set([
@@ -42,6 +50,7 @@ const ALLOWED_MENU_COMMANDS = new Set([
   'switch-canvas-mode',
   'switch-session-mode',
   'fit-canvas-view',
+  'pause-all-perception',
 ]);
 
 function subscribe(channel, listener) {
@@ -118,5 +127,19 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     },
     syncState: (state) => ipcRenderer.invoke(CHANNELS.MENU_SYNC_STATE, state),
     fallbackEditAction: (action) => ipcRenderer.invoke(CHANNELS.MENU_FALLBACK_EDIT_ACTION, action),
+  }),
+  capabilities: Object.freeze({
+    get: () => ipcRenderer.invoke(CHANNELS.CAPABILITIES_GET),
+    update: (patch) => ipcRenderer.invoke(CHANNELS.CAPABILITIES_UPDATE, patch),
+    pauseAll: () => ipcRenderer.invoke(CHANNELS.CAPABILITIES_PAUSE_ALL),
+    onChange: (listener) => subscribe(CHANNELS.CAPABILITIES_ON_CHANGE, listener),
+  }),
+  permissions: Object.freeze({
+    getMediaStatus: () => ipcRenderer.invoke(CHANNELS.PERMISSIONS_MEDIA_STATUS),
+    openSystemSettings: (target) => ipcRenderer.invoke(CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, target),
+  }),
+  overlays: Object.freeze({
+    syncSubtitleBar: (payload) => ipcRenderer.invoke(CHANNELS.SUBTITLE_BAR_SYNC, payload),
+    dispatchScreenInk: (payload) => ipcRenderer.invoke(CHANNELS.SCREEN_INK_DISPATCH, payload),
   }),
 }));

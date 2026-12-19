@@ -21,6 +21,7 @@ import { useModelChannelSettings } from '../lib/settings-slices/model-channel-sl
 import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui-slice.ts';
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
+import { DesktopCapabilitiesSection } from './settings/DesktopCapabilitiesSection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
@@ -29,6 +30,7 @@ import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConvention
 
 export {
   AutoTitlingSettingsCard,
+  DesktopCapabilitiesSection,
   DesktopReleaseSection,
   FastDecisionEngineSettingsCard,
 };
@@ -192,6 +194,19 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           modelsLoading={modelSnapshot.loading}
           locale={locale}
           focused={focusedSection === 'fast-decision-engine'}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('desktop-capabilities')) {
+    visibleCards.push({
+      id: 'desktop-capabilities',
+      node: (
+        <DesktopCapabilitiesSection
+          key="desktop-capabilities"
+          focused={focusedSection === 'desktop-capabilities'}
+          locale={locale}
           env={activeEnv}
         />
       ),

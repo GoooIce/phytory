@@ -12,6 +12,10 @@ export declare const DEFAULT_MOUNT_PREFIX: '/thoughtdag';
 export declare const DEFAULT_TRUSTED_HOSTS: readonly string[];
 export declare const DEFAULT_PYTHON_ARGS: readonly string[];
 export declare const DESKTOP_PROFILE_BUNDLES: readonly string[];
+export declare const VOICE_INPUT_PROFILE_BUNDLE: '@deepseek-ai/dsh-experimental-voice-input-bundle';
+export declare const CUA_LOCKED_PROVIDER_IDS: readonly ('cua-macos' | 'cua-windows')[];
+export declare const CUA_DEFAULT_AGENT_PRESET: 'ptc';
+export declare const VOICE_DEFAULT_AUTO_ORDER: readonly string[];
 export declare const ALWAYS_DISABLED_PLUGIN_IDS: readonly string[];
 export declare const HMR_PLUGIN_IDS: readonly string[];
 export declare const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS: readonly string[];
@@ -45,8 +49,10 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly credentialsPluginPath?: string;
   readonly requireHostEntry?: boolean;
   readonly dshNodeModulesDir?: string | null;
+  readonly dshHomeDir?: string | null;
   readonly dataDir?: string | null;
   readonly stateDir?: string | null;
+  readonly timelineMemoryDir?: string | null;
   readonly mountPrefix?: string;
   readonly trustedHosts?: readonly string[];
   readonly taskControl?: boolean;
@@ -60,6 +66,12 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly formaBin?: string | null;
   readonly safeMode?: boolean;
   readonly devHmr?: boolean;
+  readonly cuaEnabled?: boolean;
+  readonly voiceListeningEnabled?: boolean;
+  readonly timelineMemoryEnabled?: boolean;
+  readonly voiceAsrProvider?: 'auto' | 'sensevoice-local' | 'deepseek-asr' | null;
+  readonly voiceModelDirectory?: string | null;
+  readonly voiceVadModelPath?: string | null;
   readonly extraPatches?: readonly Record<string, unknown>[];
 }
 

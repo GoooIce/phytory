@@ -137,6 +137,7 @@ export function resolveDesktopPaths({
     userCoreDir,
     dshHomeDir,
     dataDir,
+    timelineMemoryDir: join(userCoreDir, 'timeline-memory'),
     stagingMaterialsDir: join(dataDir, 'staging-materials'),
     packagesDir,
     cacheDir,

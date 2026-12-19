@@ -112,3 +112,37 @@ test('forma-runtime.yml and release.yml wire dual-platform Forma assembly, SignP
   assert.match(releaseWf, /formaSourceArchive:\s*formaStandalone\.source\.filename/);
   assert.match(releaseWf, /FORMA_SOURCE_ARCHIVE/);
 });
+
+test('ADR-0040 macOS entitlements declare audio-input and electron-builder extendInfo includes bilingual microphone & screen usage descriptions within Windows SignPath PE budget', () => {
+  const entitlementsPath = join(REPO_ROOT, 'packaging', 'macos', 'entitlements.mac.plist');
+  const plist = readFileSync(entitlementsPath, 'utf8');
+  assert.match(
+    plist,
+    /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/,
+    'macOS entitlements.mac.plist must include com.apple.security.device.audio-input',
+  );
+
+  const cfg = createElectronBuilderConfig({
+    mode: 'mac-all',
+    unsigned: false,
+    identity: 'Developer ID Application: Phytory Test',
+    electronVersion: '44.0.0',
+    paths: {
+      appStageDir: '/tmp/app-stage',
+      dshStageDir: '/tmp/dsh-runtime',
+      pyRuntimeDir: '/tmp/runtime',
+      outputDir: '/tmp/dist',
+    },
+  });
+
+  assert.equal(typeof cfg.mac.extendInfo.NSMicrophoneUsageDescription, 'string');
+  assert.match(cfg.mac.extendInfo.NSMicrophoneUsageDescription, /Phytory/);
+  assert.match(cfg.mac.extendInfo.NSMicrophoneUsageDescription, /实时语音监听/);
+  assert.equal(typeof cfg.mac.extendInfo.NSScreenCaptureUsageDescription, 'string');
+  assert.match(cfg.mac.extendInfo.NSScreenCaptureUsageDescription, /桌面时间轴记忆/);
+
+  assert.ok(
+    WINDOWS_CORE_PE_CANDIDATES.length >= 1 && WINDOWS_CORE_PE_CANDIDATES.length < 10,
+    'Windows SignPath core PE candidate list must stay strictly < 10',
+  );
+});

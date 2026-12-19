@@ -941,3 +941,67 @@ test('unmounted fit-canvas-view preserves unhandled fitRequest across CanvasRout
   useWorkbench.getState().markFitHandled(2);
   assert.equal(useWorkbench.getState().fitHandledNonce, 6);
 });
+
+test('pause-all-perception delegates to desktop capabilities bridge pauseAll and blocks in readOnly/modal states', async () => {
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  let pauseCalls = 0;
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      menu: fakeMenu.bridge,
+      capabilities: {
+        get: async () => { throw new Error('unused'); },
+        update: async () => { throw new Error('unused'); },
+        pauseAll: async () => {
+          pauseCalls += 1;
+          return {
+            prefs: {
+              experimentalDesktopCapabilitiesEnabled: true,
+              voiceListeningEnabled: false,
+              timelineMemoryEnabled: false,
+              cuaEnabled: false,
+              voiceSubmitMode: 'auto-countdown',
+              voiceAsrProvider: 'auto',
+              voiceModelDirectory: null,
+              voiceVadModelPath: null,
+              timelineAppWhitelist: [],
+              timelineRetentionDays: 7,
+              timelineMaxBytes: 2 * 1024 * 1024 * 1024,
+              screenInkShortcut: null,
+            },
+            effective: {
+              experimentalDesktopCapabilitiesEnabled: true,
+              voiceListeningEnabled: false,
+              timelineMemoryEnabled: false,
+              cuaEnabled: false,
+              blockSystemInput: true,
+            },
+            safeMode: false,
+            blockSystemInput: true,
+            restartRequired: false,
+          };
+        },
+        onChange: () => () => {},
+      },
+    },
+  });
+
+  let modalOpen = false;
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    hasOpenModal: () => modalOpen,
+  });
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('pause-all-perception'), true);
+  assert.equal(pauseCalls, 1);
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, source: 'share' });
+  assert.equal(await controller.handleCommand('pause-all-perception'), false);
+  assert.equal(pauseCalls, 1);
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false });
+  modalOpen = true;
+  assert.equal(await controller.handleCommand('pause-all-perception'), false);
+  assert.equal(pauseCalls, 1);
+});

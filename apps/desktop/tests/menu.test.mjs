@@ -309,6 +309,7 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'pause-all-perception',
   ]) {
     const item = findItemById(template, wbId);
     assert.ok(item, `expected menu item ${wbId}`);
@@ -400,6 +401,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'pause-all-perception',
     'about',
     'open-releases',
     'open-data-dir',
@@ -430,6 +432,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'switch-canvas-mode'],
     ['command', 'switch-session-mode'],
     ['command', 'fit-canvas-view'],
+    ['command', 'pause-all-perception'],
     ['about'],
     ['releases'],
     ['data-dir'],

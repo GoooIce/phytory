@@ -665,3 +665,81 @@ test('inspectActiveTasks handles active, idle, and failed probes cleanly', async
   await engine.stop();
   assert.equal((await engine.inspectActiveTasks()).activeTasks, false);
 });
+
+test('boot pipeline loads persisted desktop prefs before generating runtime overlay, preserves opt-in toggles across restarts, creates 0o700 timelineMemoryDir, and forces all off in safeMode', async (t) => {
+  const { root, env, dirs } = await createTempEngineDirs(t, 'phytory-engine-prefs-');
+  const dshDir = await seedFakeDshDir(root);
+  const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
+  const { stat } = await import('node:fs/promises');
+
+  // Persist user opt-in settings before boot
+  await saveDesktopPrefs(dirs.desktopPrefsFile, {
+    locale: 'en',
+    experimentalDesktopCapabilitiesEnabled: true,
+    cuaEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: false,
+    voiceAsrProvider: 'sensevoice-local',
+    voiceModelDirectory: join(root, 'voice-models'),
+    voiceVadModelPath: join(root, 'silero_vad.onnx'),
+  });
+
+  const captured = [];
+  const engine = createDesktopEngineSession({
+    dirs,
+    env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
+    appVersion: '0.2.0',
+    cryptoAdapter: makeAesCryptoAdapter(),
+    generateRuntimeConfigFn: async (opts) => {
+      captured.push(opts);
+      return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
+    },
+    hostSupervisorFactory: () => makeStubSupervisor({ port: 44700 + captured.length }),
+    authenticateHostSessionFn: async () => 'dsh_session=prefs-boot',
+  });
+
+  // 1. Normal boot reads persisted prefs and forwards effective opt-in toggles + timelineMemoryDir
+  await engine.boot();
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].cuaEnabled, true);
+  assert.equal(captured[0].voiceListeningEnabled, true);
+  assert.equal(captured[0].timelineMemoryEnabled, false);
+  assert.equal(captured[0].voiceAsrProvider, 'sensevoice-local');
+  assert.equal(captured[0].voiceModelDirectory, join(root, 'voice-models'));
+  assert.equal(captured[0].voiceVadModelPath, join(root, 'silero_vad.onnx'));
+  assert.equal(captured[0].timelineMemoryDir, dirs.timelineMemoryDir);
+  assert.equal(existsSync(dirs.timelineMemoryDir), true);
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(dirs.timelineMemoryDir)).mode & 0o777, 0o700);
+  }
+  assert.deepEqual(engine.getBootedCapabilities(), {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: false,
+    cuaEnabled: true,
+    blockSystemInput: true,
+  });
+
+  // 2. Restarting preserves user toggles without silently resetting them to false
+  await engine.restart();
+  assert.equal(captured.length, 2);
+  assert.equal(captured[1].cuaEnabled, true);
+  assert.equal(captured[1].voiceListeningEnabled, true);
+
+  // 3. Restarting into safeMode forces all three capabilities OFF regardless of persisted prefs
+  await engine.restart({ safeMode: true });
+  assert.equal(captured.length, 3);
+  assert.equal(captured[2].safeMode, true);
+  assert.equal(captured[2].cuaEnabled, false);
+  assert.equal(captured[2].voiceListeningEnabled, false);
+  assert.equal(captured[2].timelineMemoryEnabled, false);
+  assert.deepEqual(engine.getBootedCapabilities(), {
+    experimentalDesktopCapabilitiesEnabled: false,
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    blockSystemInput: true,
+  });
+
+  await engine.stop();
+});

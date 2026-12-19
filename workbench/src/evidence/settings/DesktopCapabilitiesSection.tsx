@@ -1,0 +1,263 @@
+import type { DesktopCapabilitiesSnapshot, HostEnvironmentPort } from '../../lib/host-environment-port.ts';
+import type { WorkbenchLocale } from '../../lib/settings.ts';
+import { useDesktopCapabilitiesController } from '../../lib/settings-slices/desktop-capabilities-slice.ts';
+
+export function DesktopCapabilitiesSection({
+  focused = false,
+  locale = 'zh',
+  env,
+  initialSnapshot,
+}: {
+  focused?: boolean;
+  locale?: WorkbenchLocale;
+  env?: HostEnvironmentPort;
+  initialSnapshot?: DesktopCapabilitiesSnapshot;
+}) {
+  const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot });
+  const isEn = locale === 'en';
+  const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
+  const { prefs, effective, safeMode, restartRequired } = capabilities;
+
+  const controlsLocked = !hasCapabilitiesBridge || safeMode || saving;
+  const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
+  const anyActive =
+    effective.voiceListeningEnabled
+    || effective.timelineMemoryEnabled
+    || effective.cuaEnabled;
+
+  return (
+    <section
+      className="wb-settings-card"
+      data-settings-section="desktop-capabilities"
+      data-settings-focused={focused ? 'true' : undefined}
+      tabIndex={focused ? -1 : undefined}
+    >
+      <div className="wb-settings-card-head">
+        <h2>{isEn ? 'Desktop Perception & Controlled CUA' : '桌面感知与受控操控'}</h2>
+        <span className="wb-auto-title-audit-tag" data-desktop-cap-experimental-badge="">
+          {isEn ? 'Experimental' : '实验阶段'}
+        </span>
+      </div>
+
+      <p className="wb-settings-note">
+        {isEn
+          ? 'Opt-in desktop capabilities are all disabled on first install with zero system permission prompts. macOS verification leads first while Windows parity completes.'
+          : '三项高敏桌面能力在首次安装与启动时全部默认关闭，零系统权限弹窗；实验阶段由 macOS 先行验证，待 Windows 同规格验收后统一转正。'}
+      </p>
+
+      {safeMode ? (
+        <div className="wb-index-warning" role="status" data-desktop-cap-safe-mode-notice="">
+          {isEn
+            ? 'Safe Mode is active: Live Voice Listening, Desktop Timeline Memory, and Controlled Desktop CUA are forcefully disabled.'
+            : '当前处于安全模式：实时语音监听、桌面时间轴记忆与受控桌面操控均已强制关闭。'}
+        </div>
+      ) : null}
+
+      {!hasCapabilitiesBridge ? (
+        <div className="wb-auto-title-notice" role="status" data-desktop-cap-non-desktop-notice="">
+          {isEn
+            ? 'Available inside Phytory Desktop app. All switches remain off by default.'
+            : '仅在 Phytory 桌面端应用内可交互开启；当前环境保持默认关闭只读预览。'}
+        </div>
+      ) : null}
+
+      <label className="wb-settings-toggle-row" data-desktop-cap-master-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>
+            {isEn
+              ? 'Enable desktop perception & controlled CUA (Experimental)'
+              : '启用桌面感知与受控操控（实验总开关）'}
+          </strong>
+          <span className="wb-settings-note">
+            {isEn
+              ? 'Master opt-in gate; turning this off immediately suspends all three desktop capabilities below.'
+              : '实验能力总闸门（默认关闭）；关闭后立即收口下方全部三项桌面能力。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={prefs.experimentalDesktopCapabilitiesEnabled}
+            disabled={controlsLocked}
+            onChange={(event) => {
+              void controller.update({
+                experimentalDesktopCapabilitiesEnabled: event.currentTarget.checked,
+              });
+            }}
+            aria-label={isEn ? 'Enable experimental desktop capabilities' : '启用桌面感知与受控操控实验总开关'}
+            data-desktop-cap-master-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      <label className="wb-settings-toggle-row" data-desktop-cap-voice-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>{isEn ? 'Live Voice Listening' : '实时语音监听'}</strong>
+          <span className="wb-settings-note">
+            {isEn
+              ? 'Local streaming captions with cancellable countdown; raw audio stays transient in memory and can never verbally approve Runtime Host Approvals.'
+              : '本地常开流式字幕与 1.2 s 可取消倒计时；原始音频仅内存瞬态不落盘，严禁语音口头放行运行时宿主审批。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={prefs.voiceListeningEnabled}
+            disabled={subSwitchesLocked}
+            onChange={(event) => {
+              void controller.update({ voiceListeningEnabled: event.currentTarget.checked });
+            }}
+            aria-label={isEn ? 'Enable Live Voice Listening' : '启用实时语音监听'}
+            data-desktop-cap-voice-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      <label className="wb-settings-toggle-row" data-desktop-cap-timeline-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>{isEn ? 'Desktop Timeline Memory' : '桌面时间轴记忆'}</strong>
+          <span className="wb-settings-note">
+            {isEn
+              ? 'Captures only your explicit application whitelist into an isolated private local directory (never written to workspace .phytory/), with 7-day / 2 GB FIFO quota.'
+              : '仅按显式应用白名单采集并存入独立于全部工作区的本机私有目录（零写入 .phytory/），默认 7 天 / 2 GB 滚动淘汰。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={prefs.timelineMemoryEnabled}
+            disabled={subSwitchesLocked}
+            onChange={(event) => {
+              void controller.update({ timelineMemoryEnabled: event.currentTarget.checked });
+            }}
+            aria-label={isEn ? 'Enable Desktop Timeline Memory' : '启用桌面时间轴记忆'}
+            data-desktop-cap-timeline-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      <label className="wb-settings-toggle-row" data-desktop-cap-cua-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>{isEn ? 'Controlled Desktop CUA' : '受控桌面操控'}</strong>
+          <span className="wb-settings-note">
+            {isEn
+              ? 'AX-tree-first semantic automation with per-application Runtime Host Approval; hidden from the model while off.'
+              : '走应用无障碍树优先语义路径并维持按应用运行时宿主审批；关闭时不向模型暴露任何操控工具与技能。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={prefs.cuaEnabled}
+            disabled={subSwitchesLocked}
+            onChange={(event) => {
+              void controller.update({ cuaEnabled: event.currentTarget.checked });
+            }}
+            aria-label={isEn ? 'Enable Controlled Desktop CUA' : '启用受控桌面操控'}
+            data-desktop-cap-cua-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      <div
+        className="wb-settings-toggle-row"
+        data-desktop-cap-block-system-input-locked="true"
+      >
+        <span className="wb-settings-toggle-copy">
+          <strong>
+            {isEn
+              ? 'Block physical mouse & keyboard takeover (blockSystemInput: true)'
+              : '禁止接管物理鼠标和键盘（blockSystemInput: true）'}
+          </strong>
+          <span className="wb-settings-note">
+            {isEn
+              ? 'Permanently locked read-only at the native runtime layer. Controlled CUA can never request physical cursor or keyboard takeover.'
+              : '已在底层原生运行时永久只读锁定，不可解锁；受控桌面操控绝不会抢占您的物理鼠标与键盘。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap" title={isEn ? 'Permanently locked' : '永久只读锁定'}>
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked
+            disabled
+            readOnly
+            aria-disabled="true"
+            aria-label={isEn ? 'Physical mouse and keyboard takeover permanently blocked' : '禁止物理鼠键接管（永久锁定）'}
+            data-desktop-cap-block-system-input-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </div>
+
+      <div className="wb-auto-title-notice" data-desktop-cap-adr0041-disclosure="">
+        <strong>
+          {isEn
+            ? 'Data Storage & Context Boundary Notice (ADR-0041)'
+            : '本机存储与上下文流向说明（ADR-0041）'}
+        </strong>
+        <p className="wb-settings-note">
+          {isEn
+            ? 'Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/). Model API keys and OAuth tokens remain encrypted fail-closed inside CredentialVault.'
+            : '除模型密钥与账号令牌继续由 CredentialVault（系统 safeStorage）fail-closed 加密保存外，桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
+        </p>
+        <p className="wb-settings-note">
+          {isEn
+            ? 'Whitelisted application text, sparse keyframes, and Screen Ink snapshots are read allow-first without repetitive read popups and flow into the active Execution Channel model context; every retrieval emits a deterministic Tool-Read Receipt for auditability, while write actions and CUA app grants keep Runtime Host Approval unchanged.'
+            : '白名单应用内采集的窗口文本、稀疏关键帧与屏幕标注快照采用默认放行读取，检索时会直接进入当前执行通道的模型上下文，并全程写入确定性实读回执供核查；所有外部写操作、脚本执行与受控桌面操控授权继续保持既有运行时宿主审批不变。'}
+        </p>
+      </div>
+
+      {restartRequired ? (
+        <div className="wb-index-warning" role="status" data-desktop-cap-restart-notice="">
+          {isEn
+            ? 'Preference saved. Restart the backend engine to mount or unmount voice/CUA runtime plugins.'
+            : '设置已持久化保存；重启后台引擎后将按新开关装配或卸载语音与受控桌面操控插件。'}
+        </div>
+      ) : null}
+
+      {hasCapabilitiesBridge && anyActive ? (
+        <div className="wb-settings-actions">
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={saving}
+            onClick={() => { void controller.pauseAll(); }}
+            data-desktop-cap-pause-all=""
+          >
+            {isEn ? 'Pause all perception & CUA' : '一键暂停全部感知与操控'}
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="wb-index-warning" role="status" data-desktop-cap-error="">
+          {error}
+        </div>
+      ) : null}
+    </section>
+  );
+}

@@ -91,6 +91,9 @@ async function electronShellFixture(
   const windowEvents = [];
   let reloadCalls = 0;
   let hideCalls = 0;
+  let permissionRequestHandler = null;
+  const mediaAccessStatusCalls = [];
+  const askForMediaAccessCalls = [];
   const app = new EventEmitter();
   let boot;
   let window = null;
@@ -193,12 +196,24 @@ async function electronShellFixture(
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
     session: {
       defaultSession: {
-        setPermissionRequestHandler() {},
+        setPermissionRequestHandler(handler) {
+          permissionRequestHandler = handler;
+        },
         webRequest: {
           onBeforeSendHeaders(_filter, listener) {
             wsHeaderListener = listener;
           },
         },
+      },
+    },
+    systemPreferences: {
+      getMediaAccessStatus(mediaType) {
+        mediaAccessStatusCalls.push(mediaType);
+        return 'not-determined';
+      },
+      askForMediaAccess(mediaType) {
+        askForMediaAccessCalls.push(mediaType);
+        return Promise.resolve(false);
       },
     },
     safeStorage: makeAesCryptoAdapter({ passphrase: 'electron-shell-fixture' }),
@@ -270,6 +285,13 @@ async function electronShellFixture(
     contextMenuPopups,
     inspectElementCalls,
     windowEvents,
+    mediaAccessStatusCalls,
+    askForMediaAccessCalls,
+    requestPermission(webContents, permission, details = {}) {
+      let granted = null;
+      permissionRequestHandler(webContents, permission, (allowed) => { granted = allowed; }, details);
+      return granted;
+    },
     async start() {
       engine = startDesktopApp({
         electron,
@@ -1320,4 +1342,185 @@ test('Electron 44 navigation events ignore subframe did-navigate-in-page and did
     isMainFrame: true,
   });
   assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, false);
+});
+
+test('Electron media permission security matrix enforces 4-factor audio-only whitelist and zero cold-start OS prompts', async (t) => {
+  const fixture = await electronShellFixture(t, { platform: 'darwin' });
+  await fixture.start();
+
+  // Zero OS permission prompts on cold start
+  assert.deepEqual(fixture.askForMediaAccessCalls, []);
+
+  // Default state: Live Voice Listening is OFF -> even valid mainWindow audio request is DENIED
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // Enable experimental master switch + Live Voice Listening via trusted app IPC
+  const updated = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    blockSystemInput: false, // adversarial attempt must be ignored
+  });
+  assert.equal(updated.effective.voiceListeningEnabled, true);
+  assert.equal(updated.effective.blockSystemInput, true);
+  assert.equal(updated.blockSystemInput, true);
+  assert.equal('blockSystemInput' in updated.prefs, false);
+  assert.equal(updated.restartRequired, true);
+
+  // 1. All 4 conditions satisfied -> ALLOW pure audio
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    true,
+  );
+
+  // 2. Reject video or mixed audio+video or empty mediaTypes
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['video'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio', 'video'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: [],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 3. Reject non-media permissions
+  for (const perm of ['notifications', 'geolocation', 'display-capture', 'clipboard-read', 'openExternal']) {
+    assert.equal(
+      fixture.requestPermission(fixture.window.webContents, perm, {
+        mediaTypes: ['audio'],
+        requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+        isMainFrame: true,
+      }),
+      false,
+      `expected permission ${perm} to be denied`,
+    );
+  }
+
+  // 4. Reject non-mainWindow webContents
+  const foreignWc = { mainFrame: { url: `${DESKTOP_APP_ORIGIN}/` } };
+  assert.equal(
+    fixture.requestPermission(foreignWc, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 5. Reject subframe or untrusted/shell requestingUrl
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: false,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_SHELL_ORIGIN}/loading.html`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'https://evil.example/',
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 6. Pause-all immediately revokes audio permission
+  const paused = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(paused.effective.voiceListeningEnabled, false);
+  assert.equal(paused.effective.timelineMemoryEnabled, false);
+  assert.equal(paused.effective.cuaEnabled, false);
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 7. Capabilities & permissions IPC channels reject untrusted AND shell senders
+  for (const appOnlyChannel of [
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL,
+    DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS,
+    DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS,
+    DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC,
+    DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+  ]) {
+    await assert.rejects(fixture.invokeUntrusted(appOnlyChannel, {}), /Unauthorized IPC sender/);
+    await assert.rejects(fixture.invokeFromShell(appOnlyChannel, {}), /Unauthorized IPC sender/);
+  }
+
+  // 8. Media status check is strictly read-only and openSystemSettings enforces target allowlist
+  const mediaStatus = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS);
+  assert.deepEqual(mediaStatus, { microphone: 'not-determined', screen: 'not-determined' });
+  assert.deepEqual(fixture.askForMediaAccessCalls, []);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'microphone'), true);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'evil-target'), false);
+  assert.equal(fixture.externalUrls.length, 1);
+  assert.match(fixture.externalUrls[0], /Privacy_Microphone/);
+
+  // 9. SafeMode forces media permission denied even if persisted prefs have voiceListeningEnabled = true
+  const safeFixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    safeMode: true,
+    extraEnv: { PHYTORY_DATA_DIR: fixture.root },
+  });
+  const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
+  await saveDesktopPrefs(safeFixture.dirs.desktopPrefsFile, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+  });
+  await safeFixture.start();
+  assert.equal(
+    safeFixture.requestPermission(safeFixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
 });

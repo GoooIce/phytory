@@ -16,15 +16,32 @@
  *   canvas snapshot reads, Blob downloads, clipboard, notifications, diagnostics)
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type {
-  DesktopMenuBridge,
-  DesktopMenuCommandId,
-  DesktopMenuFallbackEditAction,
-  DesktopMenuLocale,
-  DesktopMenuRoute,
-  DesktopMenuState,
-  DesktopReleaseInfo,
-  DesktopReleaseInfoBridge,
+import {
+  DEFAULT_DESKTOP_CAPABILITIES_PREFS,
+  DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
+  normalizeDesktopCapabilitiesPrefs,
+  resolveEffectiveDesktopCapabilities,
+  sanitizeDesktopCapabilitiesPatch,
+  type DesktopCapabilitiesBridge,
+  type DesktopCapabilitiesPrefs,
+  type DesktopCapabilitiesPrefsPatch,
+  type DesktopCapabilitiesSnapshot,
+  type DesktopMediaAccessStatus,
+  type DesktopMediaPermissionSnapshot,
+  type DesktopMenuBridge,
+  type DesktopMenuCommandId,
+  type DesktopMenuFallbackEditAction,
+  type DesktopMenuLocale,
+  type DesktopMenuRoute,
+  type DesktopMenuState,
+  type DesktopOverlaysBridge,
+  type DesktopPermissionSettingsTarget,
+  type DesktopPermissionsBridge,
+  type DesktopReleaseInfo,
+  type DesktopReleaseInfoBridge,
+  type DesktopVoiceAsrProvider,
+  type DesktopVoiceSubmitMode,
+  type EffectiveDesktopCapabilities,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import type { WizardSecretReceipt } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { writeClipboardText } from './browser-compat.ts';
@@ -59,14 +76,26 @@ import { readCanvasStorage } from './shared-canvas-client.ts';
 
 export { reconcileReasoningEffort, resolveModelCatalogEntry };
 export type {
+  DesktopCapabilitiesBridge,
+  DesktopCapabilitiesPrefs,
+  DesktopCapabilitiesPrefsPatch,
+  DesktopCapabilitiesSnapshot,
+  DesktopMediaAccessStatus,
+  DesktopMediaPermissionSnapshot,
   DesktopMenuBridge,
   DesktopMenuCommandId,
   DesktopMenuFallbackEditAction,
   DesktopMenuLocale,
   DesktopMenuRoute,
   DesktopMenuState,
+  DesktopOverlaysBridge,
+  DesktopPermissionSettingsTarget,
+  DesktopPermissionsBridge,
   DesktopReleaseInfo,
   DesktopReleaseInfoBridge,
+  DesktopVoiceAsrProvider,
+  DesktopVoiceSubmitMode,
+  EffectiveDesktopCapabilities,
 };
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
@@ -120,6 +149,9 @@ export interface DesktopBridge {
   workspace?: DesktopWorkspaceBridge;
   wizard?: DesktopWizardBridge;
   menu?: DesktopMenuBridge;
+  capabilities?: DesktopCapabilitiesBridge;
+  permissions?: DesktopPermissionsBridge;
+  overlays?: DesktopOverlaysBridge;
 }
 
 // ── Typed Workbench Events ───────────────────────────────────────────────────
@@ -1351,6 +1383,115 @@ export interface InMemoryHostEnvironmentPort extends HostEnvironmentPort {
   readonly clipboardWrites: string[];
   readonly openedExternalUrls: string[];
   readonly openModelConnectionCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined>;
+}
+
+export interface InMemoryDesktopCapabilitiesBridgeHandle {
+  readonly bridge: DesktopCapabilitiesBridge;
+  readonly permissions: DesktopPermissionsBridge;
+  readonly overlays: DesktopOverlaysBridge;
+  getSnapshotSync(): DesktopCapabilitiesSnapshot;
+  readonly openedPermissionTargets: DesktopPermissionSettingsTarget[];
+  readonly subtitleBarPayloads: Record<string, unknown>[];
+  readonly screenInkPayloads: Record<string, unknown>[];
+}
+
+export function createInMemoryDesktopCapabilitiesBridge(options: {
+  initialPrefs?: Record<string, unknown>;
+  safeMode?: boolean;
+  mediaStatus?: Partial<DesktopMediaPermissionSnapshot>;
+} = {}): InMemoryDesktopCapabilitiesBridgeHandle {
+  const safeMode = Boolean(options.safeMode);
+  let prefs = normalizeDesktopCapabilitiesPrefs({
+    ...DEFAULT_DESKTOP_CAPABILITIES_PREFS,
+    ...(options.initialPrefs ?? {}),
+  });
+  const booted = resolveEffectiveDesktopCapabilities(prefs, { safeMode });
+  const listeners = new Set<(snapshot: DesktopCapabilitiesSnapshot) => void>();
+  const openedPermissionTargets: DesktopPermissionSettingsTarget[] = [];
+  const subtitleBarPayloads: Record<string, unknown>[] = [];
+  const screenInkPayloads: Record<string, unknown>[] = [];
+
+  const getSnapshotSync = (): DesktopCapabilitiesSnapshot => {
+    const effective = resolveEffectiveDesktopCapabilities(prefs, { safeMode });
+    const restartRequired =
+      effective.cuaEnabled !== booted.cuaEnabled
+      || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
+    return Object.freeze({
+      prefs,
+      effective,
+      safeMode,
+      blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
+      restartRequired,
+    });
+  };
+
+  const emit = (snap: DesktopCapabilitiesSnapshot) => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(snap);
+      } catch {
+        /* subscriber owns errors */
+      }
+    }
+  };
+
+  const applyPatch = (rawPatch: DesktopCapabilitiesPrefsPatch): DesktopCapabilitiesSnapshot => {
+    const clean = sanitizeDesktopCapabilitiesPatch(rawPatch);
+    if (Object.keys(clean).length > 0) {
+      prefs = normalizeDesktopCapabilitiesPrefs({ ...prefs, ...clean });
+    }
+    const snap = getSnapshotSync();
+    emit(snap);
+    return snap;
+  };
+
+  const bridge: DesktopCapabilitiesBridge = Object.freeze({
+    get: async () => getSnapshotSync(),
+    update: async (patch: DesktopCapabilitiesPrefsPatch) => applyPatch(patch),
+    pauseAll: async () => applyPatch({
+      voiceListeningEnabled: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+    }),
+    onChange: (listener: (snapshot: DesktopCapabilitiesSnapshot) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  });
+
+  const permissions: DesktopPermissionsBridge = Object.freeze({
+    getMediaStatus: async () => Object.freeze({
+      microphone: options.mediaStatus?.microphone ?? 'not-determined',
+      screen: options.mediaStatus?.screen ?? 'not-determined',
+    }),
+    openSystemSettings: async (target: DesktopPermissionSettingsTarget) => {
+      openedPermissionTargets.push(target);
+      return true;
+    },
+  });
+
+  const overlays: DesktopOverlaysBridge = Object.freeze({
+    syncSubtitleBar: async (payload: Record<string, unknown>) => {
+      subtitleBarPayloads.push(payload);
+      return true;
+    },
+    dispatchScreenInk: async (payload: Record<string, unknown>) => {
+      screenInkPayloads.push(payload);
+      return true;
+    },
+  });
+
+  return {
+    bridge,
+    permissions,
+    overlays,
+    getSnapshotSync,
+    openedPermissionTargets,
+    subtitleBarPayloads,
+    screenInkPayloads,
+  };
 }
 
 export function createInMemoryStorage(initial?: Record<string, string>): {

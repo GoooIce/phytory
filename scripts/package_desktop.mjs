@@ -122,6 +122,10 @@ export function createElectronBuilderConfig({
       notarize: false,
       extendInfo: {
         CFBundleLocalizations: ['en', 'zh_CN'],
+        NSMicrophoneUsageDescription:
+          'Phytory (禾络) uses the microphone only when you explicitly enable Live Voice Listening for local streaming captions and voice commands. 仅在您主动开启「实时语音监听」时使用麦克风以提供本地流式字幕与语音指令。',
+        NSScreenCaptureUsageDescription:
+          'Phytory (禾络) captures whitelisted window context or screen ink snapshots only when you explicitly enable Desktop Timeline Memory or Screen Ink. 仅在您主动开启「桌面时间轴记忆」或「屏幕标注层」时采集白名单窗口或圈图快照。',
       },
     },
     win: {

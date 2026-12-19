@@ -72,13 +72,29 @@ export interface TurnProvenanceSnapshot {
   shortCodeIndex?: ShortCodeEntry[];
 }
 
-export type ToolReadReceiptKind = 'file-read' | 'command' | 'evidence' | 'artifact-write' | 'mcp-read';
+export type ToolReadReceiptKind =
+  | 'file-read'
+  | 'command'
+  | 'evidence'
+  | 'artifact-write'
+  | 'mcp-read'
+  | 'memory-read'
+  | 'screen-ink-snapshot';
 
-export type ToolReadReceiptProvenance = 'workspace' | 'external/not_evidence';
+export type ToolReadReceiptProvenance =
+  | 'workspace'
+  | 'external/not_evidence'
+  | 'desktop-timeline-memory'
+  | 'screen-ink';
 
 export interface ToolReadReceiptRange {
   start: number;
   end: number;
+}
+
+export interface ToolReadReceiptTimeRange {
+  start?: string;
+  end?: string;
 }
 
 export interface ToolReadReceiptEntry {
@@ -92,7 +108,7 @@ export interface ToolReadReceiptEntry {
   lineRange?: ToolReadReceiptRange;
   /** Optional 1-based inclusive page/slide range read by tool */
   pageRange?: ToolReadReceiptRange;
-  /** Concise command/script/evidence/MCP summary */
+  /** Concise command/script/evidence/MCP/memory/screen-ink summary */
   summary?: string;
   /** Evidence record ID when kind === 'evidence' */
   evidenceRecordId?: string;
@@ -102,6 +118,18 @@ export interface ToolReadReceiptEntry {
   mcpServer?: string;
   /** Parsed raw MCP tool name when kind === 'mcp-read' */
   mcpTool?: string;
+  /** Application names covered by Desktop Timeline Memory or Screen Ink reads (ADR-0040 / ADR-0041) */
+  apps?: string[];
+  /** Query or capture ISO time range for Desktop Timeline Memory or Screen Ink snapshots */
+  timeRange?: ToolReadReceiptTimeRange;
+  /** Matched or read Desktop Timeline Memory record IDs */
+  memoryEntryIds?: string[];
+  /** Matched or read sparse keyframe IDs */
+  keyframeIds?: string[];
+  /** Screen Ink composite snapshot ID when kind === 'screen-ink-snapshot' */
+  snapshotId?: string;
+  /** Screen Ink snapshot source descriptor (e.g. 'user-ink-composite' or display/window source) */
+  snapshotSource?: string;
   /** Concise failure diagnostic when status === 'error' */
   errorDetail?: string;
 }
@@ -514,8 +542,21 @@ export function sanitizeShortCodeEntry(raw: unknown): ShortCodeEntry | undefined
   };
 }
 
-const VALID_RECEIPT_KINDS = new Set<string>(['file-read', 'command', 'evidence', 'artifact-write', 'mcp-read']);
-const VALID_RECEIPT_PROVENANCES = new Set<string>(['workspace', 'external/not_evidence']);
+const VALID_RECEIPT_KINDS = new Set<string>([
+  'file-read',
+  'command',
+  'evidence',
+  'artifact-write',
+  'mcp-read',
+  'memory-read',
+  'screen-ink-snapshot',
+]);
+const VALID_RECEIPT_PROVENANCES = new Set<string>([
+  'workspace',
+  'external/not_evidence',
+  'desktop-timeline-memory',
+  'screen-ink',
+]);
 
 function sanitizeReceiptRange(raw: unknown): ToolReadReceiptRange | undefined {
   const rec = asRecord(raw);
@@ -523,6 +564,32 @@ function sanitizeReceiptRange(raw: unknown): ToolReadReceiptRange | undefined {
   if (typeof rec.start !== 'number' || !Number.isInteger(rec.start) || rec.start < 1) return undefined;
   if (typeof rec.end !== 'number' || !Number.isInteger(rec.end) || rec.end < rec.start) return undefined;
   return { start: rec.start, end: rec.end };
+}
+
+function sanitizeReceiptTimeRange(raw: unknown): ToolReadReceiptTimeRange | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const start = nonEmptyString(rec.start);
+  const end = nonEmptyString(rec.end);
+  if (!start && !end) return undefined;
+  return {
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+  };
+}
+
+function sanitizeUniqueStringList(raw: unknown, limit = 64): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = nonEmptyString(item);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= limit) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export function sanitizeToolReadReceipt(raw: unknown): TurnToolReadReceipt | undefined {
@@ -557,9 +624,19 @@ export function sanitizeToolReadReceipt(raw: unknown): TurnToolReadReceipt | und
       : undefined;
     const provenance: ToolReadReceiptProvenance | undefined = kind === 'mcp-read'
       ? 'external/not_evidence'
-      : rawProvenance;
+      : kind === 'memory-read'
+        ? (rawProvenance ?? 'desktop-timeline-memory')
+        : kind === 'screen-ink-snapshot'
+          ? (rawProvenance ?? 'screen-ink')
+          : rawProvenance;
     const mcpServer = nonEmptyString(entry.mcpServer);
     const mcpTool = nonEmptyString(entry.mcpTool);
+    const apps = sanitizeUniqueStringList(entry.apps);
+    const timeRange = sanitizeReceiptTimeRange(entry.timeRange);
+    const memoryEntryIds = sanitizeUniqueStringList(entry.memoryEntryIds);
+    const keyframeIds = sanitizeUniqueStringList(entry.keyframeIds);
+    const snapshotId = nonEmptyString(entry.snapshotId);
+    const snapshotSource = nonEmptyString(entry.snapshotSource);
     const errorDetail = nonEmptyString(entry.errorDetail);
     entries.push({
       id,
@@ -574,6 +651,12 @@ export function sanitizeToolReadReceipt(raw: unknown): TurnToolReadReceipt | und
       ...(provenance ? { provenance } : {}),
       ...(mcpServer ? { mcpServer } : {}),
       ...(mcpTool ? { mcpTool } : {}),
+      ...(apps ? { apps } : {}),
+      ...(timeRange ? { timeRange } : {}),
+      ...(memoryEntryIds ? { memoryEntryIds } : {}),
+      ...(keyframeIds ? { keyframeIds } : {}),
+      ...(snapshotId ? { snapshotId } : {}),
+      ...(snapshotSource ? { snapshotSource } : {}),
       ...(errorDetail ? { errorDetail } : {}),
     });
   }

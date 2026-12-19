@@ -91,6 +91,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
   let cmds = 0;
   let writes = 0;
   let mcpReads = 0;
+  let memoryReads = 0;
+  let screenInkSnapshots = 0;
   let errors = 0;
   for (const entry of receipt.entries) {
     if (entry.status === 'error') errors += 1;
@@ -98,6 +100,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
     else if (entry.kind === 'command') cmds += 1;
     else if (entry.kind === 'artifact-write') writes += 1;
     else if (entry.kind === 'mcp-read') mcpReads += 1;
+    else if (entry.kind === 'memory-read') memoryReads += 1;
+    else if (entry.kind === 'screen-ink-snapshot') screenInkSnapshots += 1;
   }
   const parts: string[] = [];
   if (reads > 0) parts.push(isEn ? `${reads} read` : `${reads} 文件读取`);
@@ -108,6 +112,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
       ? `${mcpReads} external lookup (external / not_evidence)`
       : `${mcpReads} 外部查库（非科研存证）`);
   }
+  if (memoryReads > 0) parts.push(isEn ? `${memoryReads} timeline memory` : `${memoryReads} 时间轴记忆`);
+  if (screenInkSnapshots > 0) parts.push(isEn ? `${screenInkSnapshots} screen ink` : `${screenInkSnapshots} 屏幕标注`);
   if (errors > 0) parts.push(isEn ? `${errors} failed` : `${errors} 失败`);
   if (parts.length === 0) {
     parts.push(isEn ? `${receipt.entries.length} receipts` : `${receipt.entries.length} 条记录`);
