@@ -1,22 +1,25 @@
 /**
- * Host read-only Workspace Report Stage engine, saved views hydration,
- * read-only workspace data slice service, and session artifact aggregator (ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036).
+ * Host read-only Exploration Stage configuration loader, read-only workspace data slice service,
+ * and current-session artifact aggregator (ADR-0016 / ADR-0020 / ADR-0034 / ADR-0036 / ADR-0039).
  *
  * Mounted under `/thoughtdag/api/workbench/reports/*` behind `fence()`:
- *   - `GET  /list?workspaceId=...`
+ *   - `GET  /list?workspaceId=...&sessionId=...`
  *   - `POST /data-slice`
- *   - `POST /save-view`
+ *
+ * Retired endpoints (return `404`):
+ *   - `POST /save-view` (ADR-0039: cross-session persistence goes through Send to Canvas)
  *
  * Guarantees:
  *   - Strictly read-only execution (`PRAGMA query_only = ON` + `immutable=1`/WAL snapshot for SQLite;
  *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV).
  *   - Hard row cap `<= 500`, timeout cap `<= 10s`, zero shell execution (`shell: false`).
+ *   - Strictly session-scoped artifact restoration (zero cross-session scanning or auto system cards).
  *   - Isolated from append-only ledgers (ADR-0002) and strictly domain-neutral (ADR-0008).
  */
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, extname, join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import {
   WORKSPACE_DATA_ALLOWED_EXTENSIONS,
@@ -27,7 +30,6 @@ import {
   MAX_REPORT_QUERY_ROWS,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   extractSessionArtifactCards,
-  normalizeReportStageCard,
   parseSessionLogJsonl,
   resolveVariableMissingCodes,
   sliceVariableDictionary,
@@ -49,23 +51,14 @@ import {
   trustedHostSet,
   validateWorkspaceId,
 } from './host-utils.mjs'
-import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 import {
-  DB_PROBE_EXTENSIONS,
   REPORT_DATA_EXTENSIONS,
   computeDataFileFingerprint,
-  probeLocalDataFile,
   queryLocalDataFile,
   resolveStrictWorkspaceFile,
 } from './readonly-data-engine.mjs'
-import {
-  hydrateSavedViewStageCard,
-  loadWorkspaceSavedViews,
-  persistWorkspaceSavedView,
-} from './workspace-views-persistence.mjs'
 
 const MAX_DATA_SLICE_BODY_BYTES = 64 * 1024
-const MAX_SAVE_BODY_BYTES = 128 * 1024
 const MAX_STAGE_VIEW_FILE_BYTES = 128 * 1024
 const MAX_STAGE_CONFIG_BYTES = 256 * 1024
 const MAX_ANALYSIS_INDEX_BYTES = 512 * 1024
@@ -74,34 +67,12 @@ const MAX_SOURCE_HASH_BYTES = 32 * 1024 * 1024
 const MAX_DATA_SLICE_TEXT_BYTES = 32 * 1024 * 1024
 const MAX_DATA_SLICE_JSON_BYTES = 16 * 1024 * 1024
 const MAX_DATA_SLICE_SCAN_ROWS = 250_000
-const MAX_SAVED_VIEWS = 50
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-const MAX_DISCOVERED_DBS = 6
-const MAX_SCAN_DEPTH = 2
-const MAX_SCAN_DIRS = 40
 const MAX_SESSION_ARTIFACTS = 24
-const MAX_SCANNED_SESSIONS = 12
 const MAX_DISK_SESSION_BYTES = 4 * 1024 * 1024
 
-const DISCOVERY_SKIP_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.venv',
-  'dist',
-  'build',
-  '__pycache__',
-  '.phytory',
-  '.cache',
-  '.next',
-])
-
-const PROBE_EXTENSIONS = new Set(DB_PROBE_EXTENSIONS)
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
-
-function toPosix(relPath) {
-  return relPath.split(sep).join('/')
-}
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -749,209 +720,7 @@ function collectAllSharedFilterDefs(stageConfig, stageViews) {
   return [...byKey.values()]
 }
 
-/**
- * Shallow bounded scan for `.sqlite/.sqlite3/.db/.duckdb/.parquet` files when a workspace
- * has no saved views and no Analysis Index yet.
- */
-async function discoverWorkspaceDataFiles(workspacePath) {
-  const wsReal = await realpath(workspacePath).catch(() => null)
-  if (!wsReal) return []
-
-  const discovered = []
-  const queue = [{ dir: wsReal, depth: 0 }]
-  let visitedDirs = 0
-
-  while (queue.length > 0 && discovered.length < MAX_DISCOVERED_DBS && visitedDirs < MAX_SCAN_DIRS) {
-    const { dir, depth } = queue.shift()
-    visitedDirs += 1
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) {
-        if (depth < MAX_SCAN_DEPTH && !DISCOVERY_SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-          queue.push({ dir: join(dir, entry.name), depth: depth + 1 })
-        }
-        continue
-      }
-      if (!entry.isFile()) continue
-      const ext = extname(entry.name).toLowerCase()
-      if (!PROBE_EXTENSIONS.has(ext)) continue
-      const absPath = join(dir, entry.name)
-      const relPath = toPosix(relative(wsReal, absPath))
-      const engine = ext === '.duckdb' ? 'duckdb' : ext === '.parquet' ? 'parquet' : 'sqlite'
-      discovered.push({ absPath, relPath, engine })
-      if (discovered.length >= MAX_DISCOVERED_DBS) break
-    }
-  }
-
-  return discovered
-}
-
-async function buildDbProbeCards(workspacePath, config, warnings) {
-  const files = await discoverWorkspaceDataFiles(workspacePath)
-  const cards = []
-  for (const item of files) {
-    try {
-      const fingerprint = await computeDataFileFingerprint(item.absPath, item.engine)
-      const probe = await probeLocalDataFile(item.engine, item.absPath, config)
-      const tableRows = (probe.tables || []).slice(0, 50).map((t) => ({
-        table: t.name,
-        kind: t.kind,
-        rows: t.rowCount ?? '-',
-        columns: (t.columns || []).slice(0, 8).map((c) => `${c.name}:${c.type}`).join(', '),
-      }))
-      const totalTables = probe.tables?.length ?? 0
-      const summaryLines = [
-        `文件：\`${item.relPath}\`（${probe.engine}）`,
-        `发现 ${totalTables} 个数据表/视图${probe.truncated ? '（已截断）' : ''}。`,
-      ]
-      if (Array.isArray(probe.warnings) && probe.warnings.length > 0) {
-        summaryLines.push(`提示：${probe.warnings.slice(0, 2).join('；')}`)
-      }
-      const slug = item.relPath.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 96)
-      const card = normalizeReportStageCard({
-        id: `db-probe:${slug}`,
-        kind: 'db_probe',
-        title: `${basename(item.relPath)} 数据结构概览`,
-        badge: `${probe.engine.toUpperCase()} 只读概览`,
-        source: 'db_probe',
-        fingerprint,
-        stale: false,
-        blocks: [
-          { id: 'summary-1', kind: 'summary', title: '库表概览', markdown: summaryLines.join('\n') },
-          ...(tableRows.length > 0
-            ? [{ id: 'table-1', kind: 'table', title: '数据表清单', payload: { columns: ['table', 'kind', 'rows', 'columns'], rows: tableRows } }]
-            : []),
-        ],
-        table: {
-          columns: ['table', 'kind', 'rows', 'columns'],
-          rows: tableRows,
-          totalRows: tableRows.length,
-          truncated: Boolean(probe.truncated),
-        },
-        provenance: {
-          sourcePath: item.relPath,
-          engine: probe.engine,
-        },
-      })
-      if (card) cards.push(card)
-    } catch (error) {
-      warnings.push(`自动探测数据文件失败（${item.relPath}）：${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-  return cards
-}
-
-async function buildWorkspaceProgressCard(workspaceId, workspacePath, phytoryHub) {
-  const snapshot = await phytoryHub.getReadOnlySnapshot(workspaceId, workspacePath)
-  if (!snapshot) return null
-
-  const stateCounts = {}
-  for (const item of snapshot.workItems) {
-    stateCounts[item.state] = (stateCounts[item.state] ?? 0) + 1
-  }
-  const byId = new Map(snapshot.workItems.map((item) => [item.id, item]))
-  const frontierItems = snapshot.frontierIds
-    .map((id) => byId.get(id))
-    .filter(Boolean)
-    .slice(0, 20)
-
-  const countParts = Object.entries(stateCounts)
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([state, count]) => `${state}: ${count}`)
-  const summaryMarkdown = [
-    `共 ${snapshot.workItems.length} 项工作项，当前前沿（Frontier）${snapshot.frontierIds.length} 项，待关注 ${snapshot.attentionIds.length} 项，交付产物 ${snapshot.artifacts.length} 份。`,
-    ...(countParts.length > 0 ? [`状态分布：${countParts.join(' · ')}`] : []),
-  ].join('\n')
-
-  const blocks = [
-    {
-      id: 'progress-summary',
-      kind: 'summary',
-      title: '工作区工作项概览',
-      markdown: summaryMarkdown,
-    },
-  ]
-
-  if (frontierItems.length > 0) {
-    blocks.push({
-      id: 'progress-frontier',
-      kind: 'checklist',
-      title: '当前前沿工作项',
-      payload: {
-        items: frontierItems.map((item) => ({
-          id: item.id,
-          label: `[${item.id}] ${item.title} (${item.kind} · ${item.state})`,
-          checked: item.state === 'done' || item.state === 'closed',
-        })),
-      },
-    })
-  }
-
-  if (snapshot.artifacts.length > 0) {
-    const recentArtifacts = [...snapshot.artifacts]
-      .sort((a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0))
-      .slice(0, 10)
-    blocks.push({
-      id: 'progress-delivery',
-      kind: 'delivery_brief',
-      title: '近期交付产物',
-      markdown: recentArtifacts
-        .map((art) => `- ${art.title}（${art.category} · \`${art.relativePath}\`）`)
-        .join('\n'),
-      payload: {
-        artifacts: recentArtifacts.map((art) => ({
-          id: art.id,
-          category: art.category,
-          title: art.title,
-          relativePath: art.relativePath,
-        })),
-      },
-    })
-  }
-
-  const frontierSet = new Set(snapshot.frontierIds)
-  const tableRows = snapshot.workItems.slice(0, 50).map((item) => ({
-    id: item.id,
-    kind: item.kind,
-    title: item.title,
-    state: item.state,
-    frontier: frontierSet.has(item.id) ? 'yes' : 'no',
-  }))
-
-  const fpSeed = [
-    ...snapshot.workItems.map((w) => `${w.id}:${w.etag}`),
-    ...snapshot.artifacts.map((a) => `${a.id}:${Math.trunc(a.mtimeMs ?? 0)}`),
-  ].sort().join('|')
-  const fingerprint = createHash('sha256').update(fpSeed || 'empty').digest('hex').slice(0, 16)
-
-  return normalizeReportStageCard({
-    id: 'workspace-progress',
-    kind: 'workspace_progress',
-    title: '工作区工作项与交付进度',
-    badge: '工作区进度',
-    source: 'phytory_work',
-    fingerprint,
-    stale: false,
-    blocks,
-    table: {
-      columns: ['id', 'kind', 'title', 'state', 'frontier'],
-      rows: tableRows,
-      totalRows: snapshot.workItems.length,
-      truncated: snapshot.workItems.length > tableRows.length,
-    },
-    provenance: {
-      workItemCount: snapshot.workItems.length,
-      frontierCount: snapshot.frontierIds.length,
-      artifactCount: snapshot.artifacts.length,
-      initialized: Boolean(snapshot.initialized),
-    },
-  })
-}
-
-// --- Session artifact extraction (live ctx.sessions + optional durable disk sessions) ---
+// --- Session artifact extraction (strictly scoped to requested sessionId) ---
 
 function scanZstdFrames(buffer) {
   const frames = []
@@ -1025,46 +794,54 @@ async function normalizeRealPathForCompare(p) {
   }
 }
 
-async function collectSessionSources(ctx, workspacePath, config = {}) {
+async function collectSessionSourceById(ctx, workspacePath, requestedSessionId, config = {}) {
+  const cleanSessionId = typeof requestedSessionId === 'string' ? requestedSessionId.trim() : ''
+  if (!cleanSessionId) return null
   const workspaceTarget = workspacePath ? await normalizeRealPathForCompare(workspacePath) : null
-  const collected = []
-  const seenIds = new Set()
 
-  // 1. Live in-memory sessions from ctx.sessions
+  // 1. Live in-memory session from ctx.sessions
   const sessionsSvc = safeService(ctx, 'sessions')
   if (sessionsSvc) {
-    let list = []
-    if (typeof sessionsSvc.list === 'function') {
+    let live = null
+    if (typeof sessionsSvc.get === 'function') {
       try {
-        const rawList = sessionsSvc.list()
-        if (Array.isArray(rawList)) list = rawList
+        live = sessionsSvc.get(cleanSessionId) ?? null
       } catch { /* ignore */ }
     }
-    for (const item of list) {
-      if (!item || typeof item.id !== 'string' || seenIds.has(item.id)) continue
-      const live = typeof sessionsSvc.get === 'function'
-        ? (sessionsSvc.get(item.id) ?? item)
-        : (typeof sessionsSvc.sessionOf === 'function' ? (sessionsSvc.sessionOf(item.id) ?? item) : item)
-      const cwd = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd ?? live?.header?.meta?.cwd ?? item?.cwd
+    if (!live && typeof sessionsSvc.sessionOf === 'function') {
+      try {
+        live = sessionsSvc.sessionOf(cleanSessionId) ?? null
+      } catch { /* ignore */ }
+    }
+    if (!live && typeof sessionsSvc.list === 'function') {
+      try {
+        const rawList = sessionsSvc.list()
+        if (Array.isArray(rawList)) {
+          live = rawList.find((item) => item && item.id === cleanSessionId) ?? null
+        }
+      } catch { /* ignore */ }
+    }
+    if (live) {
+      const cwd = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd ?? live?.header?.meta?.cwd
       if (workspaceTarget) {
         const sessionCwd = await normalizeRealPathForCompare(cwd)
-        if (!sessionCwd || sessionCwd !== workspaceTarget) continue
+        if (!sessionCwd || sessionCwd !== workspaceTarget) return null
       }
       const events = typeof live?.snapshotEvents === 'function'
         ? live.snapshotEvents()
         : (Array.isArray(live?.events) ? live.events : [])
-      const updatedAt = Number(live?.updatedAt ?? live?.mtime ?? item?.updatedAt ?? item?.mtime ?? Date.now())
-      seenIds.add(item.id)
-      collected.push({ id: item.id, cwd: cwd || null, events, updatedAt })
+      const updatedAt = Number(live?.updatedAt ?? live?.mtime ?? Date.now())
+      return { id: cleanSessionId, cwd: cwd || null, events, updatedAt }
     }
   }
 
-  // 2. Durable disk sessions (when dshHome is configured)
+  // 2. Durable disk session log matching strictly cleanSessionId (when dshHome is configured)
   const dshHome = typeof config.dshHome === 'string' && config.dshHome.trim() ? config.dshHome.trim() : null
   if (dshHome) {
     const sessionsRoot = join(dshHome, 'sessions')
     const wsDirs = await readdir(sessionsRoot, { withFileTypes: true }).catch(() => [])
-    const candidates = []
+    const exactCandidates = []
+    const fallbackCandidates = []
     for (const wsDir of wsDirs) {
       if (!wsDir.isDirectory() || wsDir.isSymbolicLink()) continue
       const sDirs = await readdir(join(sessionsRoot, wsDir.name), { withFileTypes: true }).catch(() => [])
@@ -1079,48 +856,43 @@ async function collectSessionSources(ctx, workspacePath, config = {}) {
         const logPath = join(sessionsRoot, wsDir.name, sDir.name, best.n)
         const st = await stat(logPath).catch(() => null)
         if (!st || !st.isFile() || st.size === 0 || st.size > MAX_DISK_SESSION_BYTES) continue
-        candidates.push({ sessionDir: sDir.name, logPath, fileName: best.n, mtime: st.mtimeMs })
+        const entry = { sessionDir: sDir.name, logPath, fileName: best.n, mtime: st.mtimeMs }
+        if (sDir.name === cleanSessionId) {
+          exactCandidates.push(entry)
+        } else {
+          fallbackCandidates.push(entry)
+        }
       }
     }
-    candidates.sort((a, b) => b.mtime - a.mtime)
-    for (const cand of candidates.slice(0, MAX_SCANNED_SESSIONS * 2)) {
-      if (collected.length >= MAX_SCANNED_SESSIONS) break
+    const candidates = exactCandidates.length > 0 ? exactCandidates : fallbackCandidates
+    for (const cand of candidates) {
       const rawBuf = await readFile(cand.logPath).catch(() => null)
       if (!rawBuf) continue
       const text = decodeSessionFileText(rawBuf, cand.fileName)
       if (!text) continue
       const parsedLog = parseSessionLogJsonl(text)
       const sessionId = parsedLog.sessionId || cand.sessionDir
+      if (sessionId !== cleanSessionId) continue
       const sessionCwd = parsedLog.cwd
-      if (seenIds.has(sessionId)) continue
       if (workspaceTarget) {
         const normalizedCwd = await normalizeRealPathForCompare(sessionCwd)
-        if (!normalizedCwd || normalizedCwd !== workspaceTarget) continue
+        if (!normalizedCwd || normalizedCwd !== workspaceTarget) return null
       }
-      seenIds.add(sessionId)
-      collected.push({ id: sessionId, cwd: sessionCwd, events: parsedLog.events, updatedAt: cand.mtime })
+      return { id: sessionId, cwd: sessionCwd, events: parsedLog.events, updatedAt: cand.mtime }
     }
   }
 
-  collected.sort((a, b) => b.updatedAt - a.updatedAt)
-  return collected.slice(0, MAX_SCANNED_SESSIONS)
+  return null
 }
 
-async function extractHistoricalSessionArtifacts(ctx, workspacePath, config = {}) {
-  const sessions = await collectSessionSources(ctx, workspacePath, config)
-  const cardsById = new Map()
-
-  for (const session of sessions) {
-    const cards = extractSessionArtifactCards(session.events, {
-      sessionId: session.id,
-      updatedAt: session.updatedAt,
-    })
-    for (const card of cards) {
-      cardsById.set(card.id, card)
-    }
-  }
-
-  return [...cardsById.values()]
+async function extractSessionArtifactsForId(ctx, workspacePath, requestedSessionId, config = {}) {
+  if (!requestedSessionId) return []
+  const session = await collectSessionSourceById(ctx, workspacePath, requestedSessionId, config)
+  if (!session) return []
+  return extractSessionArtifactCards(session.events, {
+    sessionId: session.id,
+    updatedAt: session.updatedAt,
+  })
     .sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0))
     .slice(0, MAX_SESSION_ARTIFACTS)
 }
@@ -1131,9 +903,6 @@ async function extractHistoricalSessionArtifacts(ctx, workspacePath, config = {}
 export function createWorkspaceReportsHandler(ctx, config = {}) {
   const prefix = `${normalizeMountPrefix(config.mountPrefix)}/api/workbench/reports`
   const trusted = trustedHostSet(config.trustedHosts)
-  const nowFn = typeof config.now === 'function' ? config.now : () => Date.now()
-
-  const phytoryHub = getOrCreatePhytoryWorkspaceHub(ctx, config)
 
   function detectSignalsForWorkspace(workspacePath) {
     if (typeof config.detectWorkspaceSignals === 'function') {
@@ -1154,12 +923,16 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
+    const rawSessionId = url.searchParams.get('sessionId')
+    const requestedSessionId = rawSessionId !== null && rawSessionId.trim() !== ''
+      ? rawSessionId.trim()
+      : null
+
     const warnings = []
     const cards = []
     const workspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
 
-    // 1. Workspace stage orchestration, Analysis Index, Variable Dictionary, and saved views
-    let savedViewCount = 0
+    // 1. Optional workspace stage configuration, Analysis Index, and Variable Dictionary
     let stageConfig = null
     let workspaceStageViews = []
     let evaluatedIndexes = []
@@ -1198,53 +971,26 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           defaultMissingCodeCount: d.defaultMissingCodes.length,
         }))
       }
-
-      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path, {
-        maxViews: MAX_SAVED_VIEWS,
-        maxFileBytes: MAX_STAGE_VIEW_FILE_BYTES,
-      })
-      warnings.push(...savedViewWarnings)
-      const seenCardIds = new Set()
-
-      for (const savedView of savedViews) {
-        if (seenCardIds.has(savedView.viewId)) continue
-        const card = await hydrateSavedViewStageCard({
-          savedView,
-          workspacePath: workspace.path,
-          workspaceId,
-        })
-        if (card) {
-          seenCardIds.add(card.id)
-          savedViewCount += 1
-          cards.push(card)
-        }
-      }
-
-      // 2. Auto-discovered read-only db-probe summary cards ONLY when no saved views and no Analysis Index exist
-      if (savedViewCount === 0 && evaluatedIndexes.length === 0) {
-        const probeCards = await buildDbProbeCards(workspace.path, config, warnings)
-        cards.push(...probeCards)
-      }
-
-      // 3. `.phytory/` work-item frontier & delivery summary card if `.phytory/` exists
-      const progressCard = await buildWorkspaceProgressCard(workspaceId, workspace.path, phytoryHub)
-      if (progressCard) cards.push(progressCard)
     }
 
     const sharedFilters = collectAllSharedFilterDefs(stageConfig, workspaceStageViews)
 
-    // 4. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
-    const artifactCards = await extractHistoricalSessionArtifacts(ctx, workspace?.path ?? null, config)
-    cards.push(...artifactCards)
+    // 2. Current-session artifacts ONLY (ADR-0039: zero cross-session scanning, zero saved views, zero auto system cards)
+    if (requestedSessionId) {
+      const artifactCards = await extractSessionArtifactsForId(
+        ctx,
+        workspace?.path ?? null,
+        requestedSessionId,
+        config,
+      )
+      cards.push(...artifactCards)
+    }
 
     return send(res, 200, {
       schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
       workspaceId,
       workspaceBound: Boolean(workspace),
       cards,
-      savedViews: {
-        count: savedViewCount,
-      },
       workspaceSignals,
       stageViews: workspaceStageViews,
       defaultStageViewId: stageConfig?.defaultViewId ?? workspaceStageViews[0]?.id ?? null,
@@ -1445,39 +1191,6 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     })
   }
 
-  async function handleSaveView(req, res) {
-    const body = await readHostJsonBody(req, {
-      maxBytes: MAX_SAVE_BODY_BYTES,
-      allowEmpty: false,
-      allowedFields: ['workspaceId', 'viewId', 'slug', 'view', 'confirmed', 'sourceScopeId'],
-      messages: {
-        tooLarge: 'request body too large',
-        invalidJson: 'invalid JSON',
-        objectRequired: 'JSON object required',
-        unknownField: 'unknown field',
-      },
-    })
-
-    const saved = await persistWorkspaceSavedView({
-      ctx,
-      workspaceId: body.workspaceId,
-      viewId: body.viewId,
-      slug: body.slug,
-      view: body.view,
-      confirmed: body.confirmed,
-      sourceScopeId: body.sourceScopeId,
-      generativeArtifactsService: config.generativeArtifactsService ?? null,
-      nowFn,
-    })
-
-    return send(res, 201, {
-      ok: true,
-      viewId: saved.viewId,
-      relativePath: saved.relativePath,
-      view: saved.view,
-    })
-  }
-
   return async function handleWorkspaceReports(req, res) {
     try {
       fence(req, trusted, {
@@ -1501,9 +1214,6 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       }
       if (req.method === 'POST' && subpath === '/data-slice') {
         return await handleDataSlice(req, res)
-      }
-      if (req.method === 'POST' && subpath === '/save-view') {
-        return await handleSaveView(req, res)
       }
 
       fail(404, 'report route not found')

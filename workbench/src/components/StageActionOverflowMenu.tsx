@@ -21,7 +21,6 @@ export interface StageActionLabels {
   more: string;
   moreAriaLabel: string;
   pin: (pinned: boolean) => string;
-  saveView: (options?: { saving?: boolean; isSaved?: boolean; hasSavedBefore?: boolean }) => string;
   sendToCanvas: (sent: boolean) => string;
   viewOnCanvas: string;
   rollback: (busy?: boolean) => string;
@@ -49,12 +48,6 @@ export function getStageActionLabels(locale: WorkbenchLocale): StageActionLabels
     pin: (pinned) => (pinned
       ? (isEn ? 'Unpin' : '取消置顶')
       : (isEn ? 'Pin to stage' : '置顶到探索舞台')),
-    saveView: ({ saving = false, isSaved = false, hasSavedBefore = false } = {}) => {
-      if (saving) return isEn ? 'Saving…' : '保存中…';
-      if (isSaved) return isEn ? 'Saved View' : '已保存视图';
-      if (hasSavedBefore) return isEn ? 'Update Workspace View' : '更新工作区视图';
-      return isEn ? 'Save to Workspace Views' : '保存为工作区视图';
-    },
     sendToCanvas: (sent) => (sent
       ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
       : (isEn ? 'Send to Canvas' : '发送到画布')),

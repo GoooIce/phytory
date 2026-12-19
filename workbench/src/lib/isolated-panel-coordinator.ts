@@ -1190,8 +1190,8 @@ export function createWorkbenchPanelCoordinator(
     });
     if (!result.ok || !result.nodeId) {
       const error = result.message ?? (isEn
-        ? `Could not send report "${card.title}" to canvas.`
-        : `无法将报表「${card.title}」发送到画布。`);
+        ? `Could not send view "${card.title}" to canvas.`
+        : `无法将视图「${card.title}」发送到画布。`);
       wb.notify('error', error);
       return { ok: false, error };
     }
@@ -1214,8 +1214,8 @@ export function createWorkbenchPanelCoordinator(
     wb.notify(
       'success',
       isEn
-        ? `Sent report "${card.title}" to canvas.`
-        : `已将报表「${card.title}」发送到画布。`,
+        ? `Sent view "${card.title}" to canvas.`
+        : `已将视图「${card.title}」发送到画布。`,
       {
         undoable: true,
         actionLabel: isEn ? 'View on Canvas' : '去画布查看',

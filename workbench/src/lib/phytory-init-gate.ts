@@ -26,7 +26,6 @@ import type { WorkbenchLocale } from './settings.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 export type PhytoryInitActionKind =
-  | 'save-view'
   | 'work-item'
   | 'promote'
   | 'triage'

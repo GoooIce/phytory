@@ -33,7 +33,6 @@ import {
   useSessionStageStore,
   type SessionStageStoreApi,
 } from '../../lib/session-stage-store.ts';
-import { ensureWorkspacePhytoryInitialized } from '../../lib/phytory-init-gate.ts';
 import {
   normalizeWorkbenchTheme,
   type WorkbenchLocale,
@@ -471,7 +470,7 @@ export function GenerativeArtifactSurface({
 
   const [localInspection, setLocalInspection] = useState<GenerativeArtifactInspection | null>(initialInspection);
   const inspection = localInspection ?? cachedStoreInspection;
-  const [busyAction, setBusyAction] = useState<'rollback' | 'save' | null>(null);
+  const [busyAction, setBusyAction] = useState<'rollback' | null>(null);
   const [uncontrolledShowSource, setUncontrolledShowSource] = useState(initialShowSource);
   const showSource = controlledShowSource !== undefined ? controlledShowSource : uncontrolledShowSource;
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(
@@ -538,15 +537,6 @@ export function GenerativeArtifactSurface({
   const effectiveEntry = normalizeArtifactEntryPath(inspection?.entry ?? propEntry) || 'index.html';
   const effectiveRevision = inspection?.revision ?? knownStoreRevision ?? propRevision ?? 1;
   const effectivePanelId = explicitPanelId || effectiveViewId;
-  const effectiveSaveWorkspaceId = workspaceId && !isSessionArtifactScopeId(workspaceId)
-    ? workspaceId
-    : (!isSessionSandbox ? resolvedScopeId : null);
-  const savedViewMeta = activeStageStore((s) => {
-    if (!effectiveSaveWorkspaceId) return null;
-    // Subscribe to workspace slice so saved state updates reactively after saveStageViewToWorkspace
-    void s.byWorkspace;
-    return s.getStageViewVersionMeta(effectiveSaveWorkspaceId, effectiveViewId);
-  });
 
   const entryUrl = useMemo(
     () => (
@@ -652,9 +642,7 @@ export function GenerativeArtifactSurface({
     entryUrl,
   ]);
 
-  const isSavingView = busyAction === 'save' || savedViewMeta?.saving === true;
   const canRollback = !readOnly && busyAction === null && (inspection?.revisions.length ?? 0) > 1;
-  const canSaveToWorkspaceViews = !readOnly && busyAction === null && !isSavingView && Boolean(effectiveSaveWorkspaceId);
   const hygieneWarnings = inspection?.hygiene.warnings ?? [];
   const primaryHygieneWarning = hygieneWarnings[0] ?? null;
 
@@ -704,69 +692,6 @@ export function GenerativeArtifactSurface({
     onInspectionChange,
     isEn,
     effectiveTitle,
-  ]);
-
-  const handleSaveView = useCallback(async () => {
-    if (!canSaveToWorkspaceViews || !effectiveSaveWorkspaceId) return;
-    setBusyAction('save');
-    try {
-      const initGate = await ensureWorkspacePhytoryInitialized({
-        workspaceId: effectiveSaveWorkspaceId,
-        action: 'save-view',
-      });
-      if (!initGate.ok) {
-        if (initGate.status === 'error' && initGate.error) {
-          useWorkbench.getState().notify('error', initGate.error);
-        }
-        return;
-      }
-      const res = await activeStageStore.getState().saveStageViewToWorkspace(
-        effectiveSaveWorkspaceId,
-        effectiveViewId,
-        {
-          artifactId,
-          viewId: effectiveViewId,
-          title: effectiveTitle,
-          subtitle: effectiveSubtitle,
-          description: effectiveDescription,
-          entry: effectiveEntry,
-          revision: effectiveRevision,
-          hash: inspection?.hash,
-          ...(isSessionSandbox ? { sourceScopeId: resolvedScopeId } : {}),
-        },
-      );
-      if (res.ok) {
-        const relPath = res.relativePath ?? `.phytory/views/${res.viewId ?? effectiveViewId}.json`;
-        useWorkbench.getState().notify(
-          'success',
-          isEn
-            ? `Saved view to ${relPath}`
-            : `已保存为工作区视图（${relPath}）`,
-        );
-      } else {
-        useWorkbench.getState().notify(
-          'error',
-          res.error || (isEn ? 'Could not save artifact view.' : '无法保存工作区视图。'),
-        );
-      }
-    } finally {
-      setBusyAction(null);
-    }
-  }, [
-    canSaveToWorkspaceViews,
-    effectiveSaveWorkspaceId,
-    isSessionSandbox,
-    activeStageStore,
-    resolvedScopeId,
-    artifactId,
-    effectiveViewId,
-    effectiveTitle,
-    effectiveSubtitle,
-    effectiveDescription,
-    effectiveEntry,
-    effectiveRevision,
-    inspection?.hash,
-    isEn,
   ]);
 
   // ── Mode A: Bounded 408px Canvas Composed View Work Card (protects WebGL budget) ──
@@ -1000,29 +925,6 @@ export function GenerativeArtifactSurface({
                   {actionLabels.pin(pinned)}
                 </button>
               ) : null}
-
-              <button
-                type="button"
-                role={overflowItemRole}
-                className={`wb-stage-overflow-item${savedViewMeta?.isSaved ? ' is-active' : ''}`}
-                data-artifact-save-view={artifactId}
-                disabled={!canSaveToWorkspaceViews}
-                title={
-                  !effectiveSaveWorkspaceId
-                    ? (isEn ? 'Assign a workspace to persist views to .phytory/views/' : '先归属工作区后可保存至 .phytory/views/')
-                    : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区视图（.phytory/views/）')
-                }
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleSaveView();
-                }}
-              >
-                {actionLabels.saveView({
-                  saving: isSavingView,
-                  isSaved: savedViewMeta?.isSaved === true,
-                  hasSavedBefore: savedViewMeta?.hasSavedBefore === true,
-                })}
-              </button>
 
               {sentCanvasNodeId && onViewInCanvas ? (
                 <button

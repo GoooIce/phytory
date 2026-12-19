@@ -1240,7 +1240,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   // 1. Bound workspace WITH domain pack (grid state)
   assert.match(boundWithPackGridHtml, /data-report-stage-mode="grid"/);
   assert.match(boundWithPackGridHtml, /data-report-stage-grid=""/);
-  assert.match(boundWithPackGridHtml, /data-report-saved-view-card="throughput-trend"/);
+  assert.match(boundWithPackGridHtml, /data-report-stage-card="throughput-trend"/);
   assert.doesNotMatch(boundWithPackGridHtml, /data-report-stage-preset-count=/);
   assert.doesNotMatch(boundWithPackGridHtml, /预设报表/);
   assert.match(boundWithPackGridHtml, /data-report-card-pinned="true"/);
@@ -1260,10 +1260,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-report-card-pin="throughput-trend"/);
   assert.match(boundWithPackGridHtml, /data-report-card-send-canvas="throughput-trend"/);
 
-  // 2. Bound neutral workspace WITHOUT domain packs (MIT base)
-  assert.match(boundNeutralGridHtml, /data-report-saved-view-card="local-sqlite-report"/);
-  assert.match(boundNeutralGridHtml, /已保存视图 · 只读/);
-  assert.match(boundNeutralGridHtml, /data-report-stage-tab="views"/);
+  // 2. Bound neutral workspace without stage.json: zero default category tabs
+  assert.match(boundNeutralGridHtml, /data-report-stage-card="local-sqlite-report"/);
+  assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab=/);
   assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab="presets"/);
   assert.doesNotMatch(boundNeutralGridHtml, /预设报表/);
   assert.match(boundNeutralGridHtml, /data-report-stage-card="workspace-progress"/);
@@ -1760,6 +1759,7 @@ test('ADR-0037 T1 (#276): Exploration Stage routing banner, Route A streaming, R
   }
 });
 
+
 test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.target.viewId stays collapsed to Stage Anchor Card during streaming and after settle', async () => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -1951,6 +1951,7 @@ test('ADR-0037 #276 regression: unnamed phytory-ui edit routed via turnUiHint.ta
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across stage surfaces and structured target viewId chip above composer without mutating textarea', async () => {
   const React = await import('react');
@@ -2161,6 +2162,7 @@ test('ADR-0037 T2 (#277): unified "引用到对话" / "Cite in chat" copy across
   }
 });
 
+
 test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app header slimdown with unified overflow menu', async () => {
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -2250,7 +2252,6 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         viewVersionMeta: versionMeta,
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
-        onSaveToWorkspaceViews: () => {},
         onEnterFullscreen: () => {},
         onFocus: () => {},
         onCite: () => {},
@@ -2266,7 +2267,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(stageCardHtml, /data-report-card-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
     const stageOverflow = extractOverflowMenuHtml(stageCardHtml);
     assert.match(stageOverflow, /data-report-card-pin="cohort-overview"[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(stageOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(stageOverflow, /data-report-save-view=|保存为工作区视图/);
     assert.match(stageOverflow, /data-report-card-send-canvas="cohort-overview"[^>]*>发送到画布<\/button>/);
     assert.match(stageOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
     assert.match(stageOverflow, /data-report-view-redo="cohort-overview"/);
@@ -2286,7 +2287,6 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
         viewVersionMeta: versionMeta,
         onUndoViewRevision: () => {},
         onRedoViewRevision: () => {},
-        onSaveToWorkspaceViews: () => {},
         onEnterFullscreen: () => {},
         onBack: () => {},
         onTogglePin: () => {},
@@ -2304,7 +2304,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(focusedHtml, /data-report-focused-more="cohort-overview"[^>]*>更多 ⋯<\/button>/);
     const focusedOverflow = extractOverflowMenuHtml(focusedHtml);
     assert.match(focusedOverflow, /data-report-focused-pin=""[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(focusedOverflow, /data-report-save-view="cohort-overview"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(focusedOverflow, /data-report-save-view=|data-artifact-save-view=|保存为工作区视图/);
     assert.match(focusedOverflow, /data-report-focused-send-canvas=""[^>]*>发送到画布<\/button>/);
     assert.match(focusedOverflow, /data-report-view-undo="cohort-overview"[^>]*>回退上一版<\/button>/);
     assert.match(focusedOverflow, /data-report-focused-fullscreen=""[^>]*>全屏查看<\/button>/);
@@ -2351,7 +2351,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     assert.match(artifactHtml, /data-artifact-more="vortex-sim"[^>]*>更多 ⋯<\/button>/);
     const artifactOverflow = extractOverflowMenuHtml(artifactHtml);
     assert.match(artifactOverflow, /data-artifact-pin-stage="vortex-sim"[^>]*>置顶到探索舞台<\/button>/);
-    assert.match(artifactOverflow, /data-artifact-save-view="vortex-sim"[^>]*>保存为工作区视图<\/button>/);
+    assert.doesNotMatch(artifactOverflow, /data-artifact-save-view=|保存为工作区视图/);
     assert.match(artifactOverflow, /data-artifact-send-canvas="vortex-sim"[^>]*>发送到画布<\/button>/);
     assert.match(artifactOverflow, /data-artifact-rollback="vortex-sim"[^>]*>回退上一版<\/button>/);
     assert.match(artifactOverflow, /data-artifact-view-source="vortex-sim"[^>]*>查看源码<\/button>/);
@@ -2362,6 +2362,7 @@ test('ADR-0037 T3 (#278): 3-action stage card, focused view, and micro-app heade
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable exploration starters and writeBlocked gating', async () => {
   const React = (await import('react')).default;
@@ -2423,10 +2424,12 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
     assert.doesNotMatch(blankBoundHtml, /data-session-chat-empty=/);
     assert.doesNotMatch(blankBoundHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
 
-    // 3. writeBlocked (readOnly) disables starter prompt chips and blocks triggerStageStarterPrompt
+    // 3. Background canvas write lock (e.g., ungroupedReadOnly / readOnly canvas) does NOT block Session Mode starter prompts (ADR-0039 F4)
     useWorkbench.setState({ readOnly: true });
-    const readOnlyBlankHtml = renderLive(React.createElement(SessionModeRoute));
-    assert.match(readOnlyBlankHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    const withBackgroundCanvasReadOnlyHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /data-report-stage-tab=/, 'plain workspace renders zero category tabs');
+    assert.doesNotMatch(withBackgroundCanvasReadOnlyHtml, /已保存视图|会话产物/);
 
     const blockedResult = triggerStageStarterPrompt({
       workspaceId: 'ws-empty-278',
@@ -2450,6 +2453,98 @@ test('ADR-0037 T3 (#278): 3-in-1 blank Session empty state with clickable explor
       useSessionStageStore.getState().getWorkspaceSlice('ws-empty-278').composerPrefillDraft?.text,
       STAGE_EXPLORATION_STARTERS[0].prompt.zh,
     );
+  } finally {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+    useWorkbench.setState(prevWb);
+  }
+});
+
+test('ADR-0039 (#304): explicit stage.json stageViews render custom tabs only, ungrouped read-only canvas leaves starters enabled, and Stage Context chip omits missing-code/category noise', async () => {
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { SessionModeRoute } = await import('../session/SessionModeRoute.tsx');
+  const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const renderLive = (element: React.ReactElement): string => {
+    const wbInit = useWorkbench.getInitialState();
+    const stageInit = useSessionStageStore.getInitialState();
+    const prevWbInit = { ...wbInit };
+    const prevStageInit = { ...stageInit };
+    Object.assign(wbInit, useWorkbench.getState());
+    Object.assign(stageInit, useSessionStageStore.getState());
+    try {
+      return renderToStaticMarkup(element);
+    } finally {
+      Object.assign(wbInit, prevWbInit);
+      Object.assign(stageInit, prevStageInit);
+    }
+  };
+
+  const prevWb = useWorkbench.getState();
+  try {
+    useSessionStageStore.getState().reset();
+    sessionTurnRegistry.reset();
+
+    // 1. Background canvas is ungrouped read-only legacy canvas -> Session starter prompts remain clickable
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      ungroupedReadOnly: true,
+      switchingProject: false,
+      projectRecovery: null,
+      locale: 'zh',
+      sessionModeWorkspaceId: 'ws-active-304',
+      sessionModeSessionId: 'sess-active-304',
+    });
+    const ungroupedCanvasHtml = renderLive(React.createElement(SessionModeRoute));
+    assert.doesNotMatch(ungroupedCanvasHtml, /data-stage-starter-prompt="[^"]+"[^>]*disabled/);
+    assert.doesNotMatch(ungroupedCanvasHtml, /role="tablist"|data-report-stage-tab=/);
+
+    // 2. Plain workspace with a live card and NO variable dictionary / missing codes -> Stage Context chip omits 排除缺失码 & category noise
+    useSessionStageStore.getState().seedCards('ws-active-304', [{
+      id: 'live-card-304',
+      viewId: 'live-card-304',
+      kind: 'artifact',
+      title: '实时统计图',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      blocks: [{ id: 'b1', kind: 'summary', markdown: '无字典普通工作区' }],
+    }]);
+    const plainCardSessionHtml = renderLive(React.createElement(SessionModeRoute));
+    const chipMatch = plainCardSessionHtml.match(/data-stage-context-chip=""[\s\S]*?<\/div>\s*<\/div>/);
+    assert.ok(chipMatch, 'Stage Context chip should mount when a live card is active');
+    assert.doesNotMatch(chipMatch[0], /排除缺失码|含缺失码|Exclude missing|Missing excl\.|总览|已保存视图|会话产物/);
+
+    // 3. Explicit `.phytory/reports/stage.json` stageViews -> renders custom stageViews tablist with roving tabIndex, still zero base category tabs
+    useSessionStageStore.getState().seedStageState('ws-active-304', {
+      stageViews: [
+        { id: 'cohort-main', title: '队列主视角', sharedFilters: [], readOnly: true },
+        { id: 'cohort-detail', title: '明细钻取', sharedFilters: [], readOnly: true },
+      ],
+      activeStageViewId: 'cohort-main',
+    });
+    const customViewStageHtml = renderLive(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: 'ws-active-304',
+        sessionId: 'sess-active-304',
+        locale: 'zh',
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+        onBindWorkspace: () => {},
+      }),
+    );
+    assert.match(customViewStageHtml, /role="tablist"/);
+    assert.match(customViewStageHtml, /role="tab"[^>]*aria-selected="true"[^>]*tabindex="0"[^>]*data-report-stage-view-tab="cohort-main"/);
+    assert.match(customViewStageHtml, /role="tab"[^>]*aria-selected="false"[^>]*tabindex="-1"[^>]*data-report-stage-view-tab="cohort-detail"/);
+    assert.doesNotMatch(customViewStageHtml, /data-report-stage-tab=/);
+    assert.doesNotMatch(customViewStageHtml, /已保存视图|会话产物/);
   } finally {
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
@@ -2587,6 +2682,7 @@ test('ADR-0037 T3 (#278): resizable stage/chat splitter clamping & persistence, 
   }
 });
 
+
 test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId does not collapse into a ghost Stage Anchor Card when absent from Exploration Stage', async () => {
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -2664,6 +2760,7 @@ test('ADR-0037 (#276 regression): invalid settled phytory-ui fence with viewId d
     useWorkbench.setState(prevWb);
   }
 });
+
 
 test('Issue #280 regression: Session Mode secondary composer row shrinks and truncates long ExecutionChannelPicker labels without clipping Send/Stop button', async () => {
   const { readFileSync } = await import('node:fs');

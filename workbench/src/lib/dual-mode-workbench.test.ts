@@ -644,10 +644,11 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, w
   assert.doesNotMatch(sessionPresetsHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
   assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
   assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-stage-preset-count=/, 'retired preset count badge must not render');
-  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-tab="views"[^>]*>已保存视图<\/button>/);
-  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="throughput-trend"/);
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-stage-tab=/, 'ADR-0039 removes default category tabs on Exploration Stage');
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-report-saved-view-card=/, 'ADR-0039 retires saved-view card attribute');
+  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-card="throughput-trend"/);
   assert.match(sessionBoundWithPresetsHtml, /批次吞吐与失败率趋势/);
-  assert.match(sessionBoundWithPresetsHtml, /data-report-saved-view-card="tail-latency"/);
+  assert.match(sessionBoundWithPresetsHtml, /data-report-stage-card="tail-latency"/);
 
   // 4. Session mode without concrete workspace: no persistent "Viewing all workspaces" stage banner (ADR-0038 Clause 5)
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);

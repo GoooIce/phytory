@@ -226,7 +226,7 @@ export function evaluateCanvasViewReplay(
     restoredSummary.push(`聚焦实体：${nextFocusedEntity.label ?? `${nextFocusedEntity.key}=${nextFocusedEntity.value}`}`);
   }
   if (restoredReportId && targetCard) {
-    restoredSummary.push(`聚焦报表：${targetCard.title}`);
+    restoredSummary.push(`聚焦视图：${targetCard.title}`);
   }
 
   const status: ViewReplayStatus = hasDegradation

@@ -602,7 +602,48 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   const initialSlice = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(initialSlice.loadedOnce, true);
   assert.equal(initialSlice.cards.filter((c) => c.source === 'domain_pack').length, 0);
-  assert.equal(initialSlice.cards.filter((c) => c.source === 'workspace_view').length, 2);
+  assert.equal(initialSlice.cards.filter((c) => c.source === 'workspace_view').length, 0);
+  // Seed live current-session Exploration Stage cards (ADR-0039 replaces .phytory/views/*.json hydration)
+  stage.seedCards(wsId, [
+    {
+      id: 'cohort-kpi',
+      viewId: 'cohort-kpi',
+      kind: 'artifact',
+      title: '核心口径指标',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      span: 'full',
+      pinned: false,
+      stale: false,
+      stageViewId: 'cohort-overview',
+      blocks: [{
+        id: 'kpi-summary',
+        kind: 'kpi_strip',
+        title: '核心口径指标',
+        payload: {
+          excludesSemanticMissing: true,
+          items: [
+            { id: 'valid-obs', label: '有效观测数', value: 3 },
+            { id: 'mean-idx', label: '综合均值', value: 25.33 },
+          ],
+        },
+      }],
+    },
+    {
+      id: 'cohort-trajectory',
+      viewId: 'cohort-trajectory',
+      kind: 'artifact',
+      title: '纵向轨迹',
+      badge: '生成式探索块',
+      source: 'session_artifact',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      stageViewId: 'cohort-overview',
+      blocks: [{ id: 's2', kind: 'summary', markdown: '受试者纵向轨迹' }],
+    },
+  ]);
   const initialIndexFp = initialSlice.analysisIndexFingerprint;
   assert.ok(initialIndexFp);
 
@@ -731,11 +772,11 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   assert.equal(replayBanner1?.status, 'index_changed');
   assert.equal(replayBanner1?.indexChanged, true);
 
-  // 7. Remove shared filter key & delete trajectory saved view -> View Replay recovers gracefully with degraded banner
+  // 7. Remove shared filter key & switch to empty session (trajectory view absent) -> View Replay recovers gracefully with degraded banner
   stageJson.sharedFilters = [];
   await writeFile(join(wsDir, '.phytory', 'reports', 'stage.json'), JSON.stringify(stageJson, null, 2), 'utf8');
   await unlink(join(wsDir, '.phytory', 'views', 'cohort-trajectory.json'));
-  await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
+  await stage.loadWorkspaceStage(wsId, { sessionId: 'sess-empty-after-replay', forceRefresh: true });
 
   useWorkbench.setState({ route: 'canvas' });
   const replayDegraded = await replayNodeViewInSessionMode(canvasNode.id, { refresh: false, stageStore });
@@ -936,7 +977,7 @@ test('Archetype B full-stack E2E (saved workspace views + composed ranked_candid
   const stage = stageStore.getState();
   await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
   const loadedSliceB = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_view').length, 1);
+  assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_view').length, 0);
 
   const allRankedItems = [
     { id: 'FEAT-101', label: '特征 FEAT-101', badge: 'T1', scores: { effect: 0.92, confidence: 0.94 } },

@@ -289,8 +289,8 @@ export function SessionModeRoute({
       mode: 'onboarding',
       command: 'workspace-onboarding',
       reason: isEn
-        ? 'Select or create a local workspace directory to load saved views and local datasets in Session Mode.'
-        : '选择或建立本地工作区目录，以在会话模式加载已保存视图与本地数据概览。',
+        ? 'Select or create a local workspace directory to use the Exploration Stage and local datasets in Session Mode.'
+        : '选择或建立本地工作区目录，以在会话模式使用探索舞台与本地数据概览。',
     });
   }, [openWorkspaceInitPrompt, isEn]);
 
@@ -325,6 +325,7 @@ export function SessionModeRoute({
     >
       <WorkspaceReportStage
         workspaceId={sessionModeWorkspaceId}
+        sessionId={sessionModeSessionId}
         locale={locale}
         canSendToCanvas={canSendToCanvas}
         chatCollapsed={chatCollapsed}

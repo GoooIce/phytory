@@ -215,7 +215,7 @@ test('generative-artifacts service tracks native disk file edits as revisions, b
   assert.equal(rolledBack.artifact.revision, 3);
   assert.equal(await readFile(join(artifactDir, 'app.js'), 'utf8'), v1Js);
 
-  // 5. Save to workspace preset views goes exclusively through guarded /thoughtdag/api/workbench/reports/save-view
+  // 5. Retired /thoughtdag/api/workbench/reports/save-view returns 404 (ADR-0039)
   const reportsHandler = createWorkspaceReportsHandler(ctx, {
     stateDir,
     generativeArtifactsService: service,
@@ -233,14 +233,7 @@ test('generative-artifacts service tracks native disk file edits as revisions, b
       },
     }),
   );
-  assert.equal(savedRes.status, 201, savedRes.text);
-  const saved = savedRes.json();
-  assert.equal(saved.ok, true);
-  assert.equal(saved.relativePath, '.phytory/views/flow-field-saved.json');
-  const savedJson = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'flow-field-saved.json'), 'utf8'));
-  assert.equal(savedJson.viewId, 'flow-field-saved');
-  assert.equal(savedJson.artifactId, 'flow-field');
-  assert.equal(savedJson.readOnly, true);
+  assert.equal(savedRes.status, 404, savedRes.text);
 
   // Symlink inside artifact directory is ignored/rejected during sync and blocked by confined route
   const secretPath = join(outsideDir, 'secret.js');

@@ -84,7 +84,7 @@ test('HTTP workspace-reports transport fails closed on unsafe payloads and HTTP 
   assert.equal(listed.ok, true);
   assert.equal(listed.cards.length, 1);
   assert.equal(listed.cards[0]?.id, 'latency-p99');
-  assert.equal(listed.savedViews.count, 1);
+  assert.equal('savedViews' in listed, false);
   assert.ok(listed.warnings.some((w) => w.includes('未通过只读安全校验')));
   assert.match(requestedListUrls[0] ?? '', /dictQuery=AGE/);
   assert.match(requestedListUrls[0] ?? '', /dictGroup=base/);
@@ -286,13 +286,24 @@ test('HTTP transport parses /2 list metadata while stage store owns TTL caching 
   assert.equal(listCalls, 4);
 });
 
-test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize responses and fail closed on 403/unsafe payloads', async () => {
-  const seenCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+test('createHttpWorkspaceReportsTransport fetchList forwards sessionId, omits saveView, and fetchDataSlice fails closed on 403/unsafe payloads', async () => {
+  const seenUrls: string[] = [];
   const transport = createHttpWorkspaceReportsTransport({
     fetchImpl: async (input, init) => {
       const url = String(input);
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      seenCalls.push({ url, body });
+      seenUrls.push(url);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.includes('/list')) {
+        return jsonResponse({
+          ok: true,
+          schemaVersion: 'workspace-report-stage/2',
+          workspaceId: 'ws-1',
+          workspaceBound: true,
+          cards: [],
+          stageViews: [],
+          warnings: [],
+        });
+      }
       if (url.endsWith('/data-slice')) {
         if (body.path === 'datasets/symlink-escape.csv') {
           return jsonResponse({ error: 'symlink targets are not permitted' }, 403);
@@ -317,19 +328,19 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
           warnings: [],
         });
       }
-      if (url.endsWith('/save-view')) {
-        return jsonResponse(
-          {
-            ok: true,
-            viewId: String(body.viewId),
-            relativePath: `.phytory/views/${String(body.viewId)}.json`,
-          },
-          201,
-        );
-      }
       return jsonResponse({}, 404);
     },
   });
+
+  assert.equal('saveView' in transport, false, 'retired saveView must not be exposed on WorkspaceReportsTransport');
+  const listedWithSession = await transport.fetchList('ws-1', { sessionId: 'sess-alpha' });
+  assert.equal(listedWithSession.ok, true);
+  assert.equal('savedViews' in listedWithSession, false);
+  assert.match(seenUrls[0] ?? '', /[?&]sessionId=sess-alpha\b/);
+
+  const listedNoSession = await transport.fetchList('ws-1', { sessionId: null });
+  assert.equal(listedNoSession.ok, true);
+  assert.doesNotMatch(seenUrls[1] ?? '', /sessionId=/);
 
   const sliceOk = await transport.fetchDataSlice!({
     workspaceId: 'ws-1',
@@ -350,27 +361,7 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
   assert.equal(sliceBlocked.ok, false);
   assert.equal(sliceBlocked.status, 403);
   assert.match(sliceBlocked.error ?? '', /symlink/i);
-
-  const unconfirmedView = await transport.saveView!({
-    workspaceId: 'ws-1',
-    viewId: 'cohort-overview',
-    view: { title: 'Cohort' },
-    confirmed: false,
-  });
-  assert.equal(unconfirmedView.ok, false);
-
-  const savedView = await transport.saveView!({
-    workspaceId: 'ws-1',
-    viewId: 'cohort-overview',
-    view: {
-      title: 'Cohort Overview',
-      blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
-    },
-    confirmed: true,
-  });
-  assert.equal(savedView.ok, true);
-  assert.equal(savedView.relativePath, '.phytory/views/cohort-overview.json');
-  assert.equal(seenCalls.length, 3);
+  assert.equal(seenUrls.length, 4);
 
   // Real host handler parity over mkdtemp workspace (replacing retired createMemoryWorkspaceReportsTransport)
   const rootDir = await mkdtemp(join(tmpdir(), 'phytory-reports-client-host-'));
@@ -443,39 +434,7 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
       },
     });
 
-    const hostBad = await realHostTransport.saveView!({
-      workspaceId: 'ws-1',
-      viewId: 'cohort-overview',
-      view: { title: 'Missing Content', unknownField: true },
-      confirmed: true,
-    });
-    assert.equal(hostBad.ok, false);
-    assert.equal(hostBad.status, 400);
-
-    const hostReserved = await realHostTransport.saveView!({
-      workspaceId: 'ws-1',
-      viewId: 'stage',
-      view: { kind: 'generative_artifact', artifactId: 'vortex-sim', title: 'Reserved' },
-      confirmed: true,
-    });
-    assert.equal(hostReserved.ok, false);
-    assert.equal(hostReserved.status, 400);
-
-    const hostRouteAOk = await realHostTransport.saveView!({
-      workspaceId: 'ws-1',
-      viewId: 'cohort-overview',
-      view: {
-        schema_version: 'phytory-workspace-view/1',
-        title: 'Cohort Overview',
-        blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
-        updatedAt: '2026-12-14T22:00:00.000Z',
-      },
-      confirmed: true,
-    });
-    assert.equal(hostRouteAOk.ok, true);
-    assert.equal(hostRouteAOk.status, 201);
-
-    // Inspect, edit, rollback, and save micro-app view via unified stage transport
+    // Inspect, edit, and rollback micro-app artifact via unified stage transport (ADR-0039 retired /save-view)
     const inspectedV1 = await realHostTransport.inspectArtifact!({
       workspaceId: 'ws-1',
       artifactId: 'vortex-sim',
@@ -495,19 +454,6 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
     });
     assert.equal(rolled.ok, true);
     if (rolled.ok) assert.equal(rolled.restoredFromRevision, 1);
-
-    const hostRouteBOk = await realHostTransport.saveView!({
-      workspaceId: 'ws-1',
-      viewId: 'vortex-sim-saved',
-      view: {
-        kind: 'generative_artifact',
-        artifactId: 'vortex-sim',
-        title: '已保存涡量场微应用',
-      },
-      confirmed: true,
-    });
-    assert.equal(hostRouteBOk.ok, true);
-    assert.equal(hostRouteBOk.relativePath, '.phytory/views/vortex-sim-saved.json');
 
     await artifactService.dispose();
   } finally {

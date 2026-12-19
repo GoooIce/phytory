@@ -250,9 +250,6 @@ export function applyViewRevisionToSlice(
         viewId,
         snapshots: updatedSnapshots,
         currentIndex: targetIdx,
-        savedFingerprint: prevEntry?.savedFingerprint ?? (existingCard?.source === 'workspace_view' ? fp : null),
-        saving: prevEntry?.saving ?? false,
-        saveError: prevEntry?.saveError ?? null,
       };
     } else {
       const nextSnapshots = [...baseSnapshots, finalCard].slice(-MAX_STAGE_VIEW_REVISIONS);
@@ -260,9 +257,6 @@ export function applyViewRevisionToSlice(
         viewId,
         snapshots: nextSnapshots,
         currentIndex: nextSnapshots.length - 1,
-        savedFingerprint: prevEntry?.savedFingerprint ?? null,
-        saving: false,
-        saveError: null,
       };
     }
     nextHistoryByViewId = {
@@ -297,13 +291,16 @@ export function applyViewRevisionToSlice(
 export function mergeCardsPreservingState(
   incoming: readonly ReportStageCard[],
   prevSlice: WorkspaceStageSlice,
+  options: { sessionId?: string | null; switchedSession?: boolean } = {},
 ): ReportStageCard[] {
-  const pinnedSet = new Set(prevSlice.pinnedReportIds);
+  const pinnedSet = options.switchedSession ? new Set<string>() : new Set(prevSlice.pinnedReportIds);
   const incomingIds = new Set(incoming.map((c) => c.id));
   const mergedIncoming = incoming.map((card) => {
-    const existing = prevSlice.cards.find((c) => c.id === card.id || (card.viewId && c.viewId === card.viewId));
-    const viewHistory = card.viewId ? prevSlice.viewHistoryByViewId[card.viewId] : undefined;
-    const isStreamingCard = Boolean(prevSlice.streamingCardsById[card.id] || (existing && prevSlice.streamingCardsById[existing.id]));
+    const existing = options.switchedSession
+      ? undefined
+      : prevSlice.cards.find((c) => c.id === card.id || (card.viewId && c.viewId === card.viewId));
+    const viewHistory = !options.switchedSession && card.viewId ? prevSlice.viewHistoryByViewId[card.viewId] : undefined;
+    const isStreamingCard = !options.switchedSession && Boolean(prevSlice.streamingCardsById[card.id] || (existing && prevSlice.streamingCardsById[existing.id]));
     const baseCard = (viewHistory || isStreamingCard) && existing ? existing : card;
     const activeFilters = baseCard.activeFilters ?? existing?.activeFilters;
     return {
@@ -312,9 +309,25 @@ export function mergeCardsPreservingState(
       ...(activeFilters ? { activeFilters } : {}),
     };
   });
-  // Keep live in-session emitted artifact cards that haven't been flushed to host `/list` yet
-  const liveOnlyArtifacts = prevSlice.cards.filter(
-    (card) => (card.kind === 'artifact' || Boolean(card.viewId)) && card.source === 'session_artifact' && !incomingIds.has(card.id),
-  );
+  if (options.switchedSession) {
+    return mergedIncoming;
+  }
+  const targetSessionId = typeof options.sessionId === 'string' && options.sessionId.trim()
+    ? options.sessionId.trim()
+    : null;
+  // Keep live in-session emitted artifact cards belonging to the active session that haven't flushed to host `/list` yet
+  const liveOnlyArtifacts = prevSlice.cards.filter((card) => {
+    if (!((card.kind === 'artifact' || Boolean(card.viewId)) && card.source === 'session_artifact')) {
+      return false;
+    }
+    if (incomingIds.has(card.id)) return false;
+    const cardSid = typeof card.provenance?.sessionId === 'string' && card.provenance.sessionId.trim()
+      ? card.provenance.sessionId.trim()
+      : null;
+    if (targetSessionId) {
+      return cardSid === null || cardSid === targetSessionId;
+    }
+    return cardSid === null;
+  });
   return [...liveOnlyArtifacts, ...mergedIncoming];
 }

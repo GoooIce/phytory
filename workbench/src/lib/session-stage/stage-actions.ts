@@ -439,9 +439,9 @@ export function summarizeStageAction(
 ): string {
   switch (actionName) {
     case 'focus_report':
-      return `聚焦报表「${details.title || details.reportId || ''}」`;
+      return `聚焦视图「${details.title || details.reportId || ''}」`;
     case 'pin_report':
-      return `${details.pinned === false ? '取消置顶' : '置顶'}报表「${details.title || details.reportId || ''}」`;
+      return `${details.pinned === false ? '取消置顶' : '置顶'}视图「${details.title || details.reportId || ''}」`;
     case 'set_shared_filters': {
       const parts = Object.entries(details.filters ?? {})
         .slice(0, 3)
@@ -458,7 +458,7 @@ export function summarizeStageAction(
         ? `聚焦实体「${details.entity.label || `${details.entity.key}=${details.entity.value}`}」`
         : '清除当前聚焦实体';
     case 'emit_composed_report':
-      return `推送会话产物「${details.title || details.reportId || '组合报表'}」`;
+      return `推送生成式探索块「${details.title || details.reportId || '探索视图'}」`;
     default:
       return `执行舞台动作 ${actionName}`;
   }
@@ -841,12 +841,12 @@ export function evaluateStageAction(
   });
 
   if (!normalizedCard) {
-    const fallbackNotice = '会话组合报表卡片未通过安全归一化校验（已按 fail-closed 拦截）';
+    const fallbackNotice = '探索视图卡片未通过安全归一化校验（已按 fail-closed 拦截）';
     const logEntry: StageActionLogEntry = {
       id: options.eventId ?? nextStageId('stage-emit-fail'),
       action: validated.action,
       applied: false,
-      summary: '已拦截非法组合报表载荷',
+      summary: '已拦截非法探索视图载荷',
       fallbackNotice,
       ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
       ...(options.seq !== undefined ? { seq: options.seq } : {}),
