@@ -192,7 +192,7 @@ test('sidebar-shell pure helpers: 3-theme sync, Stage Fullscreen hide predicate,
   assert.equal(searched.groups[0].visibleSessions.length, 0)
 })
 
-test('entry wires settings.onboarding welcome-notice, rebrands hero mark/title/upstream locale, and removes .dsh-td-sidebar-home', async t => {
+test('entry removes blocking welcome-notice onboarding, keeps single-layer model connection onboarding, rebrands hero mark/title/upstream locale, and removes .dsh-td-sidebar-home', async t => {
   const upstreamDicts = new Map([
     ['pluginManager', new Map([
       ['zh', { installGuideSafety: '来源不明的插件可能损坏 DeepSeek Harness。' }],
@@ -208,12 +208,16 @@ test('entry wires settings.onboarding welcome-notice, rebrands hero mark/title/u
 
   assert.equal(s.doc.title, 'Phytory 禾络')
   assert.ok(s.slotEntries.get('conversation.hero.brand.mark')?.some(e => e.options.priority === -100))
-  const welcomeSlot = (s.slotEntries.get('settings.onboarding') ?? []).find(e => e.options.id === 'welcome-notice')
-  assert.ok(welcomeSlot && welcomeSlot.options.order === -100 && welcomeSlot.options.priority === -100)
+  const onboardingEntries = s.slotEntries.get('settings.onboarding') ?? []
+  assert.equal(onboardingEntries.find(e => e.options.id === 'welcome-notice'), undefined, 'blocking PhytoryWelcomeNotice must not be registered')
+  const modelOnboarding = onboardingEntries.find(e => e.options.id === 'deepseek-official')
+  assert.ok(modelOnboarding && modelOnboarding.options.priority === -100, 'single-layer model connection onboarding must remain registered')
   const dicts = s.localeDicts.get('dsh-thoughtdag-workbench')
-  assert.ok(dicts?.zh?.welcomeTitle?.includes('禾络'))
-  assert.equal(/DeepSeek Harness/i.test(dicts?.zh?.welcomeBody ?? ''), false)
-  assert.equal(/DeepSeek Harness/i.test(dicts?.en?.welcomeBody ?? ''), false)
+  assert.equal(dicts?.zh?.welcomeTitle, undefined)
+  assert.equal(dicts?.zh?.welcomeBody, undefined)
+  assert.equal(dicts?.en?.welcomeTitle, undefined)
+  assert.equal(dicts?.en?.welcomeBody, undefined)
+  assert.equal(clientCssText.includes('.dsh-td-welcome-dialog'), false)
   assert.equal(upstreamDicts.get('pluginManager').get('zh').installGuideSafety, '来源不明的插件可能损坏 禾络（Phytory）。')
   assert.equal(upstreamDicts.get('pluginManager').get('en').installGuideSafety, 'Untrusted plugins can damage Phytory.')
   assert.ok(s.publishCount >= 1)
@@ -576,14 +580,14 @@ test('workspace group tree replaces top Workspace Scope switcher: light layering
   await moveFail.flush()
   assert.match(textOf(moveFail.tree()), /目标工作区不存在或已移除登记/, 'sidebar move error must surface result.error')
 
-  // 8. Removing workspace registration moves BOTH its canvases AND its sessions into bottom 未分组 without deleting them
+  // 8. Removing workspace registration happens immediately (no blocking modal), shows undo toast, and moves canvases/sessions into bottom 未分组
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-bio').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-delete').props.onClick()
   await s.flush()
-  findOne(s.tree(), n => 'data-td-workspace-delete-confirm' in n.props).props.onClick()
-  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog']), null, 'remove workspace must not open a blocking confirm dialog')
   assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-bio' }])
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-undo' in n.props), 'remove workspace toast must expose Undo action')
   assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-group'] === 'ws-bio'), null)
   const ungroupedAfterDelete = findOne(s.tree(), n => 'data-td-ungrouped-group' in n.props)
   assert.ok(ungroupedAfterDelete, 'bottom Ungrouped group must remain visible')
@@ -823,7 +827,7 @@ test('legacy unbound canvases land in bottom 未分组 group, workspace header c
   assert.equal(findOne(emptyS.tree(), n => 'data-td-subgroup-heading' in n.props), null, 'empty workspace must omit subgroup headings and empty rows')
 })
 
-test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary confirmations use native <dialog>.showModal() with glossary-clean copy', async t => {
+test('floating row ⋯ menus flip upward near viewport bottom, boundary confirmations use native <dialog>.showModal() with glossary-clean copy, and remove workspace unregisters immediately with undo toast (ADR-0043 #324)', async t => {
   const now = Date.now()
   const bottomTriggerRect = { left: 232, right: 260, top: 710, bottom: 740, width: 28, height: 30 }
   const dialogBoxRect = { left: 430, right: 850, top: 260, bottom: 440, width: 420, height: 180 }
@@ -950,36 +954,34 @@ test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary
   const canvasNoteText = textOf(findOne(s.tree(), n => 'data-td-canvas-note' in n.props))
   assert.equal(/本地证据投影|\bdsh\b|registry/i.test(canvasNoteText), false, 'post-delete canvas note must eliminate legacy jargon')
 
-  // 4. Remove workspace confirmation uses native <dialog>.showModal(), glossary copy, and outside backdrop press+release cancels
+  // 4. Remove workspace immediately unregisters without modal and shows an Undo toast in zh & en that restores path + title
+  s.calls.length = 0
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-delete').props.onClick()
   await s.flush()
-  const wsDialog = findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1')
-  assert.ok(wsDialog && wsDialog.tag === 'dialog', 'remove workspace confirmation must be a native <dialog>')
-  assert.equal(wsDialog.open, true)
-  const wsDialogText = textOf(wsDialog)
-  assert.match(wsDialogText, /不会删除本地目录、文件、画布或历史会话/)
-  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(wsDialogText), false)
-  assert.equal(findOne(wsDialog, n => 'data-td-workspace-delete-cancel' in n.props).props.autoFocus, true)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1'), null, 'remove workspace must skip modal confirmation')
+  assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-1' }])
+  const removeBanner = findOne(s.tree(), n => 'data-td-workspace-note' in n.props)
+  assert.ok(removeBanner && removeBanner.props.role === 'status')
+  assert.match(textOf(removeBanner), /撤销/)
+  const undoBtn = findOne(removeBanner, n => 'data-td-workspace-undo' in n.props)
+  assert.ok(undoBtn, 'remove workspace banner must render Undo button')
 
-  // English localization check for remove workspace modal
+  // English localization check for undo toast
   s.setLocale('en')
-  const wsDialogEn = findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1')
-  const wsDialogTextEn = textOf(wsDialogEn)
-  assert.match(wsDialogTextEn, /Remove workspace\?/)
-  assert.match(wsDialogTextEn, /Local folders, files, canvases, and session history are preserved under Ungrouped/)
-  assert.equal(textOf(findOne(wsDialogEn, n => 'data-td-workspace-delete-cancel' in n.props)), 'Cancel')
-  assert.equal(textOf(findOne(wsDialogEn, n => 'data-td-workspace-delete-confirm' in n.props)), 'Remove workspace')
-  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(wsDialogTextEn), false)
+  const undoBtnEn = findOne(s.tree(), n => 'data-td-workspace-undo' in n.props)
+  assert.equal(textOf(undoBtnEn), 'Undo')
   s.setLocale('zh')
 
-  // Backdrop click (press + release outside dialog box) dismisses cleanly
-  const wsDialogCurrent = findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1')
-  wsDialogCurrent.props.onPointerDown?.({ target: wsDialogCurrent, clientX: 16, clientY: 16 })
-  wsDialogCurrent.props.onPointerUp?.({ target: wsDialogCurrent, clientX: 16, clientY: 16 })
+  // Clicking Undo re-registers the removed workspace with its original path and title
+  findOne(s.tree(), n => 'data-td-workspace-undo' in n.props).props.onClick()
   await s.flush()
-  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1'), null)
+  const createCall = s.calls.find(c => c.kind === 'createWorkspace')
+  assert.ok(createCall && createCall.input?.path === '/tmp/ws-1', 'Undo must re-register original workspace path')
+  const restoredGroup = findOne(s.tree(), n => n.props?.['data-td-workspace-group'] && textOf(n).includes('实验工作区'))
+  assert.ok(restoredGroup, 'Undo must restore original workspace title')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-undo' in n.props), null, 'Undo button clears after restoring')
 
   // 5. CSS contracts: floating row menu has no grid-column: 1 / -1; native dialog scopes display to [open] and enforces scroll containment; no unmodal .dsh-td-ws-dialog
   assert.equal(/\.dsh-td-ws-menu\s*\{[^}]*grid-column/i.test(clientCssText), false, 'row menu must not expand in-flow with grid-column')

@@ -1012,7 +1012,17 @@ export function createModelConnectionComponents({
       setBusy(true)
       try {
         const running = await controller.checkRunningAccountTasks()
-        setSignOutPrompt(running ? 'running' : 'idle')
+        if (!running) {
+          const res = await controller.signOutDeepSeek()
+          setSignOutPrompt(null)
+          if (res?.ok !== false) {
+            onClose?.()
+          } else {
+            setErrorMsg(res.errorDetail || translate('mcDsErrGeneric'))
+          }
+          return
+        }
+        setSignOutPrompt('running')
       } finally {
         setBusy(false)
       }
@@ -1021,9 +1031,13 @@ export function createModelConnectionComponents({
     const confirmDeepSeekSignOut = async () => {
       setBusy(true)
       try {
-        await controller.signOutDeepSeek()
+        const res = await controller.signOutDeepSeek()
         setSignOutPrompt(null)
-        onClose?.()
+        if (res?.ok !== false) {
+          onClose?.()
+        } else {
+          setErrorMsg(res.errorDetail || translate('mcDsErrGeneric'))
+        }
       } finally {
         setBusy(false)
       }
@@ -1511,7 +1525,7 @@ export function createModelConnectionComponents({
                 ? h(
                   'div',
                   { className: 'dsh-td-mc-confirm', 'data-phytory-mc-ds-signout-confirm': '' },
-                  h('span', null, translate(signOutPrompt === 'running' ? 'mcDsSignOutRunning' : 'mcDsSignOutConfirm')),
+                  h('span', null, translate('mcDsSignOutRunning')),
                   h(
                     'div',
                     { className: 'dsh-td-mc-foot-right' },

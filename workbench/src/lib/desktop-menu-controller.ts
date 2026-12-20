@@ -243,7 +243,6 @@ export function createDesktopMenuController(
           },
           locale: state.locale,
           env,
-          requestConfirm: (confirmOptions) => store.getState().requestConfirm(confirmOptions),
         });
         store.getState().notify(result.toast.kind, result.toast.message);
         return result.ok;
