@@ -41,7 +41,6 @@ export const DESKTOP_PROFILE_BUNDLES = Object.freeze([
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
 ]);
-export const VOICE_INPUT_PROFILE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
 export const CUA_LOCKED_PROVIDER_IDS = Object.freeze(['cua-macos', 'cua-windows']);
 export const CUA_DEFAULT_AGENT_PRESET = 'ptc';
 export const PHYTORY_CUA_MACOS_APP_NAME = 'Phytory Computer Use.app';
@@ -54,6 +53,7 @@ export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'desktop-product-telemetry',
   'product-analytics',
   'experimental-inspector',
+  'ui-voice-input',
 ]);
 export const HMR_PLUGIN_IDS = Object.freeze(['hmr', 'client-hmr']);
 export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
@@ -250,6 +250,11 @@ export function buildDshRuntimeOverlay({
   const resolvedVoiceAsrProvider = ALLOWED_VOICE_ASR_PROVIDERS.has(voiceAsrProvider) ? voiceAsrProvider : null;
   const resolvedVoiceModelDir = resolveAbsolutePath(voiceModelDirectory);
   const resolvedVoiceVadPath = resolveAbsolutePath(voiceVadModelPath);
+  const speechDataRoot = resolvedDshHomeDir
+    ? join(resolvedDshHomeDir, 'speech-to-text', 'sensevoice')
+    : (resolvedStateDir && isAbsolute(resolvedStateDir)
+        ? join(resolve(resolvedStateDir), 'speech-to-text', 'sensevoice')
+        : null);
   const resolvedDshNodeModulesDir = resolveNonEmptyString(dshNodeModulesDir);
   const resolvedPythonBin =
     resolveNonEmptyString(pythonBin)
@@ -294,6 +299,7 @@ export function buildDshRuntimeOverlay({
       maxBytes: resolvedTimelineMaxBytes,
     },
     ...(resolvedVoiceAsrProvider ? { voiceAsrProvider: resolvedVoiceAsrProvider } : {}),
+    ...(speechDataRoot ? { voiceDataRoot: speechDataRoot } : {}),
     ...(resolvedVoiceModelDir ? { voiceModelDirectory: resolvedVoiceModelDir } : {}),
     ...(resolvedVoiceVadPath ? { voiceVadModelPath: resolvedVoiceVadPath } : {}),
   };
@@ -314,6 +320,29 @@ export function buildDshRuntimeOverlay({
         config: {
           dshNodeModulesDir: resolvedDshNodeModulesDir || '',
         },
+      },
+      {
+        id: 'speech-to-text',
+        name: '@deepseek-ai/dsh-experimental-speech-to-text',
+        config: {
+          defaultProvider: resolvedVoiceAsrProvider ?? 'auto',
+          autoOrder: [...VOICE_DEFAULT_AUTO_ORDER],
+        },
+      },
+      ...(speechDataRoot
+        ? [{
+            id: 'speech-to-text-sensevoice',
+            name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice',
+            config: {
+              dataRoot: speechDataRoot,
+              ...(resolvedVoiceModelDir ? { modelDirectory: resolvedVoiceModelDir } : {}),
+              ...(resolvedVoiceVadPath ? { vadModelPath: resolvedVoiceVadPath } : {}),
+            },
+          }]
+        : []),
+      {
+        id: 'speech-to-text-deepseek',
+        name: '@deepseek-ai/dsh-speech-to-text-deepseek',
       },
       {
         id: 'thoughtdag',
@@ -352,28 +381,6 @@ export function buildDshRuntimeOverlay({
           : {}),
       },
     });
-  }
-
-  if (effectiveVoiceListeningEnabled) {
-    if (resolvedVoiceAsrProvider) {
-      overlay.push({
-        id: 'speech-to-text',
-        config: {
-          defaultProvider: resolvedVoiceAsrProvider,
-          autoOrder: [...VOICE_DEFAULT_AUTO_ORDER],
-        },
-      });
-    }
-    if (resolvedDshHomeDir && (resolvedVoiceModelDir || resolvedVoiceVadPath)) {
-      overlay.push({
-        id: 'speech-to-text-sensevoice',
-        config: {
-          dataRoot: join(resolvedDshHomeDir, 'speech-to-text', 'sensevoice'),
-          ...(resolvedVoiceModelDir ? { modelDirectory: resolvedVoiceModelDir } : {}),
-          ...(resolvedVoiceVadPath ? { vadModelPath: resolvedVoiceVadPath } : {}),
-        },
-      });
-    }
   }
 
   return overlay;
@@ -415,10 +422,7 @@ export async function writeDesktopRuntimeConfig({
   const resolvedHome = resolve(dshHomeDir.trim());
   const profileDir = join(resolvedHome, 'desktop-profile');
   const overlayFile = join(resolvedHome, 'runtime-overlay.json');
-  const effectiveVoiceListeningEnabled = Boolean(voiceListeningEnabled);
-  const profileBundles = effectiveVoiceListeningEnabled
-    ? [...DESKTOP_PROFILE_BUNDLES, VOICE_INPUT_PROFILE_BUNDLE]
-    : [...DESKTOP_PROFILE_BUNDLES];
+  const profileBundles = [...DESKTOP_PROFILE_BUNDLES];
 
   await atomicWriteJsonFile({
     filePath: join(profileDir, 'package.json'),

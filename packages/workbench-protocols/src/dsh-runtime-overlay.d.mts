@@ -12,7 +12,6 @@ export declare const DEFAULT_MOUNT_PREFIX: '/thoughtdag';
 export declare const DEFAULT_TRUSTED_HOSTS: readonly string[];
 export declare const DEFAULT_PYTHON_ARGS: readonly string[];
 export declare const DESKTOP_PROFILE_BUNDLES: readonly string[];
-export declare const VOICE_INPUT_PROFILE_BUNDLE: '@deepseek-ai/dsh-experimental-voice-input-bundle';
 export declare const CUA_LOCKED_PROVIDER_IDS: readonly ('cua-macos' | 'cua-windows')[];
 export declare const CUA_DEFAULT_AGENT_PRESET: 'ptc';
 export declare const PHYTORY_CUA_MACOS_APP_NAME: 'Phytory Computer Use.app';

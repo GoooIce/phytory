@@ -95,7 +95,7 @@ export function PerceptionControlPopover({
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
 
   const { capabilities, hasCapabilitiesBridge, saving } = capSlice;
-  const { prefs, effective, restartRequired } = capabilities;
+  const { prefs, effective } = capabilities;
 
   const activeRunningCuaApps = cuaSnap.activeApps.filter((app) => app.status === 'running');
   const pendingCuaApprovals = cuaSnap.pendingApprovals;
@@ -483,14 +483,6 @@ export function PerceptionControlPopover({
           </div>
         </div>
       </div>
-
-      {restartRequired ? (
-        <div className="wb-perception-notice is-warn" role="status">
-          {isEn
-            ? 'Restart backend engine to mount/unmount the Live Voice runtime plugin.'
-            : '重启后台引擎后按新开关装配或卸载实时语音插件。'}
-        </div>
-      ) : null}
 
       <div className="wb-perception-footer">
         <button

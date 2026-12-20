@@ -9,7 +9,7 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { VOICE_INPUT_PROFILE_BUNDLE } from '../../../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
+import { DESKTOP_PROFILE_BUNDLES } from '../../../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { saveDesktopPrefs } from '../src/desktop-prefs.mjs';
 import { startDesktopApp } from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
@@ -355,10 +355,21 @@ test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no l
     },
   });
 
-  // 1. Runtime overlay + desktop profile honor persisted prefs and keep blockSystemInput: true
+  // 1. Runtime overlay + desktop profile honor persisted prefs, keep bundles static (never mount ui-voice-input),
+  // configure native non-UI speech plugins, and keep blockSystemInput: true
   const profilePkg = JSON.parse(await readFile(join(h.dirs.dshHomeDir, 'desktop-profile', 'package.json'), 'utf8'));
-  assert.equal(profilePkg.dsh.profile.bundles.includes(VOICE_INPUT_PROFILE_BUNDLE), true);
+  assert.deepEqual(profilePkg.dsh.profile.bundles, DESKTOP_PROFILE_BUNDLES);
+  assert.equal(profilePkg.dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-voice-input-bundle'), false);
   const overlay = JSON.parse(await readFile(join(h.dirs.dshHomeDir, 'runtime-overlay.json'), 'utf8'));
+  assert.ok(overlay.some((p) => p.id === 'ui-voice-input' && p.disabled === true));
+  const inserted = overlay.find((p) => Array.isArray(p.insert))?.insert ?? [];
+  assert.ok(inserted.some((p) => p.id === 'speech-to-text'));
+  assert.deepEqual(
+    inserted.find((p) => p.id === 'speech-to-text-sensevoice')?.config,
+    { dataRoot: join(h.dirs.dshHomeDir, 'speech-to-text', 'sensevoice') },
+  );
+  assert.ok(inserted.some((p) => p.id === 'speech-to-text-deepseek'));
+  assert.equal(inserted.some((p) => p.id === 'ui-voice-input'), false);
   const uiCua = overlay.find((p) => p.id === 'ui-cua');
   const cuaMac = overlay.find((p) => p.id === 'cua-macos');
   const cuaWin = overlay.find((p) => p.id === 'cua-windows');
@@ -369,9 +380,10 @@ test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no l
   assert.equal(cuaWin.config.offerSkill, true);
   assert.equal(cuaWin.config.blockSystemInput, true);
 
-  // 2. Effective capabilities no longer expose safeMode and reflect persisted opt-in prefs
+  // 2. Effective capabilities no longer expose safeMode or restartRequired and reflect persisted opt-in prefs
   const snap = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET)(h.appSenderEvent());
   assert.equal('safeMode' in snap, false);
+  assert.equal('restartRequired' in snap, false);
   assert.equal(snap.effective.voiceListeningEnabled, true);
   assert.equal(snap.effective.timelineMemoryEnabled, true);
   assert.equal(snap.effective.cuaEnabled, true);

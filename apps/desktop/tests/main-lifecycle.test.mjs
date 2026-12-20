@@ -1540,16 +1540,16 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   assert.equal(updated.effective.blockSystemInput, true);
   assert.equal(updated.blockSystemInput, true);
   assert.equal('blockSystemInput' in updated.prefs, false);
-  assert.equal(updated.restartRequired, true);
+  assert.equal('restartRequired' in updated, false);
 
-  // Toggling CUA alone hot-updates via dsh-cua volatile() and NEVER sets restartRequired
+  // Toggling CUA alone hot-updates via dsh-cua volatile() and exposes no restartRequired field
   const cuaFixture = await electronShellFixture(t, { platform: 'darwin' });
   await cuaFixture.start();
   const cuaEnabledSnap = await cuaFixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
     cuaEnabled: true,
   });
   assert.equal(cuaEnabledSnap.effective.cuaEnabled, true);
-  assert.equal(cuaEnabledSnap.restartRequired, false);
+  assert.equal('restartRequired' in cuaEnabledSnap, false);
   assert.equal(cuaEnabledSnap.blockSystemInput, true);
 
   // 1. All 4 conditions satisfied -> ALLOW pure audio
@@ -1747,7 +1747,7 @@ test('timelineMemory capability updates and pauseAll hot-sync /thoughtdag/api/ti
     timelineMaxBytes: 512 * 1024 * 1024,
   });
   assert.equal(enabled.effective.timelineMemoryEnabled, true);
-  assert.equal(enabled.restartRequired, false);
+  assert.equal('restartRequired' in enabled, false);
   assert.equal(hostPosts.length, 1);
   assert.deepEqual(hostPosts[0].body, {
     enabled: true,

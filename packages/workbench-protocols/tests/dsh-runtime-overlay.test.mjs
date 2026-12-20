@@ -53,6 +53,7 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, and python
     'desktop-product-telemetry',
     'product-analytics',
     'experimental-inspector',
+    'ui-voice-input',
   ]);
   assert.deepEqual(PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS, [
     'deepseek-account',
@@ -265,6 +266,27 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
     id: 'cua-windows',
     config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
+  assert.ok(disabledIdsOf(defaultOut.overlay).includes('ui-voice-input'));
+  assert.equal(findInserted(defaultOut.overlay, 'ui-voice-input'), null);
+  assert.deepEqual(findInserted(defaultOut.overlay, 'speech-to-text'), {
+    id: 'speech-to-text',
+    name: '@deepseek-ai/dsh-experimental-speech-to-text',
+    config: {
+      defaultProvider: 'auto',
+      autoOrder: ['deepseek-asr', 'sensevoice-local'],
+    },
+  });
+  assert.deepEqual(findInserted(defaultOut.overlay, 'speech-to-text-sensevoice'), {
+    id: 'speech-to-text-sensevoice',
+    name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice',
+    config: {
+      dataRoot: join(root, 'default-home', 'speech-to-text', 'sensevoice'),
+    },
+  });
+  assert.deepEqual(findInserted(defaultOut.overlay, 'speech-to-text-deepseek'), {
+    id: 'speech-to-text-deepseek',
+    name: '@deepseek-ai/dsh-speech-to-text-deepseek',
+  });
   const defaultTd = findInserted(defaultOut.overlay, 'thoughtdag');
   assert.equal('experimentalDesktopCapabilitiesEnabled' in defaultTd.config, false);
   assert.deepEqual(defaultTd.config.desktopCapabilities, {
@@ -274,8 +296,10 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
     blockSystemInput: true,
   });
   assert.equal(defaultTd.config.timelineMemoryDir, join(root, 'timeline-memory'));
+  assert.equal(defaultTd.config.voiceDataRoot, join(root, 'default-home', 'speech-to-text', 'sensevoice'));
 
-  // 2. Opt-in CUA + Voice + Timeline: preserves agentPreset: 'ptc', mounts voice bundle, and STILL refuses any attempt to unlock blockSystemInput
+  // 2. Opt-in CUA + Voice + Timeline: keeps desktop-profile bundles static (never mounts voice-input-bundle / ui-voice-input),
+  // configures native non-UI speech plugins, preserves agentPreset: 'ptc', and refuses unlocking blockSystemInput
   const enabledOut = await writeDesktopRuntimeConfig({
     dshHomeDir: join(root, 'enabled-home'),
     repoRoot: REPO_ROOT,
@@ -300,10 +324,13 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
     pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
   });
   const enabledPkg = JSON.parse(await readFile(join(enabledOut.profileDir, 'package.json'), 'utf8'));
-  assert.deepEqual(enabledPkg.dsh.profile.bundles, [
-    ...DESKTOP_PROFILE_BUNDLES,
-    '@deepseek-ai/dsh-experimental-voice-input-bundle',
-  ]);
+  assert.deepEqual(enabledPkg.dsh.profile.bundles, DESKTOP_PROFILE_BUNDLES);
+  assert.equal(
+    enabledPkg.dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-voice-input-bundle'),
+    false,
+  );
+  assert.ok(disabledIdsOf(enabledOut.overlay).includes('ui-voice-input'));
+  assert.equal(findInserted(enabledOut.overlay, 'ui-voice-input'), null);
   assert.deepEqual(lastPatchForId(enabledOut.overlay, 'ui-cua'), {
     id: 'ui-cua',
     config: { enabled: true, blockSystemInput: true },
@@ -316,20 +343,26 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
     id: 'cua-windows',
     config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
-  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'speech-to-text'), {
+  assert.deepEqual(findInserted(enabledOut.overlay, 'speech-to-text'), {
     id: 'speech-to-text',
+    name: '@deepseek-ai/dsh-experimental-speech-to-text',
     config: {
       defaultProvider: 'sensevoice-local',
       autoOrder: ['deepseek-asr', 'sensevoice-local'],
     },
   });
-  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'speech-to-text-sensevoice'), {
+  assert.deepEqual(findInserted(enabledOut.overlay, 'speech-to-text-sensevoice'), {
     id: 'speech-to-text-sensevoice',
+    name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice',
     config: {
       dataRoot: join(root, 'enabled-home', 'speech-to-text', 'sensevoice'),
       modelDirectory: join(root, 'offline-models', 'sensevoice'),
       vadModelPath: join(root, 'offline-models', 'silero_vad.onnx'),
     },
+  });
+  assert.deepEqual(findInserted(enabledOut.overlay, 'speech-to-text-deepseek'), {
+    id: 'speech-to-text-deepseek',
+    name: '@deepseek-ai/dsh-speech-to-text-deepseek',
   });
   const enabledTd = findInserted(enabledOut.overlay, 'thoughtdag');
   assert.deepEqual(enabledTd.config.desktopCapabilities, {

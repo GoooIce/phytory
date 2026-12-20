@@ -67,7 +67,7 @@ export function DesktopCapabilitiesSection({
 
   const isEn = locale === 'en';
   const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
-  const { prefs, effective, restartRequired } = capabilities;
+  const { prefs, effective } = capabilities;
 
   useEffect(() => {
     setShortcutDraft(prefs.screenInkShortcut ?? '');
@@ -639,14 +639,6 @@ export function DesktopCapabilitiesSection({
             : '白名单应用内采集的窗口文本、稀疏关键帧与屏幕标注快照采用默认放行读取，检索时会直接进入当前执行通道的模型上下文，并全程写入确定性实读回执供核查；所有外部写操作、脚本执行与受控桌面操控授权继续保持既有运行时宿主审批不变。'}
         </p>
       </div>
-
-      {restartRequired ? (
-        <div className="wb-index-warning" role="status" data-desktop-cap-restart-notice="">
-          {isEn
-            ? 'Preference saved. Restart the backend engine to mount or unmount the Live Voice runtime plugin.'
-            : '设置已持久化保存；重启后台引擎后将按新开关装配或卸载实时语音插件。'}
-        </div>
-      ) : null}
 
       {hasCapabilitiesBridge && anyActive ? (
         <div className="wb-settings-actions">
