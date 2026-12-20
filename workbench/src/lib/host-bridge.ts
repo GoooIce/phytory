@@ -201,7 +201,6 @@ export interface CanvasHostObserver {
       reasoningEffort?: string;
       skipPresetCheck?: boolean;
       attachments?: readonly HostPromptImageAttachment[];
-      skipSnapshotPolicyCheck?: boolean;
     }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
   answerApproval(key: string, callId: string, decision: 'allowed-once' | 'rejected'): Promise<void>;
   answerQuestion?(key: string, callId: string, answers: ResearchQuestionAnswer[]): Promise<void>;

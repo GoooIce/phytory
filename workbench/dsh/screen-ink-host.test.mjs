@@ -108,6 +108,9 @@ function createFakeDshHostCtx() {
     tools,
     callRoute,
     callFetchRoute,
+    hasFetchRoute(apiPath) {
+      return fetchHandlers.has(apiPath)
+    },
     dispose() {
       for (const d of effectDisposers.reverse()) d()
     },
@@ -238,58 +241,25 @@ test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on expe
   fake.dispose()
 })
 
-test('POST /thoughtdag/api/screen-ink/snapshot/authorize enforces ADR-0041 ReadPolicyHook (default allow, custom deny blocks)', async () => {
-  // Default allow-first
-  const allowHost = createFakeDshHostCtx()
-  registerScreenInkHost(allowHost.ctx, {})
-  const allowed = await allowHost.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
-    snapshotId: 'ink-allow-1',
-    sessionId: 'sess-1',
-    apps: ['Zotero'],
-  })
-  assert.equal(allowed.status, 200)
-  assert.equal(allowed.json.ok, true)
-  assert.equal(allowed.json.allowed, true)
-  assert.equal(allowed.json.decision, 'allow')
-  // Dual-transport parity: connection.fetch route at /api/screen-ink/snapshot/authorize
-  const allowedFetch = await allowHost.callFetchRoute('POST', '/api/screen-ink/snapshot/authorize', {
-    snapshotId: 'ink-allow-2',
-    sessionId: 'sess-1',
-    apps: ['Zotero'],
-  })
-  assert.equal(allowedFetch.status, 200)
-  assert.equal(allowedFetch.json.allowed, true)
-  allowHost.dispose()
+test('POST /thoughtdag/api/screen-ink/snapshot/authorize is retired while /state, /config, /clear remain mounted (ADR-0043)', async () => {
+  const host = createFakeDshHostCtx()
+  registerScreenInkHost(host.ctx, {})
 
-  // Custom denying hook blocks attachment with HTTP 403
-  const seenContexts = []
-  const denyHost = createFakeDshHostCtx()
-  registerScreenInkHost(denyHost.ctx, {
-    readPolicyHook: {
-      evaluate(context) {
-        seenContexts.push(context)
-        return { decision: 'deny', reason: 'blocked_by_enterprise_policy', policyId: 'pol-403' }
-      },
-    },
+  const stateRes = await host.callRoute('GET', `${SCREEN_INK_API_BASE_PATH}/state`)
+  assert.equal(stateRes.status, 200)
+  assert.equal(stateRes.json.enabled, false)
+
+  const removedWeb = await host.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
+    snapshotId: 'ink-removed-1',
+    sessionId: 'sess-1',
+    apps: ['Zotero'],
   })
-  const denied = await denyHost.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
-    snapshotId: 'ink-deny-1',
-    sessionId: 'sess-2',
-    apps: ['Preview'],
-    strokeCount: 3,
-  })
-  assert.equal(denied.status, 403)
-  assert.equal(denied.json.ok, false)
-  assert.equal(denied.json.allowed, false)
-  assert.equal(denied.json.decision, 'deny')
-  assert.equal(denied.json.reason, 'blocked_by_enterprise_policy')
-  assert.equal(seenContexts.length, 1)
-  assert.equal(seenContexts[0].sourceKind, 'screen-ink-snapshot')
-  assert.equal(seenContexts[0].strokeCount, 3)
-  denyHost.dispose()
+  assert.equal(removedWeb.status, 404)
+  assert.equal(host.hasFetchRoute('/api/screen-ink/snapshot/authorize'), false)
+  host.dispose()
 })
 
-test('host-bridge observer.submit uploads Screen Ink composite image via dsh-client-file-upload and emits PromptContentPart + receipt metadata', async () => {
+test('host-bridge observer.submit uploads Screen Ink composite image directly via dsh-client-file-upload with zero /snapshot/authorize requests', async () => {
   const sessionId = 'sess-ink-1'
   const beginCalls = []
   const promptCalls = []
@@ -344,10 +314,7 @@ test('host-bridge observer.submit uploads Screen Ink composite image via dsh-cli
     getFileUpload: () => fakeFileUpload,
     fetchImpl: async (url, init) => {
       fetchCalls.push({ url: String(url), method: init?.method })
-      if (String(url).includes('/thoughtdag/api/screen-ink/snapshot/authorize')) {
-        return new Response(JSON.stringify({ ok: true, allowed: true, decision: 'allow' }), { status: 200 })
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response(JSON.stringify({ ok: false, error: 'unexpected_fetch' }), { status: 500 })
     },
     tWorkbench: (k) => k,
   })
@@ -377,6 +344,7 @@ test('host-bridge observer.submit uploads Screen Ink composite image via dsh-cli
   )
 
   assert.equal(res.accepted, true)
+  assert.equal(fetchCalls.length, 0, 'direct Screen Ink upload must not call /snapshot/authorize or extra HTTP roundtrips')
   assert.equal(uploadCalls.length, 1)
   assert.equal(uploadCalls[0].sid, sessionId)
   assert.equal(uploadCalls[0].mediaType, 'image/png')
@@ -402,114 +370,5 @@ test('host-bridge observer.submit uploads Screen Ink composite image via dsh-cli
   ])
   assert.deepEqual(promptCalls[0].parts[1], { type: 'file', receiptId: 'rcpt-img-001' })
 
-  // Policy denial blocks submission cleanly before upload or prompt
-  const deniedBridge = createHostBridge({
-    sessions: {
-      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
-      refresh: async () => {},
-      retain: () => ({ ready: Promise.resolve({ session, eventSource: null }), release() {} }),
-    },
-    uiSession: {},
-    uiWorkspace: {},
-    workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
-    layout: {},
-    locale: { getSnapshot: () => ({ active: 'zh-CN' }), bind: () => (k) => k },
-    getFileUpload: () => fakeFileUpload,
-    fetchImpl: async (url) => {
-      if (String(url).includes('/thoughtdag/api/screen-ink/snapshot/authorize')) {
-        return new Response(
-          JSON.stringify({ ok: false, allowed: false, decision: 'deny', reason: 'policy_denied_snapshot' }),
-          { status: 403 },
-        )
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 })
-    },
-    tWorkbench: (k) => k,
-  })
-
-  const deniedObs = await deniedBridge.canvasExecution.observe(sessionId, () => {})
-  await assert.rejects(
-    () => deniedObs.submit('提问', async () => {}, undefined, [], {
-      skipPresetCheck: true,
-      attachments: [
-        {
-          kind: 'screen-ink-snapshot',
-          snapshotId: 'ink-snap-denied',
-          mediaType: 'image/png',
-          dataBase64: pngBytes.toString('base64'),
-        },
-      ],
-    }),
-    /policy_denied_snapshot/,
-  )
-  assert.equal(uploadCalls.length, 1, 'denied snapshot must not upload image')
-
   observer.release()
-  deniedObs.release()
-})
-
-test('host-bridge /snapshot/authorize fails closed on HTTP 500/503, decision: ask, or non-true allowed while preserving 404 backwards-compat', async () => {
-  const sessionId = 'sess-ink-fc'
-  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
-  const makeBridgeWithAuthResp = (authResp) => {
-    let promptCount = 0
-    const session = {
-      getSnapshot: () => ({ openState: 'open', running: false, removed: false, openError: null }),
-      subscribe: () => () => {},
-      projections: { faceOf: () => ({ getSnapshot: () => 'standard' }) },
-      beginSubmission: () => ({ requestId: 'req-fc', abandon() {} }),
-      prompt: async () => { promptCount += 1; return { ok: true } },
-    }
-    const bridge = createHostBridge({
-      sessions: {
-        list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
-        refresh: async () => {},
-        retain: () => ({ ready: Promise.resolve({ session, eventSource: null }), release() {} }),
-      },
-      uiSession: {},
-      uiWorkspace: {},
-      workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
-      layout: {},
-      locale: { getSnapshot: () => ({ active: 'zh-CN' }), bind: () => (k) => k },
-      fetchImpl: async (url) => {
-        if (String(url).includes('/thoughtdag/api/screen-ink/snapshot/authorize')) {
-          return authResp
-        }
-        return new Response(JSON.stringify({ ok: true }), { status: 200 })
-      },
-      tWorkbench: (k) => k,
-    })
-    return { bridge, getPromptCount: () => promptCount }
-  }
-
-  for (const [label, resp] of [
-    ['500 server error', new Response('Internal Error', { status: 500 })],
-    ['503 unavailable', new Response(JSON.stringify({ error: 'busy' }), { status: 503 })],
-    ['200 ask decision', new Response(JSON.stringify({ ok: true, decision: 'ask', reason: 'requires_approval' }), { status: 200 })],
-    ['200 missing allowed:true', new Response(JSON.stringify({ ok: true }), { status: 200 })],
-  ]) {
-    const { bridge, getPromptCount } = makeBridgeWithAuthResp(resp)
-    const obs = await bridge.canvasExecution.observe(sessionId, () => {})
-    await assert.rejects(
-      () => obs.submit('check', async () => {}, undefined, [], {
-        skipPresetCheck: true,
-        attachments: [{ kind: 'screen-ink-snapshot', snapshotId: 'ink-fc-1', mediaType: 'image/png', dataBase64: pngBytes.toString('base64') }],
-      }),
-      /ReadPolicyHook|blocked/i,
-      `expected fail-closed on ${label}`,
-    )
-    assert.equal(getPromptCount(), 0, `${label} must not submit prompt`)
-    obs.release()
-  }
-
-  // 404 backwards-compat still passes
-  const compat = makeBridgeWithAuthResp(new Response('Not Found', { status: 404 }))
-  const obs404 = await compat.bridge.canvasExecution.observe(sessionId, () => {})
-  const res404 = await obs404.submit('check', async () => {}, undefined, [], {
-    skipPresetCheck: true,
-    attachments: [{ kind: 'screen-ink-snapshot', snapshotId: 'ink-fc-404', mediaType: 'image/png', dataBase64: pngBytes.toString('base64') }],
-  })
-  assert.equal(res404.accepted, true)
-  assert.equal(compat.getPromptCount(), 1)
-  obs404.release()
 })

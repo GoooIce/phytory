@@ -289,10 +289,6 @@
     @apply min-w-0 truncate;
   }
 
-  .wb-canvas-title-lock {
-    @apply inline-flex shrink-0 items-center text-ink-faint;
-  }
-
   .wb-canvas-title-menu-trigger {
     @apply inline-flex h-full w-6 shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-control)] border-0 border-l border-line/70 bg-transparent text-ink-faint transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
@@ -315,10 +311,6 @@
 
   .wb-canvas-title-menu {
     @apply min-w-[212px];
-  }
-
-  .wb-canvas-title-menu-status {
-    @apply flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-ink-muted;
   }
 
   .wb-workspace-chip-wrap {
@@ -3006,10 +2998,6 @@
 
   .wb-node-head-title.is-editable {
     @apply cursor-text rounded-[4px] px-1 -mx-1 transition-colors duration-150 hover:bg-wash/80;
-  }
-
-  .wb-node-title-lock {
-    @apply inline-flex shrink-0 items-center text-ink-faint;
   }
 
   .wb-node-title-input {

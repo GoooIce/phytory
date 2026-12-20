@@ -78,7 +78,6 @@ export interface NodeActionCapabilities {
   // Dual-layer semantic titling & display aliases (ADR-0013, require canMutateNode)
   readonly canEditThoughtTitle: boolean;
   readonly canRegenerateNodeTitle: boolean;
-  readonly canUnlockNodeTitle: boolean;
   readonly canEditDisplayAlias: boolean;
   readonly canEditFrameTitle: boolean;
   readonly canSuggestFrameTitle: boolean;
@@ -308,7 +307,6 @@ export function resolveNodeActionCapabilities(
     // Dual-layer semantic titling & display aliases (ADR-0013)
     canEditThoughtTitle: canMutateNode && isFreeThought,
     canRegenerateNodeTitle: canMutateNode && isFreeThought,
-    canUnlockNodeTitle: canMutateNode && isFreeThought && data.titleLocked === true,
     canEditDisplayAlias: canMutateNode && isAliasableNode,
     canEditFrameTitle: canMutateNode && isFreeFrame,
     canSuggestFrameTitle: canMutateNode && isFreeFrame,

@@ -7,7 +7,6 @@
  */
 
 import {
-  SCREEN_INK_API_BASE_PATH,
   SCREEN_INK_ATTACHMENT_KIND,
   buildScreenInkAttachmentFilename,
   buildScreenInkMetadataMarker,
@@ -863,35 +862,6 @@ export function createHostBridge(adapter = {}) {
               const fileName = isScreenInk && snapshotId
                 ? buildScreenInkAttachmentFilename(snapshotId, mediaType)
                 : (typeof att.name === 'string' && att.name.trim() ? att.name.trim() : 'attachment.png')
-
-              if (isScreenInk && snapshotId && typeof fetchImpl === 'function' && options?.skipSnapshotPolicyCheck !== true) {
-                const authRes = await fetchImpl(`${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({
-                    snapshotId,
-                    sessionId,
-                    ...(typeof att.source === 'string' ? { source: att.source } : {}),
-                    ...(Array.isArray(att.apps) ? { apps: att.apps } : {}),
-                    ...(typeof att.displayId === 'string' ? { displayId: att.displayId } : {}),
-                    ...(typeof att.capturedAt === 'string' ? { capturedAt: att.capturedAt } : {}),
-                    ...(typeof att.strokeCount === 'number' ? { strokeCount: att.strokeCount } : {}),
-                  }),
-                })
-                if (!authRes) {
-                  throw new Error('Screen Ink snapshot blocked by ReadPolicyHook (no_response)')
-                }
-                if (authRes.status !== 404) {
-                  let authJson = null
-                  try { authJson = await authRes.json() } catch { authJson = null }
-                  if (!authRes.ok || authJson?.allowed !== true) {
-                    const reason = authJson?.reason
-                      || (typeof authJson?.decision === 'string' && authJson.decision !== 'allow' ? authJson.decision : null)
-                      || `http_${authRes.status || 0}`
-                    throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`)
-                  }
-                }
-              }
 
               const bytes = att.bytes instanceof Uint8Array
                 ? att.bytes

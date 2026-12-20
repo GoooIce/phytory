@@ -884,7 +884,6 @@ export function createSidebarShellComponents({
       renderSlot,
       renderFactorySlot,
       projects: projectBridge,
-      openSession: openHostSession,
       currentSession: readCurrentSession,
       isWorkbenchActive = true,
     } = props
@@ -1622,10 +1621,6 @@ export function createSidebarShellComponents({
         },
         !canReference || associations.status !== 'ready' || busyId === session.id,
       ),
-      menuItem('open-in-host', tWorkbench('openInHostSession'), () => {
-        closeAllMenus()
-        try { openHostSession?.(session.id) } catch (error) { setSessionError(describeError(error)) }
-      }, busyId === session.id),
       isArchived ? null : h('hr', { key: 'sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
       isArchived ? null : menuItem('archive', tWorkbench('actionArchive'), () => { closeAllMenus(); void archiveSession(session) }, busyId === session.id),
       menuItem('copy', tWorkbench('actionCopySessionId'), () => { closeAllMenus(); void copySessionId(session) }, false),
@@ -1700,14 +1695,6 @@ export function createSidebarShellComponents({
         setCanvasRenameBusy(false)
       }
     }
-    const unlockCanvasTitle = async (canvas) => {
-      try {
-        await callBridge('unlockProjectTitle', canvas.id)
-        setCanvasNote({ kind: 'ok', text: tWorkbench('canvasTitleUnlockedOk') })
-      } catch (error) {
-        setCanvasNote({ kind: 'error', text: formatText('canvasTitleUnlockFailed', { error: describeError(error) }) })
-      }
-    }
     const regenerateCanvasTitle = async (canvas) => {
       try {
         const fn = bridgeApi?.regenerateProjectTitle
@@ -1758,7 +1745,6 @@ export function createSidebarShellComponents({
           setCanvasNote({ kind: 'error', text: formatText('canvasSwitchFailed', { error: describeError(error) }) })
         })
       }
-      const isTitleLocked = canvas.titleLocked === true
       const isCanvasActive = isWorkbenchActive
         && workbenchMode.route === 'canvas'
         && !isArchived
@@ -1770,7 +1756,6 @@ export function createSidebarShellComponents({
           key: menuKey,
           className: 'dsh-td-ws-item',
           'data-td-canvas-item': canvas.id,
-          'data-td-canvas-locked': isTitleLocked ? 'true' : 'false',
           'data-td-canvas-title-source': canvas.titleSource ?? '',
           'data-td-canvas-workspace': canvas.workspaceId ?? '',
         },
@@ -1818,7 +1803,7 @@ export function createSidebarShellComponents({
             {
               type: 'button',
               className: 'dsh-td-ws-row' + (isCanvasActive ? ' is-active' : ''),
-              title: isTitleLocked ? formatText('canvasTitleLockedTooltip', { name: canvas.name }) : canvas.name,
+              title: canvas.name,
               'aria-current': isCanvasActive ? 'true' : undefined,
               'data-td-project': isArchived ? undefined : canvas.id,
               'data-td-canvas-archived': isArchived ? canvas.id : undefined,
@@ -1913,14 +1898,6 @@ export function createSidebarShellComponents({
                   }),
               ]
               : [
-                !isArchived && isTitleLocked
-                  ? h(
-                    'div',
-                    { key: 'lock-status', className: 'dsh-td-ws-menu-status', 'data-td-canvas-lock-status': canvas.id },
-                    h(SidebarIcon, { name: 'lock', size: 12 }),
-                    tWorkbench('canvasTitleLockedStatus'),
-                  )
-                  : null,
                 menuItem('canvas-sessions', tWorkbench('actionCanvasSessions'), () => {
                   closeAllMenus()
                   setSessionFilter(canvas.id)
@@ -1940,10 +1917,6 @@ export function createSidebarShellComponents({
                   closeAllMenus()
                   void regenerateCanvasTitle(canvas)
                 }),
-                !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', tWorkbench('actionUnlockTitle'), () => {
-                  closeAllMenus()
-                  void unlockCanvasTitle(canvas)
-                }) : null,
                 isArchived
                   ? menuItem('canvas-unarchive', tWorkbench('actionUnarchive'), () => { closeAllMenus(); void archiveCanvas(canvas, false) })
                   : menuItem('canvas-archive', tWorkbench('actionArchive'), () => { closeAllMenus(); void archiveCanvas(canvas, true) }),
@@ -2643,16 +2616,6 @@ export function createSidebarShellComponents({
           },
           renderAssociationSource(item),
           formatText('sessionUnavailableInHost', { id: item.sessionId }),
-          h(
-            'button',
-            {
-              type: 'button',
-              onClick: () => {
-                try { openHostSession?.(item.sessionId) } catch (error) { setSessionError(describeError(error)) }
-              },
-            },
-            tWorkbench('openInHostSession'),
-          ),
         )),
         canvasNote === null
           ? null

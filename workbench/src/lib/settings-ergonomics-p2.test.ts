@@ -640,19 +640,15 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   assert.deepEqual(out.clampedTallMenu, { left: 500, top: 8 });
   assert.deepEqual(out.clampedNegativeCoords, { left: 8, top: 8 });
 
-  // 2. NodeContextMenu without replay context hides replay items and moves raw host chat below copy
+  // 2. NodeContextMenu without replay context hides replay items and omits raw host session escape hatch (ADR-0043)
   assert.match(out.thoughtMenuNoReplayHtml, /data-context-continue-in-session=""/);
   assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /data-context-replay-view|data-context-replay-presentation/);
-  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /在对话会话中打开|在原生宿主对话打开/);
-  assert.match(out.thoughtMenuNoReplayHtml, /查看原始会话/);
-  const copyIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-copy=""');
-  const hostOpenIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-open-dsh=""');
-  assert.ok(copyIdx >= 0 && hostOpenIdx > copyIdx, 'raw host chat button must sit in lower secondary area after Copy');
+  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /在对话会话中打开|在原生宿主对话打开|查看原始会话|打开原始会话|Open raw session|data-workbench-menu-open-dsh/);
+  assert.match(out.thoughtMenuNoReplayHtml, /data-workbench-menu-copy=""/);
 
-  // 3. NodeContextMenu with replay context shows normal replay view action, omits retired replay-presentation, and keeps raw host chat secondary
+  // 3. NodeContextMenu with replay context shows normal replay view action, omits retired replay-presentation and raw host session escape hatch
   assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-view=""/);
-  assert.doesNotMatch(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation|视角回放并进入演示态/);
-  assert.match(out.thoughtMenuWithReplayHtml, /查看原始会话/);
+  assert.doesNotMatch(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation|视角回放并进入演示态|查看原始会话|打开原始会话|Open raw session|data-workbench-menu-open-dsh/);
 
   // 4. CanvasRightDrawer keeps primary session CTA in header and removes host chat footer (ADR-0033 F5)
   const drawerHead = out.drawerHtml.match(/<header class="wb-right-drawer-head">([\s\S]*?)<\/header>/)?.[1] ?? '';
