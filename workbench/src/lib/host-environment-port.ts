@@ -35,6 +35,7 @@ import {
   type DesktopMenuRoute,
   type DesktopMenuState,
   type DesktopOverlaysBridge,
+  type DesktopPermissionSettingsOpenOptions,
   type DesktopPermissionSettingsTarget,
   type DesktopPermissionsBridge,
   type DesktopReleaseInfo,
@@ -89,6 +90,7 @@ export type {
   DesktopMenuRoute,
   DesktopMenuState,
   DesktopOverlaysBridge,
+  DesktopPermissionSettingsOpenOptions,
   DesktopPermissionSettingsTarget,
   DesktopPermissionsBridge,
   DesktopReleaseInfo,
@@ -1470,7 +1472,10 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
       microphone: options.mediaStatus?.microphone ?? 'not-determined',
       screen: options.mediaStatus?.screen ?? 'not-determined',
     }),
-    openSystemSettings: async (target: DesktopPermissionSettingsTarget) => {
+    openSystemSettings: async (
+      target: DesktopPermissionSettingsTarget,
+      _options?: DesktopPermissionSettingsOpenOptions,
+    ) => {
       openedPermissionTargets.push(target);
       return true;
     },

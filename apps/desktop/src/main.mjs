@@ -23,6 +23,10 @@ import {
   sanitizeDesktopCapabilitiesPatch,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
+  isPermissionGuideTarget,
+  normalizePermissionSettingsOpenRequest,
+} from '../../../packages/workbench-protocols/src/permission-guide-contract.mjs';
+import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
@@ -35,6 +39,7 @@ import {
   extractCanonicalOrigin,
   isRecoveryShellUrl,
 } from './menu-shell-controller.mjs';
+import { createPermissionGuideController } from './permission-guide-controller.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { createScreenInkOverlayController } from './screen-ink-overlay-controller.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
@@ -139,6 +144,7 @@ export function startDesktopApp({
   argv = process.argv,
   env = process.env,
   platform = process.platform,
+  execPath = process.execPath,
   resourcesPath = process.resourcesPath,
   isPackaged,
   repoRoot = REPO_ROOT,
@@ -146,6 +152,7 @@ export function startDesktopApp({
   createHostSupervisor,
   hostSupervisorFactory,
   createCredentialVault,
+  findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
   const {
@@ -283,6 +290,18 @@ export function startDesktopApp({
       /* ignore transient IPC send errors during window teardown */
     }
   }
+
+  const permissionGuide = createPermissionGuideController({
+    electron,
+    platform,
+    execPath,
+    resolveIconPath: () => resolveDesktopIconPath({ preferIco: false, resourcesPath }),
+    readPermissionStatus: (target) => (
+      target === 'accessibility' ? readAccessibilityStatus() : readMediaAccessStatus(target)
+    ),
+    ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
+    onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
+  });
 
   const screenInkOverlay = createScreenInkOverlayController({
     electron,
@@ -500,6 +519,7 @@ export function startDesktopApp({
       if (rawState?.locale === 'zh' || rawState?.locale === 'en') {
         screenInkOverlay.syncPresentation({ locale: rawState.locale });
         floatingSubtitle.syncPresentation({ locale: rawState.locale });
+        permissionGuide.syncPresentation({ locale: rawState.locale });
       }
       return menuShell.syncMenuState(rawState);
     });
@@ -533,13 +553,24 @@ export function startDesktopApp({
       });
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, target) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, rawTarget, rawOptions) => {
       assertTrustedAppSender(event);
-      if (!isValidDesktopPermissionSettingsTarget(target)) return false;
+      const request = normalizePermissionSettingsOpenRequest(rawTarget, rawOptions);
+      if (!request || !isValidDesktopPermissionSettingsTarget(request.target)) return false;
       const platformUrls = SYSTEM_PERMISSION_SETTINGS_URLS[platform];
-      const settingsUrl = platformUrls?.[target];
+      const settingsUrl = platformUrls?.[request.target];
       if (!settingsUrl) return false;
       await shell.openExternal(settingsUrl);
+      if (
+        platform === 'darwin'
+        && request.showDragGuide
+        && isPermissionGuideTarget(request.target)
+      ) {
+        void permissionGuide.showForTarget(request.target, {
+          ...(request.locale ? { locale: request.locale } : {}),
+          ...(request.theme ? { theme: request.theme } : {}),
+        }).catch(() => {});
+      }
       return true;
     });
 
@@ -566,12 +597,14 @@ export function startDesktopApp({
       }
       if (payload?.action === 'sync-presentation') {
         floatingSubtitle.syncPresentation(payload);
+        permissionGuide.syncPresentation(payload);
       }
       return screenInkOverlay.dispatch(payload);
     });
 
     screenInkOverlay.registerIpcHandlers();
     floatingSubtitle.registerIpcHandlers();
+    permissionGuide.registerIpcHandlers();
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -745,6 +778,7 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    permissionGuide.dispose();
     floatingSubtitle.dispose();
     screenInkOverlay.dispose();
     await engine.stop();

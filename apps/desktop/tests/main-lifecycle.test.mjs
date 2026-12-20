@@ -43,6 +43,8 @@ async function electronShellFixture(
     isPackaged = false,
     osLocale = 'zh-CN',
     platform = process.platform,
+    execPath = undefined,
+    findSystemSettingsBounds = undefined,
     resourcesPath = undefined,
     repoRoot = undefined,
     createHostSupervisor,
@@ -357,6 +359,8 @@ async function electronShellFixture(
         env,
         isPackaged,
         platform,
+        ...(execPath ? { execPath } : {}),
+        ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
         ...(resourcesPath ? { resourcesPath } : {}),
         ...(repoRoot ? { repoRoot } : {}),
         dirs,
@@ -1571,6 +1575,38 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'evil-target'), false);
   assert.equal(fixture.externalUrls.length, 1);
   assert.match(fixture.externalUrls[0], /Privacy_Microphone/);
+  assert.equal(fixture.createdBrowserWindows.length, 1);
+
+  // 8b. Opening macOS Accessibility settings opens Privacy_Accessibility AND spawns the isolated drag-guide card beside System Settings
+  const accFixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    execPath: '/Applications/Phytory.app/Contents/MacOS/Phytory',
+    findSystemSettingsBounds: async () => ({ x: 300, y: 120, width: 715, height: 640 }),
+  });
+  await accFixture.start();
+  assert.equal(
+    await accFixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'accessibility', {
+      locale: 'zh',
+      theme: 'precision-dark',
+    }),
+    true,
+  );
+  assert.equal(accFixture.externalUrls.length, 1);
+  assert.match(accFixture.externalUrls[0], /Privacy_Accessibility/);
+  const waitDeadline = Date.now() + 500;
+  while (Date.now() < waitDeadline && !accFixture.createdBrowserWindows[1]?.isVisible()) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(accFixture.createdBrowserWindows.length, 2);
+  const guideWin = accFixture.createdBrowserWindows[1];
+  assert.equal(guideWin.isVisible(), true);
+  assert.equal(guideWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/permission-guide.html`);
+  assert.equal(guideWin.getBounds().x, 300 + 715 + 10);
+  await accFixture.handlers.get('phytory:permission-guide-overlay:close')({
+    sender: guideWin.webContents,
+    senderFrame: guideWin.webContents.mainFrame,
+  });
+  assert.equal(guideWin.isVisible(), false);
 
   // 9. SafeMode forces media permission denied even if persisted prefs have voiceListeningEnabled = true
   const safeFixture = await electronShellFixture(t, {

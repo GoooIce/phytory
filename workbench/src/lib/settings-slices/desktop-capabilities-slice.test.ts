@@ -8,7 +8,10 @@ import {
 } from '../host-environment-port.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { resolveSettingsSectionCategory } from '../ui-slice.ts';
-import { createDesktopCapabilitiesController } from './desktop-capabilities-slice.ts';
+import {
+  createDesktopCapabilitiesController,
+  openDesktopPermissionSettings,
+} from './desktop-capabilities-slice.ts';
 
 const SLICES_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -276,6 +279,8 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   assert.match(htmlZh, /data-cua-refresh-status=""/);
   assert.match(htmlZh, /data-cua-open-settings="accessibility"/);
   assert.match(htmlZh, /data-cua-open-settings="screen"/);
+  assert.match(htmlZh, /data-cua-drag-guide-hint=""/);
+  assert.match(htmlZh, /Phytory\.app/);
   assert.match(htmlZh, /data-desktop-cap-cua-apps=""/);
   assert.match(htmlZh, /Zotero/);
   assert.match(htmlZh, /Microsoft Excel/);
@@ -307,4 +312,105 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   assert.match(htmlEn, /Window capture/i);
   assert.match(htmlEn, /No authorized external applications/i);
   assert.doesNotMatch(htmlEn, /data-cua-revoke-all=""/);
+  assert.doesNotMatch(htmlEn, /data-cua-drag-guide-hint=""/);
+});
+
+test('openDesktopPermissionSettings triggers CUA native drag guide when unauthorized, avoids guide when granted, and falls back to Electron drag guide with locale/theme', async () => {
+  const cuaRequests: Array<[string, string]> = [];
+  const cuaSettingsOpens: Array<[string, string]> = [];
+  const bridgeOpens: Array<{ target: string; options?: unknown }> = [];
+
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      permissions: {
+        getMediaStatus: async () => ({ microphone: 'not-determined', screen: 'denied', accessibility: 'denied' }),
+        openSystemSettings: async (target, options) => {
+          bridgeOpens.push({ target, options });
+          return true;
+        },
+      },
+    },
+  });
+
+  const cuaStoreOk = {
+    requestSystemPermission: async (perm: 'accessibility' | 'screenRecording', locale = 'zh') => {
+      cuaRequests.push([perm, locale]);
+      return { platform: 'darwin' as const, accessibility: false, screenRecording: false };
+    },
+    openSystemPermissionSettings: async (perm: 'accessibility' | 'screenRecording', locale = 'zh') => {
+      cuaSettingsOpens.push([perm, locale]);
+      return true;
+    },
+  };
+
+  // 1. CUA available + unauthorized -> calls requestSystemPermission (shows native drag guide)
+  assert.equal(
+    await openDesktopPermissionSettings({
+      target: 'accessibility',
+      alreadyGranted: false,
+      cuaAvailable: true,
+      locale: 'zh',
+      theme: 'precision-dark',
+      env,
+      cuaStore: cuaStoreOk,
+    }),
+    'cua-request-guide',
+  );
+  assert.deepEqual(cuaRequests, [['accessibility', 'zh']]);
+  assert.equal(bridgeOpens.length, 0);
+
+  // 2. CUA available + already granted -> opens settings cleanly without drag guide
+  assert.equal(
+    await openDesktopPermissionSettings({
+      target: 'screen',
+      alreadyGranted: true,
+      cuaAvailable: true,
+      locale: 'en',
+      theme: 'archival-light',
+      env,
+      cuaStore: cuaStoreOk,
+    }),
+    'cua-open-settings',
+  );
+  assert.deepEqual(cuaSettingsOpens, [['screenRecording', 'en']]);
+  assert.equal(bridgeOpens.length, 0);
+
+  // 3. CUA unavailable -> routes to Electron permissions bridge with locale & theme
+  assert.equal(
+    await openDesktopPermissionSettings({
+      target: 'accessibility',
+      alreadyGranted: false,
+      cuaAvailable: false,
+      locale: 'zh',
+      theme: 'command-dark',
+      env,
+      cuaStore: cuaStoreOk,
+    }),
+    'desktop-bridge',
+  );
+  assert.deepEqual(bridgeOpens, [
+    { target: 'accessibility', options: { locale: 'zh', theme: 'command-dark' } },
+  ]);
+
+  // 4. CUA available but requestSystemPermission returns null -> falls back to Electron bridge
+  const cuaStoreNull = {
+    requestSystemPermission: async () => null,
+    openSystemPermissionSettings: async () => false,
+  };
+  assert.equal(
+    await openDesktopPermissionSettings({
+      target: 'screen',
+      alreadyGranted: false,
+      cuaAvailable: true,
+      locale: 'en',
+      theme: 'precision-dark',
+      env,
+      cuaStore: cuaStoreNull,
+    }),
+    'desktop-bridge',
+  );
+  assert.deepEqual(bridgeOpens[1], {
+    target: 'screen',
+    options: { locale: 'en', theme: 'precision-dark' },
+  });
 });

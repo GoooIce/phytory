@@ -112,9 +112,18 @@ export interface DesktopCapabilitiesBridge {
   readonly onChange: (listener: (snapshot: DesktopCapabilitiesSnapshot) => void) => () => void;
 }
 
+export interface DesktopPermissionSettingsOpenOptions {
+  readonly locale?: DesktopMenuLocale;
+  readonly theme?: 'archival-light' | 'precision-dark' | 'command-dark';
+  readonly showDragGuide?: boolean;
+}
+
 export interface DesktopPermissionsBridge {
   readonly getMediaStatus: () => Promise<DesktopMediaPermissionSnapshot>;
-  readonly openSystemSettings: (target: DesktopPermissionSettingsTarget) => Promise<boolean>;
+  readonly openSystemSettings: (
+    target: DesktopPermissionSettingsTarget,
+    options?: DesktopPermissionSettingsOpenOptions,
+  ) => Promise<boolean>;
 }
 
 export interface DesktopOverlaysBridge {
@@ -221,6 +230,15 @@ export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
   READY: 'phytory:screen-ink-overlay:ready';
   CANCEL: 'phytory:screen-ink-overlay:cancel';
   SUBMIT: 'phytory:screen-ink-overlay:submit';
+}>;
+
+export declare const PERMISSION_GUIDE_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:permission-guide-overlay:state';
+  READY: 'phytory:permission-guide-overlay:ready';
+  START_DRAG: 'phytory:permission-guide-overlay:start-drag';
+  REVEAL_IN_FINDER: 'phytory:permission-guide-overlay:reveal-in-finder';
+  FOCUS_MAIN: 'phytory:permission-guide-overlay:focus-main';
+  CLOSE: 'phytory:permission-guide-overlay:close';
 }>;
 
 export declare const DESKTOP_CUA_BLOCK_SYSTEM_INPUT: true;

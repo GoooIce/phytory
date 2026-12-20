@@ -12,8 +12,11 @@ import {
   type HostEnvironmentPort,
 } from '../../lib/host-environment-port.ts';
 import { executeEmergencyPauseAllPerception } from '../../lib/perception-emergency-stop.ts';
-import type { WorkbenchLocale } from '../../lib/settings.ts';
-import { useDesktopCapabilitiesController } from '../../lib/settings-slices/desktop-capabilities-slice.ts';
+import type { WorkbenchLocale, WorkbenchTheme } from '../../lib/settings.ts';
+import {
+  openDesktopPermissionSettings,
+  useDesktopCapabilitiesController,
+} from '../../lib/settings-slices/desktop-capabilities-slice.ts';
 
 function formatPermissionBadge(
   granted: boolean | null | undefined,
@@ -40,12 +43,14 @@ function formatPermissionBadge(
 export function DesktopCapabilitiesSection({
   focused = false,
   locale = 'zh',
+  theme,
   env: providedEnv,
   cuaStore = cuaActivityStore,
   initialSnapshot,
 }: {
   focused?: boolean;
   locale?: WorkbenchLocale;
+  theme?: WorkbenchTheme;
   env?: HostEnvironmentPort;
   cuaStore?: CuaActivityStore;
   initialSnapshot?: DesktopCapabilitiesSnapshot;
@@ -74,17 +79,41 @@ export function DesktopCapabilitiesSection({
 
   useEffect(() => {
     const permBridge = env.getDesktopBridge()?.permissions;
-    if (!permBridge || typeof permBridge.getMediaStatus !== 'function') return;
+    const canReadMedia = Boolean(permBridge && typeof permBridge.getMediaStatus === 'function');
     let cancelled = false;
-    void permBridge.getMediaStatus()
-      .then((status) => {
-        if (!cancelled) setMediaPermStatus(status);
-      })
-      .catch(() => {});
+
+    const refreshOnFocus = () => {
+      if (canReadMedia) {
+        void permBridge!.getMediaStatus()
+          .then((status) => {
+            if (!cancelled) setMediaPermStatus(status);
+          })
+          .catch(() => {});
+      }
+      if (effective.cuaEnabled) {
+        void cuaStore.refresh();
+      }
+    };
+
+    if (canReadMedia) {
+      void permBridge!.getMediaStatus()
+        .then((status) => {
+          if (!cancelled) setMediaPermStatus(status);
+        })
+        .catch(() => {});
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', refreshOnFocus);
+    }
+
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', refreshOnFocus);
+      }
     };
-  }, [env]);
+  }, [env, cuaStore, effective.cuaEnabled]);
 
   const controlsLocked = !hasCapabilitiesBridge || safeMode || saving || pausingAll;
   const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
@@ -134,17 +163,34 @@ export function DesktopCapabilitiesSection({
     await Promise.allSettled(tasks);
   };
 
+  const sysStatus = cuaSnap.systemStatus;
+  const isWindowsCua = sysStatus?.platform === 'windows';
+  const darwinAccessibility = sysStatus?.platform === 'darwin'
+    ? sysStatus.accessibility
+    : (mediaPermStatus?.accessibility === 'granted'
+      ? true
+      : mediaPermStatus?.accessibility === 'denied'
+        ? false
+        : null);
+  const darwinScreenRecording = sysStatus?.platform === 'darwin'
+    ? sysStatus.screenRecording
+    : (mediaPermStatus?.screen === 'granted' ? true : mediaPermStatus?.screen === 'denied' ? false : null);
+  const accBadge = formatPermissionBadge(darwinAccessibility, isEn);
+  const screenBadge = formatPermissionBadge(darwinScreenRecording, isEn);
+
   const handleOpenSystemSettings = async (target: 'accessibility' | 'screen') => {
-    const cuaPerm = target === 'accessibility' ? 'accessibility' : 'screenRecording';
-    const openedViaCua = cuaSnap.available
-      ? await cuaStore.openSystemPermissionSettings(cuaPerm, locale)
-      : false;
-    if (!openedViaCua) {
-      const permBridge = env.getDesktopBridge()?.permissions;
-      if (permBridge && typeof permBridge.openSystemSettings === 'function') {
-        await permBridge.openSystemSettings(target);
-      }
-    }
+    const alreadyGranted = target === 'accessibility'
+      ? darwinAccessibility === true
+      : darwinScreenRecording === true;
+    await openDesktopPermissionSettings({
+      target,
+      alreadyGranted,
+      cuaAvailable: cuaSnap.available,
+      locale,
+      theme,
+      env,
+      cuaStore,
+    });
   };
 
   const handlePauseAll = async () => {
@@ -190,21 +236,6 @@ export function DesktopCapabilitiesSection({
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'settings', locale });
     }
   };
-
-  const sysStatus = cuaSnap.systemStatus;
-  const isWindowsCua = sysStatus?.platform === 'windows';
-  const darwinAccessibility = sysStatus?.platform === 'darwin'
-    ? sysStatus.accessibility
-    : (mediaPermStatus?.accessibility === 'granted'
-      ? true
-      : mediaPermStatus?.accessibility === 'denied'
-        ? false
-        : null);
-  const darwinScreenRecording = sysStatus?.platform === 'darwin'
-    ? sysStatus.screenRecording
-    : (mediaPermStatus?.screen === 'granted' ? true : mediaPermStatus?.screen === 'denied' ? false : null);
-  const accBadge = formatPermissionBadge(darwinAccessibility, isEn);
-  const screenBadge = formatPermissionBadge(darwinScreenRecording, isEn);
 
   return (
     <section
@@ -468,6 +499,13 @@ export function DesktopCapabilitiesSection({
             {isEn ? 'Open Screen Recording Settings' : '打开屏幕录制设置'}
           </button>
         </div>
+        {!isWindowsCua ? (
+          <p className="wb-settings-note" data-cua-drag-guide-hint="">
+            {isEn
+              ? 'On macOS, opening an unauthorized pane also shows a floating Phytory.app icon card beside System Settings so you can drag it directly into the list.'
+              : '在 macOS 上打开未授权项时，系统设置面板旁会同步浮现可拖拽的 Phytory.app 图标卡片，直接拖入列表即可授权。'}
+          </p>
+        ) : null}
 
         <div className="wb-cua-apps-section" data-desktop-cap-cua-apps="">
           <div className="wb-cua-apps-head">

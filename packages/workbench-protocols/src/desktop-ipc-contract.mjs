@@ -9,6 +9,9 @@ import {
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
 } from './floating-subtitle-contract.mjs';
 import {
+  PERMISSION_GUIDE_OVERLAY_CHANNELS,
+} from './permission-guide-contract.mjs';
+import {
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 } from './screen-ink-contract.mjs';
@@ -16,6 +19,7 @@ import {
 export {
   FLOATING_SUBTITLE_ACTION_KINDS,
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
+  PERMISSION_GUIDE_OVERLAY_CHANNELS,
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 };

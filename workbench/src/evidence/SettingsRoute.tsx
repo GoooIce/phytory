@@ -211,6 +211,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           key="desktop-capabilities"
           focused={focusedSection === 'desktop-capabilities'}
           locale={locale}
+          theme={theme}
           env={activeEnv}
         />
       ),

@@ -140,7 +140,11 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   }),
   permissions: Object.freeze({
     getMediaStatus: () => ipcRenderer.invoke(CHANNELS.PERMISSIONS_MEDIA_STATUS),
-    openSystemSettings: (target) => ipcRenderer.invoke(CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, target),
+    openSystemSettings: (target, options) => (
+      options !== undefined
+        ? ipcRenderer.invoke(CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, target, options)
+        : ipcRenderer.invoke(CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, target)
+    ),
   }),
   overlays: Object.freeze({
     syncSubtitleBar: (payload) => ipcRenderer.invoke(CHANNELS.SUBTITLE_BAR_SYNC, payload),

@@ -300,8 +300,19 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
   const pauseTrayItem = latestTray.find((item) => item.id === 'pause-all-perception');
   assert.ok(pauseTrayItem, 'tray must expose pause-all-perception item');
   pauseTrayItem.click();
-  // Allow async save/fetch chain to settle
-  await new Promise((r) => setTimeout(r, 40));
+  // Wait for async save/fetch chain to settle under parallel test load
+  const expectedTrayPaths = [
+    '/thoughtdag/api/voice/stop-all',
+    '/thoughtdag/api/cua/revoke',
+    '/thoughtdag/api/screen-ink/clear',
+    '/thoughtdag/api/timeline-memory/config',
+  ];
+  const settleDeadline = Date.now() + 1000;
+  while (Date.now() < settleDeadline) {
+    const seen = new Set(h.hostRequests.map((r) => r.pathname));
+    if (expectedTrayPaths.every((p) => seen.has(p))) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
   const trayHitPaths = h.hostRequests.map((r) => r.pathname);
   assert.ok(trayHitPaths.includes('/thoughtdag/api/voice/stop-all'));
   assert.ok(trayHitPaths.includes('/thoughtdag/api/cua/revoke'));

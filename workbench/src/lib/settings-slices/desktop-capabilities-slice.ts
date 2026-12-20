@@ -12,12 +12,14 @@ import {
   DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   resolveEffectiveDesktopCapabilities,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import type { CuaActivityStore } from '../cua-activity-slice.ts';
 import {
   getDefaultHostEnvironmentPort,
   type DesktopCapabilitiesPrefsPatch,
   type DesktopCapabilitiesSnapshot,
   type HostEnvironmentPort,
 } from '../host-environment-port.ts';
+import type { WorkbenchLocale, WorkbenchTheme } from '../settings.ts';
 
 export interface DesktopCapabilitiesSliceSnapshot {
   readonly hasDesktopBridge: boolean;
@@ -207,6 +209,61 @@ export function createDesktopCapabilitiesController(
     update,
     pauseAll,
   };
+}
+
+export type OpenDesktopPermissionSettingsOutcome =
+  | 'cua-request-guide'
+  | 'cua-open-settings'
+  | 'desktop-bridge'
+  | 'unavailable';
+
+/**
+ * Open macOS/Windows system permission settings with drag-to-authorize guidance when unauthorized:
+ * - When CUA runtime is available & permission is NOT yet granted: calls `cuaStore.requestSystemPermission`
+ *   so `dsh-cua-macos` opens System Settings alongside its native floating drag guide.
+ * - When CUA runtime is available & permission IS already granted: calls `cuaStore.openSystemPermissionSettings`
+ *   without spawning an unnecessary drag guide.
+ * - Otherwise (or if CUA fails): falls back to Electron `permissions.openSystemSettings(target, { locale, theme })`
+ *   which opens System Settings alongside Phytory's floating `.app` drag-guide card on macOS.
+ */
+export async function openDesktopPermissionSettings({
+  target,
+  alreadyGranted = false,
+  cuaAvailable = false,
+  locale = 'zh',
+  theme,
+  env = getDefaultHostEnvironmentPort(),
+  cuaStore,
+}: {
+  target: 'accessibility' | 'screen';
+  alreadyGranted?: boolean;
+  cuaAvailable?: boolean;
+  locale?: WorkbenchLocale;
+  theme?: WorkbenchTheme;
+  env?: HostEnvironmentPort;
+  cuaStore?: Pick<CuaActivityStore, 'openSystemPermissionSettings' | 'requestSystemPermission'>;
+}): Promise<OpenDesktopPermissionSettingsOutcome> {
+  const cuaPerm = target === 'accessibility' ? 'accessibility' : 'screenRecording';
+
+  if (cuaAvailable && cuaStore) {
+    if (alreadyGranted) {
+      const opened = await cuaStore.openSystemPermissionSettings(cuaPerm, locale);
+      if (opened) return 'cua-open-settings';
+    } else {
+      const nextStatus = await cuaStore.requestSystemPermission(cuaPerm, locale);
+      if (nextStatus !== null) return 'cua-request-guide';
+    }
+  }
+
+  const permBridge = env.getDesktopBridge()?.permissions;
+  if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+    const opened = await permBridge.openSystemSettings(target, {
+      locale,
+      ...(theme ? { theme } : {}),
+    });
+    if (opened) return 'desktop-bridge';
+  }
+  return 'unavailable';
 }
 
 export function useDesktopCapabilitiesController(
