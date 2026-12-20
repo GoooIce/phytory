@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./canvas-voice-routing-contract": "./src/canvas-voice-routing-contract.mjs",
     "./generative-artifact-contract": "./src/generative-artifact-contract.mjs",
     "./local-data-policy-seams": "./src/local-data-policy-seams.mjs",
     "./screen-ink-contract": "./src/screen-ink-contract.mjs",

@@ -2183,6 +2183,22 @@
     @apply flex flex-wrap items-center gap-1.5;
   }
 
+  .wb-voice-high-impact-badge {
+    @apply mr-1.5 inline-flex items-center rounded-[4px] border border-status-danger/40 bg-status-danger-tint px-1.5 py-0.5 text-[10.5px] font-semibold text-status-danger;
+  }
+
+  .wb-voice-override-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-voice-override-select {
+    @apply h-6 max-w-[210px] rounded-[var(--radius-control)] border border-line bg-paper px-1.5 text-[11px] text-ink;
+  }
+
+  .wb-canvas-voice-dock {
+    @apply pointer-events-auto absolute bottom-14 left-1/2 z-30 w-[min(560px,calc(100%-32px))] -translate-x-1/2;
+  }
+
   .wb-voice-settings-block {
     @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-paper p-3;
   }

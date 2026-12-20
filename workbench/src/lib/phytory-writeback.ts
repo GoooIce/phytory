@@ -1535,6 +1535,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
         const tx = deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
+          recordHistory: true,
         }));
         if (tx.ok) {
           coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
@@ -1563,6 +1564,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
         const tx = deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
+          recordHistory: true,
         }));
         if (tx.ok) {
           coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
@@ -1618,6 +1620,7 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
         deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
+          recordHistory: true,
         }));
         deps.getState().notify('success', `已转为「${activeEffort.title}」的迷雾条目，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetFrameId };
