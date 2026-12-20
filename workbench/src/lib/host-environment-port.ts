@@ -1393,6 +1393,7 @@ export interface InMemoryDesktopCapabilitiesBridgeHandle {
   readonly openedPermissionTargets: DesktopPermissionSettingsTarget[];
   readonly subtitleBarPayloads: Record<string, unknown>[];
   readonly screenInkPayloads: Record<string, unknown>[];
+  emitSubtitleBarEvent(event: Record<string, unknown>): void;
   emitScreenInkEvent(event: Record<string, unknown>): void;
 }
 
@@ -1410,6 +1411,7 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
   const listeners = new Set<(snapshot: DesktopCapabilitiesSnapshot) => void>();
   const openedPermissionTargets: DesktopPermissionSettingsTarget[] = [];
   const subtitleBarPayloads: Record<string, unknown>[] = [];
+  const subtitleBarListeners = new Set<(event: Record<string, unknown>) => void>();
   const screenInkPayloads: Record<string, unknown>[] = [];
   const screenInkListeners = new Set<(event: Record<string, unknown>) => void>();
 
@@ -1479,6 +1481,12 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
       subtitleBarPayloads.push(payload);
       return true;
     },
+    onSubtitleBarEvent: (listener: (event: Record<string, unknown>) => void) => {
+      subtitleBarListeners.add(listener);
+      return () => {
+        subtitleBarListeners.delete(listener);
+      };
+    },
     dispatchScreenInk: async (payload: Record<string, unknown>) => {
       screenInkPayloads.push(payload);
       return true;
@@ -1490,6 +1498,16 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
       };
     },
   });
+
+  const emitSubtitleBarEvent = (event: Record<string, unknown>): void => {
+    for (const listener of [...subtitleBarListeners]) {
+      try {
+        listener(event);
+      } catch {
+        /* isolate listener errors */
+      }
+    }
+  };
 
   const emitScreenInkEvent = (event: Record<string, unknown>): void => {
     for (const listener of [...screenInkListeners]) {
@@ -1509,6 +1527,7 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
     openedPermissionTargets,
     subtitleBarPayloads,
     screenInkPayloads,
+    emitSubtitleBarEvent,
     emitScreenInkEvent,
   };
 }

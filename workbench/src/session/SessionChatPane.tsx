@@ -23,6 +23,10 @@ import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx
 import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
 import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
 import {
+  floatingSubtitleBridge,
+  useFloatingSubtitleVisible,
+} from '../lib/floating-subtitle-bridge.ts';
+import {
   screenInkStore,
   useScreenInkSnapshot,
   type PendingScreenInkSnapshot,
@@ -428,6 +432,7 @@ export function SessionChatPane({
   const voiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
   const screenInkSnap = useScreenInkSnapshot(screenInkStore);
+  const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
   const workbenchTheme = useWorkbench((state) => state.theme);
 
   // Store-backed draft scoped by (workspaceId, sessionId)
@@ -911,6 +916,9 @@ export function SessionChatPane({
       const clean = text.trim();
       if (!clean || writeBlocked) return null;
       const pendingInkSnapshots = screenInkStore.consumePendingSnapshots();
+      if (pendingInkSnapshots.length > 0) {
+        void screenInkStore.clearOverlay('voice-submitted');
+      }
       const outgoingPrompt = composeSessionTurnPrompt({
         userText: clean,
         workspaceId: targetWsId ?? workspaceId,
@@ -960,12 +968,32 @@ export function SessionChatPane({
     onSelectSession,
   ]);
 
-  useEffect(() => () => {
-    const activeCapture = voiceCaptureRef.current;
-    voiceCaptureRef.current = null;
-    if (activeCapture) {
-      void activeCapture.stop();
-    }
+  useEffect(() => {
+    floatingSubtitleBridge.setBoundSessionTitleResolver(() => resolvedTitle);
+    return () => {
+      floatingSubtitleBridge.setBoundSessionTitleResolver(null);
+    };
+  }, [resolvedTitle]);
+
+  useEffect(() => {
+    const stopActiveSessionVoice = async () => {
+      const activeCapture = voiceCaptureRef.current;
+      voiceCaptureRef.current = null;
+      if (activeCapture) {
+        await activeCapture.stop();
+      } else if (voiceOrchestrator.getSnapshot().listening) {
+        voiceOrchestrator.stopListening();
+      }
+    };
+    floatingSubtitleBridge.setVoiceStopHandler(stopActiveSessionVoice);
+    return () => {
+      floatingSubtitleBridge.setVoiceStopHandler(null);
+      const activeCapture = voiceCaptureRef.current;
+      voiceCaptureRef.current = null;
+      if (activeCapture) {
+        void activeCapture.stop();
+      }
+    };
   }, []);
 
   const handleToggleLiveVoice = useCallback(async () => {
@@ -1770,6 +1798,7 @@ export function SessionChatPane({
           boundSessionTitle={resolvedTitle}
           micPermissionDenied={voiceMicDenied}
           disabled={writeBlocked}
+          suppressedByFloatingBar={floatingSubtitleVisible}
           onToggleListening={() => { void handleToggleLiveVoice(); }}
           onSwitchBoundSession={(nextSid) => voiceOrchestrator.bindSession(nextSid, workspaceId)}
           onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}

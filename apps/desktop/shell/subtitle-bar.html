@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="archival-light" data-phase="idle" data-mode="session">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Phytory Floating Subtitle Bar</title>
+    <link rel="stylesheet" href="subtitle-bar.css" />
+  </head>
+  <body>
+    <section
+      id="sb-shell"
+      class="sb-card"
+      data-floating-subtitle-bar=""
+      aria-label="悬浮实时语音字幕条"
+    >
+      <header class="sb-head">
+        <div class="sb-identity">
+          <span id="sb-live-dot" class="sb-dot" aria-hidden="true"></span>
+          <strong id="sb-title" class="sb-title">实时语音监听</strong>
+          <span id="sb-provider" class="sb-provider">SenseVoice</span>
+          <span id="sb-target" class="sb-target" title=""></span>
+          <span id="sb-ink-chip" class="sb-ink-chip" hidden></span>
+        </div>
+
+        <div
+          id="sb-toolbar"
+          class="sb-toolbar"
+          role="toolbar"
+          focusgroup="toolbar wrap"
+          aria-label="悬浮字幕操作栏"
+        >
+          <div class="sb-group" role="group" aria-label="语音与模式">
+            <button
+              id="sb-submit-mode-btn"
+              type="button"
+              class="sb-btn"
+              data-action="toggle-submit-mode"
+              aria-pressed="false"
+              title="切换「1.2 s 自动提交」或「仅填草稿手动发送」"
+            >
+              <span id="sb-submit-mode-label">1.2 s 自动发</span>
+            </button>
+          </div>
+
+          <span id="sb-sep-mode" class="sb-sep" role="separator" aria-orientation="vertical"></span>
+
+          <div class="sb-group" role="group" aria-label="屏幕标注与窗口">
+            <button
+              id="sb-ink-btn"
+              type="button"
+              class="sb-btn"
+              data-action="start-screen-ink"
+              aria-pressed="false"
+              title="启动屏幕标注层圈画"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11.6 2.4a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2 14l1.2-3.6 8.4-8Z" />
+              </svg>
+              <span id="sb-ink-label">圈图</span>
+            </button>
+
+            <button
+              id="sb-focus-main-btn"
+              type="button"
+              class="sb-btn"
+              data-action="focus-main-window"
+              title="切回 Phytory 主窗口"
+            >
+              <span id="sb-focus-main-label">主窗</span>
+            </button>
+
+            <button
+              id="sb-mute-btn"
+              type="button"
+              class="sb-btn sb-btn--danger"
+              data-action="mute-voice"
+              title="停止实时语音监听并收起悬浮条"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 2l12 12" />
+                <path d="M10.5 6.5V4.5a2.5 2.5 0 0 0-4.3-1.7" />
+                <path d="M5.5 5.5v2a2.5 2.5 0 0 0 3.7 2.2" />
+                <path d="M3.5 7.5a4.5 4.5 0 0 0 7.2 3.6" />
+                <path d="M8 12v2" />
+              </svg>
+              <span id="sb-mute-label">停麦</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div id="sb-caption-row" class="sb-caption" role="status" aria-live="polite">
+        <span id="sb-caption-kicker" class="sb-caption-kicker">实时字幕</span>
+        <span id="sb-caption-text" class="sb-caption-text"></span>
+      </div>
+
+      <div id="sb-approval-alert" class="sb-notice sb-notice--danger" role="alert" hidden>
+        <span id="sb-approval-text" class="sb-notice-copy"></span>
+        <button
+          id="sb-approval-focus-btn"
+          type="button"
+          class="sb-btn sb-btn--primary sb-btn--compact"
+          data-action="focus-main-window"
+        >
+          打开主窗口确认审批
+        </button>
+      </div>
+
+      <div id="sb-soft-pause" class="sb-notice sb-notice--warn" role="status" hidden>
+        <span id="sb-soft-pause-text" class="sb-notice-copy"></span>
+      </div>
+
+      <div id="sb-interrupt-notice" class="sb-notice sb-notice--warn" role="status" hidden>
+        <span id="sb-interrupt-text" class="sb-notice-copy"></span>
+        <button
+          id="sb-interrupt-dismiss"
+          type="button"
+          class="sb-dismiss"
+          data-action="dismiss-notices"
+          aria-label="关闭提示"
+        >
+          ×
+        </button>
+      </div>
+
+      <div id="sb-error-notice" class="sb-notice sb-notice--danger" role="alert" hidden>
+        <span id="sb-error-text" class="sb-notice-copy"></span>
+        <button
+          id="sb-error-dismiss"
+          type="button"
+          class="sb-dismiss"
+          data-action="dismiss-notices"
+          aria-label="关闭提示"
+        >
+          ×
+        </button>
+      </div>
+
+      <div id="sb-countdown" class="sb-countdown" role="status" hidden>
+        <div class="sb-countdown-top">
+          <div class="sb-countdown-meta">
+            <span id="sb-high-impact-badge" class="sb-high-impact" hidden>高影响动作</span>
+            <span id="sb-countdown-action" class="sb-countdown-action"></span>
+            <strong id="sb-countdown-target" class="sb-countdown-target" hidden></strong>
+            <span id="sb-countdown-time" class="sb-countdown-time">1.2 s</span>
+          </div>
+          <div class="sb-countdown-actions">
+            <button
+              id="sb-send-now-btn"
+              type="button"
+              class="sb-btn sb-btn--primary sb-btn--compact"
+              data-action="send-now"
+            >
+              立即发送
+            </button>
+            <button
+              id="sb-cancel-btn"
+              type="button"
+              class="sb-btn sb-btn--compact"
+              data-action="cancel-countdown"
+            >
+              取消并留草稿
+            </button>
+          </div>
+        </div>
+
+        <p id="sb-countdown-utterance" class="sb-countdown-utterance"></p>
+
+        <progress
+          id="sb-countdown-progress"
+          class="sb-progress"
+          max="1200"
+          value="1200"
+          aria-label="自动提交倒计时"
+        ></progress>
+
+        <div id="sb-canvas-overrides" class="sb-overrides" hidden>
+          <select
+            id="sb-override-target-select"
+            class="sb-select"
+            aria-label="改选画布目标节点"
+          ></select>
+          <button
+            id="sb-override-thought-btn"
+            type="button"
+            class="sb-btn sb-btn--compact"
+            data-action="override-create-thought"
+          >
+            改为思维节点
+          </button>
+          <button
+            id="sb-override-note-btn"
+            type="button"
+            class="sb-btn sb-btn--compact"
+            data-action="override-create-note"
+          >
+            改为便签
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <p id="sb-live-announce" class="sb-sr-only" role="status" aria-live="polite"></p>
+    <script type="module" src="subtitle-bar.mjs"></script>
+  </body>
+</html>

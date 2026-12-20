@@ -19,6 +19,7 @@ import {
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
 import { cuaActivityStore } from './lib/cua-activity-slice.ts';
+import { floatingSubtitleBridge } from './lib/floating-subtitle-bridge.ts';
 import { screenInkStore } from './lib/screen-ink-store.ts';
 import { sessionLabel } from './lib/session-label.ts';
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
@@ -270,6 +271,7 @@ export function WorkbenchApp({
   }, []);
 
   useEffect(() => screenInkStore.startDesktopBridgeSubscription(), []);
+  useEffect(() => floatingSubtitleBridge.start(), []);
 
   useEffect(() => {
     void screenInkStore.syncPresentation({ theme, locale });

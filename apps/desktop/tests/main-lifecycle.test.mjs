@@ -13,6 +13,8 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
+  FLOATING_SUBTITLE_OVERLAY_CHANNELS,
+  SCREEN_INK_OVERLAY_CHANNELS,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { FORMA_DISTRIBUTION_BOUNDARY } from '../src/forma-runtime.mjs';
 import {
@@ -137,6 +139,7 @@ async function electronShellFixture(
       createdBrowserWindows.push(this);
       this._minimized = false;
       this._visible = opts.show !== false;
+      this._focused = opts.show !== false && opts.focusable !== false;
       this._bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width ?? 1280, height: opts.height ?? 800 };
       windowOptions.push(opts);
       const wc = new EventEmitter();
@@ -160,6 +163,7 @@ async function electronShellFixture(
     isDestroyed() { return false; }
     isMinimized() { return this._minimized; }
     isVisible() { return this._visible; }
+    isFocused() { return this._focused; }
     setBounds(b) { this._bounds = { ...b }; }
     getBounds() { return { ...this._bounds }; }
     setAlwaysOnTop() {}
@@ -167,12 +171,13 @@ async function electronShellFixture(
     setMenuBarVisibility() {}
     setIgnoreMouseEvents() {}
     setFocusable() {}
-    minimize() { this._minimized = true; windowEvents.push('minimize'); }
-    restore() { this._minimized = false; windowEvents.push('restore'); }
-    show() { this._visible = true; windowEvents.push('show'); }
+    minimize() { this._minimized = true; this._focused = false; windowEvents.push('minimize'); this.emit('minimize'); }
+    restore() { this._minimized = false; windowEvents.push('restore'); this.emit('restore'); }
+    show() { this._visible = true; windowEvents.push('show'); this.emit('show'); }
     showInactive() { this._visible = true; }
-    focus() { windowEvents.push('focus'); }
-    hide() { this._visible = false; hideCalls += 1; windowEvents.push('hide'); }
+    focus() { this._focused = true; windowEvents.push('focus'); this.emit('focus'); }
+    blur() { this._focused = false; this.emit('blur'); }
+    hide() { this._visible = false; this._focused = false; hideCalls += 1; windowEvents.push('hide'); this.emit('hide'); }
     destroy() {}
     close() {
       const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
@@ -1741,4 +1746,125 @@ test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, 
   // Emergency pause-all clears Screen Ink overlay immediately
   await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
   assert.equal(overlayWin.isVisible(), false);
+});
+
+test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 visibility, isolated preload/IPC/WS boundary, Screen Ink coordination, and emergency hide on darwin & win32 (#314)', async (t) => {
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = await electronShellFixture(t, { platform });
+    await fixture.start();
+
+    const mainWin = fixture.createdBrowserWindows[0];
+
+    // 1. Timeline Memory + CUA enabled WITHOUT voice listening -> blur/hide NEVER creates floating subtitle window
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      timelineMemoryEnabled: true,
+      cuaEnabled: true,
+      voiceListeningEnabled: false,
+    });
+    mainWin.blur();
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, { listening: true, partialText: 'blocked' }),
+      false,
+    );
+    assert.equal(fixture.createdBrowserWindows.length, 1, `${platform}: timeline+CUA without voice must never spawn subtitle window`);
+
+    // 2. Enable Live Voice while main window is focused -> stays hidden (InlineVoiceBar handles focused window)
+    mainWin.focus();
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      voiceListeningEnabled: true,
+    });
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, {
+        listening: true,
+        mode: 'canvas',
+        phase: 'listening_partial',
+        boundTargetLabel: '灵敏度分析画布',
+        partialText: '对比两组回归残差',
+        theme: 'precision-dark',
+        locale: 'zh',
+      }),
+      false,
+    );
+    assert.equal(fixture.createdBrowserWindows.length, 1, `${platform}: focused main window must not spawn floating subtitle window`);
+
+    // 3. Main window loses focus -> lazily spawns isolated focus-free floating subtitle window
+    fixture.sentEvents.length = 0;
+    mainWin.blur();
+    await waitFor(() => fixture.createdBrowserWindows.length === 2 && fixture.createdBrowserWindows[1].isVisible());
+
+    const subWin = fixture.createdBrowserWindows[1];
+    assert.notEqual(subWin.webContents.id, mainWin.webContents.id);
+    assert.equal(fixture.windowOptions[1].focusable, false);
+    assert.equal(fixture.windowOptions[1].skipTaskbar, true);
+    assert.match(fixture.windowOptions[1].webPreferences.preload, /subtitle-bar-preload\.cjs$/);
+    assert.equal(subWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/subtitle-bar.html`);
+    assert.equal(subWin.isFocused(), false, `${platform}: floating subtitle bar must never steal focus`);
+    assert.equal(
+      fixture.sentEvents.some(
+        (evt) => evt.channel === DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT
+          && evt.payload?.type === 'visibility-changed'
+          && evt.payload?.visible === true,
+      ),
+      true,
+    );
+
+    // 4. Security isolation: subtitle window rejected on ALL sensitive main IPC channels AND gets ZERO loopback WS cookies
+    const subSender = {
+      sender: subWin.webContents,
+      senderFrame: subWin.webContents.mainFrame,
+    };
+    for (const sensitiveChannel of [
+      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
+      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
+      DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+      DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+      DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC,
+      DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+    ]) {
+      await assert.rejects(
+        () => fixture.handlers.get(sensitiveChannel)(subSender, {}),
+        /Unauthorized IPC sender/,
+        `${platform}: subtitle window must be rejected on ${sensitiveChannel}`,
+      );
+    }
+    const wsRes = fixture.interceptWsHeaders({
+      webContentsId: subWin.webContents.id,
+      url: 'ws://127.0.0.1:43121/socket',
+      requestHeaders: { Origin: DESKTOP_SHELL_ORIGIN },
+    });
+    assert.deepEqual(wsRes, {});
+
+    // 5. Clicking Screen Ink brush on floating subtitle bar launches Screen Ink capture, yields subtitle bar, and restores after cancel/submit
+    const inkStartRes = await fixture.handlers.get(FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION)(subSender, {
+      kind: 'start-screen-ink',
+    });
+    assert.equal(inkStartRes.ok, true);
+    await waitFor(() => fixture.createdBrowserWindows.length === 3);
+    const inkWin = fixture.createdBrowserWindows[2];
+    assert.equal(inkWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/screen-ink.html`);
+    assert.equal(subWin.isVisible(), false, `${platform}: subtitle bar yields during Screen Ink capture`);
+
+    await fixture.handlers.get(SCREEN_INK_OVERLAY_CHANNELS.CANCEL)(
+      { sender: inkWin.webContents, senderFrame: inkWin.webContents.mainFrame },
+      'escape',
+    );
+    await waitFor(() => subWin.isVisible());
+    assert.equal(subWin.isFocused(), false);
+
+    // 6. Focus-main-window CTA restores/focuses main window and automatically hides floating subtitle bar
+    await fixture.handlers.get(FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION)(subSender, {
+      kind: 'focus-main-window',
+    });
+    await waitFor(() => !subWin.isVisible());
+    assert.equal(mainWin.isFocused(), true);
+
+    // 7. Re-blur shows subtitle bar again; emergency pause-all immediately hides subtitle bar
+    mainWin.blur();
+    await waitFor(() => subWin.isVisible());
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+    await waitFor(() => !subWin.isVisible());
+    assert.equal(subWin.isVisible(), false);
+  }
 });
