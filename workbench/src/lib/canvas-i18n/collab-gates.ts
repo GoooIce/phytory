@@ -24,21 +24,6 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
     'git-hook': en ? 'Local Git Hook' : '本地 Git Hook',
     'ci-config': en ? 'CI Config' : 'CI 配置',
   };
-  const paperDraftGateLabels: Record<string, string> = {
-    authoritative_evidence: en
-      ? 'Authoritative evidence (frozen EvidenceRecord / paper-audits)'
-      : '权威证据源（冻结 EvidenceRecord / paper-audits）',
-    non_claims_table: en
-      ? 'Non-Claims Table'
-      : '非主张边界表（Non-Claims Table）',
-    internal_draft_redline_header: en
-      ? 'Internal draft redline header'
-      : '内部草稿红线声明头',
-    six_layer_academic_humanizer: en
-      ? 'MIT 6-layer academic humanizer (.humanized.md)'
-      : 'MIT 六层去 AI 腔（.humanized.md）',
-  };
-
   return {
     wizard: {
       draftTitle: (workItemTitle?: string | null) => (
@@ -290,73 +275,6 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       disambiguationPrefix: (a: string, b: string) => (
         en ? `Compare /${a} vs /${b}: ` : `辨析 /${a} 与 /${b}：`
       ),
-    },
-    phaseBoundary: {
-      notifyFreshOpened: en
-        ? 'Opened a Fresh blank session node (/clear) carrying only essential conclusion pointers.'
-        : '已新开空白 Fresh 会话节点（/clear），只保留必要结论指针。',
-      handoffTitle: (q: string) => (en ? `Phase Boundary Handoff: ${q}` : `阶段边界交接：${q}`),
-      handoffFallbackQuestion: en ? 'Current session' : '当前会话',
-      handoffFallbackSummary: en ? 'Phase wrapped up; ready to continue in a fresh window' : '阶段已收口，准备换窗续跑',
-      handoffCurrentState: en ? 'Phase boundary reached' : '阶段边界已收口',
-      handoffNextStep: en ? 'Continue the next phase in a clean Fresh window' : '在干净的 Fresh 窗口继续下一阶段',
-      handoffSourcePointer: en ? 'Source node' : '来源节点',
-      handoffWikiPointer: en ? 'Workspace Wiki index' : '工作区百科索引',
-      handoffSkillReason: en ? 'Route directly to the next phase entry' : '按下一阶段目标路由直达入口',
-      notifyHandoffCreated: (path: string) => (
-        en
-          ? `Created redacted Handoff Packet (${path}). Launch a Fresh top-level session or export.`
-          : `已生成脱敏交接包（${path}），可一键拉起 Fresh 顶层会话或导出。`
-      ),
-      handoffDraftText: en
-        ? '/handoff Generate a Handoff Packet and continue in a Fresh top-level session'
-        : '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
-      notifyHandoffDraftPrefilled: en ? 'Prefilled /handoff draft.' : '已预填 /handoff 交接草稿。',
-      subagentPrompt: (nodeId: string) => (
-        en
-          ? `Run an independent read-only verification and synthesis based on phase findings from node ${nodeId}.`
-          : `基于节点 ${nodeId} 的阶段结论执行独立只读核查与资料整理。`
-      ),
-      notifySubagentDispatched: (jobId: string, status: string) => (
-        en
-          ? `Queued subagent job ${jobId} in host runner (status: ${status}).`
-          : `已将子代理任务 ${jobId} 送入宿主排队器（状态：${status}）。`
-      ),
-      notifySubagentUnavailable: en
-        ? 'Subagent queue unavailable; use a Fresh session to continue instead.'
-        : '子代理排队器暂不可用，可改用 Fresh 会话推进。',
-      notifyCompactPrefilled: en
-        ? 'Prefilled manual /compact (auto-compaction is never triggered mid-phase).'
-        : '已预填手动 /compact（阶段中途绝不自动压缩）。',
-      ariaLabel: en ? 'Phase Boundary context guidance' : '阶段边界上下文引导',
-      heading: en ? 'Phase Boundary Guidance' : '阶段边界引导',
-      hintOver: en
-        ? 'Context is over the Smart Zone; never truncated or auto-compacted. Switch to "Output Citation" or use /handoff.'
-        : '上下文已超区，不会静默切断或自动压缩；建议切至「输出引用」或 /handoff 交接',
-      hintWarn: en
-        ? 'Approaching the Smart Zone threshold; start a Fresh session or switch to "Output Citation" for the next phase.'
-        : '上下文接近预警线，建议新开 Fresh 会话或切至「输出引用」衔接下一阶段',
-      hintNormal: en
-        ? 'Phase complete. Choose how to carry context into the next phase by priority.'
-        : '阶段已收口，可按优先级选择下一阶段上下文方式',
-      collapseBtn: en ? 'Collapse' : '收起',
-      optionsGroupAriaLabel: en ? 'Phase Boundary 5-option selector' : '阶段边界五选一',
-      outputCitationTitle: en
-        ? 'Start an output-only follow-up carrying only the final output and artifact pointers, isolating long upstream history'
-        : '新建仅引输出草稿，只带入当前节点最终输出与产物指针，隔离上游长会话',
-      notifyOutputCitation: en
-        ? 'Opened an "Output Citation" follow-up draft isolating upstream session history.'
-        : '已新开「仅引输出」追问草稿，隔离上游长会话历史。',
-      outputCitationBtn: en ? 'Output Citation' : '输出引用',
-    },
-    paperDraftGate: {
-      gateLabels: paperDraftGateLabels,
-      missingEvidenceTitle: en
-        ? '/paper-draft Academic Gate: missing authoritative evidence'
-        : '/paper-draft 学术门禁：缺少权威证据源',
-      missingEvidenceReason: en
-        ? 'Missing authoritative evidence: before drafting claim-sensitive sections with /paper-draft, link at least 1 validated frozen EvidenceRecord or research/paper-audits/<slug>.md.'
-        : '缺少权威证据源：/paper-draft 起草主张敏感章节前，必须至少连线 1 份已校验冻结 EvidenceRecord 或 research/paper-audits/<slug>.md。',
     },
     domainReceipts: {
       notifyNoWorkspace: en ? 'No local workspace bound; cannot open file' : '未绑定本地工作区，无法打开文件',

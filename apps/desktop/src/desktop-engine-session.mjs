@@ -237,7 +237,7 @@ export function createDesktopEngineSession({
   let bootedCapabilities = resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
   let recoveryContext = null;
   const resolvedVerifyFormaChecksums =
-    typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : packaged;
+    typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : false;
   let activeStopPromise = null;
   let lifecycleQueue = Promise.resolve();
 
@@ -287,7 +287,7 @@ export function createDesktopEngineSession({
     }
   }
 
-  async function runBootPipeline() {
+  async function runBootPipeline({ initialPrefs = null } = {}) {
     recoveryContext = null;
     let currentStep = 'dirs';
     let startedSupervisor = null;
@@ -334,7 +334,9 @@ export function createDesktopEngineSession({
 
       // 6. Dynamic runtime overlay configuration (load persisted prefs first so toggles survive restarts)
       currentStep = 'runtime-overlay';
-      const persistedPrefs = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+      const persistedPrefs = initialPrefs && typeof initialPrefs === 'object'
+        ? initialPrefs
+        : await loadDesktopPrefsFn(dirs.desktopPrefsFile);
       const effectiveCapabilities = resolveEffectiveDesktopCapabilities(persistedPrefs);
       bootedCapabilities = effectiveCapabilities;
 
@@ -419,12 +421,12 @@ export function createDesktopEngineSession({
     }
   }
 
-  async function boot() {
+  async function boot({ initialPrefs = null } = {}) {
     return runLifecycleSerialized(async () => {
       if (hostSupervisor) {
         await teardownRunningProcesses();
       }
-      return runBootPipeline();
+      return runBootPipeline({ initialPrefs });
     });
   }
 

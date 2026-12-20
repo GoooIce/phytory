@@ -56,7 +56,7 @@ export function DesktopCapabilitiesSection({
   initialSnapshot?: DesktopCapabilitiesSnapshot;
 }) {
   const env = providedEnv ?? getDefaultHostEnvironmentPort();
-  const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot });
+  const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot, locale });
   const cuaSnap = useCuaActivitySnapshot(cuaStore);
   const [mediaPermStatus, setMediaPermStatus] = useState<DesktopMediaPermissionSnapshot | null>(null);
   const [pausingAll, setPausingAll] = useState(false);

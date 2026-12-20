@@ -12,15 +12,18 @@ interface ConvergenceHarness {
     category?: 'all' | 'models-workspace' | 'appearance' | 'advanced';
     focusSection?: string | null;
     withDesktop?: boolean;
+    emptyWorkspaces?: boolean;
+    seedDrift?: boolean;
     canOpenModelConnection?: boolean;
     canOpenDshSettings?: boolean;
   }) => { html: string; requestedUrls: string[] };
   testLegacyDeepLink: (opts: {
-    section: 'models' | 'keys';
+    section: 'models' | 'keys' | 'fast-decision-engine';
     openModelConnectionResult: boolean;
   }) => {
     route: string;
     settingsCategory: string;
+    settingsActiveSection: string | null;
     settingsFocusSection: string | null;
     openCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined>;
   };
@@ -36,6 +39,7 @@ interface ConvergenceHarness {
     settingsAdvancedHtml: string;
     requestedUrls: string[];
   };
+  resolveSettingsSectionCategory: (section: string) => string;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -64,6 +68,7 @@ const harnessPromise = (async () => {
         withHostEnvironmentPort,
       } from './host-environment-port.ts';
       import { createInMemoryMaterialsHost } from './materials/host.ts';
+      import { reportHostRouteDrift, resetHostDriftForTests } from './dsh-host-drift.ts';
       import { resolveSettingsSectionCategory } from './ui-slice.ts';
 
       const SAMPLE_CATALOG = {
@@ -102,6 +107,8 @@ const harnessPromise = (async () => {
         category?: 'all' | 'models-workspace' | 'appearance' | 'advanced';
         focusSection?: string | null;
         withDesktop?: boolean;
+        emptyWorkspaces?: boolean;
+        seedDrift?: boolean;
         canOpenModelConnection?: boolean;
         canOpenDshSettings?: boolean;
       }) {
@@ -120,7 +127,7 @@ const harnessPromise = (async () => {
             },
           } : {}),
           materialsHost: createInMemoryMaterialsHost({
-            workspaces: [{ workspaceId: 'ws-332', title: 'Lab 332' }],
+            workspaces: opts.emptyWorkspaces ? [] : [{ workspaceId: 'ws-332', title: 'Lab 332' }],
           }),
           initialModelCatalog: SAMPLE_CATALOG,
           canOpenModelConnection: () => opts.canOpenModelConnection ?? true,
@@ -133,27 +140,35 @@ const harnessPromise = (async () => {
           }) as typeof fetch,
         });
 
-        const html = withHostEnvironmentPort(env, () =>
-          withWorkbenchPatch({
-            ready: true,
-            source: 'project',
-            readOnly: false,
-            route: 'aux',
-            locale: opts.locale ?? 'zh',
-            projectId: 'proj-332',
-            projectName: 'Settings 332',
-            settingsCategory: opts.category ?? 'all',
-            settingsFocusSection: opts.focusSection ?? null,
-            nodes: [],
-            edges: [],
-            history: emptyHistory(),
-          }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env }))),
-        );
-        return { html, requestedUrls };
+        resetHostDriftForTests();
+        if (opts.seedDrift) {
+          reportHostRouteDrift('/thoughtdag/api/skills', { hasLiveHost: true });
+        }
+        try {
+          const html = withHostEnvironmentPort(env, () =>
+            withWorkbenchPatch({
+              ready: true,
+              source: 'project',
+              readOnly: false,
+              route: 'aux',
+              locale: opts.locale ?? 'zh',
+              projectId: 'proj-332',
+              projectName: 'Settings 332',
+              settingsCategory: opts.category ?? 'all',
+              settingsFocusSection: opts.focusSection ?? null,
+              nodes: [],
+              edges: [],
+              history: emptyHistory(),
+            }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env }))),
+          );
+          return { html, requestedUrls };
+        } finally {
+          resetHostDriftForTests();
+        }
       }
 
       export function testLegacyDeepLink(opts: {
-        section: 'models' | 'keys';
+        section: 'models' | 'keys' | 'fast-decision-engine';
         openModelConnectionResult: boolean;
       }) {
         const env = createInMemoryHostEnvironmentPort({
@@ -178,6 +193,7 @@ const harnessPromise = (async () => {
           return {
             route: snap.route,
             settingsCategory: snap.settingsCategory,
+            settingsActiveSection: snap.settingsActiveSection,
             settingsFocusSection: snap.settingsFocusSection,
             openCalls: env.openModelConnectionCalls,
           };
@@ -323,8 +339,28 @@ test('#332 SettingsRoute removes duplicate models/keys cards & model refresh but
   assert.match(zh.html, /data-settings-section="diagnostics"/);
   assert.match(zh.html, /data-settings-section="brand"/);
 
-  // FastDecisionEngineSection stays untouched in #332 (owned by #337)
-  assert.match(zh.html, /data-settings-section="fast-decision-engine"/);
+  // #337: FastDecisionEngineSection is removed from every Settings category tab with zero model discovery probes
+  assert.doesNotMatch(zh.html, /data-settings-section="fast-decision-engine"/);
+  assert.deepEqual(
+    zh.requestedUrls.filter((u) => /domain-skills\/models/i.test(u)),
+    [],
+    'SettingsRoute mount must send 0 fast-decision model discovery HTTP requests',
+  );
+  for (const cat of ['all', 'models-workspace', 'appearance', 'advanced'] as const) {
+    const rendered = h.renderSettings({ locale: 'zh', category: cat, withDesktop: true });
+    assert.doesNotMatch(rendered.html, /data-settings-section="fast-decision-engine"/);
+    assert.deepEqual(
+      rendered.requestedUrls.filter((u) => /domain-skills\/models/i.test(u)),
+      [],
+      `SettingsRoute category "${cat}" must send 0 fast-decision model discovery HTTP requests`,
+    );
+  }
+  const fastDecisionDl = h.testLegacyDeepLink({ section: 'fast-decision-engine', openModelConnectionResult: false });
+  assert.equal(fastDecisionDl.route, 'aux');
+  assert.equal(fastDecisionDl.settingsCategory, 'all');
+  assert.equal(fastDecisionDl.settingsActiveSection, null);
+  assert.equal(fastDecisionDl.settingsFocusSection, null);
+  assert.equal(h.resolveSettingsSectionCategory('fast-decision-engine'), 'all');
 
   const en = h.renderSettings({ locale: 'en', category: 'models-workspace', withDesktop: false });
   assert.match(en.html, /<h1>Appearance, Workspace &amp; Diagnostics<\/h1>/);
@@ -396,4 +432,42 @@ test('#332 Desktop mode (desktop capabilities bridge present) keeps perception p
   assert.match(desk.settingsAllHtml, /data-settings-section="desktop-timeline-memory"/);
   assert.match(desk.settingsAllHtml, /data-settings-section="voice-model"/);
   assert.match(desk.settingsAllHtml, /data-settings-section="desktop-release"/);
+});
+
+test('#320 Settings diagnostics replaces internal wording and retained Settings sections have full English coverage without untranslated CJK', async () => {
+  const h = await harnessPromise;
+
+  const zhWeb = h.renderSettings({ locale: 'zh', category: 'all', withDesktop: false, seedDrift: true });
+  assert.doesNotMatch(zhWeb.html, /原生工作台|隔离样式域/);
+  assert.match(zhWeb.html, /浏览器工作台/);
+  assert.match(zhWeb.html, /data-settings-host-drift=""/);
+  assert.doesNotMatch(zhWeb.html, /make web|make workbench-restart|热重载|复制重启命令/);
+
+  const zhDesk = h.renderSettings({ locale: 'zh', category: 'all', withDesktop: true });
+  assert.doesNotMatch(zhDesk.html, /原生工作台|隔离样式域/);
+  assert.match(zhDesk.html, /桌面应用工作台/);
+
+  const stripAllowedNonEn = (html: string) => html
+    // FastDecisionEngineSection is owned by #337 (scheduled for removal).
+    .replace(/<section[^>]*data-settings-section="fast-decision-engine"[^>]*>[\s\S]*?<\/section>/g, '')
+    // Preserve native Chinese language autonym inside language selector.
+    .replace(/<option value="zh"[^>]*>中文<\/option>/g, '')
+    // Preserve caller-provided project/workspace fixture titles.
+    .replace(/Settings 332|Lab 332/g, '');
+
+  const enDesk = h.renderSettings({ locale: 'en', category: 'all', withDesktop: true, seedDrift: true });
+  const enDeskClean = stripAllowedNonEn(enDesk.html);
+  assert.doesNotMatch(enDeskClean, /[\u4e00-\u9fff]/, `Unexpected CJK left in English desktop Settings: ${enDeskClean.match(/.{0,20}[\u4e00-\u9fff]+.{0,20}/g)?.join(' | ')}`);
+  assert.match(enDeskClean, /Archival Light/);
+  assert.match(enDeskClean, /Precision Dark/);
+  assert.match(enDeskClean, /Command Dark/);
+  assert.match(enDeskClean, /Desktop workbench/);
+  assert.match(enDeskClean, /Missing routes: \/thoughtdag\/api\/skills/);
+  assert.doesNotMatch(enDeskClean, /make web|make workbench-restart|hot-reloaded|copy the restart command/i);
+
+  const enWebEmpty = h.renderSettings({ locale: 'en', category: 'all', withDesktop: false, emptyWorkspaces: true });
+  const enWebEmptyClean = stripAllowedNonEn(enWebEmpty.html);
+  assert.doesNotMatch(enWebEmptyClean, /[\u4e00-\u9fff]/, `Unexpected CJK left in English web Settings (empty workspaces): ${enWebEmptyClean.match(/.{0,20}[\u4e00-\u9fff]+.{0,20}/g)?.join(' | ')}`);
+  assert.match(enWebEmptyClean, /Browser workbench/);
+  assert.match(enWebEmptyClean, /Create or select local workspace/);
 });

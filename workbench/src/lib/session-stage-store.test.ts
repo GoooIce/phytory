@@ -618,33 +618,29 @@ test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw tabl
   assert.deepEqual(decodedBoth.citedTitles, ['队列概览']);
   assert.equal(decodedBoth.body, '请对比异常受试者走势');
 
-  // One-click turn dismissal suppresses Stage Context only for current turn, then resets cleanly after send
-  useSessionStageStore.getState().dismissStageContextForTurn(wsId);
-  const dismissedSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(dismissedSlice.stageContextDismissedForTurn, true);
-  assert.equal(buildStageContextPrefix(wsId, dismissedSlice), '');
-  const composedTurnDismissed = composeSessionTurnPrompt({
-    userText: '本轮不附带舞台态',
-    workspaceId: wsId,
-    slice: dismissedSlice,
-  });
-  assert.doesNotMatch(composedTurnDismissed, /\[当前工作区舞台上下文\]/);
-  assert.match(composedTurnDismissed, /\[已引用工作区报表上下文\]/);
-
-  // Resetting turn dismissal restores default attachment when workspace toggle is enabled
-  useSessionStageStore.getState().resetStageContextTurnDismissal(wsId);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
-  assert.ok(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)).length > 0);
-
-  // Explicit workspace-level disable stays disabled even after resetStageContextTurnDismissal
+  // Persistent off/on toggle suppresses Stage Context until explicitly re-enabled
   useSessionStageStore.getState().setStageContextEnabled(wsId, false);
-  useSessionStageStore.getState().resetStageContextTurnDismissal(wsId);
-  assert.equal(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)), '');
+  const disabledSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(disabledSlice.stageContextEnabled, false);
+  assert.equal('stageContextDismissedForTurn' in disabledSlice, false);
+  assert.equal(buildStageContextPrefix(wsId, disabledSlice), '');
+  const composedDisabled = composeSessionTurnPrompt({
+    userText: '不附带舞台态',
+    workspaceId: wsId,
+    slice: disabledSlice,
+  });
+  assert.doesNotMatch(composedDisabled, /\[当前工作区舞台上下文\]/);
+  assert.match(composedDisabled, /\[已引用工作区报表上下文\]/);
 
-  // Explicit restore re-enables both workspace and turn state
-  useSessionStageStore.getState().restoreStageContextForTurn(wsId);
+  // Deprecated per-turn dismissal actions are removed so dismissal cannot split into two states
+  const storeApi = useSessionStageStore.getState() as unknown as Record<string, unknown>;
+  assert.equal(storeApi.dismissStageContextForTurn, undefined);
+  assert.equal(storeApi.resetStageContextTurnDismissal, undefined);
+  assert.equal(storeApi.restoreStageContextForTurn, undefined);
+
+  // Explicit re-enable restores prefix injection
+  useSessionStageStore.getState().setStageContextEnabled(wsId, true);
   assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, true);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
   assert.ok(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)).length > 0);
 
   // Unbound workspace returns null / empty prefix

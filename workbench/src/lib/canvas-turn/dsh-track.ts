@@ -291,7 +291,6 @@ export async function executeDshTurnInternal(
       dshTurnError: undefined,
       dshOverridePrompt: undefined,
       canvasAnswerLive: true,
-      phaseBoundaryReady: false,
       turnProvenance,
       toolReadReceipt: undefined,
       ...(isResumingSession ? {} : { dynamicSkillMount: undefined }),

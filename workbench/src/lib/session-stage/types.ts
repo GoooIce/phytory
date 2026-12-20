@@ -325,7 +325,6 @@ export interface WorkspaceStageSlice {
   variableDictionaryLoading: boolean;
   variableDictionaries: VariableDictionarySummary[];
   stageContextEnabled: boolean;
-  stageContextDismissedForTurn: boolean;
   composerPrefillDraft: ComposerPrefillDraft | null;
   focusedReportId: string | null;
   pinnedReportIds: string[];
@@ -419,9 +418,6 @@ export interface SessionStageStoreState {
     options?: { refresh?: boolean; debounceMs?: number },
   ) => Promise<void>;
   setStageContextEnabled: (workspaceId: string | null, enabled: boolean) => void;
-  dismissStageContextForTurn: (workspaceId: string | null) => void;
-  restoreStageContextForTurn: (workspaceId: string | null) => void;
-  resetStageContextTurnDismissal: (workspaceId: string | null) => void;
   setComposerPrefillDraft: (
     workspaceId: string | null,
     draft: { text: string; panelId?: string } | null,
@@ -465,7 +461,6 @@ export interface SessionStageStoreState {
         | 'variableDictionary'
         | 'variableDictionaries'
         | 'stageContextEnabled'
-        | 'stageContextDismissedForTurn'
         | 'composerPrefillDraft'
         | 'agentUpdatedSharedFilterKeys'
         | 'agentUpdatedSemanticMissing'
@@ -669,7 +664,6 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     variableDictionaryLoading: false,
     variableDictionaries: [],
     stageContextEnabled: true,
-    stageContextDismissedForTurn: false,
     composerPrefillDraft: null,
     focusedReportId: null,
     pinnedReportIds: [],

@@ -28,7 +28,6 @@ import {
   type DynamicSkillMountPhase,
   type DynamicSkillMountResult,
   type DynamicSkillRouteKind,
-  type FastDecisionStrategy,
   type MountedSkillSummary,
 } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import {
@@ -49,14 +48,6 @@ import { extractGenerativeArtifactRefFromCard } from './generative-artifacts-cli
 import type { DshSkillOption } from './host-bridge.ts';
 import { resolveVisibleStageCards } from './session-stage/stage-filtering.ts';
 import type { WorkspaceStageSlice } from './session-stage/types.ts';
-import {
-  normalizeCardViewCustomEndpoint,
-  normalizeCardViewDecisionModel,
-  normalizeCardViewDecisionStrategy,
-  resolveCardViewFallbackModelOverride,
-  type AutoTitleModelOverrideSpec,
-  type CardViewDecisionStrategy,
-} from './settings.ts';
 
 const DEFAULT_API_BASE = '/thoughtdag/api';
 const FENCED_CODE_BLOCK_RE = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
@@ -71,7 +62,6 @@ export type {
   DynamicSkillMountPhase,
   DynamicSkillMountResult,
   DynamicSkillRouteKind,
-  FastDecisionStrategy,
   MountedSkillSummary,
   TurnUiRoutingDecision,
 };
@@ -82,7 +72,6 @@ export interface DomainModeTurnMountState {
   phase: MountPhase;
   routeKind: RouteKind;
   mountedSkills: readonly MountedSkillSummary[];
-  expandedSkillId: string | null;
   decisionDurationMs: number | null;
   reasonCode: string | null;
   turnUiHint?: TurnUiRoutingDecision | null;
@@ -102,21 +91,6 @@ export interface LocalPreMountDecision {
   turn: DomainModeTurnMountState;
 }
 
-export interface FastDecisionEngineConfigSource {
-  cardViewDecisionStrategy?: CardViewDecisionStrategy;
-  cardViewDecisionModel?: string;
-  cardViewCustomEndpoint?: string;
-  cardViewFallbackModel?: string;
-  autoTitleModel?: string;
-}
-
-export interface FastDecisionEngineConfig {
-  strategy: CardViewDecisionStrategy;
-  decisionModel?: string;
-  customEndpoint?: string;
-  fallbackModelOverride?: AutoTitleModelOverrideSpec;
-}
-
 export interface DynamicSkillMountRequest {
   agentPreset: string;
   prompt: string;
@@ -127,10 +101,6 @@ export interface DynamicSkillMountRequest {
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
   citedStageViewId?: string | null;
-  strategy?: CardViewDecisionStrategy;
-  decisionModel?: string;
-  customEndpoint?: string;
-  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   signal?: AbortSignal;
 }
 
@@ -156,10 +126,6 @@ export interface RunDynamicSkillMountOptions {
   activeStageViews?: readonly ActiveStageViewInput[];
   focusedStageViewId?: string | null;
   citedStageViewId?: string | null;
-  strategy?: CardViewDecisionStrategy;
-  decisionModel?: string;
-  customEndpoint?: string;
-  fallbackModelOverride?: AutoTitleModelOverrideSpec | null;
   knownSkills?: readonly DshSkillOption[];
   /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
   preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
@@ -167,7 +133,7 @@ export interface RunDynamicSkillMountOptions {
   host?: PreTurnRoutingHostPort;
   onStateChange?: (
     state: DomainModeTurnMountState,
-    meta: { stage: 'immediate' | 'deciding' | 'resolved'; preMount: LocalPreMountDecision },
+    meta: { stage: 'immediate' | 'resolved'; preMount: LocalPreMountDecision },
   ) => Promise<void> | void;
   /** Runs after async host mount completes and before emitting `resolved` (e.g. Canvas TOCTOU guard). */
   checkAbort?: () => Promise<void> | void;
@@ -243,30 +209,6 @@ export function isBuiltinPresetId(presetId: string | undefined | null): boolean 
   return isBuiltinGeneralPreset(presetId ?? '');
 }
 
-/**
- * Resolve normalized Fast Decision Engine settings from workbench store/settings fields
- * for pass-through to `POST /thoughtdag/api/domain-skills/mount` (ADR-0037).
- */
-export function resolveFastDecisionEngineConfig(
-  source: FastDecisionEngineConfigSource | null | undefined,
-): FastDecisionEngineConfig {
-  const strategy = normalizeCardViewDecisionStrategy(source?.cardViewDecisionStrategy);
-  const decisionModel = normalizeCardViewDecisionModel(source?.cardViewDecisionModel) || undefined;
-  const customEndpoint = strategy === 'custom_systemone'
-    ? (normalizeCardViewCustomEndpoint(source?.cardViewCustomEndpoint) || undefined)
-    : undefined;
-  const fallbackModelOverride = resolveCardViewFallbackModelOverride(
-    source?.cardViewFallbackModel,
-    source?.autoTitleModel,
-  ) ?? undefined;
-  return {
-    strategy,
-    ...(decisionModel ? { decisionModel } : {}),
-    ...(customEndpoint ? { customEndpoint } : {}),
-    ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Single `MountedSkillSummary` & `DynamicSkillMountRecord` Sanitizer
 // ---------------------------------------------------------------------------
@@ -313,7 +255,6 @@ export function turnMountStateFromResult(result: DynamicSkillMountResult): Domai
     phase: result.phase,
     routeKind: result.routeKind,
     mountedSkills: sanitizeMountedSkillList(result.mountedSkills),
-    expandedSkillId: null,
     decisionDurationMs: result.decisionDurationMs,
     reasonCode: result.reasonCode,
     ...(result.turnUiHint ? { turnUiHint: result.turnUiHint } : {}),
@@ -593,40 +534,20 @@ export function classifyLocalPreMount(input: {
           phase: 'skipped',
           routeKind: 'explicit_slash',
           mountedSkills: [],
-          expandedSkillId: null,
           decisionDurationMs: 0,
           reasonCode: 'explicit_slash_passthrough',
         },
       };
     }
 
-    const mountedSkills = sanitizeMountedSkillList(
-      eligibleExplicitNames.map((name) => {
-        const known = skillByName.get(name);
-        const baseMeta = getPhytorySkillMetadata(name);
-        return {
-          id: name,
-          subdomain: known?.groupLabel || known?.group || known?.category || baseMeta?.category || '显式指令',
-          source: known?.source,
-          summary: known?.routeSummary
-            || known?.description
-            || baseMeta?.description
-            || '按显式 / 指令直接挂载，跳过自动技能匹配。',
-          group: known?.group,
-          titleZh: known?.titleZh ?? baseMeta?.titleZh,
-        };
-      }),
-    );
-
     return {
-      immediate: true,
+      immediate: false,
       turn: {
-        phase: 'mounted',
+        phase: 'idle',
         routeKind: 'explicit_slash',
-        mountedSkills,
-        expandedSkillId: null,
-        decisionDurationMs: 0,
-        reasonCode: 'explicit_slash_direct',
+        mountedSkills: [],
+        decisionDurationMs: null,
+        reasonCode: null,
       },
     };
   }
@@ -639,21 +560,19 @@ export function classifyLocalPreMount(input: {
         phase: 'skipped',
         routeKind: 'local_skip',
         mountedSkills: [],
-        expandedSkillId: null,
         decisionDurationMs: 0,
         reasonCode: 'local_greeting_skip',
       },
     };
   }
 
-  // 3. Free-form substantive prompt under any built-in execution preset -> async host pre-turn routing
+  // 3. Free-form substantive prompt under any built-in execution preset -> silent async host pre-turn routing
   return {
     immediate: false,
     turn: {
-      phase: 'deciding',
+      phase: 'idle',
       routeKind: 'two_stage',
       mountedSkills: [],
-      expandedSkillId: null,
       decisionDurationMs: null,
       reasonCode: null,
     },
@@ -744,19 +663,6 @@ async function postPreTurnRoutingHttp(
     ?? asTrimmedText(request.focusedStageViewId);
   const citedStageViewId = normalizedStageViews.find((v) => v.cited)?.viewId
     ?? asTrimmedText(request.citedStageViewId);
-  const strategy = asTrimmedText(request.strategy);
-  const decisionModel = asTrimmedText(request.decisionModel);
-  const customEndpoint = asTrimmedText(request.customEndpoint);
-  const fallbackModelOverride = request.fallbackModelOverride
-    && typeof request.fallbackModelOverride.provider === 'string'
-    && request.fallbackModelOverride.provider.trim()
-    && typeof request.fallbackModelOverride.model === 'string'
-    && request.fallbackModelOverride.model.trim()
-    ? {
-        provider: request.fallbackModelOverride.provider.trim(),
-        model: request.fallbackModelOverride.model.trim(),
-      }
-    : undefined;
 
   const response = await fetchFn(endpoint, {
     method: 'POST',
@@ -772,10 +678,6 @@ async function postPreTurnRoutingHttp(
       ...(normalizedStageViews.length > 0 ? { activeStageViews: normalizedStageViews } : {}),
       ...(focusedStageViewId ? { focusedStageViewId } : {}),
       ...(citedStageViewId ? { citedStageViewId } : {}),
-      ...(strategy ? { strategy } : {}),
-      ...(decisionModel ? { decisionModel } : {}),
-      ...(customEndpoint ? { customEndpoint } : {}),
-      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
     }),
     ...(signal ? { signal } : {}),
   });
@@ -979,7 +881,6 @@ function toTurnMountStateFromRecord(
     phase: value.phase,
     routeKind: value.routeKind,
     mountedSkills: sanitizeMountedSkillList(value.mountedSkills),
-    expandedSkillId: 'expandedSkillId' in value ? value.expandedSkillId : null,
     decisionDurationMs: value.decisionDurationMs,
     reasonCode: value.reasonCode,
     ...('turnUiHint' in value && value.turnUiHint ? { turnUiHint: value.turnUiHint } : {}),
@@ -1012,40 +913,12 @@ export async function runDynamicSkillMountForTurn(
     ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
     ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
     ...(options.citedStageViewId ? { citedStageViewId: options.citedStageViewId } : {}),
-    ...(options.strategy ? { strategy: options.strategy } : {}),
-    ...(options.decisionModel ? { decisionModel: options.decisionModel } : {}),
-    ...(options.customEndpoint ? { customEndpoint: options.customEndpoint } : {}),
-    ...(options.fallbackModelOverride ? { fallbackModelOverride: options.fallbackModelOverride } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   };
 
   if (preMount.immediate) {
     if (preMount.turn.phase !== 'idle') {
       await options.onStateChange?.(preMount.turn, { stage: 'immediate', preMount });
-    }
-    if (preMount.turn.routeKind === 'explicit_slash' && preMount.turn.phase === 'mounted') {
-      const explicitReq: DynamicSkillMountRequest = {
-        agentPreset: preset,
-        prompt: mountPrompt,
-        ...sharedRoutingFields,
-      };
-      const explicitRes = await executePreTurnMountFailOpen(
-        hostMountFn ? () => hostMountFn(explicitReq) : null,
-        {
-          agentPreset: preset,
-          fallbackRouteKind: 'explicit_slash',
-          errorReasonCode: 'host_error',
-        },
-      );
-      await options.checkAbort?.();
-      const resolved = turnMountStateFromResult(explicitRes);
-      await options.onStateChange?.(resolved, { stage: 'resolved', preMount });
-      return {
-        preMount,
-        resolved,
-        record: toDynamicSkillMountRecord(resolved),
-        didCallHost: true,
-      };
     }
     return {
       preMount,
@@ -1055,14 +928,13 @@ export async function runDynamicSkillMountForTurn(
     };
   }
 
-  await options.onStateChange?.(preMount.turn, { stage: 'deciding', preMount });
-  const twoStageReq: DynamicSkillMountRequest = {
+  const routingReq: DynamicSkillMountRequest = {
     agentPreset: preset,
     prompt: mountPrompt,
     ...sharedRoutingFields,
   };
   const mountRes = await executePreTurnMountFailOpen(
-    hostMountFn ? () => hostMountFn(twoStageReq) : null,
+    hostMountFn ? () => hostMountFn(routingReq) : null,
     {
       agentPreset: preset,
       fallbackRouteKind: preMount.turn.routeKind,
@@ -1077,9 +949,7 @@ export async function runDynamicSkillMountForTurn(
   const resolved = preserved
     ? toTurnMountStateFromRecord(preserved)
     : turnMountStateFromResult(mountRes);
-  const record = preserved && !('expandedSkillId' in preserved)
-    ? preserved
-    : toDynamicSkillMountRecord(resolved);
+  const record = toDynamicSkillMountRecord(resolved);
 
   await options.onStateChange?.(resolved, { stage: 'resolved', preMount });
   return {

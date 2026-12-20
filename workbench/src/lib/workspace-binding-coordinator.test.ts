@@ -760,7 +760,6 @@ test('coordinator startup invokes dsh initializeDefault on empty workspace list 
       projectId: 'proj-startup',
       phytoryWorkspaceId: null,
       readOnly: false,
-      workspaceInitPrompt: null,
       nodes: [],
       edges: [],
     });
@@ -770,7 +769,6 @@ test('coordinator startup invokes dsh initializeDefault on empty workspace list 
 
     assert.equal(host.calls.initializeDefault, 1, 'must invoke dsh native initializeDefault on empty registry');
     assert.equal(host.getDefaultWorkspaceId(), 'ws-default');
-    assert.equal(instance.store.getState().workspaceInitPrompt, null, 'must never open custom workspace-onboarding modal');
     assert.equal(envPort.storageMap.has('phytory.default-workspace.v1'), false);
     assert.equal(envPort.storageMap.has('phytory.workspace-onboarding-dismissed.v1'), false);
     assert.deepEqual(defaultEvents, ['ws-default']);
@@ -848,7 +846,6 @@ test('coordinator transitions active canvas to ungrouped (null) when its workspa
       null,
       'canvas whose workspace registration was removed must become ungrouped (null), not silently rebound to ws-default',
     );
-    assert.equal(instance.store.getState().workspaceInitPrompt, null);
   } finally {
     instance.dispose();
   }

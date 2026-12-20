@@ -7,9 +7,7 @@ export const WORKBENCH_STATE_BASE_SUFFIX = '/api/workbench/state';
 export const WORKBENCH_STATE_RESOURCES = Object.freeze({
   sessionAssociations: '/session-associations',
   workspaceBindings: '/workspace-bindings',
-  workspaceOnboarding: '/workspace-onboarding',
   workspaceDirectory: '/workspace-directory',
-  roleLibrary: '/role-library',
   stagingMaterials: '/staging-materials',
 });
 
@@ -36,8 +34,6 @@ export function workbenchStatePath(resource, mountPrefix = WORKBENCH_STATE_DEFAU
 export const WORKBENCH_STATE_PATHS = Object.freeze({
   sessionAssociations: workbenchStatePath(WORKBENCH_STATE_RESOURCES.sessionAssociations),
   workspaceBindings: workbenchStatePath(WORKBENCH_STATE_RESOURCES.workspaceBindings),
-  workspaceOnboarding: workbenchStatePath(WORKBENCH_STATE_RESOURCES.workspaceOnboarding),
   workspaceDirectory: workbenchStatePath(WORKBENCH_STATE_RESOURCES.workspaceDirectory),
-  roleLibrary: workbenchStatePath(WORKBENCH_STATE_RESOURCES.roleLibrary),
   stagingMaterials: workbenchStatePath(WORKBENCH_STATE_RESOURCES.stagingMaterials),
 });

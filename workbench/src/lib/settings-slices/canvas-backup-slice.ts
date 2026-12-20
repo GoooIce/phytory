@@ -28,9 +28,13 @@ export function countEvidenceNodes(nodes: readonly WorkbenchNode[]): number {
 
 export function resolveCanvasBackupLabel(
   input: Pick<CanvasBackupContext, 'projectName' | 'source'>,
-  fallbackUntitled = '当前画布',
+  fallbackUntitled?: string,
+  locale: WorkbenchLocale = 'zh',
 ): string {
-  return input.projectName ?? (input.source === 'corpus' ? '默认画布' : fallbackUntitled);
+  const isEn = locale === 'en';
+  const fallback = fallbackUntitled ?? (isEn ? 'Current canvas' : '当前画布');
+  const corpusLabel = isEn ? 'Default canvas' : '默认画布';
+  return input.projectName ?? (input.source === 'corpus' ? corpusLabel : fallback);
 }
 
 function escapeHtml(value: unknown): string {
@@ -229,55 +233,72 @@ export async function exportCanvasWithSensitivePathGuard(
 export async function copyCanvasShareSummary(
   input: CanvasBackupContext,
   env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+  locale: WorkbenchLocale = 'zh',
 ): Promise<{
   ok: boolean;
   text: string;
   statusMessage: string;
 }> {
+  const isEn = locale === 'en';
   const { nodes, edges } = input;
   const evidence = countEvidenceNodes(nodes);
-  const label = resolveCanvasBackupLabel(input, '当前画布');
+  const label = resolveCanvasBackupLabel(input, isEn ? 'Current canvas' : '当前画布', locale);
   const findings = nodes
     .map((node) => node.data.record?.summary)
     .filter((value): value is string => typeof value === 'string' && value !== '')
     .slice(0, 5);
-  const text = [
-    `${BRAND.displayName} 画布：${label}`,
-    `${nodes.length} 节点 · ${edges.length} 边 · ${evidence} 条主证据`,
-    ...findings.map((finding) => `- ${finding}`),
-    'fixture 示例不可引用/导出为论文证据。',
-  ].join('\n');
+  const text = isEn
+    ? [
+        `${BRAND.name} canvas: ${label}`,
+        `${nodes.length} nodes · ${edges.length} edges · ${evidence} primary evidence`,
+        ...findings.map((finding) => `- ${finding}`),
+        'Fixture samples cannot be cited or exported as formal paper evidence.',
+      ].join('\n')
+    : [
+        `${BRAND.displayName} 画布：${label}`,
+        `${nodes.length} 节点 · ${edges.length} 边 · ${evidence} 条主证据`,
+        ...findings.map((finding) => `- ${finding}`),
+        'fixture 示例不可引用/导出为论文证据。',
+      ].join('\n');
   try {
     await env.runtime.writeClipboard(text);
-    return { ok: true, text, statusMessage: '分享摘要已复制。' };
+    return { ok: true, text, statusMessage: isEn ? 'Share summary copied.' : '分享摘要已复制。' };
   } catch {
-    return { ok: false, text, statusMessage: '复制失败；请手动选择摘要。' };
+    return {
+      ok: false,
+      text,
+      statusMessage: isEn ? 'Copy failed; select the summary manually.' : '复制失败；请手动选择摘要。',
+    };
   }
 }
 
 export async function copyCanvasReadOnlyLink(
   input: Pick<CanvasBackupContext, 'nodes' | 'edges'>,
   env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+  locale: WorkbenchLocale = 'zh',
 ): Promise<{
   ok: boolean;
   link?: string;
   statusMessage: string;
   toast: { kind: 'success' | 'error'; message: string };
 }> {
+  const isEn = locale === 'en';
   try {
-    const link = buildReadOnlyLink([...input.nodes], [...input.edges]);
+    const link = buildReadOnlyLink([...input.nodes], [...input.edges], locale);
     await env.runtime.writeClipboard(link);
     return {
       ok: true,
       link,
-      statusMessage: `只读链接已复制（${link.length} 字符）；打开后禁用编辑。`,
-      toast: { kind: 'success', message: '只读链接已复制。' },
+      statusMessage: isEn
+        ? `Read-only link copied (${link.length} chars); editing is disabled when opened.`
+        : `只读链接已复制（${link.length} 字符）；打开后禁用编辑。`,
+      toast: { kind: 'success', message: isEn ? 'Read-only link copied.' : '只读链接已复制。' },
     };
   } catch (error) {
     return {
       ok: false,
       statusMessage: error instanceof Error ? error.message : String(error),
-      toast: { kind: 'error', message: '只读链接生成失败。' },
+      toast: { kind: 'error', message: isEn ? 'Failed to generate read-only link.' : '只读链接生成失败。' },
     };
   }
 }

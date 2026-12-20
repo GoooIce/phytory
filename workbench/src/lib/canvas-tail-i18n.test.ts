@@ -817,20 +817,17 @@ test('Tail #223 Seam 3: wayfinder, spec/tickets/handoff, execution, review/deliv
   }
 });
 
-test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundary, paper-draft gate, domain receipts, inline Q&A, smart zone, and workspace dialogs render cleanly in EN and preserve ZH parity', async () => {
+test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receipts, inline Q&A, smart zone, and workspace dialogs render cleanly in EN and preserve ZH parity', async () => {
   const { PhytoryWizardDrawer } = await import('../canvas/PhytoryWizardDrawer.tsx');
   const { RetroProposalCard } = await import('../canvas/RetroProposalCard.tsx');
   const { HandoffPanel } = await import('../canvas/HandoffPanel.tsx');
   const { WaitWhatInlineBox } = await import('../canvas/WaitWhatInlineBox.tsx');
   const { PhytoryRouterCard } = await import('../canvas/PhytoryRouterCard.tsx');
-  const { PhaseBoundaryBar } = await import('../canvas/PhaseBoundaryBar.tsx');
-  const { PaperDraftGateBanner } = await import('../canvas/PaperDraftGateBanner.tsx');
   const { DomainModelReceiptStrip } = await import('../canvas/DomainModelReceiptStrip.tsx');
   const { InlineSessionQaCard, SessionQaDrawerHistory } = await import('../canvas/InlineSessionQaCard.tsx');
   const { SmartZoneBadge } = await import('../canvas/SmartZoneBadge.tsx');
   const { WorkspacePathRelocatePicker, WorkspacePathRelocateDialog } = await import('../canvas/WorkspacePathRelocateDialog.tsx');
   const { WorkspaceConventionDialog } = await import('../canvas/WorkspaceConventionDialog.tsx');
-  const { WorkspaceInitDialog } = await import('../canvas/WorkspaceInitDialog.tsx');
   const { usePhytoryCollabUi } = await import('./phytory-collab-ui-store.ts');
   const { smartZoneHeaderLabel } = await import('./smart-zone.ts');
   const { summarizeDecidedRound } = await import('./session-qa-rounds.ts');
@@ -1048,11 +1045,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
       nodes: graph.nodes,
       edges: graph.edges,
       relocateSourceNodeId: 'n-file',
-      workspaceInitPrompt: {
-        mode: 'onboarding',
-        command: '/triage',
-        reason: 'Bind a local workspace directory to persist work items.',
-      },
     } as never);
 
     const wizardEn = renderToStaticMarkup(createElement(PhytoryWizardDrawer));
@@ -1060,10 +1052,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
     const handoffEn = renderToStaticMarkup(createElement(HandoffPanel, { nodeId: 'n-qa', packet: handoffPacket as never, workspaceId: 'ws-s4', onClose: () => {} }));
     const waitWhatEn = renderToStaticMarkup(createElement(WaitWhatInlineBox, { nodeId: 'n-qa', result: waitWhatResult as never, contextText: 'RNA-seq', workspaceId: 'ws-s4', onClose: () => {} }));
     const routerEn = renderToStaticMarkup(createElement(PhytoryRouterCard, { nodeId: 'n-qa', card: routeCard as never }));
-    const phaseNormalEn = renderToStaticMarkup(createElement(PhaseBoundaryBar, { nodeId: 'n-qa', tokens: 20_000, visible: true }));
-    const phaseWarnEn = renderToStaticMarkup(createElement(PhaseBoundaryBar, { nodeId: 'n-qa', tokens: 125_000, visible: true }));
-    const phaseOverEn = renderToStaticMarkup(createElement(PhaseBoundaryBar, { nodeId: 'n-qa', tokens: 160_000, visible: true }));
-    const paperGateEn = renderToStaticMarkup(createElement(PaperDraftGateBanner, { nodeId: 'n-paper', data: graph.nodes[1].data, nodes: graph.nodes, edges: graph.edges }));
     const receiptStripEn = renderToStaticMarkup(createElement(DomainModelReceiptStrip, { nodeId: 'n-qa', workspaceId: 'ws-s4', receipts: domainReceipts as never, conflict: domainConflict as never, onUndoReceipt: async () => {}, onAuthorizeConflict: async () => {}, onDismissConflict: () => {} }));
     const qaCardEn = renderToStaticMarkup(createElement(InlineSessionQaCard, { nodeId: 'n-qa', rounds: qaRounds as never, onSubmitAnswer: async () => {}, onCancelQuestion: async () => {} }));
     const qaDrawerEn = renderToStaticMarkup(createElement(SessionQaDrawerHistory, { rounds: qaRounds as never }));
@@ -1074,7 +1062,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
     const relocateUnboundEn = renderToStaticMarkup(createElement(WorkspacePathRelocatePicker, { node: graph.nodes[2], workspaceId: null, projectId: 'p-s4', onCancel: () => {} }));
     const relocateDlgEn = renderToStaticMarkup(createElement(WorkspacePathRelocateDialog, { workspaceId: 'ws-s4' }));
     const conventionDlgEn = renderToStaticMarkup(createElement(WorkspaceConventionDialog, { open: true, workspaceId: 'ws-s4', workspaceTitle: 'Drought Lab', projectId: 'p-s4', portalTarget: null, onClose: () => {} }));
-    const initSetupEn = renderToStaticMarkup(createElement(WorkspaceInitDialog));
 
     for (const [label, html] of [
       ['PhytoryWizardDrawer', wizardEn],
@@ -1082,10 +1069,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
       ['HandoffPanel', handoffEn],
       ['WaitWhatInlineBox', waitWhatEn],
       ['PhytoryRouterCard', routerEn],
-      ['PhaseBoundaryBar normal', phaseNormalEn],
-      ['PhaseBoundaryBar warn', phaseWarnEn],
-      ['PhaseBoundaryBar over', phaseOverEn],
-      ['PaperDraftGateBanner', paperGateEn],
       ['DomainModelReceiptStrip', receiptStripEn],
       ['InlineSessionQaCard', qaCardEn],
       ['SessionQaDrawerHistory', qaDrawerEn],
@@ -1096,7 +1079,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
       ['WorkspacePathRelocatePicker unbound', relocateUnboundEn],
       ['WorkspacePathRelocateDialog', relocateDlgEn],
       ['WorkspaceConventionDialog', conventionDlgEn],
-      ['WorkspaceInitDialog', initSetupEn],
     ] as const) {
       assert.doesNotMatch(html, CJK_RE, `${label} in EN must not leak Chinese characters:\n${html}`);
     }
@@ -1108,9 +1090,7 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
     assert.doesNotMatch(wizardEn, /Loading wizard definition…/);
     assert.match(retroWorkEn, /Fresh read-only retro/);
     assert.match(handoffEn, /Handoff Packet/);
-    assert.match(paperGateEn, /authoritative evidence/i);
     assert.match(smartOverEn, /Over zone|Over/i);
-    assert.match(initSetupEn, /workspace/i);
 
     // ZH parity
     syncWorkbenchSsrState({
@@ -1121,15 +1101,9 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, phase boundar
       nodes: graph.nodes,
       edges: graph.edges,
       relocateSourceNodeId: 'n-file',
-      workspaceInitPrompt: {
-        mode: 'onboarding',
-        command: '/triage',
-        reason: '绑定本地工作区目录。',
-      },
     } as never);
     assert.match(renderToStaticMarkup(createElement(PhytoryWizardDrawer)), /人工向导（\/wizard）/);
     assert.match(renderToStaticMarkup(createElement(HandoffPanel, { nodeId: 'n-qa', packet: handoffPacket as never, workspaceId: 'ws-s4', onClose: () => {} })), /便携交接包（\/handoff）/);
-    assert.match(renderToStaticMarkup(createElement(PhaseBoundaryBar, { nodeId: 'n-qa', tokens: 20_000, visible: true })), /阶段边界引导/);
     assert.match(renderToStaticMarkup(createElement(SmartZoneBadge, { tokens: 155_000 })), /超区/);
     assert.match(renderToStaticMarkup(createElement(WorkspacePathRelocateDialog, { workspaceId: 'ws-s4' })), /重新定位引用资料路径/);
   } finally {

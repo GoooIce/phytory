@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canWriteGraph, defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { Icon } from './icons.tsx';
 import {
   nodeDisplayTitle,
@@ -1057,13 +1058,7 @@ export function ResearchCanvasDraftInput({
                       data-draft-gate-bind={issue.nodeId}
                       onClick={() => {
                         if (locked) return;
-                        useWorkbench.getState().openWorkspaceInitPrompt({
-                          mode: 'bind',
-                          command: 'reference-source-bind',
-                          reason: issue.message,
-                          pendingText: text,
-                          sourceNodeId: nodeId,
-                        });
+                        void addLocalWorkspaceViaNativePicker({ sourceNodeId: nodeId });
                       }}
                     >
                       {copy.bindWorkspace}

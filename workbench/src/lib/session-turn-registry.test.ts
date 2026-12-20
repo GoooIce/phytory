@@ -1434,14 +1434,10 @@ test('Ticket #260: headless background Session Mode turn projects phytory-ui vie
   assert.doesNotMatch(chatPaneSrc, /extractArtifactTouchPathsFromSessionEvents/);
 });
 
-test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine settings and activeStageViews/citedStageViewId on both free-form and explicit /stat-analysis turns', async () => {
+test('ADR-0037 / ADR-0043 (#337): Session Mode sendTurn silently forwards activeStageViews/citedStageViewId without user strategy, decisionModel, customEndpoint, or fallbackModelOverride', async () => {
   const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
   const prevState = useWorkbench.getState();
   resetWorkbenchStore({
-    cardViewDecisionStrategy: 'custom_systemone',
-    cardViewDecisionModel: 'session-decider-v1',
-    cardViewCustomEndpoint: 'http://192.168.1.44:8090',
-    cardViewFallbackModel: 'harness/agent/deepseek-account/deepseek-chat',
     autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
   });
 
@@ -1501,23 +1497,17 @@ test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine se
     assert.equal(res.ok, true);
     assert.equal(host.mountSkillCalls.length, 1);
     const call = host.mountSkillCalls[0]!;
-    assert.equal(call.strategy, 'custom_systemone');
-    assert.equal(call.decisionModel, 'session-decider-v1');
-    assert.equal(call.customEndpoint, 'http://192.168.1.44:8090');
-    assert.deepEqual(call.fallbackModelOverride, {
-      provider: 'deepseek-account',
-      model: 'deepseek-chat',
-    });
+    const rawCall = call as unknown as Record<string, unknown>;
+    assert.equal('strategy' in rawCall, false);
+    assert.equal('decisionModel' in rawCall, false);
+    assert.equal('customEndpoint' in rawCall, false);
+    assert.equal('fallbackModelOverride' in rawCall, false);
     assert.equal(call.citedStageViewId, 'cohort-box');
     assert.equal(call.activeStageViews?.length, 1);
     assert.equal(call.activeStageViews?.[0]?.viewId, 'cohort-box');
     assert.equal(call.activeStageViews?.[0]?.cited, true);
   } finally {
     resetWorkbenchStore({
-      cardViewDecisionStrategy: prevState.cardViewDecisionStrategy,
-      cardViewDecisionModel: prevState.cardViewDecisionModel,
-      cardViewCustomEndpoint: prevState.cardViewCustomEndpoint,
-      cardViewFallbackModel: prevState.cardViewFallbackModel,
       autoTitleModel: prevState.autoTitleModel,
     });
   }
@@ -1911,4 +1901,62 @@ test('ADR-0037 T2 (#277): sendTurn forwards explicit citedStageViewId to Fast De
   assert.equal(host.mountSkillCalls.length, 2);
   assert.equal(host.mountSkillCalls[1]?.citedStageViewId, undefined);
   assert.equal(host.mountSkillCalls[1]?.activeStageViews?.some((v) => v.cited === true), false);
+});
+
+test('Ticket #328: sendTurn leaves Stage Context disabled after user turns it off instead of silently re-attaching', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-stage-persist-off-328';
+  stageStore.getState().seedCards(wsId, [{
+    id: 'card-328',
+    viewId: 'card-328',
+    kind: 'artifact',
+    title: '队列概览',
+    badge: '生成式探索块',
+    source: 'session_artifact',
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    blocks: [{ id: 'b1', kind: 'summary', markdown: '测试摘要' }],
+  }]);
+  stageStore.getState().setStageContextEnabled(wsId, false);
+
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-328': makeHostMeta('sess-328', '持久关闭测试', '/ws-328') },
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 11, data: { turn: 1 } },
+          { type: 'user/message', seq: 12, data: { id: 'u-1', content: prompt } },
+          {
+            type: 'assistant/message',
+            seq: 13,
+            data: { message: { id: 'a-1', content: [{ type: 'text', text: '收到。' }] } },
+          },
+          { type: 'turn/end', seq: 14, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws-328', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      }, 4);
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+  const r1 = await registry.sendTurn({
+    sessionId: 'sess-328',
+    workspaceId: wsId,
+    displayPrompt: '第一轮消息',
+    outgoingPrompt: '第一轮消息',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-328',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, false);
+  assert.equal('stageContextDismissedForTurn' in stageStore.getState().getWorkspaceSlice(wsId), false);
 });

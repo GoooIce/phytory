@@ -6,6 +6,7 @@ import type {
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { createPhytoryWorkItem } from '../lib/phytory-work-client.ts';
 import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
@@ -54,21 +55,20 @@ export async function activatePhytoryRouteEntry(
   if (!canWriteGraph(wb, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return;
   const copy = getCollabAndGatesCopy(wb.locale).router;
   const capturedProjectId = wb.projectId;
-  const capturedEpoch = wb.bindingEpoch;
+  let capturedEpoch = wb.bindingEpoch;
 
   if (entry.actionKind === 'work-item') {
-    const wsId = wb.phytoryWorkspaceId
+    let wsId = wb.phytoryWorkspaceId
       ?? (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [nodeId], wb.nodes) : undefined)
       ?? undefined;
 
     if (!wsId) {
-      wb.openWorkspaceInitPrompt({
-        command: `/${entry.skill}`,
-        reason: copy.needBindWorkspaceReason,
-        pendingText: `/${entry.skill} ${entry.prefillPrompt}`,
-        sourceNodeId: nodeId,
-      });
-      return;
+      const added = await addLocalWorkspaceViaNativePicker({ sourceNodeId: nodeId });
+      if (added.status !== 'added') return;
+      wsId = added.workspaceId;
+      const postBind = useWorkbench.getState();
+      if (!canWriteGraph(postBind, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return;
+      capturedEpoch = postBind.bindingEpoch;
     }
 
     if (!(wb.phytorySnapshot?.initialized === true && wb.phytorySnapshot.workspaceId === wsId)) {

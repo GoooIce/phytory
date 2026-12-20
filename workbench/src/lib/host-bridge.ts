@@ -407,6 +407,7 @@ export interface ThoughtDagHost {
     initializeDefault?(signal?: AbortSignal): Promise<HostWorkspaceSummary | null>;
     subscribeWorkspaces?(listener: () => void): () => void;
     pickDirectory?(): Promise<string | null>;
+    addWorkspace?(): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean } | null>;
     createWorkspace?(input: string | { path: string; title?: string }): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean }>;
     openWorkspace?(workspaceId: string): Promise<void>;
     listFileReferences?(workspaceId: string, query?: string): Promise<{ available: boolean; reason?: string; items: HostFileReferenceItem[] }>;
@@ -870,6 +871,24 @@ export function createHttpMaterialsHost(deps: HttpMaterialsHostDeps = {}): Mater
       if (typeof picker !== 'function') return null;
       const picked = await picker();
       return typeof picked === 'string' && picked.trim() ? picked.trim() : null;
+    },
+
+    async addWorkspace(): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean } | null> {
+      const add = getHostBridge()?.addWorkspace;
+      if (typeof add === 'function') {
+        return add();
+      }
+      const picker = getHostBridge()?.pickDirectory;
+      const create = getHostBridge()?.createWorkspace;
+      if (typeof picker !== 'function' || typeof create !== 'function') {
+        const err = new Error('当前环境不可用原生目录选择器') as Error & { code?: string };
+        err.code = 'PICKER_UNAVAILABLE';
+        throw err;
+      }
+      const picked = await picker();
+      const trimmed = typeof picked === 'string' ? picked.trim() : '';
+      if (!trimmed) return null;
+      return create({ path: trimmed });
     },
 
     canCreateWorkspace(): boolean {

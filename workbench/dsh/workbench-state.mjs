@@ -328,34 +328,6 @@ export function createWorkbenchStateHandler(config = {}) {
         return { ...body, schemaVersion: SCHEMA_VERSION, bindings: body.bindings ?? {} }
       },
     },
-    [WORKBENCH_STATE_RESOURCES.workspaceOnboarding]: {
-      file: 'workspace-onboarding.json',
-      defaultPayload: { defaultWorkspaceId: null, onboardingDismissed: false },
-      validate(body) {
-        const defaultWorkspaceId = body.defaultWorkspaceId === undefined || body.defaultWorkspaceId === null
-          ? null
-          : (typeof body.defaultWorkspaceId === 'string'
-            ? (body.defaultWorkspaceId.trim() || null)
-            : fail(400, 'defaultWorkspaceId must be a string or null'))
-        if (body.onboardingDismissed !== undefined && typeof body.onboardingDismissed !== 'boolean') {
-          fail(400, 'onboardingDismissed must be a boolean')
-        }
-        return {
-          schemaVersion: SCHEMA_VERSION,
-          defaultWorkspaceId,
-          onboardingDismissed: body.onboardingDismissed === true,
-        }
-      },
-    },
-    [WORKBENCH_STATE_RESOURCES.roleLibrary]: {
-      file: 'role-library.json',
-      defaultPayload: { custom: [], hidden: [] },
-      validate(body) {
-        if (body.custom !== undefined && !Array.isArray(body.custom)) fail(400, 'custom must be an array')
-        if (body.hidden !== undefined && !Array.isArray(body.hidden)) fail(400, 'hidden must be an array')
-        return { ...body, schemaVersion: SCHEMA_VERSION, custom: body.custom ?? [], hidden: body.hidden ?? [] }
-      },
-    },
   }
 
   return async function workbenchState(req, res) {

@@ -7,6 +7,7 @@ import {
 } from '../lib/canvas-workspace-selection.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { WorkspaceListPopover } from '../components/WorkspaceListPopover.tsx';
 import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
@@ -247,12 +248,18 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
         error={error}
         onSelect={handleSelectWorkspace}
         onCreate={() => {
-          useWorkbench.getState().openWorkspaceInitPrompt({
-            mode: 'onboarding',
-            command: 'workspace-onboarding',
-            reason: isEn
-              ? 'Add a local folder as a workspace for your canvases and sessions.'
-              : '新建一个本地工作区目录或选择已有本地目录，用于承载画布与会话。',
+          void addLocalWorkspaceViaNativePicker({
+            onAdded: async (ws) => {
+              const res = await defaultWorkspaceBindingCoordinator.moveCanvasToWorkspace(editableProjectId, ws.workspaceId);
+              if (!res.ok) {
+                const msg = res.error ?? (isEn ? 'Failed to move canvas to workspace.' : '移动画布到目标工作区失败。');
+                setError(msg);
+                useWorkbench.getState().notify('error', msg);
+                return;
+              }
+              refreshWorkspaces();
+              setBindingTick((tick) => tick + 1);
+            },
           });
         }}
         onClose={handleClose}

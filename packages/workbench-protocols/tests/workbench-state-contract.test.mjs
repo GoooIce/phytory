@@ -22,8 +22,20 @@ test('workbench state contract exports stable schema version and resource paths'
     `/thoughtdag/api/workbench/state${WORKBENCH_STATE_RESOURCES.workspaceBindings}`,
   );
   assert.equal(
-    WORKBENCH_STATE_PATHS.roleLibrary,
-    `/thoughtdag/api/workbench/state${WORKBENCH_STATE_RESOURCES.roleLibrary}`,
+    'workspaceOnboarding' in WORKBENCH_STATE_RESOURCES,
+    false,
+  );
+  assert.equal(
+    'roleLibrary' in WORKBENCH_STATE_RESOURCES,
+    false,
+  );
+  assert.equal(
+    'workspaceOnboarding' in WORKBENCH_STATE_PATHS,
+    false,
+  );
+  assert.equal(
+    'roleLibrary' in WORKBENCH_STATE_PATHS,
+    false,
   );
   assert.equal(
     WORKBENCH_STATE_PATHS.stagingMaterials,
@@ -37,5 +49,5 @@ test('normalizeWorkbenchMountPrefix trims trailing slashes and defaults invalid 
   assert.equal(normalizeWorkbenchMountPrefix('custom'), '/thoughtdag');
   assert.equal(normalizeWorkbenchMountPrefix('/custom///'), '/custom');
   assert.equal(workbenchStateBasePath('/custom/'), '/custom/api/workbench/state');
-  assert.equal(workbenchStatePath('role-library', '/custom/'), '/custom/api/workbench/state/role-library');
+  assert.equal(workbenchStatePath('workspace-bindings', '/custom/'), '/custom/api/workbench/state/workspace-bindings');
 });

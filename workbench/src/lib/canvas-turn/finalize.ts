@@ -405,8 +405,6 @@ export async function finalizeDshTurnCompletion(
     dshTurnState: status === 'completed' ? 'completed' : 'error',
     dshTurnError: status === 'ended' ? (turn?.endError ?? turn?.endReason ?? '执行异常结束') : undefined,
     canvasAnswerLive: false,
-    phaseBoundaryReady: status === 'completed',
-    phaseBoundaryDismissed: false,
   };
 
   const committed = await deps.store.updateCanvasProject(projectId, graph => {

@@ -422,7 +422,6 @@ test('createWorkItemCanvasWritebackController runs standalone over transactGraph
     triageCreatePromptOpen: false,
     notify: (kind, text) => notifications.push({ kind, text }),
     focusNode: (id) => focused.push(id),
-    openWorkspaceInitPrompt: () => {},
     transactGraph: (intent, expect, recipe) => executeGraphTransaction({
       intent,
       expect,

@@ -54,7 +54,6 @@ import {
 } from './execution-channel.ts';
 import {
   defaultMaterialsHost,
-  fetchFastDecisionModels,
   getHostModelConnectionSummary,
   hostVersion,
   listModels,
@@ -63,8 +62,6 @@ import {
   openHostModelConnection,
   type DshPresetOption,
   type DshSkillOption,
-  type FastDecisionFetchResult,
-  type FastDecisionModelsSnapshot,
   type HostModel,
   type HostModelCatalog,
   type HostModelConnectionSummary,
@@ -309,16 +306,10 @@ export interface HostDiagnosticsSnapshot {
   readonly error: string | null;
 }
 
-export interface FastDecisionModelsReader {
-  fetchModels(options?: { refresh?: boolean }): Promise<FastDecisionFetchResult<FastDecisionModelsSnapshot>>;
-}
-
 export interface HostEnvironmentRuntimePort {
   readonly storage: StorageLike | null;
   readonly fetch: typeof fetch | null;
   readonly materialsHost: MaterialsHost;
-  readonly fastDecisionClient: FastDecisionModelsReader;
-  readonly initialFastDecisionModels: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   canSyncHostState(): boolean;
   downloadText(filename: string, text: string, mimeType?: string): void;
   writeClipboard(text: string): Promise<void>;
@@ -814,7 +805,6 @@ export interface BrowserHostEnvironmentOptions {
   }) => Promise<HostSkillsFetchResult>;
   skillCacheTtlMs?: number;
   materialsHost?: MaterialsHost;
-  fastDecisionClient?: FastDecisionModelsReader;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1148,10 +1138,6 @@ export function createBrowserHostEnvironmentPort(
       return getFetch();
     },
     materialsHost: options.materialsHost ?? defaultMaterialsHost,
-    fastDecisionClient: options.fastDecisionClient ?? {
-      fetchModels: (probeOptions) => fetchFastDecisionModels(probeOptions, { fetchImpl: getFetch() ?? undefined }),
-    },
-    initialFastDecisionModels: null,
     canSyncHostState() {
       return typeof window !== 'undefined' && typeof document !== 'undefined' && typeof globalThis.fetch === 'function';
     },
@@ -1377,8 +1363,6 @@ export interface InMemoryHostEnvironmentOptions {
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   canOpenDshSettings?: () => boolean;
   openDshSettings?: (sectionId?: string) => boolean;
-  fastDecisionClient?: FastDecisionModelsReader;
-  initialFastDecisionModels?: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1641,10 +1625,6 @@ export function createInMemoryHostEnvironmentPort(
     storage: storageInit.storage,
     fetch: options.fetch ?? null,
     materialsHost: options.materialsHost ?? createInMemoryMaterialsHost(),
-    fastDecisionClient: options.fastDecisionClient ?? {
-      fetchModels: async () => options.initialFastDecisionModels ?? { ok: false, offline: true, error: 'offline' },
-    },
-    initialFastDecisionModels: options.initialFastDecisionModels ?? null,
     canSyncHostState() {
       return typeof options.fetch === 'function';
     },
