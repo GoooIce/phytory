@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -48,22 +48,33 @@ test('voice runtime constants and SenseVoice asset lock match dsh upstream asset
     'executing',
   ]);
 
-  // Verify pinned SHA-256 and byte sizes match dsh bundled assets.json exactly
+  // Always verify structural integrity of pinned SenseVoice & Silero VAD asset lock
+  for (const asset of [SENSEVOICE_ASSET_LOCK.model, SENSEVOICE_ASSET_LOCK.tokens, SENSEVOICE_ASSET_LOCK.vad]) {
+    assert.ok(typeof asset.name === 'string' && asset.name.length > 0);
+    assert.ok(Number.isInteger(asset.bytes) && asset.bytes > 0);
+    assert.match(asset.sha256, /^[a-f0-9]{64}$/);
+    assert.match(asset.url, /^https:\/\/huggingface\.co\//);
+  }
+
+  // When staged/installed dsh runtime is present locally, also cross-check exact parity against upstream assets.json
+  const dshModulesDir = process.env.PHYTORY_DSH_NODE_MODULES || resolve(REPO_ROOT, '.build/dsh-runtime/node_modules');
   const upstreamLockPath = resolve(
-    REPO_ROOT,
-    '.build/dsh-runtime/node_modules/@deepseek-ai/dsh-experimental-speech-to-text-sensevoice/runtime/assets.json',
+    dshModulesDir,
+    '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice/runtime/assets.json',
   );
-  const upstream = JSON.parse(readFileSync(upstreamLockPath, 'utf8'));
-  assert.equal(SENSEVOICE_ASSET_LOCK.model.name, upstream.models.int8.name);
-  assert.equal(SENSEVOICE_ASSET_LOCK.model.bytes, upstream.models.int8.bytes);
-  assert.equal(SENSEVOICE_ASSET_LOCK.model.sha256, upstream.models.int8.sha256);
-  assert.equal(SENSEVOICE_ASSET_LOCK.model.url, upstream.models.int8.url);
-  assert.equal(SENSEVOICE_ASSET_LOCK.tokens.name, upstream.tokens.name);
-  assert.equal(SENSEVOICE_ASSET_LOCK.tokens.bytes, upstream.tokens.bytes);
-  assert.equal(SENSEVOICE_ASSET_LOCK.tokens.sha256, upstream.tokens.sha256);
-  assert.equal(SENSEVOICE_ASSET_LOCK.vad.name, upstream.vad.name);
-  assert.equal(SENSEVOICE_ASSET_LOCK.vad.bytes, upstream.vad.bytes);
-  assert.equal(SENSEVOICE_ASSET_LOCK.vad.sha256, upstream.vad.sha256);
+  if (existsSync(upstreamLockPath)) {
+    const upstream = JSON.parse(readFileSync(upstreamLockPath, 'utf8'));
+    assert.equal(SENSEVOICE_ASSET_LOCK.model.name, upstream.models.int8.name);
+    assert.equal(SENSEVOICE_ASSET_LOCK.model.bytes, upstream.models.int8.bytes);
+    assert.equal(SENSEVOICE_ASSET_LOCK.model.sha256, upstream.models.int8.sha256);
+    assert.equal(SENSEVOICE_ASSET_LOCK.model.url, upstream.models.int8.url);
+    assert.equal(SENSEVOICE_ASSET_LOCK.tokens.name, upstream.tokens.name);
+    assert.equal(SENSEVOICE_ASSET_LOCK.tokens.bytes, upstream.tokens.bytes);
+    assert.equal(SENSEVOICE_ASSET_LOCK.tokens.sha256, upstream.tokens.sha256);
+    assert.equal(SENSEVOICE_ASSET_LOCK.vad.name, upstream.vad.name);
+    assert.equal(SENSEVOICE_ASSET_LOCK.vad.bytes, upstream.vad.bytes);
+    assert.equal(SENSEVOICE_ASSET_LOCK.vad.sha256, upstream.vad.sha256);
+  }
 });
 
 test('hasPendingRuntimeHostApproval covers confirm approvals and form/question approvals including cua-app-access', () => {
