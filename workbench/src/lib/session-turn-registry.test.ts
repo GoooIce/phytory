@@ -1912,3 +1912,61 @@ test('ADR-0037 T2 (#277): sendTurn forwards explicit citedStageViewId to Fast De
   assert.equal(host.mountSkillCalls[1]?.citedStageViewId, undefined);
   assert.equal(host.mountSkillCalls[1]?.activeStageViews?.some((v) => v.cited === true), false);
 });
+
+test('Ticket #328: sendTurn leaves Stage Context disabled after user turns it off instead of silently re-attaching', async () => {
+  const stageStore = createSessionStageStore();
+  const wsId = 'ws-stage-persist-off-328';
+  stageStore.getState().seedCards(wsId, [{
+    id: 'card-328',
+    viewId: 'card-328',
+    kind: 'artifact',
+    title: '队列概览',
+    badge: '生成式探索块',
+    source: 'session_artifact',
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    blocks: [{ id: 'b1', kind: 'summary', markdown: '测试摘要' }],
+  }]);
+  stageStore.getState().setStageContextEnabled(wsId, false);
+
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: { 'sess-328': makeHostMeta('sess-328', '持久关闭测试', '/ws-328') },
+    onSubmitPrompt: async ({ sessionId, prompt }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 11, data: { turn: 1 } },
+          { type: 'user/message', seq: 12, data: { id: 'u-1', content: prompt } },
+          {
+            type: 'assistant/message',
+            seq: 13,
+            data: { message: { id: 'a-1', content: [{ type: 'text', text: '收到。' }] } },
+          },
+          { type: 'turn/end', seq: 14, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws-328', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      }, 4);
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({ host, stageStore });
+  const r1 = await registry.sendTurn({
+    sessionId: 'sess-328',
+    workspaceId: wsId,
+    displayPrompt: '第一轮消息',
+    outgoingPrompt: '第一轮消息',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-328',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, false);
+  assert.equal('stageContextDismissedForTurn' in stageStore.getState().getWorkspaceSlice(wsId), false);
+});

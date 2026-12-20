@@ -681,29 +681,6 @@ export function createSessionStageStore(
       set((state) => updateSlice(state, workspaceId, (prev) => ({
         ...prev,
         stageContextEnabled: enabled,
-        ...(enabled ? { stageContextDismissedForTurn: false } : {}),
-      })));
-    },
-
-    dismissStageContextForTurn(workspaceId) {
-      set((state) => updateSlice(state, workspaceId, (prev) => ({
-        ...prev,
-        stageContextDismissedForTurn: true,
-      })));
-    },
-
-    restoreStageContextForTurn(workspaceId) {
-      set((state) => updateSlice(state, workspaceId, (prev) => ({
-        ...prev,
-        stageContextEnabled: true,
-        stageContextDismissedForTurn: false,
-      })));
-    },
-
-    resetStageContextTurnDismissal(workspaceId) {
-      set((state) => updateSlice(state, workspaceId, (prev) => ({
-        ...prev,
-        stageContextDismissedForTurn: false,
       })));
     },
 

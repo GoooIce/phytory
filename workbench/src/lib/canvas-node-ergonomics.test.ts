@@ -254,3 +254,117 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
     await harness.dispose();
   }
 });
+
+test('ThoughtNodeCard never renders PaperDraftGateBanner or PhaseBoundaryBar across completed, high-token, paper-draft, and archived states (#328)', async () => {
+  const harness = await loadTsxHarness<{
+    renderStates: () => Record<string, string>;
+  }>({
+    resolveDir: LIB_DIR,
+    contents: `
+      import React from 'react';
+      import { renderToString } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+      import { useWorkbench } from '../store.ts';
+      import { decodeGraph } from '../lib/model.ts';
+
+      export function renderStates() {
+        const cases = [
+          {
+            key: 'completed',
+            data: {
+              kind: 'thought',
+              question: '分析队列基线',
+              response: '已完成分析。',
+              dshTurnState: 'completed',
+              tokenCount: 24_000,
+              phaseBoundaryReady: true,
+              phaseBoundaryDismissed: false,
+            },
+          },
+          {
+            key: 'highTokens',
+            data: {
+              kind: 'thought',
+              question: '长会话追问',
+              response: '上下文占用很高。',
+              dshTurnState: 'completed',
+              tokenCount: 165_000,
+              phaseBoundaryReady: true,
+              phaseBoundaryDismissed: false,
+            },
+          },
+          {
+            key: 'paperDraft',
+            data: {
+              kind: 'thought',
+              question: '/paper-draft Results',
+              response: '初稿草拟。',
+              dshTurnState: 'completed',
+              tokenCount: 40_000,
+              phaseBoundaryReady: true,
+              phaseBoundaryDismissed: false,
+            },
+          },
+          {
+            key: 'archived',
+            data: {
+              kind: 'thought',
+              question: '/paper-draft Discussion',
+              response: '已归档节点。',
+              dshTurnState: 'completed',
+              tokenCount: 165_000,
+              phaseBoundaryReady: true,
+              phaseBoundaryDismissed: false,
+              archived: true,
+            },
+          },
+        ];
+
+        const out: Record<string, string> = {};
+        const prevInit = { ...useWorkbench.getInitialState() };
+        try {
+          for (const c of cases) {
+            const graph = decodeGraph({
+              nodes: [{ id: 'n-' + c.key, position: { x: 0, y: 0 }, data: c.data }],
+              edges: [],
+            })!;
+            const node = graph.nodes[0]!;
+            useWorkbench.setState({
+              ready: true,
+              source: 'project',
+              projectId: 'p-328',
+              readOnly: false,
+              switchingProject: false,
+              projectRecovery: null,
+              nodes: graph.nodes,
+              edges: graph.edges,
+            });
+            Object.assign(useWorkbench.getInitialState(), useWorkbench.getState());
+            out[c.key] = renderToString(
+              React.createElement(
+                ReactFlowProvider,
+                null,
+                React.createElement(ThoughtNodeCard, { id: node.id, data: node.data as never, selected: true }),
+              ),
+            );
+          }
+          return out;
+        } finally {
+          Object.assign(useWorkbench.getInitialState(), prevInit);
+        }
+      }
+    `,
+  });
+
+  try {
+    const rendered = harness.exports.renderStates();
+    for (const [state, html] of Object.entries(rendered)) {
+      assert.doesNotMatch(html, /data-paper-draft-gate=/, `${state} must not render PaperDraftGateBanner`);
+      assert.doesNotMatch(html, /data-phase-boundary-bar=/, `${state} must not render PhaseBoundaryBar`);
+      assert.doesNotMatch(html, /data-phase-option=/, `${state} must not render PhaseBoundaryBar option buttons`);
+    }
+  } finally {
+    await harness.dispose();
+  }
+});
