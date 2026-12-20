@@ -4,6 +4,7 @@
  * (.build/dsh-runtime), and verifies read-only CPython 3.13.x & Forma CLI runtimes (.build/runtime).
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -416,12 +417,36 @@ export async function ensureManagedRuntimes({
   };
 }
 
+const DSH_STAGE_STAMP_FILENAME = '.phytory-dsh-stage.json';
+
+export function computeDshLockfileHash(lockfilePath) {
+  return createHash('sha256').update(readFileSync(lockfilePath)).digest('hex');
+}
+
+export function canReuseStagedDshRuntime(
+  dshStageDir,
+  { lockfilePath = join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json'), target = `${process.platform}-${process.arch}` } = {},
+) {
+  const stampPath = join(resolve(dshStageDir), DSH_STAGE_STAMP_FILENAME);
+  const dshMarker = join(resolve(dshStageDir), 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+  if (!existsSync(stampPath) || !existsSync(dshMarker) || !existsSync(lockfilePath)) {
+    return false;
+  }
+  try {
+    const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
+    return stamp?.target === target && stamp?.lockfileSha256 === computeDshLockfileHash(lockfilePath);
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareDesktopStaging({
   target = `${process.platform}-${process.arch}`,
   version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
   unsigned = process.env.PHYTORY_UNSIGNED === '1',
   signpathEnabled = process.env.SIGNPATH_ENABLED === 'true',
   skipRuntimeAssembly = false,
+  reuseDsh = false,
 } = {}) {
   const isWin = target.startsWith('win32');
   const signingMode = isWin
@@ -460,22 +485,34 @@ export async function prepareDesktopStaging({
   };
   writeFileSync(join(APP_STAGE_DIR, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`, 'utf8');
 
-  // Stage locked @deepseek-ai/dsh runtime into .build/dsh-runtime
-  rmSync(DSH_STAGE_DIR, { recursive: true, force: true });
-  mkdirSync(DSH_STAGE_DIR, { recursive: true });
-  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package.json'), join(DSH_STAGE_DIR, 'package.json'));
-  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json'), join(DSH_STAGE_DIR, 'package-lock.json'));
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  execFileSync(npmCmd, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
-    cwd: DSH_STAGE_DIR,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  // Stage locked @deepseek-ai/dsh runtime into .build/dsh-runtime (or reuse when --reuse-dsh matches lockfile & target)
+  const dshLockfileSrc = join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json');
+  const dshReused = Boolean(reuseDsh) && canReuseStagedDshRuntime(DSH_STAGE_DIR, { lockfilePath: dshLockfileSrc, target });
+  if (!dshReused) {
+    rmSync(DSH_STAGE_DIR, { recursive: true, force: true });
+    mkdirSync(DSH_STAGE_DIR, { recursive: true });
+    cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package.json'), join(DSH_STAGE_DIR, 'package.json'));
+    cpSync(dshLockfileSrc, join(DSH_STAGE_DIR, 'package-lock.json'));
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    execFileSync(npmCmd, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
+      cwd: DSH_STAGE_DIR,
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+    });
 
-  if (target === 'darwin-arm64') {
-    pruneNonTargetNativeDirs(DSH_STAGE_DIR, target);
+    if (target === 'darwin-arm64') {
+      pruneNonTargetNativeDirs(DSH_STAGE_DIR, target);
+      rebrandMacosCuaHelperBundle(DSH_STAGE_DIR, { target });
+      thinMachOInTree(DSH_STAGE_DIR);
+    }
+
+    writeFileSync(
+      join(DSH_STAGE_DIR, DSH_STAGE_STAMP_FILENAME),
+      `${JSON.stringify({ target, lockfileSha256: computeDshLockfileHash(dshLockfileSrc) }, null, 2)}\n`,
+      'utf8',
+    );
+  } else if (target === 'darwin-arm64') {
     rebrandMacosCuaHelperBundle(DSH_STAGE_DIR, { target });
-    thinMachOInTree(DSH_STAGE_DIR);
   }
 
   // Ensure read-only CPython 3.13 & Forma CLI runtimes exist and pass integrity checks
@@ -489,6 +526,7 @@ export async function prepareDesktopStaging({
     target,
     version,
     signingMode,
+    dshReused,
     appStageDir: APP_STAGE_DIR,
     dshStageDir: DSH_STAGE_DIR,
     pyRuntimeDir: PY_RUNTIME_DIR,
@@ -503,10 +541,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (args[i] === '--target') opts.target = args[++i];
     else if (args[i] === '--version') opts.version = normalizeBuildVersion(args[++i]);
     else if (args[i] === '--skip-runtime-assembly') opts.skipRuntimeAssembly = true;
+    else if (args[i] === '--reuse-dsh') opts.reuseDsh = true;
   }
   prepareDesktopStaging(opts)
     .then((res) => {
-      console.log(`[prepare-desktop] staged version=${res.version} target=${res.target} signingMode=${res.signingMode}`);
+      console.log(
+        `[prepare-desktop] staged version=${res.version} target=${res.target} signingMode=${res.signingMode} dshReused=${res.dshReused}`,
+      );
     })
     .catch((err) => {
       console.error(`[prepare-desktop] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { registerCuaStatusBridge } from './cua-status-bridge.mjs'
-import { makeFetchReq, makeNodeReq } from './test-host.mjs'
+import { makeFetchReq, makeNodeReq, wrapStrictCordisCtx } from './test-host.mjs'
 
 function createFakeCuaHostCtx({ cuaAccess = null, nowFn = () => Date.now() } = {}) {
   const emitter = new EventEmitter()
@@ -12,7 +12,7 @@ function createFakeCuaHostCtx({ cuaAccess = null, nowFn = () => Date.now() } = {
   const services = new Map()
   if (cuaAccess) services.set('cuaAccess', cuaAccess)
 
-  const ctx = {
+  const rawCtx = {
     on(eventName, listener) {
       emitter.on(eventName, listener)
       return () => emitter.off(eventName, listener)
@@ -32,7 +32,7 @@ function createFakeCuaHostCtx({ cuaAccess = null, nowFn = () => Date.now() } = {
     },
     inject(deps, cb) {
       if (deps.includes('connection')) {
-        cb({
+        cb(wrapStrictCordisCtx({
           connection: {
             fetch: {
               register(spec) {
@@ -41,16 +41,16 @@ function createFakeCuaHostCtx({ cuaAccess = null, nowFn = () => Date.now() } = {
               },
             },
           },
-          effect: ctx.effect,
+          effect: rawCtx.effect,
           get: (name) => (name === 'connection' ? { fetch: { register: (spec) => { fetchHandlers.set(spec.path, spec); return () => fetchHandlers.delete(spec.path) } } } : services.get(name)),
-        })
+        }))
       }
       if (deps.includes('cuaAccess') && services.has('cuaAccess')) {
-        cb({
+        cb(wrapStrictCordisCtx({
           cuaAccess: services.get('cuaAccess'),
-          effect: ctx.effect,
+          effect: rawCtx.effect,
           get: (name) => services.get(name),
-        })
+        }))
       }
     },
     webServer: {
@@ -60,6 +60,7 @@ function createFakeCuaHostCtx({ cuaAccess = null, nowFn = () => Date.now() } = {
       },
     },
   }
+  const ctx = wrapStrictCordisCtx(rawCtx)
 
   const dispose = registerCuaStatusBridge(ctx, { now: nowFn })
 
@@ -270,14 +271,9 @@ test('cua-status-bridge tracks cua/operation-submit active apps, enforces hard-l
   }
 })
 
-test('cua-status-bridge does not crash when Cordis strict ctx.root getter throws without inject', async () => {
+test('cua-status-bridge does not crash under strict Cordis proxy where un-injected ctx.root throws', async () => {
   const host = createFakeCuaHostCtx({ cuaAccess: null })
-  Object.defineProperty(host.ctx, 'root', {
-    get() {
-      throw new Error('cannot get property "root" without inject')
-    },
-    configurable: true,
-  })
+  assert.throws(() => host.ctx.root, /cannot get property "root" without inject/)
   try {
     const res = await host.callNode('GET', '/thoughtdag/api/cua/status')
     assert.equal(res.status, 200)

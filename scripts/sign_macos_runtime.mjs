@@ -130,6 +130,31 @@ export function readBundleInfoPlistMetadata(bundleDir) {
   }
 }
 
+export function parseCodesignIdentifier(rawOutput) {
+  if (typeof rawOutput !== 'string' || !rawOutput) return null;
+  const match = /^Identifier=(.+)$/m.exec(rawOutput);
+  return match ? match[1].trim() || null : null;
+}
+
+export async function verifyMacBundleCodesignIdentifier(
+  bundlePath,
+  { expectedBundleId = null, execFileFn = execFileAsync } = {},
+) {
+  const expected = expectedBundleId ?? readBundleInfoPlistMetadata(bundlePath).bundleId;
+  if (!expected) {
+    return { checked: false, expected: null, actual: null };
+  }
+  const out = await execFileFn('codesign', ['-dv', '--verbose=1', bundlePath]);
+  const combined = `${out?.stdout ?? ''}\n${out?.stderr ?? ''}`;
+  const actual = parseCodesignIdentifier(combined);
+  if (actual !== expected) {
+    throw new Error(
+      `Bundle codesign Identifier mismatch for ${bundlePath}: expected CFBundleIdentifier="${expected}", got "${actual ?? 'missing'}"`,
+    );
+  }
+  return { checked: true, expected, actual };
+}
+
 export async function signMacOSRuntimeTrees({
   trees = [...DEFAULT_MACOS_RUNTIME_TREES],
   identity = process.env.MACOS_SIGN_IDENTITY || '-',
@@ -313,6 +338,10 @@ export async function signMacOSRuntimeTrees({
       });
       for (const bundle of nestedBundles) {
         await execFileFn('codesign', ['--verify', '--deep', '--strict', bundle.full]);
+        const { bundleId: expectedBundleId } = readBundleInfoPlistMetadata(bundle.full);
+        if (expectedBundleId) {
+          await verifyMacBundleCodesignIdentifier(bundle.full, { expectedBundleId, execFileFn });
+        }
       }
 
       rehashSingleRuntimeManifest(tree, { manageReadOnly: false });

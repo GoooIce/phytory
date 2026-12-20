@@ -6,6 +6,8 @@ import test from 'node:test';
 import { buildFormaRuntimeManifest } from './build_forma_runtime.mjs';
 import { setTreeReadOnly, setTreeWritable } from './build_python_runtime.mjs';
 import {
+  canReuseStagedDshRuntime,
+  computeDshLockfileHash,
   ensureManagedRuntimes,
   pruneNonTargetNativeDirs,
   rebrandMacosCuaHelperBundle,
@@ -364,4 +366,28 @@ test('rebrandMacosCuaHelperBundle renames DSH Computer Use.app to Phytory Comput
     iconPngPath: join(root, 'nonexistent.png'),
   });
   assert.equal(second.rebranded, true);
+});
+
+test('canReuseStagedDshRuntime matches lockfile hash and target and invalidates on lockfile or target drift', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-reuse-dsh-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const stageDir = join(root, 'dsh-runtime');
+  const lockfilePath = join(root, 'package-lock.json');
+  mkdirSync(join(stageDir, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true });
+  writeFileSync(join(stageDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), '{"name":"@deepseek-ai/dsh"}', 'utf8');
+  writeFileSync(lockfilePath, '{"lockfileVersion":3,"rev":1}\n', 'utf8');
+
+  assert.equal(canReuseStagedDshRuntime(stageDir, { lockfilePath, target: 'darwin-arm64' }), false);
+
+  writeFileSync(
+    join(stageDir, '.phytory-dsh-stage.json'),
+    JSON.stringify({ target: 'darwin-arm64', lockfileSha256: computeDshLockfileHash(lockfilePath) }),
+    'utf8',
+  );
+  assert.equal(canReuseStagedDshRuntime(stageDir, { lockfilePath, target: 'darwin-arm64' }), true);
+  assert.equal(canReuseStagedDshRuntime(stageDir, { lockfilePath, target: 'win32-x64' }), false);
+
+  writeFileSync(lockfilePath, '{"lockfileVersion":3,"rev":2}\n', 'utf8');
+  assert.equal(canReuseStagedDshRuntime(stageDir, { lockfilePath, target: 'darwin-arm64' }), false);
 });

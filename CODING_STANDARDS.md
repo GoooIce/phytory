@@ -9,6 +9,7 @@ Engineering standards enforced in review and CI for the Phytory base workbench.
 - **One native runtime.** Keep the workbench mounted as a single first-party Shadow DOM application served from `/thoughtdag/workbench.mjs`. Do not reintroduce iframes, `dist-app` bundles, or `postMessage` canvas bridges.
 - **Read-only local inspection.** Raw workspace files and tabular/Parquet files inspected by `workbench/dsh/db-probe.py` must be opened read-only without mutating source files.
 - **Pluggable domain isolation.** Keep domain-specific schemas, datasets, presets, and validators out of base code. Extend via `@phytory/workbench-protocols`, workspace skills (`.dsh/skills/`), declarative Generative Exploration Blocks (`phytory-ui`), and offline sandboxed Generative Micro-App Artifacts (`.phytory/artifacts/<artifactId>/` + `.phytory/views/`; ADR-0034).
+- **First-party brand consistency across integrated modules.** Keep every user-visible surface — app/helper bundle names, icons, window and dialog titles, system permission subjects, menus, tray labels, notifications, and error copy — unified under Phytory / 禾络 branding (`workbench/brand.json`), regardless of which upstream module or runtime provides the underlying capability. Retain upstream names strictly in license notices (`THIRD_PARTY_NOTICES.md`) and internal package/protocol identifiers.
 
 ## Evidence & Chart Contracts
 

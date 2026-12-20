@@ -18,6 +18,7 @@
  *   9. bio-domain-hardcode            - Bioinformatics mode, MCP tool, and private bio pack identifiers stay out of base code & neutral fixtures (#165)
  *  10. private-skill-source           - External private skill repository identifiers (codar, speedai, diagram-to-pptx, scientific-skills) stay out of base (#165)
  *  11. duplicate-adr-prefix           - Architecture decision records in docs/adr/ must have unique 4-digit numeric prefixes
+ *  12. upstream-brand-leak            - User-facing first-party UI and desktop shell surfaces stay under Phytory branding (no DeepSeek Harness / DSH Computer Use / MiniSkydive leaks)
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -31,6 +32,7 @@ export const BASE_TARGET_PATHS = Object.freeze({
   workbenchSrcDir: 'workbench/src',
   workbenchDshDir: 'workbench/dsh',
   desktopSrcDir: 'apps/desktop/src',
+  desktopShellDir: 'apps/desktop/shell',
   packagingRuntimeDir: 'packaging/python-runtime',
   packagingFormaRuntimeDir: 'packaging/forma-runtime',
   adrDir: 'docs/adr',
@@ -104,6 +106,12 @@ const PRIVATE_SKILL_SOURCE_PATTERNS = [
   { label: 'claude-scientific-skills', re: /\bclaude[-_]scientific[-_]skills\b/i },
   { label: 'k-dense-ai', re: /\bk-dense-ai\b/i },
   { label: 'scientific-skills', re: /\bscientific[-_]skills\b/i },
+];
+
+const UPSTREAM_BRAND_LEAK_PATTERNS = [
+  { label: 'DeepSeek Harness', re: /\bDeepSeek\s+Harness\b/i },
+  { label: 'DSH Computer Use', re: /\bDSH\s+Computer\s+Use\b/i },
+  { label: 'MiniSkydive', re: /\bMiniSkydive\b/i },
 ];
 
 const NETWORK_HOST_PATTERNS = [
@@ -205,6 +213,9 @@ function shouldExcludeFile(relFile) {
   if (inWorkbenchDsh && posix.endsWith('.test.mjs')) {
     return true;
   }
+  if (posix === 'apps/desktop/shell/shell.css') {
+    return true;
+  }
   return false;
 }
 
@@ -239,6 +250,21 @@ function isRedactionExempt(relFile, line) {
   if (/\/\\\/(?:Users|home)\\\//.test(line)) return true;
   if (relFile === 'workbench/src/lib/evidence/audit.ts' && /Users\[\\\\\/\]/i.test(line)) return true;
   return false;
+}
+
+function isUserFacingBrandSurface(relFile) {
+  return (
+    relFile.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`)
+    || relFile.startsWith(`${BASE_TARGET_PATHS.desktopSrcDir}/`)
+    || relFile.startsWith(`${BASE_TARGET_PATHS.desktopShellDir}/`)
+  );
+}
+
+function isBrandLeakExempt(line) {
+  return (
+    line.includes('compliance-ignore: brand-rewrite')
+    || line.includes('compliance-ignore: upstream-attribution')
+  );
 }
 
 function scanSourceFile(root, absFile, violations) {
@@ -380,6 +406,22 @@ function scanSourceFile(root, absFile, violations) {
         break;
       }
     }
+
+    // 13. upstream-brand-leak (user-facing brand consistency)
+    if (isUserFacingBrandSurface(relFile) && !isBrandLeakExempt(line)) {
+      for (const pattern of UPSTREAM_BRAND_LEAK_PATTERNS) {
+        if (pattern.re.test(line)) {
+          violations.push({
+            rule: 'upstream-brand-leak',
+            file: relFile,
+            line: lineNo,
+            snippet,
+            message: `Upstream brand name exposed on first-party surface (${pattern.label}); rebrand to Phytory / 禾络 or mark explicit attribution`,
+          });
+          break;
+        }
+      }
+    }
   }
 }
 
@@ -473,6 +515,7 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
         BASE_TARGET_PATHS.workbenchSrcDir,
         BASE_TARGET_PATHS.workbenchDshDir,
         BASE_TARGET_PATHS.desktopSrcDir,
+        BASE_TARGET_PATHS.desktopShellDir,
         BASE_TARGET_PATHS.packagingRuntimeDir,
         BASE_TARGET_PATHS.packagingFormaRuntimeDir,
         BASE_TARGET_PATHS.pipelineDir,

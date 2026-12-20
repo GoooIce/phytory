@@ -8,14 +8,20 @@
  *   Signed builds also require macOS codesign / spctl / stapler or Windows Authenticode verification.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDesktopEngineSession } from '../apps/desktop/src/desktop-engine-session.mjs';
+import {
+  PHYTORY_CUA_MACOS_APP_NAME,
+  PHYTORY_CUA_MACOS_BUNDLE_ID,
+  PHYTORY_CUA_MACOS_DISPLAY_NAME,
+} from '../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { REPO_ROOT } from './build_python_runtime.mjs';
 import { getArtifactNames, normalizeBuildVersion } from './desktop_release_lib.mjs';
+import { parseCodesignIdentifier } from './sign_macos_runtime.mjs';
 import {
   runFormaRuntimeSmoke,
   SMOKE_FORMA_SCRIPT,
@@ -23,6 +29,119 @@ import {
   validatePngFile,
 } from './smoke_forma_runtime.mjs';
 import { runPythonRuntimeSmoke } from './smoke_python_runtime.mjs';
+
+const FORBIDDEN_PACKAGED_BRAND_RE =
+  /\b(?:DSH\s+Computer\s+Use|DeepSeek\s+Harness|MiniSkydive)\b|com\.deepseek\.harness\b/i;
+
+function parsePlistStrings(xml) {
+  const read = (key) => {
+    const match = new RegExp(`<key>${key}<\\/key>\\s*<string>([^<]+)<\\/string>`, 'i').exec(xml);
+    return match ? match[1].trim() : null;
+  };
+  return {
+    bundleId: read('CFBundleIdentifier'),
+    bundleName: read('CFBundleName'),
+    displayName: read('CFBundleDisplayName'),
+  };
+}
+
+/**
+ * Verify every `.app` bundle inside packaged macOS `Phytory.app`:
+ *   1. No upstream brand strings (`DSH Computer Use`, `DeepSeek Harness`, `com.deepseek.harness.*`,
+ *      `MiniSkydive`) appear in `.app` bundle filenames or `Info.plist` identity fields.
+ *   2. Bundled `dsh-cua-macos` helper (when present) is branded `Phytory Computer Use.app`
+ *      (`org.phytory.computer-use`).
+ *   3. Every `.app` bundle's `codesign -dv` `Identifier` matches `Info.plist`'s `CFBundleIdentifier`
+ *      so macOS TCC (`AXIsProcessTrusted` / Screen Recording) matches user grants.
+ */
+export function verifyPackagedMacAppBrandAndSigning(
+  appPath,
+  { execFileSyncFn = execFileSync } = {},
+) {
+  const resolvedApp = resolve(appPath);
+  const bundles = [resolvedApp];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (entry.name.endsWith('.app')) {
+        bundles.push(full);
+      }
+      walk(full);
+    }
+  };
+  walk(resolvedApp);
+
+  let verifiedCuaHelper = false;
+  const checkedBundles = [];
+
+  for (const bundle of bundles) {
+    const name = basename(bundle);
+    if (FORBIDDEN_PACKAGED_BRAND_RE.test(name)) {
+      throw new Error(`Upstream brand leaked in packaged macOS bundle filename: ${bundle}`);
+    }
+    const plistPath = join(bundle, 'Contents', 'Info.plist');
+    if (!existsSync(plistPath)) continue;
+
+    const meta = parsePlistStrings(readFileSync(plistPath, 'utf8'));
+    for (const [field, val] of Object.entries(meta)) {
+      if (val && FORBIDDEN_PACKAGED_BRAND_RE.test(val)) {
+        throw new Error(`Upstream brand leaked in ${plistPath} (${field}="${val}")`);
+      }
+    }
+
+    if (bundle === resolvedApp && meta.bundleId !== 'org.phytory.desktop') {
+      throw new Error(`Expected top-level CFBundleIdentifier="org.phytory.desktop", got "${String(meta.bundleId)}"`);
+    }
+
+    const posixPath = bundle.split('\\').join('/');
+    if (posixPath.includes('/@deepseek-ai/dsh-cua-macos/native/bin/')) {
+      if (name !== PHYTORY_CUA_MACOS_APP_NAME) {
+        throw new Error(`Expected macOS CUA helper bundle "${PHYTORY_CUA_MACOS_APP_NAME}", got "${name}"`);
+      }
+      if (meta.bundleId !== PHYTORY_CUA_MACOS_BUNDLE_ID) {
+        throw new Error(`Expected CUA helper CFBundleIdentifier="${PHYTORY_CUA_MACOS_BUNDLE_ID}", got "${String(meta.bundleId)}"`);
+      }
+      if (meta.displayName !== PHYTORY_CUA_MACOS_DISPLAY_NAME && meta.bundleName !== PHYTORY_CUA_MACOS_DISPLAY_NAME) {
+        throw new Error(`Expected CUA helper display name "${PHYTORY_CUA_MACOS_DISPLAY_NAME}", got "${String(meta.displayName || meta.bundleName)}"`);
+      }
+      verifiedCuaHelper = true;
+    }
+
+    if (meta.bundleId) {
+      let rawSig = '';
+      try {
+        const res = execFileSyncFn('codesign', ['-dv', '--verbose=1', bundle], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        rawSig = typeof res === 'string' ? res : `${res?.stdout ?? ''}\n${res?.stderr ?? ''}`;
+      } catch (err) {
+        rawSig = `${err?.stdout ?? ''}\n${err?.stderr ?? ''}`;
+        if (!parseCodesignIdentifier(rawSig)) {
+          throw new Error(`codesign -dv failed for ${bundle}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      // Note: `codesign -dv` writes metadata to stderr; execFileSync returns stdout only unless captured via wrapper/stdio.
+      let actualId = parseCodesignIdentifier(rawSig);
+      if (!actualId && execFileSyncFn === execFileSync) {
+        const merged = execFileSync('/bin/sh', ['-c', 'codesign -dv --verbose=1 "$1" 2>&1', '_', bundle], {
+          encoding: 'utf8',
+        });
+        actualId = parseCodesignIdentifier(merged);
+      }
+      if (actualId !== meta.bundleId) {
+        throw new Error(
+          `Packaged bundle codesign Identifier mismatch for ${bundle}: Info.plist="${meta.bundleId}", codesign="${actualId ?? 'missing'}"`,
+        );
+      }
+    }
+
+    checkedBundles.push({ name, bundleId: meta.bundleId });
+  }
+
+  return { checkedBundles, verifiedCuaHelper };
+}
 
 export function assertPackagedSkillsIncludeForma(skillsPayload, { appDir } = {}) {
   const catalog = Array.isArray(skillsPayload?.catalog) ? skillsPayload.catalog : [];
@@ -117,7 +236,13 @@ export async function runPackagedAppSmoke({
     throw new Error(`Packaged @deepseek-ai/dsh runtime missing: ${packagedDshNodeModulesDir}`);
   }
 
-  // Gate 0 (signed macOS): Verify codesign, Gatekeeper spctl, and stapler on .app & .dmg
+  // Gate 0 (macOS): Verify brand consistency + codesign Identifier === CFBundleIdentifier parity on all .app bundles
+  let macBundleAudit = null;
+  if (platform === 'darwin') {
+    macBundleAudit = verifyPackagedMacAppBrandAndSigning(layout.appPath);
+  }
+
+  // Gate 0b (signed macOS): Verify codesign, Gatekeeper spctl, and stapler on .app & .dmg
   const names = getArtifactNames(version, { unsigned });
   if (platform === 'darwin' && !unsigned) {
     const dmgPath = join(resolve(distDir), names.macDmg);
@@ -182,7 +307,13 @@ export async function runPackagedAppSmoke({
       throw new Error(`Expected bundled Forma runtime in packaged app, got mode=${String(formaRuntime?.mode)}`);
     }
 
-    for (const routePath of ['/', '/thoughtdag/workbench.mjs', '/thoughtdag/api/skills', '/api/workbench/canvases']) {
+    for (const routePath of [
+      '/',
+      '/thoughtdag/workbench.mjs',
+      '/thoughtdag/api/skills',
+      '/thoughtdag/api/cua/status',
+      '/api/workbench/canvases',
+    ]) {
       const res = await engine.fetchHost(routePath);
       if (res.status !== 200) {
         throw new Error(`Packaged host route ${routePath} returned HTTP ${res.status}`);
@@ -190,6 +321,11 @@ export async function runPackagedAppSmoke({
       if (routePath === '/thoughtdag/api/skills') {
         const skillsPayload = await res.json();
         assertPackagedSkillsIncludeForma(skillsPayload, { appDir: layout.appDir });
+      } else if (routePath === '/thoughtdag/api/cua/status') {
+        const cuaStatus = await res.json();
+        if (cuaStatus?.available !== false || cuaStatus?.blockSystemInput !== true || cuaStatus?.systemInputWritable !== false) {
+          throw new Error(`Unexpected default packaged /thoughtdag/api/cua/status payload: ${JSON.stringify(cuaStatus)}`);
+        }
       } else {
         await res.body?.cancel?.().catch(() => {});
       }
@@ -221,6 +357,7 @@ export async function runPackagedAppSmoke({
       formaVersion: formaSmoke.version,
       formaCommit: formaSmoke.commit,
       formaToolArtifacts: packagedFormaTool.exportedPaths,
+      ...(macBundleAudit ? { macBundlesVerified: macBundleAudit.checkedBundles.length, verifiedCuaHelper: macBundleAudit.verifiedCuaHelper } : {}),
     };
   } finally {
     await engine.stop();

@@ -103,3 +103,29 @@ const { data } = await page.cdp('Page.captureScreenshot', {
 ```
 
 Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. When cleaning up, finish only the temporary verification script's printed `taskSpaceId` (`keep: []`) so existing user-retained preview spaces remain untouched, terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.
+
+## 5. Packaged macOS `.app` live CDP verification
+
+When verifying desktop shell, overlay, or native helper changes inside a packaged unsigned macOS `Phytory.app`:
+
+- **Fast local rebuild**: pass `--reuse-dsh` to `scripts/prepare_desktop_app.mjs` (skips `npm ci` when `packaging/dsh-runtime/package-lock.json` is unchanged) and `--mode mac-dir` to `scripts/package_desktop.mjs` (skips ULMO `.dmg` compression). Reserve `--mode mac-all` for full DMG release verification:
+
+```bash
+npm --prefix workbench run build && \
+PHYTORY_UNSIGNED=1 node scripts/prepare_desktop_app.mjs --target darwin-arm64 --skip-runtime-assembly --reuse-dsh && \
+PHYTORY_UNSIGNED=1 node scripts/sign_macos_runtime.mjs && \
+PHYTORY_UNSIGNED=1 node scripts/package_desktop.mjs --mode mac-dir && \
+PHYTORY_UNSIGNED=1 node scripts/smoke_packaged_app.mjs
+```
+
+- **Avoid macOS Login Keychain modal hangs**: ad-hoc signed `Phytory.app` builds trigger a blocking Login Keychain prompt on automated launch unless both `--use-mock-keychain` and an isolated `--user-data-dir` (paired with an isolated `PHYTORY_DATA_DIR`) are passed:
+
+```bash
+PHYTORY_DATA_DIR=/tmp/phytory-cdp-data \
+  .build/dist-unsigned/mac-arm64/Phytory.app/Contents/MacOS/Phytory \
+  --remote-debugging-port=9344 \
+  --user-data-dir=/tmp/phytory-cdp-userdata \
+  --use-mock-keychain
+```
+
+- **Clear stale `SingletonLock` processes before `open Phytory.app`**: an older `make desktop-dev` or previous `.build/dist-unsigned/mac-arm64/Phytory.app` instance holding `~/Library/Application Support/Phytory/SingletonLock` causes `open Phytory.app` to hand off to the stale process (often rendering a blank window if `.build/` was rebuilt underneath it). Check and stop any stale dev/unsigned Phytory process before launching the rebuilt `.app`.

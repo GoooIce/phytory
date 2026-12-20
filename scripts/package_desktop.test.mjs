@@ -157,4 +157,20 @@ test('ADR-0040 macOS entitlements declare audio-input and electron-builder exten
   assert.match(notices, /@deepseek-ai\/dsh-cua[\s\S]*MIT/);
   assert.match(notices, /SenseVoice-Small int8/);
   assert.match(notices, /Silero VAD[\s\S]*MIT/);
+
+  // Fast local mac-dir mode builds valid config with mac dir target
+  const macDirCfg = createElectronBuilderConfig({
+    mode: 'mac-dir',
+    unsigned: true,
+    identity: '-',
+    electronVersion: '44.0.0',
+    paths: {
+      appStageDir: '/tmp/app-stage',
+      dshStageDir: '/tmp/dsh-runtime',
+      pyRuntimeDir: '/tmp/runtime',
+      outputDir: '/tmp/dist-unsigned',
+    },
+  });
+  assert.deepEqual(macDirCfg.mac.target, ['dir']);
+  assert.equal(macDirCfg.mac.identity, '-');
 });

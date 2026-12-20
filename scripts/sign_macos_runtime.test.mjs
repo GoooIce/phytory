@@ -506,6 +506,9 @@ test('ad-hoc codesign preserves nested .app Info.plist CFBundleIdentifier so mac
       if (args.includes('--sign')) {
         signCalls.push([...args]);
       }
+      if (args.includes('-dv')) {
+        return { stdout: '', stderr: 'Identifier=org.phytory.computer-use\n' };
+      }
       return { stdout: '', stderr: '' };
     },
   });
@@ -521,4 +524,21 @@ test('ad-hoc codesign preserves nested .app Info.plist CFBundleIdentifier so mac
   assert.equal(findIdentifierFor(cuaMain), 'org.phytory.computer-use');
   assert.equal(findIdentifierFor(cuaApp), 'org.phytory.computer-use');
   assert.match(findIdentifierFor(cuaHelper), /^org\.phytory\.runtime\.[a-f0-9]{16}$/);
+
+  // Mismatched codesign -dv Identifier fails verification immediately
+  await assert.rejects(
+    () => signMacOSRuntimeTrees({
+      trees: [dshRoot],
+      identity: '-',
+      useCache: false,
+      platform: 'darwin',
+      execFileFn: async (_cmd, args) => {
+        if (args.includes('-dv')) {
+          return { stdout: '', stderr: 'Identifier=org.phytory.runtime.bundle.wronghash\n' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    }),
+    /Identifier mismatch/i,
+  );
 });
