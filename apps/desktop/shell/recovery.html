@@ -37,7 +37,7 @@
                   height="36"
                 />
                 <span class="inline-flex items-center rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn-tint px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-status-warn">
-                  SAFE RECOVERY
+                  RECOVERY
                 </span>
               </div>
               <span class="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-ink-faint">
@@ -50,7 +50,7 @@
                 禾络（Phytory）启动异常或版本不兼容
               </h1>
               <p id="detail" class="text-[13px] leading-relaxed text-ink-muted">
-                为保护已有画布与研究数据，当前已以只读安全页启动。
+                为保护已有画布与工作区数据，当前已以只读恢复页启动。
               </p>
             </div>
           </div>
@@ -72,36 +72,36 @@
           <div class="flex flex-col gap-3 pt-1">
             <div class="flex flex-wrap items-center gap-2.5">
               <button
-                id="btn-safe-mode"
+                id="btn-retry-boot"
                 type="button"
-                class="inline-flex h-9 items-center gap-2 rounded-[var(--radius-control)] bg-botanical px-4 text-[13px] font-semibold text-on-botanical transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical cursor-pointer"
+                class="inline-flex h-9 items-center gap-2 rounded-[var(--radius-control)] bg-botanical px-4 text-[13px] font-semibold text-on-botanical transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M13 8a5 5 0 1 1-1.46-3.54" />
                   <path d="M13 3.25v2.75h-2.75" />
                 </svg>
-                <span>安全模式重启（禁用全部领域包）</span>
+                <span>重新尝试启动</span>
               </button>
 
               <button
-                id="btn-restore"
+                id="btn-sanitize-retry"
                 type="button"
-                class="inline-flex h-9 items-center gap-2 rounded-[var(--radius-control)] border border-line-strong bg-surface px-4 text-[13px] font-medium text-ink transition-colors duration-150 hover:bg-wash active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical cursor-pointer"
+                class="inline-flex h-9 items-center gap-2 rounded-[var(--radius-control)] border border-line-strong bg-surface px-4 text-[13px] font-medium text-ink transition-colors duration-150 hover:bg-wash active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <span>隔离异常目录并恢复迁移前快照</span>
+                <span>重置配置补丁并重启</span>
               </button>
             </div>
 
             <div>
               <button
-                id="btn-backup-dir"
+                id="btn-open-logs"
                 type="button"
                 class="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-2.5 text-[12.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical cursor-pointer"
               >
                 <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5H12.5a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25z" />
                 </svg>
-                <span>打开备份目录</span>
+                <span>打开日志目录</span>
               </button>
             </div>
           </div>
@@ -114,20 +114,59 @@
         const api = window.phytoryDesktop?.recovery;
         const statusBox = document.getElementById('status-box');
         const detail = document.getElementById('detail');
+        const retryBtn = document.getElementById('btn-retry-boot');
+        const sanitizeBtn = document.getElementById('btn-sanitize-retry');
+        const logsBtn = document.getElementById('btn-open-logs');
+
+        function setBusy(busy) {
+          retryBtn.disabled = busy;
+          sanitizeBtn.disabled = busy;
+        }
+
         if (!api) {
           statusBox.textContent = '无法连接桌面恢复通道，请检查应用日志目录。';
+          setBusy(true);
           return;
         }
+
         const status = await api.status();
         if (status?.title) document.getElementById('title').textContent = status.title;
         if (status?.detail) detail.textContent = status.detail;
         statusBox.textContent = status?.summary || '请选择以下恢复操作之一。';
-        document.getElementById('btn-safe-mode').addEventListener('click', () => api.restartSafeMode());
-        document.getElementById('btn-restore').addEventListener('click', async () => {
-          const res = await api.quarantineAndRestore();
-          statusBox.textContent = res?.ok ? '已隔离当前目录并恢复迁移前快照，即将重启。' : (res?.error || '恢复失败');
+
+        retryBtn.addEventListener('click', async () => {
+          setBusy(true);
+          statusBox.textContent = '正在重新尝试启动…';
+          try {
+            const res = await api.retryBoot();
+            if (!res?.ok) {
+              if (res?.recovery?.detail) detail.textContent = res.recovery.detail;
+              statusBox.textContent = res?.error || '启动失败，请打开日志目录查看详情。';
+              setBusy(false);
+            }
+          } catch {
+            statusBox.textContent = '启动失败，请打开日志目录查看详情。';
+            setBusy(false);
+          }
         });
-        document.getElementById('btn-backup-dir').addEventListener('click', () => api.openBackupDir());
+
+        sanitizeBtn.addEventListener('click', async () => {
+          setBusy(true);
+          statusBox.textContent = '正在备份并重置桌面配置补丁，随后重启…';
+          try {
+            const res = await api.sanitizeAndRetry();
+            if (!res?.ok) {
+              if (res?.recovery?.detail) detail.textContent = res.recovery.detail;
+              statusBox.textContent = res?.error || '重置配置补丁失败，请打开日志目录查看详情。';
+              setBusy(false);
+            }
+          } catch {
+            statusBox.textContent = '重置配置补丁失败，请打开日志目录查看详情。';
+            setBusy(false);
+          }
+        });
+
+        logsBtn.addEventListener('click', () => api.openLogsDir());
       })();
     </script>
   </body>

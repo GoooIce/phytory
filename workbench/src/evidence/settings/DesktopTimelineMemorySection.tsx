@@ -43,7 +43,7 @@ export function DesktopTimelineMemorySection({
   });
   const isEn = locale === 'en';
   const { status, selectableApps, loading, saving, clearing, error, notice } = snapshot;
-  const { stats, whitelist, retentionDays, maxBytes, enabled, capturing, safeMode } = status;
+  const { stats, whitelist, retentionDays, maxBytes, enabled, capturing } = status;
 
   const [manualAppInput, setManualAppInput] = useState('');
   const [retentionDraft, setRetentionDraft] = useState<string>(String(retentionDays));
@@ -68,13 +68,11 @@ export function DesktopTimelineMemorySection({
   ]));
   const effectiveClearApp = clearAppTarget || clearableApps[0] || '';
 
-  const statusTag = safeMode
-    ? (isEn ? 'Safe Mode' : '安全模式已禁用')
-    : capturing
-      ? (isEn ? 'Capturing' : '白名单采集中')
-      : enabled
-        ? (isEn ? 'Idle (empty whitelist)' : '已启用（白名单为空）')
-        : (isEn ? 'Off' : '已关闭');
+  const statusTag = capturing
+    ? (isEn ? 'Capturing' : '白名单采集中')
+    : enabled
+      ? (isEn ? 'Idle (empty whitelist)' : '已启用（白名单为空）')
+      : (isEn ? 'Off' : '已关闭');
 
   const handleAddManualApp = () => {
     const trimmed = manualAppInput.trim();

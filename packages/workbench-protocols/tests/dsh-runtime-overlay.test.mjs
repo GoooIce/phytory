@@ -30,7 +30,7 @@ function disabledIdsOf(overlay) {
   return overlay.filter((entry) => entry.disabled === true).map((entry) => entry.id);
 }
 
-test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, pythonArgs, and safeMode gating in Desktop mode', () => {
+test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, and pythonArgs without safeMode or extraPatches', () => {
   assert.deepEqual(DSH_RUNTIME_MODES, { DESKTOP: 'desktop' });
 
   const overlay = buildDshRuntimeOverlay({
@@ -39,6 +39,8 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, pythonArgs
     dataDir: '/tmp/phytory-state',
     dshNodeModulesDir: '/opt/dsh/node_modules',
     pythonBin: '/usr/bin/python3',
+    // Legacy extraPatches / safeMode options must be ignored
+    safeMode: true,
     extraPatches: [{ id: 'extra-plugin', disabled: true }],
   });
 
@@ -70,27 +72,15 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, pythonArgs
   assert.equal(thoughtdag.config.python, '/usr/bin/python3');
   assert.equal(thoughtdag.config.pythonBin, '/usr/bin/python3');
   assert.deepEqual(thoughtdag.config.pythonArgs, [...DEFAULT_PYTHON_ARGS]);
-  assert.equal(thoughtdag.config.safeMode, false);
+  assert.equal('safeMode' in thoughtdag.config, false);
   assert.equal('domainExtensions' in thoughtdag.config, false);
   assert.equal('domainPackBindings' in thoughtdag.config, false);
   assert.equal('disabledDomainPackIds' in thoughtdag.config, false);
-  assert.ok(overlay.some((entry) => entry.id === 'extra-plugin'));
+  assert.equal(overlay.some((entry) => entry.id === 'extra-plugin'), false);
   assert.ok(disabledIds.includes('credentials'));
   assert.ok(findInserted(overlay, 'phytory-credentials'));
   assert.equal(thoughtdag.config.sharedCanvases, true);
   assert.equal(thoughtdag.config.desktopPersistence, true);
-
-  // Safe mode gates extraPatches cleanly
-  const safeOverlay = buildDshRuntimeOverlay({
-    mode: DSH_RUNTIME_MODES.DESKTOP,
-    repoRoot: REPO_ROOT,
-    dataDir: '/tmp/phytory-state',
-    safeMode: true,
-    extraPatches: [{ id: 'extra-plugin', disabled: true }],
-  });
-  const safeThoughtdag = findInserted(safeOverlay, 'thoughtdag');
-  assert.equal(safeThoughtdag.config.safeMode, true);
-  assert.equal(safeOverlay.some((entry) => entry.id === 'extra-plugin'), false);
 });
 
 test('buildDshRuntimeOverlay handles devHmr toggle, custom pythonArgs, requireHostEntry check, and rejects invalid modes', async (t) => {
@@ -249,7 +239,7 @@ function lastPatchForId(overlay, id) {
   return matched;
 }
 
-test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInput: true while preserving agentPreset: ptc, and gates voice/timeline/cua in safeMode', async (t) => {
+test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystemInput: true while preserving agentPreset: ptc', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-overlay-adr0040-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -357,8 +347,8 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
   assert.equal(enabledTd.config.voiceModelDirectory, join(root, 'offline-models', 'sensevoice'));
   assert.equal(enabledTd.config.voiceVadModelPath, join(root, 'offline-models', 'silero_vad.onnx'));
 
-  // 3. safeMode: true forcefully disables all three capabilities and omits voice bundle
-  const safeOut = await writeDesktopRuntimeConfig({
+  // 3. Legacy safeMode: true no longer suppresses opt-in capabilities
+  const legacySafeOut = await writeDesktopRuntimeConfig({
     dshHomeDir: join(root, 'safe-home'),
     repoRoot: REPO_ROOT,
     dataDir: join(root, 'data'),
@@ -368,34 +358,13 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     timelineMemoryEnabled: true,
     pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
   });
-  const safePkg = JSON.parse(await readFile(join(safeOut.profileDir, 'package.json'), 'utf8'));
-  assert.deepEqual(safePkg.dsh.profile.bundles, [...DESKTOP_PROFILE_BUNDLES]);
-  assert.deepEqual(lastPatchForId(safeOut.overlay, 'ui-cua'), {
-    id: 'ui-cua',
-    config: { enabled: false, blockSystemInput: true },
-  });
-  assert.deepEqual(lastPatchForId(safeOut.overlay, 'cua-macos'), {
-    id: 'cua-macos',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
-  });
-  assert.deepEqual(lastPatchForId(safeOut.overlay, 'cua-windows'), {
-    id: 'cua-windows',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
-  });
-  assert.equal(lastPatchForId(safeOut.overlay, 'speech-to-text'), null);
-  assert.equal(lastPatchForId(safeOut.overlay, 'speech-to-text-sensevoice'), null);
-  const safeTd = findInserted(safeOut.overlay, 'thoughtdag');
-  assert.deepEqual(safeTd.config.desktopCapabilities, {
-    voiceListeningEnabled: false,
-    timelineMemoryEnabled: false,
-    cuaEnabled: false,
+  const legacySafeTd = findInserted(legacySafeOut.overlay, 'thoughtdag');
+  assert.equal('safeMode' in legacySafeTd.config, false);
+  assert.deepEqual(legacySafeTd.config.desktopCapabilities, {
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    cuaEnabled: true,
     blockSystemInput: true,
-  });
-  assert.deepEqual(safeTd.config.timelineMemory, {
-    enabled: false,
-    whitelist: [],
-    retentionDays: 7,
-    maxBytes: 2 * 1024 * 1024 * 1024,
   });
 });
 

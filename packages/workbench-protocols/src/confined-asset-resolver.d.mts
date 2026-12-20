@@ -7,8 +7,6 @@ export interface ConfinedAssetLookupAdapter {
   lookupWorkspaceRoot?: (
     workspaceId: string,
   ) => Promise<string | null | undefined> | string | null | undefined;
-  isSafeMode?: () => Promise<boolean> | boolean;
-  safeMode?: boolean;
   readRootAsset?: (input: ReadConfinedRootAssetInput) => Promise<ReadConfinedRootAssetResult>;
 }
 

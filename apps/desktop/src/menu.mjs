@@ -57,7 +57,6 @@ const MENU_COPY = Object.freeze({
     pauseAllPerception: '暂停全部桌面感知与操控',
     perceptionStatusPrefix: '状态：',
     perceptionStatusOff: '桌面感知与操控已关闭',
-    perceptionStatusSafeMode: '安全模式（感知与操控已全部停用）',
     perceptionVoiceActive: '实时语音监听中',
     perceptionTimelineActive: '桌面时间轴记忆录制中',
     perceptionCuaActive: '受控桌面操控中',
@@ -78,11 +77,9 @@ const MENU_COPY = Object.freeze({
     troubleshooting: '故障排查',
     openDataDir: '打开数据目录',
     openLogsDir: '打开日志目录',
-    openBackupsDir: '打开备份目录',
     reloadWindow: '重新加载界面',
     toggleDevTools: '切换开发者工具',
     restartEngine: '重启后台引擎',
-    restartSafeMode: '以安全模式重启…',
     showMainWindow: '显示主窗口',
     switchToSessionMode: '切换至会话模式',
     inspectElement: '检查元素',
@@ -125,7 +122,6 @@ const MENU_COPY = Object.freeze({
     pauseAllPerception: 'Pause All Perception & CUA',
     perceptionStatusPrefix: 'Status: ',
     perceptionStatusOff: 'Perception & CUA off',
-    perceptionStatusSafeMode: 'Safe Mode (all perception & CUA disabled)',
     perceptionVoiceActive: 'Voice listening',
     perceptionTimelineActive: 'Timeline recording',
     perceptionCuaActive: 'CUA active',
@@ -146,11 +142,9 @@ const MENU_COPY = Object.freeze({
     troubleshooting: 'Troubleshooting',
     openDataDir: 'Open Data Directory',
     openLogsDir: 'Open Logs Directory',
-    openBackupsDir: 'Open Backups Directory',
     reloadWindow: 'Reload Window',
     toggleDevTools: 'Toggle Developer Tools',
     restartEngine: 'Restart Backend Engine',
-    restartSafeMode: 'Restart in Safe Mode…',
     showMainWindow: 'Show Main Window',
     switchToSessionMode: 'Switch to Session Mode',
     inspectElement: 'Inspect Element',
@@ -167,8 +161,7 @@ export function getDesktopMenuCopy(locale = 'zh') {
 
 function normalizeCapabilitiesMenuState(raw) {
   const source = raw && typeof raw === 'object' ? (raw.effective && typeof raw.effective === 'object' ? raw.effective : raw) : {};
-  const safeMode = Boolean(raw?.safeMode);
-  const voiceCapabilityEnabled = !safeMode && source.voiceListeningEnabled === true;
+  const voiceCapabilityEnabled = source.voiceListeningEnabled === true;
   const hasExplicitVoiceActive = typeof raw?.voiceListeningActive === 'boolean'
     || typeof source.voiceListeningActive === 'boolean';
   const explicitVoiceActive = typeof raw?.voiceListeningActive === 'boolean'
@@ -177,10 +170,9 @@ function normalizeCapabilitiesMenuState(raw) {
   const voiceListeningEnabled = hasExplicitVoiceActive
     ? (voiceCapabilityEnabled && explicitVoiceActive === true)
     : voiceCapabilityEnabled;
-  const timelineMemoryEnabled = !safeMode && source.timelineMemoryEnabled === true;
-  const cuaEnabled = !safeMode && source.cuaEnabled === true;
+  const timelineMemoryEnabled = source.timelineMemoryEnabled === true;
+  const cuaEnabled = source.cuaEnabled === true;
   return Object.freeze({
-    safeMode,
     voiceListeningEnabled,
     timelineMemoryEnabled,
     cuaEnabled,
@@ -196,16 +188,6 @@ export function formatDesktopTrayPresentation({
   const copy = getDesktopMenuCopy(effectiveLocale);
   const state = normalizeCapabilitiesMenuState(capabilitiesState);
   const appLabel = effectiveLocale === 'en' ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH;
-
-  if (state.safeMode) {
-    return Object.freeze({
-      hasActivePerception: false,
-      statusLabel: `${copy.perceptionStatusPrefix}${copy.perceptionStatusSafeMode}`,
-      tooltip: `${appLabel} — ${copy.perceptionStatusSafeMode}`,
-      title: '',
-      state,
-    });
-  }
 
   const activeDetails = [];
   const badges = [];
@@ -249,10 +231,8 @@ export function buildDesktopMenuTemplate({
   onOpenReleases,
   onOpenDataDir,
   onOpenLogsDir,
-  onOpenBackupsDir,
   onReload,
   onRestartEngine,
-  onRestartSafeMode,
   onCloseWindow,
   onQuit,
 } = {}) {
@@ -387,7 +367,6 @@ export function buildDesktopMenuTemplate({
     submenu: [
       { id: 'open-data-dir', label: copy.openDataDir, click: () => onOpenDataDir?.() },
       { id: 'open-logs-dir', label: copy.openLogsDir, click: () => onOpenLogsDir?.() },
-      { id: 'open-backups-dir', label: copy.openBackupsDir, click: () => onOpenBackupsDir?.() },
       { type: 'separator' },
       {
         id: 'reload-window',
@@ -398,7 +377,6 @@ export function buildDesktopMenuTemplate({
       { id: 'toggle-devtools', role: 'toggleDevTools', label: copy.toggleDevTools },
       { type: 'separator' },
       { id: 'restart-engine', label: copy.restartEngine, click: () => onRestartEngine?.() },
-      { id: 'restart-safe-mode', label: copy.restartSafeMode, click: () => onRestartSafeMode?.() },
     ],
   };
 

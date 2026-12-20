@@ -585,18 +585,18 @@ test('Screen Ink overlay controller enforces click-through Mode 1 + TTL auto-cle
     assert.deepEqual(overlayWin.ignoreMouseHistory.at(-1), { ignore: true, opts: { forward: true } });
 
     // 5. ADR-0031 shortcut sync: rejects Escape / Option+D / Cmd+K; registers safe custom shortcut and cleans up
-    assert.equal(controller.syncShortcut('Escape', { safeMode: false }).registered, false);
-    assert.equal(controller.syncShortcut('Option+D', { safeMode: false }).registered, false);
-    assert.equal(controller.syncShortcut('CommandOrControl+K', { safeMode: false }).registered, false);
+    assert.equal(controller.syncShortcut('Escape', { disabled: false }).registered, false);
+    assert.equal(controller.syncShortcut('Option+D', { disabled: false }).registered, false);
+    assert.equal(controller.syncShortcut('CommandOrControl+K', { disabled: false }).registered, false);
     assert.equal(fake.registeredShortcuts.size, 0);
 
-    const bound = controller.syncShortcut('CommandOrControl+Shift+I', { safeMode: false });
+    const bound = controller.syncShortcut('CommandOrControl+Shift+I', { disabled: false });
     assert.equal(bound.registered, true);
     assert.equal(bound.shortcut, 'CommandOrControl+Shift+I');
     assert.equal(fake.registeredShortcuts.has('CommandOrControl+Shift+I'), true);
 
-    // Safe mode unregisters global shortcut
-    controller.syncShortcut('CommandOrControl+Shift+I', { safeMode: true });
+    // Disabled state unregisters global shortcut
+    controller.syncShortcut('CommandOrControl+Shift+I', { disabled: true });
     assert.equal(fake.registeredShortcuts.size, 0);
     assert.ok(fake.unregisteredShortcuts.includes('CommandOrControl+Shift+I'));
 

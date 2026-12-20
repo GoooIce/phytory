@@ -55,7 +55,7 @@ test('buildConfinedAssetErrorResponse emits uniform error envelopes for non-HEAD
 
   const headErr = buildConfinedAssetErrorResponse({
     status: 403,
-    reason: 'safe_mode_active',
+    reason: 'untrusted_origin',
     headOnly: true,
   });
   assert.equal(headErr.ok, false);
@@ -200,7 +200,7 @@ test('createConfinedAssetResolver serves workspace-artifact, workspace-media, an
   assert.deepEqual(wsScene.body, sceneBytes);
 });
 
-test('createConfinedAssetResolver enforces method, origin/referer, safe-mode, ledger blocking, symlink-escape, and size fencing', async (t) => {
+test('createConfinedAssetResolver enforces method, origin/referer, ledger blocking, symlink-escape, and size fencing (never safe_mode_active)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'confined-resolver-guard-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -220,9 +220,7 @@ test('createConfinedAssetResolver enforces method, origin/referer, safe-mode, le
   await symlink(secretFile, join(workspaceDir, '.phytory', 'artifacts', 'app-1', 'escape.glb'));
   await symlink(secretFile, join(workspaceDir, 'media', 'escape.glb'));
 
-  let safeMode = false;
   const resolver = createConfinedAssetResolver({
-    isSafeMode: () => safeMode,
     lookupWorkspaceRoot: (wsId) => (wsId === 'ws-1' ? workspaceDir : null),
   });
 
@@ -284,21 +282,23 @@ test('createConfinedAssetResolver enforces method, origin/referer, safe-mode, le
   });
   assert.equal(traversal.status, 403);
 
-  // 4. Safe mode globally gates routes with 403
-  safeMode = true;
-  const safeGet = await resolver.resolve({
+  // 4. Safe mode is retired: routes remain accessible even if callers pass legacy safeMode/isSafeMode options
+  const legacySafeResolver = createConfinedAssetResolver({
+    safeMode: true,
+    isSafeMode: () => true,
+    lookupWorkspaceRoot: (wsId) => (wsId === 'ws-1' ? workspaceDir : null),
+  });
+  const legacySafeGet = await legacySafeResolver.resolve({
     method: 'GET',
     rawUrl: '/workspace-assets/ws-1/.phytory/artifacts/app-1/index.html',
   });
-  assert.equal(safeGet.status, 403);
-  assert.equal(parseErrorJson(safeGet).error, 'safe_mode_active');
-  const safeHead = await resolver.resolve({
+  assert.equal(legacySafeGet.status, 200);
+  const legacySafeHead = await legacySafeResolver.resolve({
     method: 'HEAD',
     rawUrl: '/workspace-assets/ws-1/.phytory/artifacts/app-1/index.html',
   });
-  assert.equal(safeHead.status, 403);
-  assert.equal(safeHead.body, null);
-  safeMode = false;
+  assert.equal(legacySafeHead.status, 200);
+  assert.equal(legacySafeHead.body, null);
 
   // 5. Missing workspace -> 404
   assert.equal((await resolver.resolve({ method: 'GET', rawUrl: '/workspace-assets/unknown-ws/media/x.png' })).status, 404);

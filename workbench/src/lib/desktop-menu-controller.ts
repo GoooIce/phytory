@@ -304,7 +304,7 @@ export function createDesktopMenuController(
           return false;
         }
         const current = await capBridge.get();
-        if (current.safeMode || !current.prefs.experimentalDesktopCapabilitiesEnabled) {
+        if (!current.prefs.experimentalDesktopCapabilitiesEnabled) {
           openWorkbench();
           store.getState().openSettingsSection('desktop-capabilities');
           store.getState().notify(
@@ -347,7 +347,7 @@ export function createDesktopMenuController(
         const capBridge = env.getDesktopBridge()?.capabilities;
         if (capBridge && typeof capBridge.get === 'function') {
           const current = await capBridge.get();
-          if (current.safeMode || !current.prefs.experimentalDesktopCapabilitiesEnabled) {
+          if (!current.prefs.experimentalDesktopCapabilitiesEnabled) {
             openWorkbench();
             store.getState().openSettingsSection('desktop-capabilities');
             store.getState().notify(
