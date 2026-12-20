@@ -134,7 +134,7 @@ const uiHarnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('createDesktopCapabilitiesController defaults all switches off, blocks blockSystemInput unlock, tracks restartRequired, and supports pauseAll', async () => {
+test('createDesktopCapabilitiesController defaults all switches off, blocks blockSystemInput unlock, omits restartRequired, and supports pauseAll', async () => {
   const capFake = createInMemoryDesktopCapabilitiesBridge();
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
@@ -155,7 +155,7 @@ test('createDesktopCapabilitiesController defaults all switches off, blocks bloc
     assert.equal(initial.capabilities.blockSystemInput, true);
     assert.equal(initial.capabilities.effective.blockSystemInput, true);
 
-    // Enable CUA alone: hot-toggles live without restartRequired and ignores adversarial blockSystemInput: false
+    // Enable CUA alone: hot-toggles live with no restartRequired gate and ignores adversarial blockSystemInput: false
     await controller.update({
       cuaEnabled: true,
       ...({ blockSystemInput: false } as Record<string, unknown>),
@@ -165,10 +165,10 @@ test('createDesktopCapabilitiesController defaults all switches off, blocks bloc
     assert.equal(cuaOnly.capabilities.effective.voiceListeningEnabled, false);
     assert.equal(cuaOnly.capabilities.effective.timelineMemoryEnabled, false);
     assert.equal(cuaOnly.capabilities.blockSystemInput, true);
-    assert.equal(cuaOnly.capabilities.restartRequired, false);
+    assert.equal('restartRequired' in cuaOnly.capabilities, false);
     assert.equal('blockSystemInput' in cuaOnly.capabilities.prefs, false);
 
-    // Enable Voice: still triggers restartRequired (owned by #336)
+    // Enable Voice: applies immediately with no restartRequired gate
     await controller.update({
       voiceListeningEnabled: true,
     });
@@ -177,7 +177,7 @@ test('createDesktopCapabilitiesController defaults all switches off, blocks bloc
     assert.equal(enabled.capabilities.effective.voiceListeningEnabled, true);
     assert.equal(enabled.capabilities.effective.timelineMemoryEnabled, false);
     assert.equal(enabled.capabilities.blockSystemInput, true);
-    assert.equal(enabled.capabilities.restartRequired, true);
+    assert.equal('restartRequired' in enabled.capabilities, false);
 
     // Emergency pauseAll turns off all three capabilities immediately
     await controller.pauseAll();
@@ -206,6 +206,7 @@ test('DesktopCapabilitiesSection renders 3 independent default-off switches, sta
   assert.match(zhHtml, /data-settings-section="desktop-capabilities"/);
   assert.doesNotMatch(zhHtml, /data-desktop-cap-master-toggle/);
   assert.doesNotMatch(zhHtml, /data-desktop-cap-block-system-input-toggle/);
+  assert.doesNotMatch(zhHtml, /data-desktop-cap-restart-notice/);
   // Default-off: none of the three independent toggles are checked
   for (const attr of [
     'data-desktop-cap-voice-toggle=""',

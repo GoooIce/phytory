@@ -83,7 +83,6 @@ export interface DesktopCapabilitiesSnapshot {
   readonly prefs: DesktopCapabilitiesPrefs;
   readonly effective: EffectiveDesktopCapabilities;
   readonly blockSystemInput: true;
-  readonly restartRequired: boolean;
 }
 
 export interface DesktopMediaPermissionSnapshot {

@@ -1397,7 +1397,6 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
     ...DEFAULT_DESKTOP_CAPABILITIES_PREFS,
     ...(options.initialPrefs ?? {}),
   });
-  const booted = resolveEffectiveDesktopCapabilities(prefs);
   const listeners = new Set<(snapshot: DesktopCapabilitiesSnapshot) => void>();
   const openedPermissionTargets: DesktopPermissionSettingsTarget[] = [];
   const subtitleBarPayloads: Record<string, unknown>[] = [];
@@ -1407,13 +1406,10 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
 
   const getSnapshotSync = (): DesktopCapabilitiesSnapshot => {
     const effective = resolveEffectiveDesktopCapabilities(prefs);
-    // CUA hot-toggles live via dsh-cua volatile(); only voice plugin mounting still requires restart (#336).
-    const restartRequired = effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
     return Object.freeze({
       prefs,
       effective,
       blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
-      restartRequired,
     });
   };
 

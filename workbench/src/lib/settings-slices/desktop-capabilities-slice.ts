@@ -44,7 +44,6 @@ export function createDefaultDesktopCapabilitiesSnapshot(): DesktopCapabilitiesS
     prefs: DEFAULT_DESKTOP_CAPABILITIES_PREFS,
     effective: resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS),
     blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
-    restartRequired: false,
   });
 }
 

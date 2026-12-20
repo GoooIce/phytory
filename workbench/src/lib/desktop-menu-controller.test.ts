@@ -949,7 +949,6 @@ test('pause-all-perception delegates to desktop capabilities bridge pauseAll and
               blockSystemInput: true,
             },
             blockSystemInput: true,
-            restartRequired: false,
           };
         },
         onChange: () => () => {},
@@ -1009,7 +1008,6 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
             blockSystemInput: true,
           },
           blockSystemInput: true,
-          restartRequired: false,
         }),
         update: async (patch) => {
           if (typeof patch.voiceListeningEnabled === 'boolean') voiceOn = patch.voiceListeningEnabled;
