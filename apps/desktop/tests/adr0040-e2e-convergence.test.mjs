@@ -314,10 +314,13 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
     await new Promise((r) => setTimeout(r, 15));
   }
   const trayHitPaths = h.hostRequests.map((r) => r.pathname);
-  assert.ok(trayHitPaths.includes('/thoughtdag/api/voice/stop-all'));
-  assert.ok(trayHitPaths.includes('/thoughtdag/api/cua/revoke'));
-  assert.ok(trayHitPaths.includes('/thoughtdag/api/screen-ink/clear'));
-  assert.ok(trayHitPaths.includes('/thoughtdag/api/timeline-memory/config'));
+  for (const expectedPath of expectedTrayPaths) {
+    assert.equal(
+      trayHitPaths.filter((p) => p === expectedPath).length,
+      1,
+      `expected ${expectedPath} called exactly once from tray pause-all-perception, got ${trayHitPaths.join(', ')}`,
+    );
+  }
 });
 
 test('ADR-0040/0041 convergence: safeMode=true disables all desktop perception/CUA extensions while keeping CredentialVault encrypted fail-closed', async (t) => {

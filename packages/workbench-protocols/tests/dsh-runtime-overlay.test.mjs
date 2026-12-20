@@ -50,6 +50,7 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, pythonArgs
     'ui-sidebar',
     'desktop-product-telemetry',
     'product-analytics',
+    'experimental-inspector',
   ]);
   assert.deepEqual(PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS, [
     'deepseek-account',
