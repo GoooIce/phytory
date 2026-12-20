@@ -1,8 +1,8 @@
 /**
  * Lightweight in-memory store for Session Mode composer draft text.
  *
- * Scoped per `(workspaceId, sessionId)` so unsent drafts survive Presentation Mode
- * toggles and Canvas ⇄ Session transitions without relying on test-only `initialDraft`
+ * Scoped per `(workspaceId, sessionId)` so unsent drafts survive view switches
+ * and Canvas ⇄ Session transitions without relying on test-only `initialDraft`
  * props or persisting transient input to localStorage.
  */
 import { useSyncExternalStore } from 'react';

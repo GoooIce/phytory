@@ -158,10 +158,8 @@ export interface DesktopMenuBridge {
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
 
 export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
-  APP_INFO: 'phytory:app:info';
   RELEASE_INFO: 'phytory:release:info';
   RELEASE_OPEN_PAGE: 'phytory:release:open-page';
-  RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info';
   RECOVERY_STATUS: 'phytory:recovery:status';
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot';
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry';

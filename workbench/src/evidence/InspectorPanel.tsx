@@ -16,13 +16,6 @@ import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
 import { ReturnToVerification } from '../canvas/VerificationSourceNavigation.tsx';
 import { ReturnToEvidenceLocator, useLocatedResearchRecord, useResearchLocationFocus } from '../canvas/ResearchEvidenceLocator.tsx';
 import { acceptedAnswerReading, researchNodeIdentity } from '../lib/structured-research/index.ts';
-import { getDomainApiBase } from '../lib/domain-extensions.ts';
-
-type CheckState =
-  | { status: 'idle' }
-  | { status: 'checking' }
-  | { status: 'done'; text: string }
-  | { status: 'error'; text: string };
 
 type AuditState =
   | { status: 'idle' }
@@ -114,7 +107,6 @@ export function InspectorPanel({
         validation: validation ?? undefined,
       },
     });
-  const [check, setCheck] = useState<CheckState>({ status: 'idle' });
   const [audit, setAudit] = useState<AuditState>({ status: 'idle' });
   const [copied, setCopied] = useState(false);
   const [replayStatus, setReplayStatus] = useState<string | null>(null);
@@ -171,39 +163,12 @@ export function InspectorPanel({
   }, [savedEvidence, focusNonce, hasVerificationVisit, selectedId, projectId, source, readingOwner, readingNarration, hasLocated]);
 
   useEffect(() => {
-    setCheck({ status: 'idle' });
     setAudit({ status: 'idle' });
     setCopied(false);
     setReplayStatus(null);
   }, [selectedId]);
 
   if (node === undefined || selection === null) return null;
-
-  const runCheck = async () => {
-    if (!canMutate || record === null || selection.actions.canCheck !== true) return;
-    const apiBase = getDomainApiBase();
-    if (!apiBase) {
-      setCheck({ status: 'error', text: '当前未加载领域数据服务，无法核对数据集版本' });
-      return;
-    }
-    setCheck({ status: 'checking' });
-    try {
-      const response = await fetch(`${apiBase}/dataset/version`, { credentials: 'same-origin' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const payload = await response.json() as { dataset_version?: string };
-      const current = payload.dataset_version;
-      if (!current) throw new Error('dataset version response is empty');
-      const pin = record.datasetVersion ?? record.provenance?.datasetVersion ?? 'not_recorded';
-      setCheck({
-        status: 'done',
-        text: current === pin
-          ? `dataset ${current} 与记录 pin 一致`
-          : `记录 pin ${pin}；当前 dataset ${current}（未改写旧记录）`,
-      });
-    } catch (error) {
-      setCheck({ status: 'error', text: error instanceof Error ? error.message : String(error) });
-    }
-  };
 
   const replay = async () => {
     if (!canMutate || record === null || selection.actions.canReplay !== true || replayLock.current) return;
@@ -353,15 +318,6 @@ export function InspectorPanel({
             <button
               type="button"
               className="wb-toolbar-btn"
-              onClick={() => { void runCheck(); }}
-              disabled={!canMutate || !selection.actions.canCheck || check.status === 'checking'}
-              data-inspector-check=""
-            >
-              <Icon name="refresh" />{check.status === 'checking' ? '检查中…' : '检查新鲜度'}
-            </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn"
               onClick={() => { void copy(); }}
               disabled={!selection.actions.canCopy}
               data-inspector-copy=""
@@ -391,8 +347,6 @@ export function InspectorPanel({
               <Icon name="refresh" />重跑（dsh）
             </button>
           </div>
-          {check.status === 'done' ? <div className="wb-inspector-note" data-inspector-check-result="ok">{check.text}</div> : null}
-          {check.status === 'error' ? <div className="wb-inspector-note is-bad" data-inspector-check-result="error">{check.text}</div> : null}
           {audit.status !== 'idle' ? (
             <div
               className={`wb-inspector-note${audit.status === 'error' || audit.status === 'blocked' ? ' is-bad' : ''}`}

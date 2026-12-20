@@ -91,12 +91,16 @@ test('registerStageActionTool mounts emit_stage_action onto ctx.tools', () => {
   assert.equal(registered[0].name, 'emit_stage_action')
 })
 
-test('emit_stage_action exposes schema and validates 3 ADR-0020 base read-only actions (set_shared_filters, switch_stage_view, focus_entity)', async () => {
+test('emit_stage_action exposes schema for set_shared_filters and focus_entity and rejects retired switch_stage_view', async () => {
   const tool = buildStageActionTool()
   assert.equal(tool.parameters.additionalProperties, false)
-  for (const prop of ['sharedFilters', 'excludeSemanticMissing', 'replace', 'stageViewId', 'entity', 'clear']) {
+  for (const prop of ['sharedFilters', 'excludeSemanticMissing', 'replace', 'entity', 'clear']) {
     assert.ok(Object.hasOwn(tool.parameters.properties, prop), `expected parameter property "${prop}"`)
   }
+  assert.equal(Object.hasOwn(tool.parameters.properties, 'stageViewId'), false)
+  assert.equal(Object.hasOwn(tool.parameters.properties, 'viewId'), false)
+  assert.doesNotMatch(tool.description, /switch_stage_view/)
+  assert.doesNotMatch(tool.parameters.properties.action.description, /switch_stage_view/)
 
   const shared = await tool.execute({
     action: 'set_shared_filters',
@@ -110,14 +114,10 @@ test('emit_stage_action exposes schema and validates 3 ADR-0020 base read-only a
   assert.deepEqual(shared.filters, { cohort: ['ctrl', 'treated'], age: { min: 45, max: 75 } })
   assert.equal(shared.excludeSemanticMissing, true)
 
-  const switched = await tool.execute({
+  await assert.rejects(() => tool.execute({
     action: 'switch_stage_view',
     stageViewId: 'cohort-overview',
-  })
-  assert.equal(switched.schema_version, 'stage-action/1')
-  assert.equal(switched.action, 'switch_stage_view')
-  assert.equal(switched.stageViewId, 'cohort-overview')
-  assert.equal(switched.read_only, true)
+  }))
 
   const focusedEntity = await tool.execute({
     action: 'focus_entity',
@@ -136,11 +136,6 @@ test('emit_stage_action exposes schema and validates 3 ADR-0020 base read-only a
     action: 'set_shared_filters',
     filters: { cohort: 'ctrl' },
     writesLedger: true,
-  }))
-  await assert.rejects(() => tool.execute({
-    action: 'switch_stage_view',
-    stageViewId: 'cohort-overview',
-    writesTruth: true,
   }))
   await assert.rejects(() => tool.execute({
     action: 'focus_entity',

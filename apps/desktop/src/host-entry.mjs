@@ -24,13 +24,6 @@ export function resolveAuthenticatedEntryUrl(ctx, baseUrl) {
   return authenticatedUrl;
 }
 
-export function collectHostIndexInjections(ctx) {
-  const collect = ctx?.webServer?.collectIndexInjections;
-  if (typeof collect !== 'function') return [];
-  const injections = collect.call(ctx.webServer, ctx?.connection?.browserPeer);
-  return Array.isArray(injections) ? injections : [];
-}
-
 function isDirectEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url) {
   if (!argv1) return false;
   const entryPath = fileURLToPath(moduleUrl);
@@ -208,7 +201,6 @@ async function main() {
         type: 'quit-inspection',
         requestId: msg.requestId,
         activeTasks: allTasks.length > 0,
-        scheduledTasks: false,
         tasks: allTasks,
       });
       return;
@@ -255,7 +247,6 @@ async function main() {
     port: ctx.webServer.port,
     hmrLoaded,
     loaderHasInternal,
-    injections: collectHostIndexInjections(ctx),
   });
 }
 

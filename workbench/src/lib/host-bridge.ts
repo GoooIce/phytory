@@ -120,35 +120,6 @@ export interface WorkspacePathOpenResult {
   resolvedPath?: string;
   error?: string;
 }
-export interface SubagentJobSummary {
-  id: string;
-  lane: 'foreground' | 'background';
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-  prompt: string;
-  skill?: string;
-  callerSkill?: string;
-  cwd?: string;
-  workspaceId?: string;
-  parentSessionId?: string;
-  agentPreset?: string;
-  sessionId?: string;
-  result?: unknown;
-  error?: string;
-  retries: number;
-  createdAt: string;
-  startedAt?: string;
-  finishedAt?: string;
-}
-export interface SubagentQueueStats {
-  maxActive: number;
-  foregroundLimit: number;
-  backgroundLimit: number;
-  activeForeground: number;
-  activeBackground: number;
-  activeTotal: number;
-  queuedTotal: number;
-  backgroundPaused: boolean;
-}
 export interface IncrementalSessionEventsResult {
   ok: boolean;
   status?: number;
@@ -1757,36 +1728,6 @@ export function writeSourceCache(input: {
   format?: string;
 }): Promise<SourceCacheWriteResult> {
   return defaultMaterialsHost.writeSourceCache(input);
-}
-
-export async function dispatchSubagent(input: {
-  lane?: 'foreground' | 'background';
-  prompt: string;
-  skill?: string;
-  callerSkill?: string;
-  cwd?: string;
-  workspaceId?: string;
-  parentSessionId?: string;
-  agentPreset?: string;
-  metadata?: Record<string, unknown>;
-}): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }> {
-  return hostJson<{ job: SubagentJobSummary; stats: SubagentQueueStats }>('/subagents/dispatch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-  });
-}
-
-export async function listSubagents(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }> {
-  return hostJson<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>('/subagents');
-}
-
-export async function cancelSubagent(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  return hostJson<{ ok: boolean; error?: string }>(`/subagents/${encodeURIComponent(jobId)}/cancel`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({}),
-  });
 }
 
 /** Wake the dsh agent in an existing session. This is the only write path;

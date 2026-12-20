@@ -1448,7 +1448,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.doesNotMatch(extendedStageActionsHtml, /\[已引用工作区报表上下文\]/);
 
   // Extended Stage Action badges + Agent 已调参 badges on shared controls + blocked mutating action notice
-  assert.match(extendedStageActionsHtml, /data-session-stage-action="switch_stage_view"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="switch_stage_view"[^>]*data-session-stage-chip-status="blocked"/);
   assert.match(extendedStageActionsHtml, /data-session-stage-action="set_shared_filters"[^>]*data-session-stage-chip-status="applied"/);
   assert.match(extendedStageActionsHtml, /data-session-stage-action="focus_entity"[^>]*data-session-stage-chip-status="applied"/);
   assert.match(extendedStageActionsHtml, /data-session-stage-chip-status="blocked"/);

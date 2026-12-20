@@ -58,14 +58,6 @@ export async function loadDesktopPrefs(filePath) {
   }
 }
 
-export async function resolveColdStartLocale({ prefsFile, osLocale = '' } = {}) {
-  const persisted = await loadDesktopPrefs(prefsFile);
-  if (persisted.locale !== null) {
-    return persisted.locale;
-  }
-  return resolveOsLocale(osLocale);
-}
-
 /**
  * Merge-save partial desktop preference updates atomically (0o600 / 0o700, symlink-safe).
  * Preserves existing persisted locale and capability fields that are not present in `prefs`.

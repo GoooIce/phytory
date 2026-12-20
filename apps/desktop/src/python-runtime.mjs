@@ -5,9 +5,7 @@
  * Delegates authoritative runtime discovery and subprocess environment scrubbing to
  * `packages/workbench-protocols/src/host-runtime-env.mjs`.
  */
-import { spawn } from 'node:child_process';
 import {
-  PYTHON_DEV_FLAGS,
   buildManagedPythonEnv as buildSharedManagedPythonEnv,
   isSecretEnvKey,
   resolveManagedPythonRuntime as resolveSharedManagedPythonRuntime,
@@ -70,42 +68,4 @@ export function resolveManagedPythonRuntime({
     ...(gitCommonDirResolver !== undefined ? { gitCommonDirResolver } : {}),
     ...(execGitFn !== undefined ? { execGitFn } : {}),
   });
-}
-
-/**
- * Spawn a short-lived Python subprocess using read-only interpreter flags,
- * sanitized environment (no model keys), BLAS limits, and optional active-task tracking.
- */
-export function spawnManagedPython({
-  pythonBin,
-  flags = [...PYTHON_DEV_FLAGS],
-  args = [],
-  cwd,
-  env = process.env,
-  extraEnv = {},
-  stdio = ['pipe', 'pipe', 'pipe'],
-  taskTracker = null,
-  taskLabel = 'python',
-  taskKind = 'python_tool',
-}) {
-  const child = spawn(pythonBin, [...flags, ...args], {
-    cwd,
-    env: buildManagedPythonEnv({ baseEnv: env, extraEnv }),
-    stdio,
-    shell: false,
-    windowsHide: true,
-  });
-
-  if (taskTracker && typeof taskTracker.begin === 'function') {
-    const taskId = `py-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-    taskTracker.begin({ id: taskId, kind: taskKind, label: taskLabel });
-    child.once('close', (code) => {
-      taskTracker.finish(taskId, code === 0 ? 'completed' : 'failed');
-    });
-    child.once('error', () => {
-      taskTracker.finish(taskId, 'failed');
-    });
-  }
-
-  return child;
 }

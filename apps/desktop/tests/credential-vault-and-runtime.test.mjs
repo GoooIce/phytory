@@ -19,7 +19,6 @@ import {
   buildManagedPythonEnv,
   isSecretEnvVariable,
   resolveManagedPythonRuntime,
-  spawnManagedPython,
 } from '../src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
 import { clampWindowBounds } from '../src/window-state.mjs';
@@ -28,18 +27,20 @@ import { loadPreloadBridge } from './test-helpers.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../../..');
 
-test('desktop runtime bridge only exposes Python runtime information', async () => {
-  const info = { mode: 'bundled', pythonMinor: '3.13', pythonVersion: '3.13.1' };
-  const { bridge, calls } = await loadPreloadBridge({
-    invoke: async () => info,
+test('desktop preload omits retired appInfo and runtime.pythonInfo bridges and channels', async () => {
+  const { bridge } = await loadPreloadBridge({
+    invoke: async () => ({}),
   });
-  assert.deepEqual(Object.keys(bridge.runtime), ['pythonInfo']);
-  assert.deepEqual(await bridge.runtime.pythonInfo(), info);
-  assert.deepEqual(calls, [{ channel: DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO, args: [] }]);
+  assert.equal('appInfo' in bridge, false);
+  assert.equal('runtime' in bridge, false);
+  assert.equal('APP_INFO' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('RUNTIME_PYTHON_INFO' in DESKTOP_PRELOAD_CHANNELS, false);
   assert.deepEqual(
     Object.values(DESKTOP_PRELOAD_CHANNELS).filter((channel) => channel.startsWith('phytory:runtime:')),
-    ['phytory:runtime:python-info'],
+    [],
   );
+  const pyMod = await import('../src/python-runtime.mjs');
+  assert.equal('spawnManagedPython' in pyMod, false);
 });
 
 test('desktop preload omits credentials bridge and limits wizard bridge to openExternalUrl', async () => {
@@ -118,22 +119,7 @@ test('python-runtime strips secrets, caps BLAS, tracks tasks, and host-superviso
     // Read-only python check with .venv if present
     const runtime = resolveManagedPythonRuntime({ repoRoot: REPO_ROOT });
     assert.equal(runtime.pythonMinor, '3.13');
-    if (existsSync(runtime.executable) && runtime.mode !== 'system-fallback') {
-      const child = spawnManagedPython({
-        pythonBin: runtime.executable,
-        flags: runtime.flags,
-        args: [
-          '-c',
-          'import os, json; print(json.dumps({"key": os.environ.get("DEEPSEEK_API_KEY"), "pybc": os.environ.get("PYTHONDONTWRITEBYTECODE"), "omp": os.environ.get("OMP_NUM_THREADS")}))',
-        ],
-        env: { ...process.env, DEEPSEEK_API_KEY: 'must-be-stripped' },
-      });
-      let out = '';
-      child.stdout.on('data', (d) => { out += d.toString(); });
-      const code = await new Promise((resolveExit) => child.once('close', resolveExit));
-      assert.equal(code, 0);
-      assert.deepEqual(JSON.parse(out), { key: null, pybc: '1', omp: '2' });
-    }
+    assert.ok(existsSync(runtime.executable) || runtime.mode === 'system-fallback');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

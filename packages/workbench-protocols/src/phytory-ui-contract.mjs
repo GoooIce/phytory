@@ -9,7 +9,6 @@ const BASE_STAGE_ACTIONS = Object.freeze([
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
-  'switch_stage_view',
   'focus_entity',
 ]);
 const FILTER_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
@@ -2620,7 +2619,7 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     'When an inquiry requires bespoke 2D/3D physical field or flow simulations, custom interactive Canvas/SVG/WebGL rendering, or multi-parameter domain calculators beyond the declarative `phytory-ui` catalog, author a file-backed offline Generative Micro-App Artifact (Route B):',
     '- File-backed workspace layout: write `index.html` and classic `.js`/`.css` files under `.phytory/artifacts/<artifactId>/` in the active workspace using native file write/edit tools instead of dumping raw HTML/JS bundles into chat.',
     '- Offline sandbox, theme sync & bundled viz runtime: run inside `<iframe sandbox="allow-scripts">` under strict offline CSP (`connect-src \'none\'`, exact-origin `/workspace-assets/` subresource scoping, zero external CDN URLs). Include `<link rel="stylesheet" href="/workspace-assets/__runtime__/phytory-artifact-base.css">`, `<script src="/workspace-assets/__runtime__/phytory-artifact-bridge.js"></script>`, and optional `<script src="/workspace-assets/__runtime__/phytory-offline-viz.js"></script>` (`window.PhytoryOfflineViz` zero-dependency theme-aware CSV/TSV/OBJ parser, 2D SVG/Canvas scientific plotting, and interactive 3D orbit projection). Style with `--wb-*` theme CSS variables (`--wb-surface`, `--wb-card`, `--wb-ink`, `--wb-ink-muted`, `--wb-line`, `--wb-accent`). Because `connect-src \'none\'` blocks `fetch()` and `XMLHttpRequest` inside artifacts, ALWAYS read confined workspace `.csv`/`.tsv`/`.glb`/`.gltf`/`.obj`/`.stl`/`.pdb` or `.phytory/scenes/*.json` data via `await window.PhytoryArtifactBridge.readWorkspaceAsset("relative/path")` (or `await PhytoryOfflineViz.loadWorkspaceTable("relative/path")`), and use `PhytoryArtifactBridge.resolveWorkspaceAsset("relative/path")` only for static `<img src>` / `<video>` / `<audio>` tags.',
-    '- Single-layer host card chrome: NEVER render a duplicate outer action bar inside the artifact HTML (actions such as Pin to Stage, Send to Canvas, Save to Workspace Views, Revision Rollback, Presentation Mode, and View Source belong exclusively to the host card header). Use `PhytoryArtifactBridge.citeEntity(...)`, `prefillFollowup(...)`, or `dispatchStageAction(...)` for read-only host interactions.',
+    '- Single-layer host card chrome: NEVER render a duplicate outer action bar inside the artifact HTML (actions such as Pin to Stage, Send to Canvas, Revision Rollback, and View Source belong exclusively to the host card header). Use `PhytoryArtifactBridge.citeEntity(...)`, `prefillFollowup(...)`, or `dispatchStageAction(...)` for read-only host interactions.',
     '- Descriptor & incremental evolution: after writing or editing files on disk, reference the micro-app in chat with a compact ```phytory-artifact JSON block (`{"artifactId":"<slug>","viewId":"artifact-<slug>","title":"...","entry":"index.html"}`). On follow-up modification turns, apply targeted native file `edit` diffs (10-20 lines) to existing `.phytory/artifacts/<artifactId>/` files rather than rewriting the entire micro-app from scratch.',
     '',
     '### Pre-Turn Advisory UI Routing (<turn_ui_hint>)',

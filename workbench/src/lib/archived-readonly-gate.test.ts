@@ -1247,7 +1247,7 @@ test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, sw
       assert.match(sample.litCardHtml, /<button\b(?=[^>]*data-lit-create-child-btn="")(?=[^>]*\bdisabled\b)/, `${key} LiteratureAuditCard create button not disabled`);
       assert.match(sample.reviewCardHtml, /<button\b(?=[^>]*data-review-decision-btn="accept")(?=[^>]*\bdisabled\b)/, `${key} PeerReviewChecklistCard decision button not disabled`);
       assert.match(sample.reviewCardHtml, /<button\b(?=[^>]*data-review-create-revision-btn="")(?=[^>]*\bdisabled\b)/, `${key} PeerReviewChecklistCard create button not disabled`);
-      assert.match(sample.inspectorHtml, /<button\b(?=[^>]*data-inspector-check="")(?=[^>]*\bdisabled\b)/, `${key} InspectorPanel check not disabled`);
+      assert.doesNotMatch(sample.inspectorHtml, /data-inspector-check=/, `${key} InspectorPanel must omit retired dataset/version check button`);
       assert.match(sample.inspectorHtml, /<button\b(?=[^>]*data-inspector-replay="")(?=[^>]*\bdisabled\b)/, `${key} InspectorPanel replay not disabled`);
       assert.doesNotMatch(sample.executionPanelHtml, /data-canvas-panel-new-branch/, `${key} CanvasExecutionPanel leaked new branch`);
       assert.match(sample.executionPanelHtml, /<button\b(?=[^>]*data-research-task-cancel="")(?=[^>]*\bdisabled\b)/, `${key} CanvasExecutionPanel cancel not disabled`);
@@ -1727,7 +1727,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
     }
 
     // Fail-closed readOnly={false} prop when store.readOnly === true
-    assert.match(out.cards.readOnly.inspectorFailClosedHtml, /<button\b(?=[^>]*data-inspector-check="")(?=[^>]*\bdisabled\b)/);
+    assert.doesNotMatch(out.cards.readOnly.inspectorFailClosedHtml, /data-inspector-check=/);
     assert.doesNotMatch(out.cards.readOnly.execPanelFailClosedHtml, /data-canvas-panel-new-branch/);
     assert.doesNotMatch(out.cards.readOnly.chartSummaryFailClosedHtml, /data-chart-extract-viewer-btn|data-chart-extract-single-btn/);
     assert.doesNotMatch(out.cards.readOnly.readerFailClosedHtml, /data-reader-subbar-relocate/);
@@ -3084,7 +3084,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       settingsHtml: Record<string, string>;
       edgeHtml: Record<string, string>;
       portsHtml: Record<string, string>;
-      examplesHtml: Record<string, string>;
       pdfViewerHtml: Record<string, string>;
       composedQuoteHtml: Record<string, string>;
       standaloneRelocateReadOnlyHtml: string;
@@ -3109,7 +3108,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
       import { NodePorts } from '../canvas/NodePorts.tsx';
-      import { ResearchCanvasExamples } from '../canvas/ResearchCanvasExamples.tsx';
       import { ResearchPdfViewer } from '../canvas/ResearchPdfViewer.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { WorkspacePathRelocatePicker } from '../canvas/WorkspacePathRelocateDialog.tsx';
@@ -3126,7 +3124,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
         const settingsHtml: Record<string, string> = {};
         const edgeHtml: Record<string, string> = {};
         const portsHtml: Record<string, string> = {};
-        const examplesHtml: Record<string, string> = {};
         const pdfViewerHtml: Record<string, string> = {};
         const composedQuoteHtml: Record<string, string> = {};
 
@@ -3361,7 +3358,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
                 null,
                 React.createElement(NodePorts, { input: true }),
               ));
-              examplesHtml[c.key] = renderToString(React.createElement(ResearchCanvasExamples));
             }
 
             promoHtml[c.key] = renderToString(React.createElement(WorkItemPromotionDialog));
@@ -3422,7 +3418,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
           settingsHtml,
           edgeHtml,
           portsHtml,
-          examplesHtml,
           pdfViewerHtml,
           composedQuoteHtml,
           standaloneRelocateReadOnlyHtml,
@@ -3445,7 +3440,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     assert.match(out.settingsHtml.writable, /<button\b(?=[^>]*data-settings-convention-create="")(?![^>]*\bdisabled\b)/);
     assert.match(out.edgeHtml.writable, /data-edge-editable="true"/);
     assert.match(out.portsHtml.writable, /aria-disabled="false"/);
-    assert.match(out.examplesHtml.writable, /<select\b(?=[^>]*data-research-canvas-example-select="")(?![^>]*\bdisabled\b)/);
     assert.doesNotMatch(out.pdfViewerHtml.writable, /data-inline-pdf-readonly="true"/);
     assert.match(out.composedQuoteHtml.writable, /data-view-draft-verification=""/);
 
@@ -3459,7 +3453,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       assert.match(out.settingsHtml[mode], /<button\b(?=[^>]*data-settings-convention-create="")(?=[^>]*\bdisabled\b)/, `${mode}: SettingsRoute convention-create must be disabled`);
       assert.doesNotMatch(out.edgeHtml[mode], /data-edge-editable="true"/, `${mode}: ThoughtEdgeView leaked editable state`);
       assert.doesNotMatch(out.portsHtml[mode], /aria-disabled="false"/, `${mode}: NodePorts leaked enabled handle`);
-      assert.match(out.examplesHtml[mode], /<select\b(?=[^>]*data-research-canvas-example-select="")(?=[^>]*\bdisabled\b)/, `${mode}: ResearchCanvasExamples must be disabled`);
     }
 
     for (const mode of ['readOnly', 'switchingProject', 'archived'] as const) {

@@ -592,16 +592,6 @@ export function startDesktopApp({
       return true;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.APP_INFO, (event) => {
-      assertTrustedSender(event);
-      return engine.getAppInfo();
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO, (event) => {
-      assertTrustedSender(event);
-      return engine.getPythonRuntimeInfo();
-    });
-
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS, (event) => {
       assertTrustedSender(event);
       return engine.getRecoveryStatus();

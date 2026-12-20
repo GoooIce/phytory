@@ -310,7 +310,7 @@ async function electronShellFixture(
         };
       },
       async quitInspection() {
-        return { activeTasks: typeof activeTasks === 'function' ? activeTasks() : activeTasks, scheduledTasks: false, tasks: [] };
+        return { activeTasks: typeof activeTasks === 'function' ? activeTasks() : activeTasks, tasks: [] };
       },
       async stop() {
         stopCalls += 1;
@@ -610,8 +610,6 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
   for (const guardedChannel of [
     DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO,
     DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE,
-    DESKTOP_PRELOAD_CHANNELS.APP_INFO,
-    DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
@@ -706,7 +704,7 @@ function makeStubBootDeps(capturedSupervisorOpts) {
         async start() {
           return { url: 'http://127.0.0.1:43211/auth?t=ok', baseUrl: 'http://127.0.0.1:43211', port: 43211 };
         },
-        async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+        async quitInspection() { return { activeTasks: false, tasks: [] }; },
         async stop() { this.isRunning = false; },
       };
     },
@@ -2120,7 +2118,7 @@ test('cold start reads desktop-prefs.json exactly once across main, menu shell, 
         async start() {
           return { url: 'http://127.0.0.1:43250/auth?t=ok', baseUrl: 'http://127.0.0.1:43250', port: 43250 };
         },
-        async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+        async quitInspection() { return { activeTasks: false, tasks: [] }; },
         async stop() { this.isRunning = false; },
       };
     },

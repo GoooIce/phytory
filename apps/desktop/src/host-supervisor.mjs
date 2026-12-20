@@ -177,8 +177,6 @@ export class DesktopHostSupervisor extends EventEmitter {
             port: msg.port,
             hmrLoaded: Boolean(msg.hmrLoaded),
             loaderHasInternal: Boolean(msg.loaderHasInternal),
-            injections: msg.injections ?? [],
-            runtimeProbe: msg.runtimeProbe ?? null,
           };
           if (!settled) {
             settled = true;

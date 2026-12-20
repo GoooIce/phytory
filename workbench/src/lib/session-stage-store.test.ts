@@ -488,7 +488,7 @@ test('shared filters, semantic missing toggle, focus entity, and stage view swit
   await store.getState().setFocusedEntity(wsId, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
   assert.deepEqual(store.getState().getWorkspaceSlice(wsId).focusedEntity, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
 
-  // 2. Stage actions `set_shared_filters`, `focus_entity`, `switch_stage_view` mutate store cleanly
+  // 2. Stage actions `set_shared_filters`, `focus_entity` mutate store cleanly; retired `switch_stage_view` is rejected fail-closed
   const actFilter = store.getState().applyStageAction(
     wsId,
     { action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: true, readOnly: true },
@@ -497,12 +497,13 @@ test('shared filters, semantic missing toggle, focus entity, and stage view swit
   assert.equal(store.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
   assert.equal(store.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, true);
 
+  const prevViewId = store.getState().getWorkspaceSlice(wsId).activeStageViewId;
   const actSwitch = store.getState().applyStageAction(
     wsId,
     { action: 'switch_stage_view', stageViewId: 'view-hidden', readOnly: true },
   );
-  assert.equal(actSwitch.applied, true);
-  assert.equal(store.getState().getWorkspaceSlice(wsId).activeStageViewId, 'view-hidden');
+  assert.equal(actSwitch.applied, false);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).activeStageViewId, prevViewId);
 
   // 3. Resetting shared filters restores defaults and clears focused entity
   await store.getState().resetSharedFilters(wsId);
@@ -731,24 +732,24 @@ test('extractStageEventsFromSessionLog and applyStageAction handle extended acti
   const extracted = extractStageEventsFromSessionLog(log);
   assert.equal(extracted.length, 4);
   assert.equal(extracted[0]?.action, 'switch_stage_view');
-  assert.equal(extracted[0]?.stageViewId, 'detail-v2');
-  assert.match(extracted[0]?.summary ?? '', /切换视角/);
   assert.equal(extracted[1]?.action, 'set_shared_filters');
   assert.match(extracted[1]?.summary ?? '', /共享筛选/);
   assert.equal(extracted[2]?.action, 'focus_entity');
   assert.match(extracted[2]?.summary ?? '', /SUBJ-77/);
 
+  const prevActiveView = useSessionStageStore.getState().getWorkspaceSlice(wsId).activeStageViewId;
   useSessionStageStore.getState().ingestSessionLogEvents(wsId, log, { autoRefresh: false });
   const sliceAfter = useSessionStageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(sliceAfter.activeStageViewId, 'detail-v2');
+  assert.equal(sliceAfter.activeStageViewId, prevActiveView);
   assert.equal(sliceAfter.sharedFilters.site, 'S2');
   assert.equal(sliceAfter.excludeSemanticMissing, false);
   assert.equal(sliceAfter.focusedEntity?.value, 'SUBJ-77');
   assert.equal(sliceAfter.agentUpdatedSharedFilterKeys.site, true);
   assert.equal(sliceAfter.agentUpdatedSemanticMissing, true);
   assert.equal(sliceAfter.agentUpdatedFocusedEntity, true);
-  // Malformed/mutating action (#5) was rejected fail-closed with a non-blocking notice and did NOT overwrite site=S2
-  assert.equal(sliceAfter.fallbackNotices.length, 1);
+  // Retired switch_stage_view (#2) and malformed/mutating action (#5) are rejected fail-closed
+  assert.equal(sliceAfter.fallbackNotices.length, 2);
+  assert.equal(sliceAfter.actionLog.find((entry) => entry.id === 'sess-ext:stage:2')?.applied, false);
   assert.equal(sliceAfter.actionLog.find((entry) => entry.id === 'sess-ext:stage:5')?.applied, false);
 
   // Manual user interactions clear corresponding agent-updated markers

@@ -36,10 +36,8 @@ export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
 
 export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
-  APP_INFO: 'phytory:app:info',
   RELEASE_INFO: 'phytory:release:info',
   RELEASE_OPEN_PAGE: 'phytory:release:open-page',
-  RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   RECOVERY_STATUS: 'phytory:recovery:status',
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
@@ -180,7 +178,6 @@ export function isValidHostToMainMessage(msg) {
       return (
         Number.isSafeInteger(msg.requestId) &&
         typeof msg.activeTasks === 'boolean' &&
-        typeof msg.scheduledTasks === 'boolean' &&
         (msg.tasks === undefined || (Array.isArray(msg.tasks) && msg.tasks.every(isValidActiveTaskSummary))) &&
         (msg.error === undefined || typeof msg.error === 'string')
       );

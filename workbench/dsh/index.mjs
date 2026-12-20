@@ -34,7 +34,6 @@ import { registerPhytoryRetro } from './phytory-retro.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { createPhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
-import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
@@ -199,7 +198,6 @@ export async function apply(ctx, config) {
   registerPhytoryHandoff(ctx, runtimeConfig);
   registerPhytoryTriage(ctx, runtimeConfig);
   registerPhytoryRetro(ctx, runtimeConfig);
-  registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   registerCanvasTitle(ctx, config);
   registerWorkspaceReports(ctx, runtimeConfig);

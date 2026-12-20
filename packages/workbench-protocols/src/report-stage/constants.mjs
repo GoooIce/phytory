@@ -26,7 +26,6 @@ export const BASE_STAGE_ACTIONS = Object.freeze([
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
-  'switch_stage_view',
   'focus_entity',
 ]);
 

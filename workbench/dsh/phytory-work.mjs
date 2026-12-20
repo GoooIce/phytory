@@ -27,7 +27,7 @@ import { resolvePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 const PHYTORY_WORK_BASE_PATH = '/api/phytory'
 
-function buildPhytoryWorkRoutes({ hub, config = {}, workflowHooks = null }) {
+function buildPhytoryWorkRoutes({ hub, config = {} }) {
   return [
     {
       path: '/status',
@@ -131,7 +131,7 @@ function buildPhytoryWorkRoutes({ hub, config = {}, workflowHooks = null }) {
         return { ...deleted, snapshot }
       },
     },
-    ...buildPhytoryDiagnosticRoutes({ hub, workflowHooks }),
+    ...buildPhytoryDiagnosticRoutes({ hub }),
     {
       path: '/context-pointers',
       methods: ['POST'],
@@ -225,8 +225,7 @@ function buildPhytoryWorkRoutes({ hub, config = {}, workflowHooks = null }) {
 function buildPhytoryWorkTransportOptions(ctx, config = {}) {
   const { hub } = resolvePhytoryWorkspaceHub(ctx, config)
   const hasExplicitHub = Boolean(config?.hub || config?.phytoryHub)
-  const workflowHooks = config.workflowHooks ?? null
-  const routes = buildPhytoryWorkRoutes({ hub, config, workflowHooks })
+  const routes = buildPhytoryWorkRoutes({ hub, config })
   return {
     hub,
     hasExplicitHub,

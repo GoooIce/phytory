@@ -332,21 +332,8 @@ export async function applyDiagnosticAction(workspaceRoot, workItemId, payload =
 /**
  * Declarative dual-transport route entries for `/api/phytory/diagnostics*`.
  */
-export function buildPhytoryDiagnosticRoutes({ hub, workflowHooks = null }) {
+export function buildPhytoryDiagnosticRoutes({ hub }) {
   return [
-    {
-      path: '/diagnostics/probes',
-      methods: ['GET'],
-      label: 'phytory diagnostic probes',
-      handle({ searchParams }) {
-        const rawPhase = searchParams.get('phase')
-        const phase = rawPhase === '1' || rawPhase === '4' ? Number(rawPhase) : null
-        const probes = workflowHooks && typeof workflowHooks.getDiagnosticProbes === 'function'
-          ? workflowHooks.getDiagnosticProbes({ phase })
-          : []
-        return { probes }
-      },
-    },
     {
       path: '/diagnostics',
       methods: ['POST'],
@@ -386,19 +373,7 @@ export async function handlePhytoryDiagnosticRoute({
   validateWorkspaceId,
   resolveWorkspace,
   refreshAndBroadcast,
-  workflowHooks = null,
 }) {
-  // GET /diagnostics/probes?phase=1|4 (declarative read-only workflow probes)
-  if (req.method === 'GET' && subpath === '/diagnostics/probes') {
-    const url = new URL(req.url ?? '', 'http://localhost')
-    const rawPhase = url.searchParams.get('phase')
-    const phase = rawPhase === '1' || rawPhase === '4' ? Number(rawPhase) : null
-    const probes = workflowHooks && typeof workflowHooks.getDiagnosticProbes === 'function'
-      ? workflowHooks.getDiagnosticProbes({ phase })
-      : []
-    return send(res, 200, { probes })
-  }
-
   // POST /diagnostics
   if (req.method === 'POST' && subpath === '/diagnostics') {
     const body = await readJsonBody(req)

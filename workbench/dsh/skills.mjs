@@ -5,12 +5,8 @@
  *   - `GET  /thoughtdag/api/skills?workspaceId=<id>&sessionId=<id>`
  *       Returns metadata-enriched discovered skills, the visible full Phytory Skills catalog
  *       (24 methodology + 5 research-action + domain extensions), and detected workspace signals.
- *   - `POST /thoughtdag/api/skills/check-invocation`
- *       Enforces the `user-only` redline so other skills or subagents cannot silently invoke
- *       user-only skills.
  */
 import {
-  assertSkillInvocationAllowed,
   buildEffectiveSkillsCatalog,
   filterVisibleCatalogSkills,
   getPhytorySkillMetadata,
@@ -21,7 +17,6 @@ import {
   failHostRoute as fail,
   fence,
   inferSkillSource,
-  readJsonBody as readHostJsonBody,
   resolveWorkspaceCwd,
   safeService,
   sendJson as send,
@@ -30,7 +25,6 @@ import {
 export { detectGitWorkspaceSignals as detectWorkspaceSignals }
 
 const ALLOWED_QUERY_KEYS = new Set(['workspaceId', 'sessionId', 'agentPreset'])
-const MAX_JSON_BODY = 64 * 1024
 
 function validateOptionalId(value, name) {
   if (value === null || value === undefined || value === '') return undefined
@@ -94,29 +88,6 @@ async function listSkillsForContext(ctx, config, { cwd, sessionId, agentPreset }
   return normalizeRaw(await skillRegistry.list({ cwd }))
 }
 
-const readJsonBody = req => readHostJsonBody(req, {
-  maxBytes: MAX_JSON_BODY,
-  messages: {
-    tooLarge: 'request body too large',
-    invalidJson: 'invalid JSON body',
-    objectRequired: 'request body must be a JSON object',
-  },
-})
-
-export function checkSkillInvocationPolicy({ targetSkill, callerSkill = null, invokedBy = 'user', extensionSkills = [], domainSkills = [] }) {
-  const catalog = buildEffectiveSkillsCatalog({
-    workspaceSignals: ['typescript', 'git'],
-    extensionSkills: extensionSkills.length > 0 ? extensionSkills : domainSkills,
-    includeHidden: true,
-  })
-  return assertSkillInvocationAllowed({
-    targetSkill,
-    callerSkill,
-    invokedBy,
-    catalog,
-  })
-}
-
 export function createSkillsHandler(ctx, config = {}) {
   const trusted = new Set([
     'localhost',
@@ -130,11 +101,7 @@ export function createSkillsHandler(ctx, config = {}) {
 
   const getExtensionSkills = typeof config.getExtensionSkills === 'function'
     ? config.getExtensionSkills
-    : typeof config.getDomainSkills === 'function'
-      ? config.getDomainSkills
-      : () => (Array.isArray(config.extensionSkills)
-          ? config.extensionSkills
-          : (Array.isArray(config.domainSkills) ? config.domainSkills : []))
+    : () => (Array.isArray(config.extensionSkills) ? config.extensionSkills : [])
 
   const collectExtensionSkills = () => {
     const seen = new Set()
@@ -154,18 +121,6 @@ export function createSkillsHandler(ctx, config = {}) {
         url = new URL(req.url ?? '', 'http://localhost')
       } catch {
         fail(400, 'invalid request URL')
-      }
-
-      if (url.pathname.endsWith('/check-invocation')) {
-        fence(req, trusted, { allowedMethods: ['POST'], requireOriginForNonGet: true })
-        const body = await readJsonBody(req)
-        const result = checkSkillInvocationPolicy({
-          targetSkill: body.targetSkill,
-          callerSkill: body.callerSkill ?? null,
-          invokedBy: body.invokedBy ?? 'skill',
-          extensionSkills: collectExtensionSkills(),
-        })
-        return send(res, result.allowed ? 200 : 403, result)
       }
 
       fence(req, trusted, { allowedMethods: ['GET'] })
@@ -279,13 +234,10 @@ export function registerSkillsRoutes(ctx, config = {}) {
   }
   const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '')
   const path = `${prefix}/api/skills`
-  const checkPath = `${prefix}/api/skills/check-invocation`
   const handler = createSkillsHandler(ctx, config)
   const mount = () => {
     const d1 = webServer.register({ kind: 'exact', path, handler })
-    const d2 = webServer.register({ kind: 'exact', path: checkPath, handler })
     return () => {
-      if (typeof d2 === 'function') d2()
       if (typeof d1 === 'function') d1()
     }
   }

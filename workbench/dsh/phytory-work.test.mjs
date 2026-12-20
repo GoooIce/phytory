@@ -675,3 +675,13 @@ test('pure-Chinese and duplicate auto-derived spec/effort titles allocate distin
   })
   assert.equal(pinned2.status, 409)
 })
+
+test('retired /thoughtdag/api/phytory/diagnostics/probes route returns 404', async t => {
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-probes-retired-' })
+  const workspaces = new Map([['ws-p', { id: 'ws-p', path: dir, title: 'P' }]])
+  const host = await startHostServer(workspaces)
+  registerLifoAfter(t, () => host.close())
+
+  const res = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/diagnostics/probes')
+  assert.equal(res.status, 404)
+})

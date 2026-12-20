@@ -110,9 +110,9 @@ function parseFlatPrimitiveRecord(raw, label, maxEntries = 24) {
 }
 
 /**
- * Fail-closed validator for all 6 base read-only Stage Actions:
+ * Fail-closed validator for all 5 base read-only Stage Actions:
  * `focus_report`, `emit_composed_report`, `pin_report`,
- * `set_shared_filters`, `switch_stage_view`, `focus_entity`.
+ * `set_shared_filters`, `focus_entity`.
  */
 export function validateStageAction(rawAction, options = {}) {
   const safeOptions = isPlainObject(options) ? options : {};
@@ -223,28 +223,6 @@ export function validateStageAction(rawAction, options = {}) {
         filters: normalizedFilters,
         ...(rawExclude !== undefined ? { excludeSemanticMissing: rawExclude } : {}),
         ...(rawAction.replace === true ? { replace: true } : {}),
-        ...(reason ? { reason } : {}),
-        readOnly: true,
-      },
-    };
-  }
-
-  if (actionName === 'switch_stage_view') {
-    for (const k of Object.keys(rawAction)) {
-      if (!['action', 'stageViewId', 'viewId', 'reason', 'readOnly', 'read_only'].includes(k)) {
-        return { ok: false, error: `switch_stage_view received unsupported field "${k}"` };
-      }
-    }
-    const rawViewId = rawAction.stageViewId !== undefined ? rawAction.stageViewId : rawAction.viewId;
-    const stageViewId = typeof rawViewId === 'string' ? rawViewId.trim() : '';
-    if (!stageViewId || !REPORT_ID_RE.test(stageViewId)) {
-      return { ok: false, error: 'switch_stage_view requires a valid stageViewId' };
-    }
-    return {
-      ok: true,
-      action: {
-        action: 'switch_stage_view',
-        stageViewId,
         ...(reason ? { reason } : {}),
         readOnly: true,
       },

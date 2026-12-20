@@ -28,18 +28,8 @@ import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 const PHYTORY_TRIAGE_BASE_PATH = '/api/phytory-triage'
 
-function mergeTriageMatchers(workflowHooks, extraMatchers) {
-  if (workflowHooks && typeof workflowHooks.getTriageMatchers === 'function') {
-    return workflowHooks.getTriageMatchers(extraMatchers)
-  }
-  return Array.isArray(extraMatchers)
-    ? extraMatchers.filter((item) => item && typeof item === 'object')
-    : []
-}
-
 function buildPhytoryTriageTransportOptions(ctx, config = {}) {
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? null
 
   const routes = [
     {
@@ -50,15 +40,7 @@ function buildPhytoryTriageTransportOptions(ctx, config = {}) {
       async handle({ readBody }) {
         const body = await readBody()
         const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
-        const mergedMatchers = mergeTriageMatchers(workflowHooks, body.extraMatchers)
-        const result = await runTriageDeduplication(workspacePath, {
-          ...body,
-          extraMatchers: mergedMatchers,
-        })
-        return {
-          ...result,
-          domainTriageMatchers: mergedMatchers.filter(m => Boolean(m.sourceId || m.packId)),
-        }
+        return runTriageDeduplication(workspacePath, body)
       },
     },
     {
@@ -133,7 +115,6 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
  */
 export function buildPhytoryTriageTools(ctx, config = {}) {
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? null
   const resolveTarget = (args, context) => hub.resolveToolWorkspace({
     workspaceId: args?.workspaceId,
     workspacePath: args?.workspacePath,
@@ -163,8 +144,7 @@ export function buildPhytoryTriageTools(ctx, config = {}) {
       },
       async execute(args, context) {
         const resolved = resolveTarget(args, context)
-        const mergedMatchers = mergeTriageMatchers(workflowHooks, args?.extraMatchers)
-        return runTriageDeduplication(resolved.workspacePath, { ...(args ?? {}), extraMatchers: mergedMatchers })
+        return runTriageDeduplication(resolved.workspacePath, args ?? {})
       },
     },
     {

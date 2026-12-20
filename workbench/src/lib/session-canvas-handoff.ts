@@ -514,14 +514,14 @@ function buildProvenanceMarkdown(
   provenance: SessionReportHandoffProvenance,
 ): string {
   const lines: string[] = [
-    `- 报表来源：${card.badge || card.source}（\`${card.id}\`）`,
+    `- 视图来源：${card.badge || card.source}（\`${card.id}\`）`,
   ];
   if (provenance.workspaceId) lines.push(`- 所属工作区：\`${provenance.workspaceId}\``);
   if (provenance.stageViewId ?? provenance.replayContext?.stageViewId) {
     lines.push(`- 激活视角：\`${provenance.stageViewId ?? provenance.replayContext?.stageViewId}\``);
   }
-  if (provenance.packId) lines.push(`- 领域包：\`${provenance.packId}\``);
-  if (provenance.presetPath) lines.push(`- 预设配置：\`${provenance.presetPath}\``);
+  if (provenance.packId) lines.push(`- 扩展来源：\`${provenance.packId}\``);
+  if (provenance.presetPath) lines.push(`- 来源配置：\`${provenance.presetPath}\``);
   if (provenance.sourcePath) lines.push(`- 数据文件：\`${provenance.sourcePath}\``);
   if (provenance.endpoint) lines.push(`- 只读端点：\`${provenance.endpoint}\``);
   if (provenance.sessionId) lines.push(`- 来源会话：\`${provenance.sessionId}\``);

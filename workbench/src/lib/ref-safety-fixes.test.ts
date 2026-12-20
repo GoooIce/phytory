@@ -5,11 +5,6 @@ import { ANALYSIS_CHART_SCHEMA_VERSION } from './figures/analysis-chart.ts';
 
 const harness = await loadTsxHarness<{
   resolveFocusReturnTarget: (target: unknown) => unknown;
-  canRestoreConfirmationFocus: (
-    active: boolean,
-    currentOwner: string | undefined,
-    pendingOwner: string | undefined,
-  ) => boolean;
   isIncomingDirectedRelation: <L>(
     directed: number | undefined,
     applied: { owner: string; location: L } | null,
@@ -28,14 +23,13 @@ const harness = await loadTsxHarness<{
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { CardFullscreenModal, resolveFocusReturnTarget } from '../canvas/CardFullscreenModal.tsx';
-    import { canRestoreConfirmationFocus } from '../evidence/RequestConfirmation.tsx';
     import { isIncomingDirectedRelation } from '../evidence/CurrentRelationReading.tsx';
     import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
     import { recordFromAnswer } from './evidence/record.ts';
     import { InteractiveNomogram } from '../figures/InteractiveNomogram.tsx';
     import { MetaForestChart } from '../figures/MetaForestChart.tsx';
 
-    export { resolveFocusReturnTarget, canRestoreConfirmationFocus, isIncomingDirectedRelation };
+    export { resolveFocusReturnTarget, isIncomingDirectedRelation };
 
     export function renderClosedFullscreenModal() {
       const ref = { current: null };
@@ -99,7 +93,6 @@ after(() => harness.dispose());
 
 const {
   resolveFocusReturnTarget,
-  canRestoreConfirmationFocus,
   isIncomingDirectedRelation,
   renderClosedFullscreenModal,
   renderLocatedSpecimen,
@@ -183,15 +176,6 @@ test('resolveFocusReturnTarget supports RefObject, direct HTMLElement, and empty
   assert.equal(resolveFocusReturnTarget(null), null);
   assert.equal(resolveFocusReturnTarget(undefined), null);
   assert.equal(renderClosedFullscreenModal(), '');
-});
-
-test('canRestoreConfirmationFocus blocks focus restoration after unmount or owner change', () => {
-  assert.equal(canRestoreConfirmationFocus(true, 'owner-a', 'owner-a'), true);
-  assert.equal(canRestoreConfirmationFocus(true, undefined, undefined), true);
-  assert.equal(canRestoreConfirmationFocus(false, 'owner-a', 'owner-a'), false);
-  // Owner switched from owner-a to owner-b while owner-a dialog was closing.
-  assert.equal(canRestoreConfirmationFocus(true, 'owner-b', 'owner-a'), false);
-  assert.equal(canRestoreConfirmationFocus(true, 'owner-b', undefined), false);
 });
 
 test('isIncomingDirectedRelation applies new located rows once without undoing later user clicks', () => {

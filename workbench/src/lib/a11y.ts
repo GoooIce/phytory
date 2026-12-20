@@ -106,7 +106,7 @@ export function isEditableElement(target: unknown): boolean {
 
 /**
  * Determine whether a target/active element is an `<iframe>` (including opaque-origin
- * sandboxed Domain Pack isolated panels `<iframe sandbox="allow-scripts">`) without
+ * sandboxed micro-app artifacts `<iframe sandbox="allow-scripts">`) without
  * touching cross-origin `contentDocument`.
  */
 export function isIframeElement(target: unknown): boolean {

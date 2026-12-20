@@ -83,7 +83,7 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
   assert.ok(Array.isArray(res.body.workspaceSignals))
 })
 
-test('GET /thoughtdag/api/skills includes the Markdown prompt and POST /check-invocation blocks user-only silent calls', async () => {
+test('GET /thoughtdag/api/skills includes the Markdown prompt and retires check-invocation', async () => {
   const skillRegistry = {
     async list() {
       return [
@@ -99,28 +99,18 @@ test('GET /thoughtdag/api/skills includes the Markdown prompt and POST /check-in
   assert.equal(result.body.catalog.length, 30);
   assert.equal(result.body.skills.some(s => s.name === 'to-questionnaire'), true);
 
-  // POST /thoughtdag/api/skills/check-invocation blocks silent invocation of user-only skill
-  const postCheck = async (body) => {
-    const payload = Buffer.from(JSON.stringify(body), 'utf8')
-    const req = {
-      method: 'POST',
-      url: '/thoughtdag/api/skills/check-invocation',
-      headers: { host: 'localhost:3080', origin: 'http://localhost:3080' },
-      async *[Symbol.asyncIterator]() { yield payload },
-    }
-    const res = makeRes()
-    await handler(req, res)
-    return res
+  const skillsModule = await import('./skills.mjs')
+  assert.equal('checkSkillInvocationPolicy' in skillsModule, false)
+
+  const req = {
+    method: 'POST',
+    url: '/thoughtdag/api/skills/check-invocation',
+    headers: { host: 'localhost:3080', origin: 'http://localhost:3080' },
+    async *[Symbol.asyncIterator]() { yield Buffer.from('{}', 'utf8') },
   }
-
-  const denied = await postCheck({ targetSkill: 'paper-draft', callerSkill: 'implement-spec', invokedBy: 'skill' })
-  assert.equal(denied.status, 403)
-  assert.equal(denied.body.allowed, false)
-  assert.equal(denied.body.code, 'USER_ONLY_SKILL_FORBIDDEN')
-
-  const allowedComposable = await postCheck({ targetSkill: 'flint-charts', callerSkill: 'implement-spec', invokedBy: 'subagent' })
-  assert.equal(allowedComposable.status, 200)
-  assert.equal(allowedComposable.body.allowed, true)
+  const res = makeRes()
+  await handler(req, res)
+  assert.equal(res.status, 405)
 })
 
 test('GET /thoughtdag/api/skills prefers sessionId cwd over workspaceId and falls back to workingDirectory / defaultCwd', async () => {
@@ -196,9 +186,8 @@ test('GET /thoughtdag/api/skills works safely under strict Cordis Proxy and regi
   })
 
   registerSkillsRoutes(strictCtx, { mountPrefix: '/thoughtdag' })
-  assert.equal(registered.length, 2)
+  assert.equal(registered.length, 1)
   assert.equal(registered[0].path, '/thoughtdag/api/skills')
-  assert.equal(registered[1].path, '/thoughtdag/api/skills/check-invocation')
 
   const res = await callSkills(registered[0].handler, 'workspaceId=ws-proxy')
   assert.equal(res.status, 200)
