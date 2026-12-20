@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,6 +164,10 @@ test('registerTimelineMemory mounts tools only when enabled, withdraws them imme
   assert.equal(appsRes.status, 200)
   assert.equal(appsRes.body.apps.length, 2)
   assert.equal(appsRes.body.apps[0].appName, 'Zotero')
+
+  // Lazy store: while disabled and DB did not exist, /status and /apps MUST NOT create DB or directory
+  assert.equal(existsSync(join(tmDir, 'timeline-memory.sqlite')), false)
+  assert.equal(existsSync(tmDir), false)
 
   // 2. Enable + add Zotero to whitelist via /config => tools mount immediately
   const cfgOn = await host.post('/api/timeline-memory/config', {

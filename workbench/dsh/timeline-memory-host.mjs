@@ -10,6 +10,8 @@
  *     (`GET /status`, `GET /apps`, `POST /config`, `POST /clear`) for the Settings UI
  *     and Electron main hot-sync.
  */
+import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { sanitizeDesktopCapabilitiesPatch } from '../../packages/workbench-protocols/src/desktop-ipc-contract.mjs'
 import { createLocalDataPolicySeams } from '../../packages/workbench-protocols/src/local-data-policy-seams.mjs'
 import {
@@ -238,6 +240,32 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
   let toolDisposers = []
   let disposed = false
 
+  async function hasExistingDbFile() {
+    if (!timelineMemoryDir) return false
+    try {
+      const st = await lstat(join(timelineMemoryDir, 'timeline-memory.sqlite'))
+      return st.isFile() && !st.isSymbolicLink()
+    } catch {
+      return false
+    }
+  }
+
+  function startQuotaTimerIfNeeded() {
+    if (!autoStartPolling || !enabled || paused || safeMode || disposed || !storeInstance || quotaTimer) return
+    quotaTimer = setInterval(() => {
+      if (storeInstance && !disposed) {
+        void storeInstance.enforceQuota().catch(() => {})
+      }
+    }, quotaSweepIntervalMs)
+    quotaTimer.unref?.()
+  }
+
+  function stopQuotaTimer() {
+    if (!quotaTimer) return
+    clearInterval(quotaTimer)
+    quotaTimer = null
+  }
+
   async function ensureStore() {
     if (disposed || !timelineMemoryDir) return null
     if (storeInstance) return storeInstance
@@ -268,14 +296,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
         if (autoStartPolling && enabled && !paused && !safeMode) {
           scheduler.start()
         }
-        if (autoStartPolling && !quotaTimer) {
-          quotaTimer = setInterval(() => {
-            if (storeInstance && !disposed) {
-              void storeInstance.enforceQuota().catch(() => {})
-            }
-          }, quotaSweepIntervalMs)
-          quotaTimer.unref?.()
-        }
+        startQuotaTimerIfNeeded()
         return created
       }).catch((err) => {
         storePromise = null
@@ -316,8 +337,15 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     ]
   }
 
+  async function getExistingStoreOrNull() {
+    if (!timelineMemoryDir || disposed) return null
+    if (storeInstance) return storeInstance
+    if (!enabled && !(await hasExistingDbFile())) return null
+    return ensureStore().catch(() => null)
+  }
+
   async function getStatus() {
-    const store = timelineMemoryDir ? await ensureStore().catch(() => null) : null
+    const store = await getExistingStoreOrNull()
     const stats = store ? await store.getStats() : buildEmptyStats(retentionDays, maxBytes)
     return {
       enabled: Boolean(enabled && !safeMode),
@@ -336,7 +364,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
   async function listSelectableApps() {
     const [detected, store] = await Promise.all([
       Promise.resolve(adapter?.listSelectableApps?.()).catch(() => []),
-      timelineMemoryDir ? ensureStore().catch(() => null) : Promise.resolve(null),
+      getExistingStoreOrNull(),
     ])
     const stats = store ? await store.getStats() : null
     const byKey = new Map()
@@ -395,7 +423,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     // Immediately mount or withdraw Agent retrieval tools on toggle/pause
     syncTools()
 
-    const store = timelineMemoryDir ? await ensureStore().catch(() => null) : null
+    const store = await getExistingStoreOrNull()
     if (store) {
       await store.updateRetentionConfig({ retentionDays, maxBytes })
     }
@@ -403,9 +431,13 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
       scheduler.updateConfig({ enabled, paused, whitelist })
       if (autoStartPolling && enabled && !paused && !safeMode) {
         scheduler.start()
+        startQuotaTimerIfNeeded()
       } else {
         scheduler.stop()
+        stopQuotaTimer()
       }
+    } else if (!enabled || paused || safeMode) {
+      stopQuotaTimer()
     }
 
     return getStatus()
@@ -416,7 +448,9 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     if (!parsed.ok) {
       fail(400, parsed.error)
     }
-    const store = timelineMemoryDir ? await ensureStore() : null
+    const store = storeInstance || (await hasExistingDbFile())
+      ? (timelineMemoryDir ? await ensureStore() : null)
+      : null
     if (!store) {
       return {
         ok: true,
@@ -459,10 +493,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     if (disposed) return
     disposed = true
     withdrawTools()
-    if (quotaTimer) {
-      clearInterval(quotaTimer)
-      quotaTimer = null
-    }
+    stopQuotaTimer()
     scheduler?.stop()
     scheduler = null
     if (storeInstance) {

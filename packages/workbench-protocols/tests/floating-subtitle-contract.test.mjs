@@ -223,6 +223,30 @@ test('normalizeFloatingSubtitleAction validates allowlisted actions and sanitize
     normalizeFloatingSubtitleAction({ kind: 'override-target-node', nodeId: '  node-42  ' }),
     { kind: 'override-target-node', nodeId: 'node-42' },
   );
+
+  // switch-session requires a valid non-empty sessionId and availableSessions sanitizes/dedupes
+  assert.equal(FLOATING_SUBTITLE_ACTION_KINDS.includes('switch-session'), true);
+  assert.equal(normalizeFloatingSubtitleAction({ kind: 'switch-session' }), null);
+  assert.equal(normalizeFloatingSubtitleAction({ kind: 'switch-session', sessionId: '  ' }), null);
+  assert.deepEqual(
+    normalizeFloatingSubtitleAction({ kind: 'switch-session', sessionId: '  sess-2  ' }),
+    { kind: 'switch-session', sessionId: 'sess-2' },
+  );
+  const withSessions = normalizeSubtitleBarSyncPayload({
+    listening: true,
+    mode: 'session',
+    boundSessionId: 'sess-1',
+    availableSessions: [
+      { id: 'sess-1', title: 'Primary\nCohort' },
+      { id: 'sess-2', title: 'Sensitivity Check' },
+      { id: 'sess-1', title: 'Duplicate' },
+      { id: '', title: 'Empty' },
+    ],
+  });
+  assert.deepEqual(withSessions.availableSessions, [
+    { id: 'sess-1', title: 'Primary Cohort' },
+    { id: 'sess-2', title: 'Sensitivity Check' },
+  ]);
 });
 
 test('computeFloatingSubtitleBounds anchors centered bottom above taskbar/dock across negative multi-monitor coordinates and clamps height', () => {

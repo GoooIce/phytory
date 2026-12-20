@@ -18,6 +18,7 @@ import { transform as lightningcssTransform } from 'lightningcss'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_WORKBENCH_DIR = resolve(SCRIPT_DIR, '..')
+const DEFAULT_REPO_ROOT = resolve(DEFAULT_WORKBENCH_DIR, '..')
 
 const GENERATED_BANNER = [
   '// GENERATED FILE — DO NOT EDIT DIRECTLY.',
@@ -77,6 +78,27 @@ export async function compileDshClientBundle({ workbenchDir = DEFAULT_WORKBENCH_
     'registerDshThoughtDagClient(globalThis.window, { cssText: clientCss })',
   ].join('\n')
 
+  const protocolsFallbackPlugin = {
+    name: 'phytory-workbench-protocols-fallback',
+    setup(build) {
+      build.onResolve({ filter: /packages\/workbench-protocols\/src\// }, (args) => {
+        const localTarget = resolve(args.resolveDir, args.path)
+        if (existsSync(localTarget)) {
+          return { path: localTarget }
+        }
+        const marker = 'packages/workbench-protocols/src/'
+        const idx = args.path.indexOf(marker)
+        if (idx >= 0) {
+          const fallbackTarget = join(DEFAULT_REPO_ROOT, args.path.slice(idx))
+          if (existsSync(fallbackTarget)) {
+            return { path: fallbackTarget }
+          }
+        }
+        return null
+      })
+    },
+  }
+
   const result = await esbuild({
     absWorkingDir: workbenchDir,
     stdin: {
@@ -93,6 +115,7 @@ export async function compileDshClientBundle({ workbenchDir = DEFAULT_WORKBENCH_
     charset: 'utf8',
     legalComments: 'none',
     loader: { '.css': 'text' },
+    plugins: [protocolsFallbackPlugin],
     banner: { js: GENERATED_BANNER },
   })
 

@@ -18,7 +18,15 @@ import {
   type DesktopCapabilitiesSnapshot,
   type HostEnvironmentPort,
 } from '../lib/host-environment-port.ts';
+import {
+  liveVoiceController,
+  useLiveVoiceControllerSnapshot,
+} from '../lib/live-voice-controller.ts';
 import { executeEmergencyPauseAllPerception } from '../lib/perception-emergency-stop.ts';
+import {
+  useVoiceOrchestratorSnapshot,
+  voiceOrchestrator,
+} from '../lib/voice-orchestrator-store.ts';
 import {
   computePopoverPosition,
   handlePopoverOutsidePointerDown,
@@ -77,6 +85,8 @@ export function PerceptionControlPopover({
     initialSnapshot: initialCapabilitiesSnapshot,
   });
   const cuaSnap = useCuaActivitySnapshot(cuaStore);
+  const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
+  const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
 
   const { capabilities, hasCapabilitiesBridge, saving } = capSlice;
   const { prefs, effective, safeMode, restartRequired } = capabilities;
@@ -88,11 +98,14 @@ export function PerceptionControlPopover({
     || activeRunningCuaApps.length > 0
     || pendingCuaApprovals.length > 0;
 
-  const voiceOn = effective.voiceListeningEnabled;
+  const voiceCapturing = !safeMode && (liveVoiceSnap.capturing || voiceSnap.listening);
+  const voiceOn = liveVoiceController.isMounted() ? voiceCapturing : effective.voiceListeningEnabled;
+  const voiceStandby = !safeMode && effective.voiceListeningEnabled && !voiceCapturing && liveVoiceController.isMounted();
+  const effectiveVoiceSubmitMode = liveVoiceController.isMounted() ? voiceSnap.submitMode : prefs.voiceSubmitMode;
   const timelineOn = effective.timelineMemoryEnabled;
   const cuaOn = effective.cuaEnabled || activeRunningCuaApps.length > 0;
   const activeCount = (voiceOn ? 1 : 0) + (timelineOn ? 1 : 0) + (cuaOn ? 1 : 0);
-  const anyActive = activeCount > 0 || hasCuaGrantsOrActive;
+  const anyActive = activeCount > 0 || voiceStandby || hasCuaGrantsOrActive;
   const timelineOnlyActive = timelineOn && !voiceOn;
 
   const triggerState = safeMode
@@ -209,6 +222,7 @@ export function PerceptionControlPopover({
   };
 
   const handleStartScreenInk = async () => {
+    if (!prefs.experimentalDesktopCapabilitiesEnabled || safeMode || readOnly) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'topbar' });
@@ -251,7 +265,7 @@ export function PerceptionControlPopover({
     return parts.join(' · ');
   })();
 
-  const voiceSubmitLabel = prefs.voiceSubmitMode === 'draft-only'
+  const voiceSubmitLabel = effectiveVoiceSubmitMode === 'draft-only'
     ? (isEn ? 'Draft only' : '仅填草稿手动发送')
     : (isEn ? '1.2 s auto-submit' : '1.2 s 自动提交');
 
@@ -327,7 +341,11 @@ export function PerceptionControlPopover({
               <div className="wb-perception-row-title">
                 <span>{isEn ? 'Live Voice Listening' : '实时语音监听'}</span>
                 <span className={`wb-perception-status-tag${voiceOn ? ' is-on' : ''}`}>
-                  {voiceOn ? (isEn ? 'Listening' : '监听中') : (isEn ? 'Off' : '已关闭')}
+                  {voiceOn
+                    ? (isEn ? 'Listening' : '监听中')
+                    : voiceStandby
+                      ? (isEn ? 'Standby' : '待机')
+                      : (isEn ? 'Off' : '已关闭')}
                 </span>
               </div>
               <div className="wb-perception-row-meta">
@@ -341,11 +359,11 @@ export function PerceptionControlPopover({
                     className="wb-perception-inline-link"
                     data-perception-voice-submit-mode=""
                     onClick={() => {
-                      const nextMode = prefs.voiceSubmitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
-                      void controller.update({ voiceSubmitMode: nextMode });
+                      const nextMode = effectiveVoiceSubmitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
+                      void liveVoiceController.setSubmitMode(nextMode, { env });
                     }}
                   >
-                    {prefs.voiceSubmitMode === 'draft-only'
+                    {effectiveVoiceSubmitMode === 'draft-only'
                       ? (isEn ? 'Switch to 1.2 s' : '切回 1.2 s')
                       : (isEn ? 'Draft only' : '改仅填草稿')}
                   </button>
@@ -359,10 +377,11 @@ export function PerceptionControlPopover({
                 type="checkbox"
                 role="switch"
                 className="wb-settings-switch-input"
-                checked={prefs.voiceListeningEnabled}
-                disabled={subSwitchesLocked}
+                checked={liveVoiceController.isMounted() ? voiceCapturing : prefs.voiceListeningEnabled}
+                disabled={subSwitchesLocked || liveVoiceSnap.starting}
                 onChange={(event) => {
-                  void controller.update({ voiceListeningEnabled: event.currentTarget.checked });
+                  const nextChecked = event.currentTarget.checked;
+                  void liveVoiceController.setVoiceListeningEnabled(nextChecked, { env });
                 }}
                 aria-label={isEn ? 'Toggle Live Voice Listening' : '切换实时语音监听'}
                 data-perception-toggle-voice=""
@@ -486,7 +505,7 @@ export function PerceptionControlPopover({
         <button
           type="button"
           className="wb-perception-footer-btn"
-          disabled={readOnly || safeMode || !hasCapabilitiesBridge}
+          disabled={subSwitchesLocked}
           onClick={() => { void handleStartScreenInk(); }}
           data-perception-start-ink=""
         >

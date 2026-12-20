@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   DesktopVoiceAsrProvider,
   DesktopVoiceSubmitMode,
@@ -56,6 +56,14 @@ export function VoiceModelSettingsSection({
 
   const [offlineModelInput, setOfflineModelInput] = useState(snapshot.offlineModelDirectory);
   const [offlineVadInput, setOfflineVadInput] = useState(snapshot.offlineVadModelPath);
+
+  useEffect(() => {
+    setOfflineModelInput(snapshot.offlineModelDirectory);
+  }, [snapshot.offlineModelDirectory]);
+
+  useEffect(() => {
+    setOfflineVadInput(snapshot.offlineVadModelPath);
+  }, [snapshot.offlineVadModelPath]);
 
   const prep = snapshot.runtimeStatus?.preparation;
   const phase = prep?.phase ?? 'unprepared';

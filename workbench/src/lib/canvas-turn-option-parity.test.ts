@@ -30,6 +30,7 @@ import {
 import { createComposerInteractionEngine } from './composer-interaction-engine.ts';
 import { decodeGraph } from './model.ts';
 import { createTestCanvasTurnEnv } from './test-adapters.ts';
+import { voiceOrchestrator } from './voice-orchestrator-store.ts';
 
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -299,6 +300,19 @@ test('TurnDispatchOptions parity: immediate structured gate dispatch and queued 
   });
   t.after(() => env.dispose());
 
+  const immediateInk = [{
+    kind: 'screen-ink-snapshot' as const,
+    snapshotId: 'ink-struct-immediate-1',
+    source: 'user-capture',
+    apps: ['Preview'],
+    capturedAt: '2026-12-20T00:00:00.000Z',
+    mediaType: 'image/png' as const,
+    width: 640,
+    height: 480,
+    bytes: 128,
+    strokeCount: 2,
+    dataBase64: 'iVBORw0KGgo=',
+  }];
   // 1. Immediate structured send through executeDraftSubmitWithGates -> submitInlineCanvasDraft -> dispatchCanvasRequest (Drop #1 fix)
   const immediateStructRes = await executeDraftSubmitWithGates({
     nodeId: immediateNodeId,
@@ -306,6 +320,7 @@ test('TurnDispatchOptions parity: immediate structured gate dispatch and queued 
     preset: 'standard',
     reasoningEffort: 'medium',
     workspaceSignals: ['tabular_present', 'protocol_present'],
+    screenInkAttachments: immediateInk,
     ...env.deps,
   });
   assert.equal(immediateStructRes.status, 'dispatched');
@@ -319,12 +334,22 @@ test('TurnDispatchOptions parity: immediate structured gate dispatch and queued 
     'immediate structured draft send must preserve workspaceSignals through submitInlineCanvasDraft -> dispatchCanvasRequest',
   );
   assert.equal(env.host.submittedPrompts[0]?.options?.reasoningEffort, 'medium');
+  assert.equal(
+    (env.host.submittedPrompts[0]?.options?.attachments as Array<{ snapshotId: string }> | undefined)?.[0]?.snapshotId,
+    'ink-struct-immediate-1',
+    'immediate structured dispatch must forward screenInkAttachments to observer.submit options.attachments',
+  );
 
+  const queuedInk = [{
+    ...immediateInk[0],
+    snapshotId: 'ink-struct-queued-2',
+  }];
   // 2. Queue child structured branch while parent Thought Node is running (Drop #2 fix)
   const queuedStructRes = await submitInlineCanvasDraft(queuedBranchId, {
     preset: 'standard',
     reasoningEffort: 'low',
     workspaceSignals: ['images_present', 'tabular_present'],
+    screenInkAttachments: queuedInk,
     ...env.deps,
   });
   assert.equal(queuedStructRes.status, 'waiting');
@@ -359,6 +384,11 @@ test('TurnDispatchOptions parity: immediate structured gate dispatch and queued 
     'queued structured branch dequeue must preserve workspaceSignals through executeWaiting -> executeStructuredTurnInternal',
   );
   assert.equal(env.host.submittedPrompts[1]?.options?.reasoningEffort, 'low');
+  assert.equal(
+    (env.host.submittedPrompts[1]?.options?.attachments as Array<{ snapshotId: string }> | undefined)?.[0]?.snapshotId,
+    'ink-struct-queued-2',
+    'queued structured branch dequeue must forward screenInkAttachments to observer.submit options.attachments',
+  );
 
   await waitFor(
     () => useCanvasExecutions.getState().views[executionKey(projectId, queuedBranchId)]?.observation?.status === 'completed',
@@ -386,4 +416,144 @@ test('Session Mode error-retry recovery restores draft without clobbering new ty
   });
   assert.equal(preservedNewTyping.draft, '用户已重新输入的新问题');
   composerEngine.dispose();
+});
+
+test('Stage 1 voice soft-pause holds queued branch follow-up auto-dispatch until short noise clears, and drops held dispatch on confirmed interrupt', async (t) => {
+  voiceOrchestrator.reset();
+  t.after(() => voiceOrchestrator.reset());
+
+  const projectId = 'proj-soft-pause-queue';
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-sp',
+        data: {
+          kind: 'thought',
+          question: '父节点运行中',
+          response: '',
+          dshPreset: 'standard',
+          dshSessionId: 'sess-parent-sp',
+          dshTurnState: 'running',
+          canvasAnswerLive: true,
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  let sessionSeq = 0;
+  const env = createTestCanvasTurnEnv({
+    graph: {
+      projectId,
+      projectName: 'Soft-Pause 队列测试',
+      phytoryWorkspaceId: 'ws-soft-pause-queue',
+      nodes: decoded.nodes,
+      edges: decoded.edges,
+    },
+    host: {
+      onCreateSession: async () => {
+        const sid = `sess-sp-${++sessionSeq}`;
+        env.host.setSessionLog(sid, buildCompletedLog(sid, `rpc-${sid}`, `回答 ${sid}`));
+        return sid;
+      },
+      resolveRpcId: (sessionId) => `rpc-${sessionId}`,
+    },
+  });
+  t.after(() => env.dispose());
+
+  const childId = openBranchDraft('parent-sp', { store: env.store });
+  saveBranchQuestionText(childId, '等父节点跑完后执行对比检验', { store: env.store });
+  setDraftContextPassMode(childId, 'output-citation', { store: env.store });
+
+  const qState = await requestBranchSend(childId, {
+    dispatchMode: 'dsh',
+    preset: 'standard',
+    ...env.deps,
+  });
+  assert.equal(qState, 'waiting');
+
+  // Enter Stage 1 Soft Pause in Canvas Mode while parent is running
+  voiceOrchestrator.setCanvasHooks({
+    hasRunningTurn: () => true,
+    router: async () => ({
+      kind: 'interrupt_node',
+      label: '停止运行节点',
+      targetLabel: '父节点运行中',
+      targetNodeId: 'parent-sp',
+      highImpact: false,
+    }),
+  });
+  voiceOrchestrator.startListening({
+    mode: 'canvas',
+    sessionId: null,
+    workspaceId: 'ws-soft-pause-queue',
+  });
+  voiceOrchestrator.handleVadEvent({ type: 'speech_sustained', durationMs: 350 });
+  assert.equal(voiceOrchestrator.getSnapshot().softPaused, true);
+
+  // Parent finishes while user is in Stage 1 soft pause -> queued follow-up MUST be held, not dispatched yet!
+  await env.store.updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => (node.id !== 'parent-sp' ? node : {
+      ...node,
+      data: {
+        ...node.data,
+        response: '父节点输出完成',
+        dshTurnState: 'completed',
+        canvasAnswerLive: false,
+      },
+    })),
+  }));
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(env.host.submittedPrompts.length, 0, 'queued follow-up must stay held during Stage 1 soft-pause');
+  assert.ok(voiceOrchestrator.getSnapshot().heldClientStepsCount >= 1);
+
+  // Short noise ignored -> soft pause clears and held follow-up dispatches seamlessly!
+  voiceOrchestrator.handleVadEvent({ type: 'noise_ignored' });
+  assert.equal(voiceOrchestrator.getSnapshot().softPaused, false);
+  await waitFor(() => env.host.submittedPrompts.length === 1);
+
+  // Part 2: Confirmed interrupt drops held queued follow-up without dispatching it
+  await env.store.updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => (node.id !== 'parent-sp' ? node : {
+      ...node,
+      data: {
+        ...node.data,
+        dshTurnState: 'running',
+        canvasAnswerLive: true,
+      },
+    })),
+  }));
+  const child2Id = openBranchDraft('parent-sp', { store: env.store });
+  saveBranchQuestionText(child2Id, '第二个等待追问', { store: env.store });
+  setDraftContextPassMode(child2Id, 'output-citation', { store: env.store });
+  assert.equal(
+    await requestBranchSend(child2Id, { dispatchMode: 'dsh', preset: 'standard', ...env.deps }),
+    'waiting',
+  );
+
+  voiceOrchestrator.handleVadEvent({ type: 'speech_sustained', durationMs: 360 });
+  assert.equal(voiceOrchestrator.getSnapshot().softPaused, true);
+
+  await env.store.updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => (node.id !== 'parent-sp' ? node : {
+      ...node,
+      data: {
+        ...node.data,
+        dshTurnState: 'completed',
+        canvasAnswerLive: false,
+      },
+    })),
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(env.host.submittedPrompts.length, 1, 'second queued follow-up held during soft-pause');
+
+  // Confirmed interrupt_node transcript must DROP held step rather than flushing it
+  await voiceOrchestrator.handleFinalTranscript('停掉刚才那个节点');
+  voiceOrchestrator.cancelCountdown();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(env.host.submittedPrompts.length, 1, 'confirmed interrupt must drop held follow-up dispatch');
 });

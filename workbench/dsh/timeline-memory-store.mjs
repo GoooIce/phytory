@@ -111,6 +111,30 @@ function textMatchesQueryTerms(haystack, terms) {
   return terms.every((term) => lower.includes(term.toLowerCase()))
 }
 
+function escapeSqliteLikeTerm(term) {
+  return String(term ?? '').replace(/[\\%_]/g, '\\$&')
+}
+
+function toUint8ArrayCopy(value) {
+  if (value instanceof Uint8Array) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value)
+  }
+  throw new TypeError('StorageCodec bytes result must be a Uint8Array, ArrayBufferView, or ArrayBuffer')
+}
+
+class StorageCodecMismatchError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'StorageCodecMismatchError'
+  }
+}
+
 async function chmodBestEffort(filePath, mode) {
   if (process.platform === 'win32') return
   try {
@@ -457,17 +481,28 @@ export async function createTimelineMemoryStore({
     }
   }
 
-  function decodeRow(row) {
-    const rowCodecId = String(row.codec_id ?? PLAINTEXT_STORAGE_CODEC.codecId)
-    const decodeText = rowCodecId === PLAINTEXT_STORAGE_CODEC.codecId
-      ? (val) => String(val ?? '')
-      : (val) => codec.decodeText(String(val ?? ''))
+  async function decodeRow(row) {
+    const rowCodecId = typeof row.codec_id === 'string' && row.codec_id.trim() !== ''
+      ? row.codec_id.trim()
+      : ''
+    if (rowCodecId !== codec.codecId) {
+      throw new StorageCodecMismatchError(
+        `StorageCodec mismatch for entry ${row.id}: expected "${codec.codecId}", found "${rowCodecId || 'missing'}"`,
+      )
+    }
+    const entryId = String(row.id)
+    const windowTitle = rowCodecId === PLAINTEXT_STORAGE_CODEC.codecId
+      ? String(row.window_title ?? '')
+      : String(await codec.decodeText(String(row.window_title ?? ''), { purpose: 'timeline-window-title', resourceId: entryId }))
+    const content = rowCodecId === PLAINTEXT_STORAGE_CODEC.codecId
+      ? String(row.content ?? '')
+      : String(await codec.decodeText(String(row.content ?? ''), { purpose: 'timeline-content', resourceId: entryId }))
     return {
-      id: String(row.id),
+      id: entryId,
       appId: String(row.app_id),
       appName: String(row.app_name),
-      windowTitle: decodeText(row.window_title),
-      content: decodeText(row.content),
+      windowTitle,
+      content,
       textSource: String(row.text_source),
       capturedAtMs: Number(row.captured_at_ms),
       capturedAtIso: String(row.captured_at_iso),
@@ -523,7 +558,7 @@ export async function createTimelineMemoryStore({
 
       // ADR-0041 CaptureFilterHook seam (defaults to keep; custom hooks fail closed on error)
       const filterVerdict = await applyCaptureFilter(captureFilter, {
-        source: 'desktop-timeline-memory',
+        sourceKind: 'desktop-timeline-memory',
         appId: identity.appId,
         appName: identity.appName,
         windowTitle: rawTitle,
@@ -574,7 +609,9 @@ export async function createTimelineMemoryStore({
           ? effectiveKeyframe.height
           : null
 
-        const encodedBytes = codec.encodeBytes(effectiveKeyframe.bytes)
+        const encodedBytes = toUint8ArrayCopy(
+          await codec.encodeBytes(effectiveKeyframe.bytes, { purpose: 'timeline-frame', resourceId: keyframeId }),
+        )
         keyframeBytes = encodedBytes.byteLength
         await atomicWriteFile({
           rootDir: keyframesDir,
@@ -587,8 +624,8 @@ export async function createTimelineMemoryStore({
       }
 
       // ADR-0041 StorageCodec seam (plaintext by default; encoded at rest when custom codec injected)
-      const storedTitle = codec.encodeText(rawTitle)
-      const storedContent = codec.encodeText(effectiveText)
+      const storedTitle = String(await codec.encodeText(rawTitle, { purpose: 'timeline-window-title', resourceId: entryId }))
+      const storedContent = String(await codec.encodeText(effectiveText, { purpose: 'timeline-content', resourceId: entryId }))
 
       db.exec('BEGIN')
       try {
@@ -650,7 +687,7 @@ export async function createTimelineMemoryStore({
 
     // ADR-0041 ReadPolicyHook seam (allow-first by default; fail-closed on deny/ask/error)
     const verdict = await evaluateReadPolicy(readPolicy, {
-      source: 'desktop-timeline-memory',
+      sourceKind: 'desktop-timeline-memory',
       action: 'search',
       query: q.query,
       apps: q.apps,
@@ -668,133 +705,147 @@ export async function createTimelineMemoryStore({
 
     return lock.withLock(rootDir, async () => {
       assertOpen()
-      const terms = splitQueryTerms(q.query)
-      const { clauses, params } = buildFilterClause(q, 'e')
-      const baseWhere = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
-      const matchedMap = new Map()
+      try {
+        const terms = splitQueryTerms(q.query)
+        const { clauses, params } = buildFilterClause(q, 'e')
+        const baseWhere = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+        const matchedMap = new Map()
 
-      if (terms.length === 0) {
-        const rows = db.prepare(`
-          SELECT e.* FROM timeline_entries e
-          ${baseWhere}
-          ORDER BY e.captured_at_ms DESC, e.id DESC
-          LIMIT ?
-        `).all(...params, q.limit)
-        for (const row of rows) {
-          matchedMap.set(String(row.id), decodeRow(row))
-        }
-      } else {
-        // 1. Plaintext FTS5 path (unicode61 + trigram for CJK 3+ chars + bounded LIKE fallback for 1-2 char terms)
-        const needsTrigram = terms.some((term) => CJK_CHAR_RE.test(term) && [...term].length >= 3)
-        const hasShortCjk = terms.some((term) => CJK_CHAR_RE.test(term) && [...term].length < 3)
-        const unicodeQuery = !needsTrigram && !hasShortCjk ? buildUnicodeFtsQuery(terms) : null
-        const trigramQuery = needsTrigram ? buildTrigramFtsQuery(terms) : null
-
-        if (unicodeQuery) {
-          try {
-            const rows = db.prepare(`
-              SELECT e.* FROM timeline_entries_fts f
-              JOIN timeline_entries e ON e.id = f.entry_id
-              WHERE timeline_entries_fts MATCH ?
-              ${clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : ''}
-              ORDER BY bm25(timeline_entries_fts), e.captured_at_ms DESC
-              LIMIT ?
-            `).all(unicodeQuery, ...params, q.limit)
-            for (const row of rows) {
-              matchedMap.set(String(row.id), decodeRow(row))
-            }
-          } catch {
-            /* fall back to substring filter below */
+        if (terms.length === 0) {
+          const rows = db.prepare(`
+            SELECT e.* FROM timeline_entries e
+            ${baseWhere}
+            ORDER BY e.captured_at_ms DESC, e.id DESC
+            LIMIT ?
+          `).all(...params, q.limit)
+          for (const row of rows) {
+            matchedMap.set(String(row.id), await decodeRow(row))
           }
-        }
+        } else {
+          // 1. Plaintext FTS5 path (unicode61 + trigram for CJK 3+ chars + bounded LIKE fallback for 1-2 char terms)
+          const needsTrigram = terms.some((term) => CJK_CHAR_RE.test(term) && [...term].length >= 3)
+          const hasShortCjk = terms.some((term) => CJK_CHAR_RE.test(term) && [...term].length < 3)
+          const unicodeQuery = !needsTrigram && !hasShortCjk ? buildUnicodeFtsQuery(terms) : null
+          const trigramQuery = needsTrigram ? buildTrigramFtsQuery(terms) : null
 
-        if (trigramQuery && matchedMap.size < q.limit) {
-          try {
+          if (unicodeQuery) {
+            try {
+              const rows = db.prepare(`
+                SELECT e.* FROM timeline_entries_fts f
+                JOIN timeline_entries e ON e.id = f.entry_id
+                WHERE timeline_entries_fts MATCH ?
+                ${clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : ''}
+                ORDER BY bm25(timeline_entries_fts), e.captured_at_ms DESC
+                LIMIT ?
+              `).all(unicodeQuery, ...params, q.limit)
+              for (const row of rows) {
+                const decoded = await decodeRow(row)
+                if (textMatchesQueryTerms(`${decoded.appName} ${decoded.windowTitle} ${decoded.content}`, terms)) {
+                  matchedMap.set(decoded.id, decoded)
+                }
+              }
+            } catch (err) {
+              if (err instanceof StorageCodecMismatchError) throw err
+              /* fall back to substring filter below */
+            }
+          }
+
+          if (trigramQuery && matchedMap.size < q.limit) {
+            try {
+              const rows = db.prepare(`
+                SELECT e.* FROM timeline_entries_trigram f
+                JOIN timeline_entries e ON e.id = f.entry_id
+                WHERE timeline_entries_trigram MATCH ?
+                ${clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : ''}
+                ORDER BY e.captured_at_ms DESC
+                LIMIT ?
+              `).all(trigramQuery, ...params, q.limit)
+              for (const row of rows) {
+                if (matchedMap.has(String(row.id))) continue
+                const decoded = await decodeRow(row)
+                if (textMatchesQueryTerms(`${decoded.appName} ${decoded.windowTitle} ${decoded.content}`, terms)) {
+                  matchedMap.set(decoded.id, decoded)
+                }
+              }
+            } catch (err) {
+              if (err instanceof StorageCodecMismatchError) throw err
+              /* fall back to substring filter below */
+            }
+          }
+
+          // Plaintext short-term / partial-substring fallback when FTS5 cannot tokenize <3 char CJK or symbols
+          if (matchedMap.size < q.limit) {
+            const likeClauses = terms.map(
+              () => "(e.app_name LIKE ? ESCAPE '\\' OR e.window_title LIKE ? ESCAPE '\\' OR e.content LIKE ? ESCAPE '\\')",
+            )
+            const likeParams = []
+            for (const term of terms) {
+              const pattern = `%${escapeSqliteLikeTerm(term)}%`
+              likeParams.push(pattern, pattern, pattern)
+            }
+            const ptWhere = [
+              "e.codec_id = 'plaintext-v1'",
+              ...clauses,
+              ...likeClauses,
+            ].join(' AND ')
             const rows = db.prepare(`
-              SELECT e.* FROM timeline_entries_trigram f
-              JOIN timeline_entries e ON e.id = f.entry_id
-              WHERE timeline_entries_trigram MATCH ?
-              ${clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : ''}
+              SELECT e.* FROM timeline_entries e
+              WHERE ${ptWhere}
               ORDER BY e.captured_at_ms DESC
               LIMIT ?
-            `).all(trigramQuery, ...params, q.limit)
+            `).all(...params, ...likeParams, q.limit)
             for (const row of rows) {
+              if (!matchedMap.has(String(row.id))) {
+                matchedMap.set(String(row.id), await decodeRow(row))
+              }
+            }
+          }
+
+          // 2. Non-plaintext (custom StorageCodec) rows: decode and match in memory
+          if (matchedMap.size < q.limit) {
+            const encodedWhere = [
+              "e.codec_id != 'plaintext-v1'",
+              ...clauses,
+            ].join(' AND ')
+            const encodedRows = db.prepare(`
+              SELECT e.* FROM timeline_entries e
+              WHERE ${encodedWhere}
+              ORDER BY e.captured_at_ms DESC
+              LIMIT 500
+            `).all(...params)
+            for (const row of encodedRows) {
+              if (matchedMap.size >= q.limit) break
               if (matchedMap.has(String(row.id))) continue
-              const decoded = decodeRow(row)
+              const decoded = await decodeRow(row)
               if (textMatchesQueryTerms(`${decoded.appName} ${decoded.windowTitle} ${decoded.content}`, terms)) {
                 matchedMap.set(decoded.id, decoded)
               }
             }
-          } catch {
-            /* fall back to substring filter below */
           }
         }
 
-        // Plaintext short-term / partial-substring fallback when FTS5 cannot tokenize <3 char CJK
-        if (matchedMap.size < q.limit) {
-          const likeClauses = terms.map(() => '(e.app_name LIKE ? OR e.window_title LIKE ? OR e.content LIKE ?)')
-          const likeParams = []
-          for (const term of terms) {
-            const pattern = `%${term}%`
-            likeParams.push(pattern, pattern, pattern)
-          }
-          const ptWhere = [
-            "e.codec_id = 'plaintext-v1'",
-            ...clauses,
-            ...likeClauses,
-          ].join(' AND ')
-          const rows = db.prepare(`
-            SELECT e.* FROM timeline_entries e
-            WHERE ${ptWhere}
-            ORDER BY e.captured_at_ms DESC
-            LIMIT ?
-          `).all(...params, ...likeParams, q.limit)
-          for (const row of rows) {
-            if (!matchedMap.has(String(row.id))) {
-              matchedMap.set(String(row.id), decodeRow(row))
-            }
-          }
-        }
+        const entries = [...matchedMap.values()].slice(0, q.limit).map((row) => ({
+          id: row.id,
+          appName: row.appName,
+          appId: row.appId,
+          windowTitle: row.windowTitle,
+          capturedAt: row.capturedAtIso,
+          textSource: row.textSource,
+          snippet: formatTimelineMemorySnippet(row.content || row.windowTitle, q.query),
+          ...(row.keyframeId ? { keyframeId: row.keyframeId } : {}),
+        }))
 
-        // 2. Non-plaintext (custom StorageCodec) rows: decode and match in memory
-        if (matchedMap.size < q.limit) {
-          const encodedWhere = [
-            "e.codec_id != 'plaintext-v1'",
-            ...clauses,
-          ].join(' AND ')
-          const encodedRows = db.prepare(`
-            SELECT e.* FROM timeline_entries e
-            WHERE ${encodedWhere}
-            ORDER BY e.captured_at_ms DESC
-            LIMIT 500
-          `).all(...params)
-          for (const row of encodedRows) {
-            if (matchedMap.size >= q.limit) break
-            if (matchedMap.has(String(row.id))) continue
-            const decoded = decodeRow(row)
-            if (textMatchesQueryTerms(`${decoded.appName} ${decoded.windowTitle} ${decoded.content}`, terms)) {
-              matchedMap.set(decoded.id, decoded)
-            }
-          }
+        return buildTimelineMemoryReceiptPayload({
+          entries,
+          queryTimeRange,
+          totalMatched: entries.length,
+        })
+      } catch (err) {
+        if (err instanceof StorageCodecMismatchError) {
+          return { ok: false, codecMismatch: true, error: err.message }
         }
+        throw err
       }
-
-      const entries = [...matchedMap.values()].slice(0, q.limit).map((row) => ({
-        id: row.id,
-        appName: row.appName,
-        appId: row.appId,
-        windowTitle: row.windowTitle,
-        capturedAt: row.capturedAtIso,
-        textSource: row.textSource,
-        snippet: formatTimelineMemorySnippet(row.content || row.windowTitle, q.query),
-        ...(row.keyframeId ? { keyframeId: row.keyframeId } : {}),
-      }))
-
-      return buildTimelineMemoryReceiptPayload({
-        entries,
-        queryTimeRange,
-        totalMatched: entries.length,
-      })
     })
   }
 
@@ -806,7 +857,7 @@ export async function createTimelineMemoryStore({
 
     // ADR-0041 ReadPolicyHook seam (allow-first by default; fail-closed on deny/ask/error)
     const verdict = await evaluateReadPolicy(readPolicy, {
-      source: 'desktop-timeline-memory',
+      sourceKind: 'desktop-timeline-memory',
       action: 'read-frame',
       keyframeId: rawKeyframeId,
       ...(readContext && typeof readContext === 'object' ? readContext : {}),
@@ -826,7 +877,15 @@ export async function createTimelineMemoryStore({
       if (!rawRow || !rawRow.keyframe_file) {
         return { ok: false, error: `Keyframe not found: ${rawKeyframeId}` }
       }
-      const row = decodeRow(rawRow)
+      let row
+      try {
+        row = await decodeRow(rawRow)
+      } catch (err) {
+        if (err instanceof StorageCodecMismatchError) {
+          return { ok: false, codecMismatch: true, error: err.message }
+        }
+        throw err
+      }
       if (!isValidTimelineSafeId(row.keyframeFile)) {
         return { ok: false, error: 'Corrupt keyframe filename metadata' }
       }
@@ -840,7 +899,7 @@ export async function createTimelineMemoryStore({
       }
       const decodedBytes = row.codecId === PLAINTEXT_STORAGE_CODEC.codecId
         ? new Uint8Array(readRes.body.buffer, readRes.body.byteOffset, readRes.body.byteLength)
-        : codec.decodeBytes(readRes.body)
+        : toUint8ArrayCopy(await codec.decodeBytes(readRes.body, { purpose: 'timeline-frame', resourceId: row.keyframeId }))
 
       return {
         ok: true,
@@ -983,13 +1042,15 @@ export async function createTimelineMemoryStore({
   }
 
   async function close() {
-    if (closed) return
-    closed = true
-    try {
-      db.close()
-    } catch {
-      /* ignore double close */
-    }
+    return lock.withLock(rootDir, async () => {
+      if (closed) return
+      closed = true
+      try {
+        db.close()
+      } catch {
+        /* ignore double close */
+      }
+    })
   }
 
   return {

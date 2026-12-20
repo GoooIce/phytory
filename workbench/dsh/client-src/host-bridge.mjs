@@ -7,6 +7,12 @@
  */
 
 import {
+  SCREEN_INK_API_BASE_PATH,
+  SCREEN_INK_ATTACHMENT_KIND,
+  buildScreenInkAttachmentFilename,
+  buildScreenInkMetadataMarker,
+} from '../../../packages/workbench-protocols/src/screen-ink-contract.mjs'
+import {
   BUILTIN_PRESET_ZH,
   UPSTREAM_GENERIC_PRESET_NAME,
   WORKBENCH_LOCALE_DICTS,
@@ -14,47 +20,8 @@ import {
   normalizeHostWorkbenchLocale,
 } from './sidebar-locale.mjs'
 
-const SCREEN_INK_API_BASE_PATH = '/thoughtdag/api/screen-ink'
-const SCREEN_INK_ATTACHMENT_KIND = 'screen-ink-snapshot'
-const SAFE_SCREEN_INK_ID_RE = /^[A-Za-z0-9._-]{1,96}$/
 const ALLOWED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const DSH_FILE_UPLOAD_PATH = '/api/session/uploadFileBinary'
-
-function buildScreenInkAttachmentFilename(snapshotId, mediaType = 'image/png') {
-  const safeId = typeof snapshotId === 'string' && SAFE_SCREEN_INK_ID_RE.test(snapshotId.trim())
-    ? snapshotId.trim()
-    : 'snapshot'
-  const lower = String(mediaType || '').toLowerCase()
-  const ext = lower === 'image/jpeg' || lower === 'image/jpg'
-    ? 'jpg'
-    : (lower === 'image/webp' ? 'webp' : (lower === 'image/gif' ? 'gif' : 'png'))
-  return `screen-ink-snapshot__${safeId}.${ext}`
-}
-
-function buildScreenInkMetadataMarker(meta) {
-  if (!meta || typeof meta !== 'object') return ''
-  const snapshotId = typeof meta.snapshotId === 'string' && SAFE_SCREEN_INK_ID_RE.test(meta.snapshotId.trim())
-    ? meta.snapshotId.trim()
-    : ''
-  if (!snapshotId) return ''
-  const cleanShort = (val, max) => (typeof val === 'string' ? val.replace(/[\0\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '')
-  const apps = Array.isArray(meta.apps)
-    ? [...new Set(meta.apps.map((a) => cleanShort(a, 64)).filter(Boolean))]
-    : undefined
-  const payload = {
-    snapshotId,
-    ...(cleanShort(meta.source, 64) ? { source: cleanShort(meta.source, 64) } : {}),
-    ...(apps && apps.length > 0 ? { apps } : {}),
-    ...(cleanShort(meta.capturedAt, 48) ? { capturedAt: cleanShort(meta.capturedAt, 48) } : {}),
-    ...(typeof meta.strokeCount === 'number' && Number.isFinite(meta.strokeCount) && meta.strokeCount >= 0
-      ? { strokeCount: Math.trunc(meta.strokeCount) }
-      : {}),
-    ...(typeof meta.keyframeId === 'string' && SAFE_SCREEN_INK_ID_RE.test(meta.keyframeId.trim())
-      ? { keyframeId: meta.keyframeId.trim() }
-      : {}),
-  }
-  return `<!-- phytory:screen-ink-snapshot ${JSON.stringify(payload)} -->`
-}
 
 function decodeBase64ToBytes(rawBase64) {
   const clean = typeof rawBase64 === 'string'
@@ -898,11 +865,16 @@ export function createHostBridge(adapter = {}) {
                     ...(typeof att.strokeCount === 'number' ? { strokeCount: att.strokeCount } : {}),
                   }),
                 })
-                if (authRes && authRes.status !== 404) {
+                if (!authRes) {
+                  throw new Error('Screen Ink snapshot blocked by ReadPolicyHook (no_response)')
+                }
+                if (authRes.status !== 404) {
                   let authJson = null
                   try { authJson = await authRes.json() } catch { authJson = null }
-                  if (authRes.status === 403 || authJson?.allowed === false || authJson?.decision === 'deny') {
-                    const reason = authJson?.reason || 'read_policy_denied'
+                  if (!authRes.ok || authJson?.allowed !== true) {
+                    const reason = authJson?.reason
+                      || (typeof authJson?.decision === 'string' && authJson.decision !== 'allow' ? authJson.decision : null)
+                      || `http_${authRes.status || 0}`
                     throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`)
                   }
                 }
@@ -1541,12 +1513,7 @@ export function createHostBridge(adapter = {}) {
   )
 
   const cua = {
-    getSnapshot: () => {
-      if (cuaListeners.size === 0) {
-        cuaCachedSnapshot = buildCuaSnapshot()
-      }
-      return cuaCachedSnapshot
-    },
+    getSnapshot: () => cuaCachedSnapshot,
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {}
       const wasEmpty = cuaListeners.size === 0

@@ -138,6 +138,10 @@ export async function applyCaptureFilter(hook, candidate) {
     }
     const reason = normalizeOptionalString(raw.reason);
     const ruleId = normalizeOptionalString(raw.ruleId);
+    const hasDropKeyframe = Object.hasOwn(raw, 'dropKeyframe') && raw.dropKeyframe !== undefined;
+    if (hasDropKeyframe && typeof raw.dropKeyframe !== 'boolean') {
+      return Object.freeze({ decision: 'drop', reason: 'invalid_capture_filter_verdict' });
+    }
     const hasText = Object.hasOwn(raw, 'text');
     const fallbackText = decision === 'keep' && candidate && typeof candidate === 'object' && Object.hasOwn(candidate, 'text')
       ? candidate.text
@@ -145,6 +149,7 @@ export async function applyCaptureFilter(hook, candidate) {
     return Object.freeze({
       decision,
       ...(hasText ? { text: raw.text } : (fallbackText !== undefined ? { text: fallbackText } : {})),
+      ...(hasDropKeyframe ? { dropKeyframe: raw.dropKeyframe } : {}),
       ...(reason ? { reason } : {}),
       ...(ruleId ? { ruleId } : {}),
     });

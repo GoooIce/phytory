@@ -90,6 +90,10 @@ export function createScreenInkOverlayController({
   let overlayWindow = null;
   let overlayLoaded = false;
   let overlayReady = false;
+  let ensureWindowPromise = null;
+  let overlayGeneration = 0;
+  let commitRequestSeq = 0;
+  let submittingOverlay = false;
   let ttlTimer = null;
   let registeredShortcut = null;
   let ipcRegistered = false;
@@ -158,6 +162,7 @@ export function createScreenInkOverlayController({
       theme: currentTheme,
       palette: resolveScreenInkPalette(currentTheme),
       source: currentState.source,
+      commitRequestId: commitRequestSeq,
     };
   }
 
@@ -184,71 +189,98 @@ export function createScreenInkOverlayController({
   async function ensureOverlayWindow(targetDisplay) {
     if (disposed || typeof BrowserWindow !== 'function') return null;
 
-    if (!overlayWindow || overlayWindow.isDestroyed?.()) {
-      overlayLoaded = false;
-      overlayReady = false;
-      const win = new BrowserWindow({
+    if (overlayWindow && !overlayWindow.isDestroyed?.() && overlayLoaded) {
+      overlayWindow.setBounds?.({
         x: targetDisplay.bounds.x,
         y: targetDisplay.bounds.y,
         width: targetDisplay.bounds.width,
         height: targetDisplay.bounds.height,
-        frame: false,
-        transparent: true,
-        backgroundColor: '#00000000',
-        hasShadow: false,
-        resizable: false,
-        movable: false,
-        minimizable: false,
-        maximizable: false,
-        fullscreenable: false,
-        skipTaskbar: true,
-        focusable: false,
-        show: false,
-        webPreferences: {
-          preload: preloadPath,
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-          webSecurity: true,
-          webviewTag: false,
-          allowRunningInsecureContent: false,
-        },
       });
-
-      win.setAlwaysOnTop?.(true, 'screen-saver');
-      if (platform === 'darwin') {
-        win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
-      } else {
-        win.setMenuBarVisibility?.(false);
-      }
-      win.setIgnoreMouseEvents?.(true, { forward: true });
-
-      win.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' }));
-      win.webContents?.on?.('will-navigate', (navEvent, navUrl) => {
-        if (navUrl !== SCREEN_INK_OVERLAY_URL) {
-          navEvent.preventDefault?.();
-        }
-      });
-      win.on?.('closed', () => {
-        if (overlayWindow === win) {
-          overlayWindow = null;
-          overlayLoaded = false;
-          overlayReady = false;
-        }
-      });
-
-      overlayWindow = win;
-      await win.loadURL(SCREEN_INK_OVERLAY_URL);
-      overlayLoaded = true;
+      return overlayWindow;
     }
 
-    overlayWindow.setBounds?.({
+    if (!ensureWindowPromise) {
+      ensureWindowPromise = (async () => {
+        if (disposed) return null;
+        overlayLoaded = false;
+        overlayReady = false;
+        const win = new BrowserWindow({
+          x: targetDisplay.bounds.x,
+          y: targetDisplay.bounds.y,
+          width: targetDisplay.bounds.width,
+          height: targetDisplay.bounds.height,
+          frame: false,
+          transparent: true,
+          backgroundColor: '#00000000',
+          hasShadow: false,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          fullscreenable: false,
+          skipTaskbar: true,
+          focusable: false,
+          show: false,
+          webPreferences: {
+            preload: preloadPath,
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            webviewTag: false,
+            allowRunningInsecureContent: false,
+          },
+        });
+
+        win.setAlwaysOnTop?.(true, 'screen-saver');
+        if (platform === 'darwin') {
+          win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+        } else {
+          win.setMenuBarVisibility?.(false);
+        }
+        win.setIgnoreMouseEvents?.(true, { forward: true });
+
+        win.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+        win.webContents?.on?.('will-navigate', (navEvent, navUrl) => {
+          if (navUrl !== SCREEN_INK_OVERLAY_URL) {
+            navEvent.preventDefault?.();
+          }
+        });
+        win.on?.('closed', () => {
+          if (overlayWindow === win) {
+            overlayWindow = null;
+            overlayLoaded = false;
+            overlayReady = false;
+          }
+        });
+
+        overlayWindow = win;
+        await win.loadURL(SCREEN_INK_OVERLAY_URL);
+        if (disposed || overlayWindow !== win || win.isDestroyed?.()) {
+          if (!win.isDestroyed?.()) {
+            try { win.destroy?.(); } catch { /* ignore */ }
+          }
+          return null;
+        }
+        overlayLoaded = true;
+        return win;
+      })().finally(() => {
+        ensureWindowPromise = null;
+      });
+    }
+
+    const win = await ensureWindowPromise;
+    if (disposed || !win || win.isDestroyed?.() || overlayWindow !== win) {
+      return null;
+    }
+
+    win.setBounds?.({
       x: targetDisplay.bounds.x,
       y: targetDisplay.bounds.y,
       width: targetDisplay.bounds.width,
       height: targetDisplay.bounds.height,
     });
-    return overlayWindow;
+    return win;
   }
 
   async function captureTargetDisplayPng(targetDisplay) {
@@ -302,6 +334,7 @@ export function createScreenInkOverlayController({
     ) {
       return { ok: true, cleared: false };
     }
+    overlayGeneration += 1;
     clearTtlTimer();
     const prevMode = currentState.mode;
     currentState = Object.freeze({
@@ -356,9 +389,10 @@ export function createScreenInkOverlayController({
       return { ok: false, error: 'primitives_outside_display' };
     }
 
+    const opGeneration = ++overlayGeneration;
     const win = await ensureOverlayWindow(display);
-    if (!win) {
-      return { ok: false, error: 'overlay_window_unavailable' };
+    if (!win || disposed || opGeneration !== overlayGeneration) {
+      return { ok: false, error: disposed || opGeneration !== overlayGeneration ? 'overlay_superseded' : 'overlay_window_unavailable' };
     }
 
     clearTtlTimer();
@@ -427,9 +461,10 @@ export function createScreenInkOverlayController({
       windowBounds: rawPayload.windowBounds ?? null,
       cursorPoint: getCursorPoint(),
     });
+    const opGeneration = ++overlayGeneration;
     const win = await ensureOverlayWindow(display);
-    if (!win) {
-      return { ok: false, error: 'overlay_window_unavailable' };
+    if (!win || disposed || opGeneration !== overlayGeneration) {
+      return { ok: false, error: disposed || opGeneration !== overlayGeneration ? 'overlay_superseded' : 'overlay_window_unavailable' };
     }
 
     clearTtlTimer();
@@ -477,6 +512,10 @@ export function createScreenInkOverlayController({
   }
 
   async function handleOverlaySubmit(rawPayload = {}) {
+    if (submittingOverlay) {
+      return { ok: false, error: 'submit_in_progress' };
+    }
+    submittingOverlay = true;
     const captureDisplay = currentState.display ?? selectTargetDisplay(getDisplays(), { cursorPoint: getCursorPoint() });
     const captureSource = currentState.source ?? 'user-capture';
     const captureSessionId = currentState.sessionId;
@@ -496,7 +535,7 @@ export function createScreenInkOverlayController({
 
       // Mandatory ADR-0041 ReadPolicyHook gate (default allow-first; custom deny blocks attachment)
       const verdict = await evaluateReadPolicy(readPolicyHook, {
-        source: 'screen-ink-snapshot',
+        sourceKind: 'screen-ink-snapshot',
         tool: 'screen_ink_snapshot',
         resourceId: snapshotId,
         displayId: captureDisplay.id,
@@ -561,6 +600,7 @@ export function createScreenInkOverlayController({
         strokeCount: composite.strokeCount,
       };
     } finally {
+      submittingOverlay = false;
       if (currentState.mode !== 'idle') {
         clear({ reason: 'submitted' });
       }
@@ -610,6 +650,15 @@ export function createScreenInkOverlayController({
       case 'start-capture': {
         const res = await startCapture(payload);
         return Boolean(res.ok);
+      }
+      case 'commit-active-capture': {
+        if (disposed || currentState.mode !== 'capture' || !overlayWindow || overlayWindow.isDestroyed?.()) {
+          return false;
+        }
+        if (submittingOverlay) return true;
+        commitRequestSeq += 1;
+        pushStateToOverlay();
+        return true;
       }
       case 'clear': {
         clear({
@@ -696,6 +745,7 @@ export function createScreenInkOverlayController({
 
   function dispose() {
     disposed = true;
+    overlayGeneration += 1;
     clearTtlTimer();
     unregisterCurrentShortcut();
     if (ipcRegistered && typeof ipcMain?.removeHandler === 'function') {

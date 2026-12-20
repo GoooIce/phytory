@@ -198,5 +198,32 @@ test('custom policy hooks fail closed on thrown errors or malformed verdicts and
   assert.equal((await applyCaptureFilter(throwingCaptureHook, { text: 'abc' })).decision, 'drop');
   assert.equal((await applyCaptureFilter(malformedCaptureHook, { text: 'abc' })).decision, 'drop');
 
+  // dropKeyframe boolean is preserved; malformed non-boolean dropKeyframe fails closed
+  const dropKfVerdict = await applyCaptureFilter(
+    { filter: () => ({ decision: 'redact', text: '[REDACTED]', dropKeyframe: true, ruleId: 'strip-frame' }) },
+    { sourceKind: 'desktop-timeline-memory', text: 'secret frame' },
+  );
+  assert.deepEqual(dropKfVerdict, {
+    decision: 'redact',
+    text: '[REDACTED]',
+    dropKeyframe: true,
+    ruleId: 'strip-frame',
+  });
+  const keepKfVerdict = await applyCaptureFilter(
+    { filter: () => ({ decision: 'redact', text: '[REDACTED]', dropKeyframe: false }) },
+    { sourceKind: 'desktop-timeline-memory', text: 'redacted text only' },
+  );
+  assert.deepEqual(keepKfVerdict, {
+    decision: 'redact',
+    text: '[REDACTED]',
+    dropKeyframe: false,
+  });
+  const badDropKfVerdict = await applyCaptureFilter(
+    { filter: () => ({ decision: 'redact', text: '[REDACTED]', dropKeyframe: 'yes' }) },
+    { sourceKind: 'desktop-timeline-memory', text: 'malformed flag' },
+  );
+  assert.equal(badDropKfVerdict.decision, 'drop');
+  assert.equal(badDropKfVerdict.reason, 'invalid_capture_filter_verdict');
+
   assert.throws(() => resolveStorageCodec({ codecId: 'broken' }), TypeError);
 });

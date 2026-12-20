@@ -102,6 +102,7 @@ export interface DesktopCapabilitiesSnapshot {
 export interface DesktopMediaPermissionSnapshot {
   readonly microphone: DesktopMediaAccessStatus;
   readonly screen: DesktopMediaAccessStatus;
+  readonly accessibility?: DesktopMediaAccessStatus;
 }
 
 export interface DesktopCapabilitiesBridge {
@@ -206,6 +207,7 @@ export declare const FLOATING_SUBTITLE_ACTION_KINDS: readonly (
   | 'send-now'
   | 'toggle-submit-mode'
   | 'mute-voice'
+  | 'switch-session'
   | 'override-target-node'
   | 'override-create-thought'
   | 'override-create-note'

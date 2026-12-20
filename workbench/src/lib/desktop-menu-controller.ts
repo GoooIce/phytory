@@ -31,6 +31,7 @@ import {
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
 import { executeEmergencyPauseAllPerception } from './perception-emergency-stop.ts';
+import { liveVoiceController, type LiveVoiceController } from './live-voice-controller.ts';
 import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
 
 export type WorkbenchStoreState = ReturnType<typeof useWorkbench.getState>;
@@ -55,6 +56,7 @@ export interface DesktopMenuControllerOptions {
   hasOpenModal?: () => boolean;
   getActiveElement?: () => unknown;
   createCanvas?: (name?: string, options?: { workspaceId?: string | null }) => Promise<string | null>;
+  voiceController?: LiveVoiceController;
 }
 
 export interface DesktopMenuController {
@@ -131,6 +133,8 @@ export function createDesktopMenuController(
   const hasOpenModal = options.hasOpenModal ?? defaultHasOpenModal;
   const getActiveElement = options.getActiveElement ?? defaultGetActiveElement;
   const createCanvas = options.createCanvas ?? createSidebarCanvas;
+  const voiceController = options.voiceController ?? liveVoiceController;
+  const hasExplicitVoiceController = Boolean(options.voiceController);
   let hostAdapter: DesktopMenuHostAdapter = { ...(options.hostAdapter ?? {}) };
 
   let started = false;
@@ -306,8 +310,26 @@ export function createDesktopMenuController(
           );
           return true;
         }
+        if (hasExplicitVoiceController || voiceController.isMounted()) {
+          const currentlyActive = voiceController.isCapturing();
+          const nextEnabled = !currentlyActive;
+          const res = await voiceController.setVoiceListeningEnabled(nextEnabled, { env });
+          store.getState().notify(
+            res.ok ? 'info' : 'error',
+            res.ok
+              ? (state.locale === 'en'
+                ? (nextEnabled ? 'Live Voice Listening enabled.' : 'Live Voice Listening paused.')
+                : (nextEnabled ? '已开启实时语音监听。' : '已暂停实时语音监听。'))
+              : (('message' in res && res.message)
+                || (state.locale === 'en' ? 'Unable to start Live Voice Listening.' : '无法启动实时语音监听。')),
+          );
+          return true;
+        }
         const nextEnabled = !current.effective.voiceListeningEnabled;
         await capBridge.update({ voiceListeningEnabled: nextEnabled });
+        if (!nextEnabled) {
+          await voiceController.stopCapture({ env });
+        }
         store.getState().notify(
           'info',
           state.locale === 'en'
@@ -317,6 +339,21 @@ export function createDesktopMenuController(
         return true;
       }
       case 'start-screen-ink': {
+        const capBridge = env.getDesktopBridge()?.capabilities;
+        if (capBridge && typeof capBridge.get === 'function') {
+          const current = await capBridge.get();
+          if (current.safeMode || !current.prefs.experimentalDesktopCapabilitiesEnabled) {
+            openWorkbench();
+            store.getState().openSettingsSection('desktop-capabilities');
+            store.getState().notify(
+              'info',
+              state.locale === 'en'
+                ? 'Enable experimental desktop capabilities in Settings before using Screen Ink.'
+                : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再使用屏幕标注。',
+            );
+            return true;
+          }
+        }
         const overlays = env.getDesktopBridge()?.overlays;
         if (overlays && typeof overlays.dispatchScreenInk === 'function') {
           await overlays.dispatchScreenInk({ action: 'start-capture', source: 'desktop-menu' });

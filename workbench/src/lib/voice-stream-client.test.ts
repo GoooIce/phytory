@@ -204,3 +204,129 @@ test('createLiveVoiceCaptureSession pipes in-memory audio chunks and host events
   assert.equal(stopPosted, true);
   assert.equal(orchestrator.getSnapshot().listening, false);
 });
+
+test('createLiveVoiceCaptureSession aborts cleanly when stop() arrives during async start(), bounds queued PCM frames, and closes on server closed event', async (t) => {
+  const orchestrator = createVoiceOrchestrator();
+  t.after(() => orchestrator.reset());
+
+  // 1. stop() arriving while startStreamSession is in-flight aborts and tears down stream cleanly
+  let resolveStartStream: ((val: { ok: boolean; streamId: string; providerId: string; mode: 'local-streaming' }) => void) | null = null;
+  const stoppedStreams: string[] = [];
+  let audioCaptureCreated = 0;
+
+  const abortHostClient: VoiceHostClient = {
+    async fetchStatus() { throw new Error('unused'); },
+    async startPreparation() { return { ok: true }; },
+    async cancelPreparation() { return { ok: true, cancelled: true }; },
+    async configure() { return { ok: true }; },
+    startStreamSession() {
+      return new Promise((resolve) => {
+        resolveStartStream = resolve;
+      });
+    },
+    async sendPcm16Chunk() {},
+    async flushStream() {},
+    async stopStream(sid) { stoppedStreams.push(sid); },
+    subscribeStreamEvents() { return () => {}; },
+  };
+
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      permissions: {
+        getMediaStatus: async () => ({ microphone: 'granted', screen: 'not-determined' }),
+        openSystemSettings: async () => true,
+      },
+    },
+  });
+
+  const abortSession = createLiveVoiceCaptureSession({
+    orchestrator,
+    hostClient: abortHostClient,
+    env,
+    mode: 'session',
+    sessionId: 'sess-abort',
+    workspaceId: 'ws-abort',
+    audioCaptureFactory: async () => {
+      audioCaptureCreated += 1;
+      return { stop() {} };
+    },
+  });
+
+  const startPromise = abortSession.start();
+  await new Promise((r) => setTimeout(r, 10));
+  const stopPromise = abortSession.stop();
+  resolveStartStream!({ ok: true, streamId: 'vs-aborted-1', providerId: 'sensevoice-local', mode: 'local-streaming' });
+  const [startRes] = await Promise.all([startPromise, stopPromise]);
+  assert.equal(startRes.ok, false);
+  assert.equal(abortSession.isActive(), false);
+  assert.equal(audioCaptureCreated, 0, 'aborted start must never start microphone capture');
+  assert.deepEqual(stoppedStreams, ['vs-aborted-1']);
+  assert.equal(orchestrator.getSnapshot().listening, false);
+
+  // 2. Bounded sendQueue drops oldest frames under backpressure & server 'closed' event stops local capture
+  let emitMic: ((pcm: Int16Array) => void) | null = null;
+  let emitServerEvent: ((ev: VoiceStreamServerEvent) => void) | null = null;
+  let releaseFirstChunk: (() => void) | null = null;
+  let unsubscribed = false;
+  let micStopped = false;
+  const sentFirstSampleValues: number[] = [];
+
+  const boundedHostClient: VoiceHostClient = {
+    async fetchStatus() { throw new Error('unused'); },
+    async startPreparation() { return { ok: true }; },
+    async cancelPreparation() { return { ok: true, cancelled: true }; },
+    async configure() { return { ok: true }; },
+    async startStreamSession() {
+      return { ok: true, streamId: 'vs-bounded-2', providerId: 'sensevoice-local', mode: 'local-streaming' };
+    },
+    async sendPcm16Chunk(_sid, pcm) {
+      sentFirstSampleValues.push(pcm[0]);
+      if (sentFirstSampleValues.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstChunk = resolve;
+        });
+      }
+    },
+    async flushStream() {},
+    async stopStream(sid) { stoppedStreams.push(sid); },
+    subscribeStreamEvents(_sid, onEvent) {
+      emitServerEvent = onEvent;
+      return () => { unsubscribed = true; };
+    },
+  };
+
+  const boundedSession = createLiveVoiceCaptureSession({
+    orchestrator,
+    hostClient: boundedHostClient,
+    env,
+    mode: 'session',
+    sessionId: 'sess-bounded',
+    workspaceId: 'ws-bounded',
+    maxQueuedChunks: 2,
+    audioCaptureFactory: async ({ onPcm16Chunk }) => {
+      emitMic = onPcm16Chunk;
+      return {
+        stop() { micStopped = true; },
+      };
+    },
+  });
+
+  const startedBounded = await boundedSession.start();
+  assert.equal(startedBounded.ok, true);
+  // Emit 8 chunks while chunk #1 is stalled in-flight: queue bound=2 must drop oldest frames (2..6) and retain newest (7, 8)
+  for (let i = 1; i <= 8; i += 1) {
+    emitMic!(new Int16Array([i, i]));
+  }
+  await new Promise((r) => setTimeout(r, 15));
+  releaseFirstChunk!();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(sentFirstSampleValues, [1, 7, 8], 'bounded queue must drop oldest frames and keep freshest chunks');
+
+  // Server emits 'closed' -> capture & subscription tear down automatically
+  emitServerEvent!({ type: 'closed' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(boundedSession.isActive(), false);
+  assert.equal(micStopped, true);
+  assert.equal(unsubscribed, true);
+  assert.equal(orchestrator.getSnapshot().listening, false);
+});

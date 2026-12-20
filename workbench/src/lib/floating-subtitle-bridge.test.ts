@@ -403,7 +403,7 @@ test('Direct executeCanvasVoiceAction preserves pending Screen Ink snapshots if 
     { store: wb },
   );
 
-  // Force read-only so writeGuard blocks cleanly without losing the pending ink snapshot
+    // Force read-only so writeGuard blocks cleanly without losing the pending ink snapshot
   try {
     wb.store.setState({ readOnly: true });
     const res = await executeCanvasVoiceAction(routed.pendingAction, {
@@ -414,6 +414,78 @@ test('Direct executeCanvasVoiceAction preserves pending Screen Ink snapshots if 
     assert.equal(inkStore.getSnapshot().pendingSnapshots.length, 1, 'blocked canvas write must preserve pending Screen Ink snapshot');
     assert.equal(inkStore.getSnapshot().pendingSnapshots[0].snapshotId, 'ink-restore-1');
   } finally {
+    wb.dispose();
+  }
+});
+
+test('FloatingSubtitleBridge supports availableSessions + switch-session action and skips idle workbench store ticks', () => {
+  const capHandle = createInMemoryDesktopCapabilitiesBridge({
+    initialPrefs: {
+      experimentalDesktopCapabilitiesEnabled: true,
+      voiceListeningEnabled: true,
+    },
+  });
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      capabilities: capHandle.bridge,
+      permissions: capHandle.permissions,
+      overlays: capHandle.overlays,
+    },
+  });
+  const wb = createWorkbenchStore();
+  wb.store.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-idle',
+    projectName: '空闲画布',
+    nodes: seedNodes([{ id: 'n-1', title: '节点一' }]).nodes,
+    edges: [],
+    history: emptyHistory(),
+  });
+  const orchestrator = createVoiceOrchestrator();
+  const switchedSessions: string[] = [];
+  const bridge = createFloatingSubtitleBridge({
+    orchestrator,
+    workbenchStore: wb,
+  });
+  const stopBridge = bridge.start(env);
+
+  try {
+    // 1. Idle perf guard: unrelated wb.store mutations while voice is NOT listening must NOT trigger syncSubtitleBar!
+    const syncCountBeforeIdleTicks = capHandle.subtitleBarPayloads.length;
+    wb.store.setState({ selectedId: 'n-1' });
+    wb.store.setState({ projectName: '重命名空闲画布' });
+    assert.equal(
+      capHandle.subtitleBarPayloads.length,
+      syncCountBeforeIdleTicks,
+      'idle workbench store mutations must not build/sync floating subtitle payloads',
+    );
+
+    // 2. Session target switching via availableSessions + switch-session action
+    bridge.setAvailableSessions([
+      { id: 'sess-alpha', title: '主实验讨论' },
+      { id: 'sess-beta', title: '对照灵敏度' },
+    ]);
+    bridge.setSessionSwitchHandler((sid) => switchedSessions.push(sid));
+    orchestrator.startListening({ mode: 'session', sessionId: 'sess-alpha', workspaceId: 'ws-1' });
+
+    const synced = capHandle.subtitleBarPayloads.at(-1);
+    assert.equal(synced?.boundTargetLabel, '主实验讨论');
+    assert.deepEqual(synced?.availableSessions, [
+      { id: 'sess-alpha', title: '主实验讨论' },
+      { id: 'sess-beta', title: '对照灵敏度' },
+    ]);
+
+    capHandle.emitSubtitleBarEvent({
+      type: 'action',
+      action: { kind: 'switch-session', sessionId: 'sess-beta' },
+    });
+    assert.equal(orchestrator.getSnapshot().boundSessionId, 'sess-beta');
+    assert.deepEqual(switchedSessions, ['sess-beta']);
+    assert.equal(capHandle.subtitleBarPayloads.at(-1)?.boundTargetLabel, '对照灵敏度');
+  } finally {
+    stopBridge();
+    orchestrator.reset();
     wb.dispose();
   }
 });

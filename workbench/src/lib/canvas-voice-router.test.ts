@@ -1149,3 +1149,131 @@ test('Slice 4: Canvas Mode strictly blocks verbal approval for BOTH standard app
     wb.dispose();
   }
 });
+
+test('deleteNodesFromVoice avoids partial-failure dirty state when mixing Work-Item Projection Node and failing running Thought Node', async () => {
+  const workItem: WorkItemRecord = {
+    id: 'tri-mix-1',
+    schemaVersion: 1,
+    kind: 'triage',
+    domain: 'triage',
+    title: '混删工作项',
+    state: 'needs-triage',
+    relativePath: '.phytory/work/triage/01-mix.md',
+    slug: '01-mix',
+    parentSlug: null,
+    parentId: null,
+    blockedBy: [],
+    claimedBy: null,
+    claimedAt: null,
+    extensions: {},
+    body: '工作项正文',
+    etag: 'etag-mix',
+    mtimeMs: 1,
+  };
+  const snap: PhytoryWorkspaceSnapshot = {
+    schemaVersion: 1,
+    workspaceId: 'ws-voice-mix',
+    workspacePath: '/tmp/ws-voice-mix',
+    initialized: true,
+    isGitRepo: true,
+    gitHead: 'abc123',
+    hasGlossary: true,
+    hasAdrDir: true,
+    revision: 1,
+    workItems: [workItem],
+    dependencyEdges: [],
+    blockedMap: {},
+    parseErrors: [],
+    wikiPages: [],
+    artifacts: [],
+    outOfScope: [],
+    activeLeases: {},
+    recoverableIds: [],
+    frontierIds: [],
+    attentionIds: [],
+  };
+  const wb = createWorkbenchStore();
+  try {
+    mountIsolatedCanvas(wb, {
+      nodes: [
+        {
+          id: 'n-mix-running',
+          position: { x: 320, y: 0 },
+          data: {
+            kind: 'thought',
+            question: '运行中节点',
+            dshSessionId: 'sess-mix-run',
+            dshTurnState: 'running',
+          },
+        },
+      ],
+      phytorySnapshot: snap,
+    });
+    const wiNodeId = workItemNodeId('tri-mix-1');
+    const baseWiNode = makeSeedGraph([
+      {
+        id: wiNodeId,
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '混删工作项',
+          displayTitle: '混删工作项',
+        },
+      },
+    ]).nodes[0];
+    wb.store.setState({
+      nodes: [
+        {
+          ...baseWiNode,
+          data: {
+            ...baseWiNode.data,
+            workItemId: 'tri-mix-1',
+            workItemProjection: {
+              item: workItem,
+              blockers: [],
+              isBlocked: false,
+              isFrontier: false,
+              isAttention: false,
+              activeLease: null,
+              isRecoverable: false,
+              linkedArtifacts: [],
+            },
+          },
+        },
+        ...wb.store.getState().nodes,
+      ],
+    });
+
+    // 1. Failing stopTurn on running Thought Node MUST NOT hide the Work-Item Projection Node
+    const failedRes = await wb.store.getState().deleteNodesFromVoice(
+      [wiNodeId, 'n-mix-running'],
+      {
+        stopTurn: async () => ({ ok: false, error: 'host unreachable' }),
+      },
+    );
+    assert.equal(failedRes.ok, false);
+    assert.deepEqual(
+      wb.store.getState().hiddenWorkItemIds,
+      [],
+      'work item must NOT be hidden when sibling thought-node deletion fails',
+    );
+    assert.equal(wb.store.getState().nodes.some((n) => n.id === 'n-mix-running'), true);
+    assert.equal(wb.store.getState().nodes.some((n) => n.id === wiNodeId), true);
+
+    // 2. When stopTurn succeeds, both thought node is deleted AND work item is hidden, and deletedIds reports both
+    const okRes = await wb.store.getState().deleteNodesFromVoice(
+      [wiNodeId, 'n-mix-running'],
+      {
+        stopTurn: async () => ({ ok: true }),
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(wb.store.getState().hiddenWorkItemIds, ['tri-mix-1']);
+    assert.equal(okRes.deletedIds.includes(wiNodeId), true);
+    assert.equal(okRes.deletedIds.includes('n-mix-running'), true);
+    assert.equal(wb.store.getState().nodes.some((n) => n.id === 'n-mix-running'), false);
+    assert.equal(wb.store.getState().nodes.some((n) => n.id === wiNodeId), false);
+  } finally {
+    wb.dispose();
+  }
+});

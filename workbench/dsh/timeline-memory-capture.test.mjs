@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -267,4 +267,153 @@ test('macOS (AX + Vision) and Windows (UIA + Windows.Media.Ocr) capture adapters
   assert.equal(linuxAdapter.platform, 'linux')
   assert.deepEqual(await linuxAdapter.listSelectableApps(), [])
   assert.equal(await linuxAdapter.getForegroundWindow(), null)
+})
+
+function makeMinimalJpeg(width, height) {
+  // Valid JPEG SOI + SOF0 header with exact width/height + EOI
+  return Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x11, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+    0xff, 0xd9,
+  ])
+}
+
+test('window-scoped frame capture forbids full-screen fallback on macOS/Windows and parses real image dimensions instead of fabricating 16:9', async () => {
+  // macOS: requires CGWindowListCopyWindowInfo in foreground probe & -l <windowId> in screencapture
+  const macCalls = []
+  const macAdapter = createMacOsTimelineCaptureAdapter({
+    execFileFn: async (bin, args) => {
+      macCalls.push({ bin, args })
+      if (bin === '/usr/bin/osascript' && args.join(' ').includes('frontmostApplication')) {
+        assert.match(args.join(' '), /CGWindowListCopyWindowInfo/)
+        assert.match(args.join(' '), /kCGWindowNumber/)
+        return { stdout: JSON.stringify({ appId: 'org.zotero.zotero', appName: 'Zotero', windowTitle: 'Paper', pid: 42, windowId: 777 }) }
+      }
+      if (bin === '/usr/sbin/screencapture') {
+        const outPath = args[args.length - 1]
+        await writeFile(outPath, makeMinimalJpeg(800, 600))
+        return { stdout: '' }
+      }
+      return { stdout: '' }
+    },
+  })
+
+  const macFg = await macAdapter.getForegroundWindow()
+  assert.equal(macFg.windowId, 777)
+
+  // Missing windowId MUST skip frame capture (never run full-screen screencapture)
+  const skippedNoWid = await macAdapter.captureWindowFrame({ appId: 'org.zotero.zotero', appName: 'Zotero' })
+  assert.equal(skippedNoWid, null)
+  assert.equal(macCalls.some((c) => c.bin === '/usr/sbin/screencapture'), false)
+
+  // Valid windowId captures strictly with -l <windowId> and reads real 800x600 JPEG dimensions (not fabricated 16:9)
+  const capturedMac = await macAdapter.captureWindowFrame(macFg, { maxWidth: 960 })
+  assert.ok(capturedMac)
+  const scCall = macCalls.find((c) => c.bin === '/usr/sbin/screencapture')
+  assert.ok(scCall)
+  assert.ok(scCall.args.includes('-l') && scCall.args.includes('777'))
+  assert.equal(capturedMac.width, 800)
+  assert.equal(capturedMac.height, 600)
+
+  // Unparseable image bytes must return null dimensions (never fabricate 16:9)
+  const macUnknownDim = createMacOsTimelineCaptureAdapter({
+    execFileFn: async (bin, args) => {
+      if (bin === '/usr/sbin/screencapture') {
+        await writeFile(args[args.length - 1], Buffer.from([1, 2, 3, 4]))
+      }
+      return { stdout: '' }
+    },
+  })
+  const unkFrame = await macUnknownDim.captureWindowFrame({ appId: 'org.zotero.zotero', appName: 'Zotero', windowId: 777 })
+  assert.ok(unkFrame)
+  assert.equal(unkFrame.width, null)
+  assert.equal(unkFrame.height, null)
+
+  // Windows: uses GetWindowRect(hWnd), never PrimaryScreen.Bounds, and skips capture when hwnd missing
+  const winCalls = []
+  const winAdapter = createWindowsTimelineCaptureAdapter({
+    execFileFn: async (bin, args, opts) => {
+      winCalls.push({ bin, args, env: opts?.env })
+      const script = args.join(' ')
+      if (script.includes('GetWindowRect')) {
+        assert.equal(script.includes('PrimaryScreen.Bounds'), false, 'must never capture full PrimaryScreen.Bounds')
+        assert.equal(opts?.env?.PHYTORY_TM_HWND, '9001')
+        await writeFile(opts.env.PHYTORY_TM_FRAME_PATH, makeMinimalJpeg(640, 512))
+        return { stdout: '640,512\n' }
+      }
+      return { stdout: '' }
+    },
+  })
+  assert.equal(await winAdapter.captureWindowFrame({ appId: 'zotero.exe', appName: 'Zotero' }), null)
+  assert.equal(winCalls.length, 0)
+  const winFrame = await winAdapter.captureWindowFrame({ appId: 'zotero.exe', appName: 'Zotero', hwnd: 9001 })
+  assert.ok(winFrame)
+  assert.equal(winFrame.width, 640)
+  assert.equal(winFrame.height, 512)
+})
+
+test('capture scheduler re-verifies foreground app whitelist around frame capture to prevent TOCTOU leakage', async (t) => {
+  let nowMs = Date.parse('2026-12-19T12:00:00.000Z')
+  const store = await createTempStore(t, () => nowMs)
+
+  // Case 1: Focus switches from whitelisted Zotero to non-whitelisted 1Password DURING AX read
+  let fgState = { appId: 'org.zotero.zotero', appName: 'Zotero', windowTitle: 'Paper', windowId: 101 }
+  let frameCaptureCalls = 0
+  const adapterSwitchDuringAx = {
+    platform: 'darwin',
+    async listSelectableApps() { return [] },
+    async getForegroundWindow() { return fgState },
+    async extractAccessibilityText() {
+      fgState = { appId: 'com.1password', appName: '1Password', windowTitle: 'Vault', windowId: 202 }
+      return 'Zotero text read before switch'
+    },
+    async captureWindowFrame() {
+      frameCaptureCalls += 1
+      return makeFrame(150)
+    },
+    async extractOcrText() { return '' },
+  }
+  const sched1 = createTimelineMemoryCaptureScheduler({
+    store,
+    adapter: adapterSwitchDuringAx,
+    nowFn: () => nowMs,
+    captureIntervalMs: 1000,
+    enabled: true,
+    whitelist: ['Zotero'],
+  })
+  const r1 = await sched1.tick()
+  assert.equal(r1.captured, false)
+  assert.equal(r1.reason, 'foreground_changed')
+  assert.equal(frameCaptureCalls, 0, 'frame capture must NOT execute after foreground switched off whitelist')
+  assert.equal((await store.getStats()).entryCount, 0)
+
+  // Case 2: Focus switches DURING frame capture -> frame MUST NOT be stored
+  nowMs += 5000
+  let fgState2 = { appId: 'org.zotero.zotero', appName: 'Zotero', windowTitle: 'Paper', windowId: 101 }
+  const adapterSwitchDuringFrame = {
+    platform: 'darwin',
+    async listSelectableApps() { return [] },
+    async getForegroundWindow() { return fgState2 },
+    async extractAccessibilityText() { return 'Zotero text' },
+    async captureWindowFrame() {
+      fgState2 = { appId: 'com.1password', appName: '1Password', windowTitle: 'Vault', windowId: 202 }
+      return makeFrame(180)
+    },
+    async extractOcrText() { return '' },
+  }
+  const sched2 = createTimelineMemoryCaptureScheduler({
+    store,
+    adapter: adapterSwitchDuringFrame,
+    nowFn: () => nowMs,
+    captureIntervalMs: 1000,
+    enabled: true,
+    whitelist: ['Zotero'],
+  })
+  const r2 = await sched2.tick()
+  assert.equal(r2.captured, false)
+  assert.equal(r2.reason, 'foreground_changed')
+  assert.equal((await store.getStats()).entryCount, 0)
 })

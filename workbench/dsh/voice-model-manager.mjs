@@ -8,11 +8,16 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { chmod, lstat, mkdir, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { assertNoSymlinkFileTarget } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
+import {
+  HardenedLocalFsError,
+  SYMLINK_POLICIES,
+  assertNoSymlinkFileTarget,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
   SENSEVOICE_ASSET_LOCK,
   VOICE_DEFAULT_MODEL_ORIGINS,
@@ -40,11 +45,21 @@ export class VoiceModelDownloadError extends Error {
   }
 }
 
-function resolveOptionalAbsPath(raw) {
-  if (typeof raw !== 'string') return null;
+function parseOfflinePathInput(raw, label) {
+  if (raw === undefined || raw === null) {
+    return { specified: false, path: null, error: null };
+  }
+  if (typeof raw !== 'string') {
+    return { specified: true, path: null, error: `Invalid offline ${label}: expected an absolute path string` };
+  }
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) return null;
-  return resolve(trimmed);
+  if (!trimmed) {
+    return { specified: false, path: null, error: null };
+  }
+  if (trimmed.includes('\0') || !isAbsolute(trimmed)) {
+    return { specified: true, path: null, error: `Invalid offline ${label}: must be an absolute path without null bytes (${trimmed})` };
+  }
+  return { specified: true, path: resolve(trimmed), error: null };
 }
 
 async function isRegularFileNoSymlink(filePath) {
@@ -57,11 +72,21 @@ async function isRegularFileNoSymlink(filePath) {
   }
 }
 
+async function isRealDirectoryNoSymlink(dirPath) {
+  try {
+    const lst = await lstat(dirPath);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function matchesPinnedAsset(filePath, asset, signal) {
   signal?.throwIfAborted?.();
   try {
-    const info = await stat(filePath);
-    if (!info.isFile()) return false;
+    const info = await lstat(filePath);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
     if (info.size !== asset.bytes) return false;
     const digest = createHash('sha256');
     for await (const chunk of createReadStream(filePath, { signal })) {
@@ -214,11 +239,15 @@ export function createVoiceModelManager({
   };
 
   function resolvePaths({ modelDirectory = null, vadModelPath = null } = {}) {
-    const customModelDir = resolveOptionalAbsPath(modelDirectory);
-    const customVadPath = resolveOptionalAbsPath(vadModelPath);
+    const modelDirSpec = parseOfflinePathInput(modelDirectory, 'modelDirectory');
+    const vadSpec = parseOfflinePathInput(vadModelPath, 'vadModelPath');
+    const customModelDir = modelDirSpec.path;
+    const customVadPath = vadSpec.path;
     const modelDir = customModelDir ?? join(resolvedDataRoot, 'models', assets.model.subdir);
     const vadDir = join(resolvedDataRoot, 'models', assets.vad.subdir);
     return {
+      modelDirSpec,
+      vadSpec,
       customModelDir,
       customVadPath,
       modelDir,
@@ -233,7 +262,7 @@ export function createVoiceModelManager({
 
   async function inspect(options = {}) {
     const signal = options.signal;
-    const { customModelDir, customVadPath, paths } = resolvePaths(options);
+    const { modelDirSpec, vadSpec, customModelDir, customVadPath, paths } = resolvePaths(options);
     const missingAssets = [];
 
     const checkOffline = async (filePath, key) => {
@@ -251,18 +280,33 @@ export function createVoiceModelManager({
       return true;
     };
 
-    const modelOk = customModelDir
-      ? await checkOffline(paths.model, 'model')
-      : await checkManaged(paths.model, assets.model);
-    const tokensOk = customModelDir
-      ? await checkOffline(paths.tokens, 'tokens')
-      : await checkManaged(paths.tokens, assets.tokens);
-    const vadOk = customVadPath
-      ? await checkOffline(paths.vad, 'vad')
-      : await checkManaged(paths.vad, assets.vad);
+    let modelOk = false;
+    let tokensOk = false;
+    if (modelDirSpec.specified) {
+      if (!customModelDir || !(await isRealDirectoryNoSymlink(customModelDir))) {
+        missingAssets.push('model', 'tokens');
+      } else {
+        modelOk = await checkOffline(paths.model, 'model');
+        tokensOk = await checkOffline(paths.tokens, 'tokens');
+      }
+    } else {
+      modelOk = await checkManaged(paths.model, assets.model);
+      tokensOk = await checkManaged(paths.tokens, assets.tokens);
+    }
+
+    let vadOk = false;
+    if (vadSpec.specified) {
+      if (!customVadPath) {
+        missingAssets.push('vad');
+      } else {
+        vadOk = await checkOffline(paths.vad, 'vad');
+      }
+    } else {
+      vadOk = await checkManaged(paths.vad, assets.vad);
+    }
 
     const ready = modelOk && tokensOk && vadOk;
-    const offlineImported = Boolean(customModelDir || customVadPath);
+    const offlineImported = Boolean(modelDirSpec.specified || vadSpec.specified);
 
     if (!activePrep) {
       updateSnapshot({
@@ -286,9 +330,47 @@ export function createVoiceModelManager({
     });
   }
 
+  async function assertSafeManagedDestDir(asset, destDir) {
+    try {
+      const rootStat = await lstat(resolvedDataRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        throw new HardenedLocalFsError(`Voice model dataRoot must be a real directory (symlink rejected): ${resolvedDataRoot}`, {
+          code: 'ERR_SYMLINK_REJECTED',
+          status: 403,
+          reason: 'symlink',
+        });
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    await mkdir(resolvedDataRoot, { recursive: true, mode: 0o700 });
+    const dirCheck = await resolveConfinedPath({
+      rootDir: resolvedDataRoot,
+      segments: ['models', asset.subdir],
+      symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+      expect: 'directory',
+      allowMissing: true,
+    });
+    if (!dirCheck.ok) {
+      throw new HardenedLocalFsError(`Voice model destination directory rejected (${dirCheck.reason}): ${destDir}`, {
+        code: dirCheck.code ?? 'ERR_SYMLINK_REJECTED',
+        status: 403,
+        reason: dirCheck.reason,
+      });
+    }
+    await mkdir(destDir, { recursive: true, mode: 0o700 });
+    if (!(await isRealDirectoryNoSymlink(destDir))) {
+      throw new HardenedLocalFsError(`Voice model destination directory must not be a symlink: ${destDir}`, {
+        code: 'ERR_SYMLINK_REJECTED',
+        status: 403,
+        reason: 'symlink',
+      });
+    }
+  }
+
   async function downloadVerifiedAsset(asset, destDir, selectedOrigins, step, signal) {
     signal.throwIfAborted();
-    await mkdir(destDir, { recursive: true, mode: 0o700 });
+    await assertSafeManagedDestDir(asset, destDir);
     const destination = join(destDir, asset.name);
     await assertNoSymlinkFileTarget(destination);
 
@@ -426,7 +508,7 @@ export function createVoiceModelManager({
     const abortController = new AbortController();
     const { signal } = abortController;
 
-    const { customModelDir, customVadPath, modelDir, vadDir, paths } = resolvePaths(options);
+    const { modelDirSpec, vadSpec, customModelDir, customVadPath, modelDir, vadDir, paths } = resolvePaths(options);
 
     const run = async () => {
       updateSnapshot({
@@ -436,13 +518,19 @@ export function createVoiceModelManager({
         completedBytes: 0,
         totalBytes: 0,
         selectedSource: explicitSource,
-        offlineImported: Boolean(customModelDir || customVadPath),
+        offlineImported: Boolean(modelDirSpec.specified || vadSpec.specified),
         error: null,
         downloadFailure: null,
       });
 
-      // Strictly offline validation when user supplies explicit local directories/paths
-      if (customModelDir) {
+      // Validate ALL explicit offline paths upfront (fail closed, never fall back to online download)
+      if (modelDirSpec.specified) {
+        if (!customModelDir) {
+          throw new Error(modelDirSpec.error ?? 'Invalid offline modelDirectory path');
+        }
+        if (!(await isRealDirectoryNoSymlink(customModelDir))) {
+          throw new Error(`Offline model directory does not exist, is not a directory, or is a symlink: ${customModelDir}`);
+        }
         const modelPresent = await isRegularFileNoSymlink(paths.model);
         const tokensPresent = await isRegularFileNoSymlink(paths.tokens);
         if (!modelPresent || !tokensPresent) {
@@ -450,17 +538,23 @@ export function createVoiceModelManager({
             `Offline model directory is missing ${!modelPresent ? assets.model.name : assets.tokens.name}: ${customModelDir}`,
           );
         }
-      } else {
+      }
+      if (vadSpec.specified) {
+        if (!customVadPath) {
+          throw new Error(vadSpec.error ?? 'Invalid offline vadModelPath');
+        }
+        const vadPresent = await isRegularFileNoSymlink(paths.vad);
+        if (!vadPresent) {
+          throw new Error(`Offline Silero VAD model file not found, not a regular file, or is a symlink: ${customVadPath}`);
+        }
+      }
+
+      if (!modelDirSpec.specified) {
         await downloadVerifiedAsset(assets.model, modelDir, selectedOrigins, 'model', signal);
         await downloadVerifiedAsset(assets.tokens, modelDir, selectedOrigins, 'model', signal);
       }
 
-      if (customVadPath) {
-        const vadPresent = await isRegularFileNoSymlink(paths.vad);
-        if (!vadPresent) {
-          throw new Error(`Offline Silero VAD model file not found or invalid: ${customVadPath}`);
-        }
-      } else {
+      if (!vadSpec.specified) {
         await downloadVerifiedAsset(assets.vad, vadDir, selectedOrigins, 'vad', signal);
       }
 

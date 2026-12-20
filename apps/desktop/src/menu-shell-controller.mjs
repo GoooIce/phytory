@@ -99,8 +99,17 @@ export function createDesktopMenuShellController({
   function normalizeCapabilitiesSnapshot(snapshot) {
     const src = snapshot?.effective && typeof snapshot.effective === 'object' ? snapshot.effective : (snapshot ?? {});
     const safeMode = Boolean(snapshot?.safeMode ?? engine?.safeMode);
+    const voiceCapabilityEnabled = !safeMode && src.voiceListeningEnabled === true;
+    const hasExplicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
+      || typeof src.voiceListeningActive === 'boolean';
+    const explicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
+      ? snapshot.voiceListeningActive
+      : src.voiceListeningActive;
     return Object.freeze({
-      voiceListeningEnabled: !safeMode && src.voiceListeningEnabled === true,
+      voiceListeningEnabled: hasExplicitVoiceActive
+        ? (voiceCapabilityEnabled && explicitVoiceActive === true)
+        : voiceCapabilityEnabled,
+      ...(hasExplicitVoiceActive ? { voiceListeningActive: explicitVoiceActive === true } : {}),
       timelineMemoryEnabled: !safeMode && src.timelineMemoryEnabled === true,
       cuaEnabled: !safeMode && src.cuaEnabled === true,
       safeMode,

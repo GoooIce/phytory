@@ -53,6 +53,11 @@ export interface CreateFloatingSubtitleBridgeOptions {
   onStopVoiceCapture?: () => Promise<void> | void;
 }
 
+export interface FloatingSubtitleSessionOption {
+  readonly id: string;
+  readonly title: string;
+}
+
 export interface FloatingSubtitleBridge {
   getSnapshot(): FloatingSubtitleBridgeSnapshot;
   subscribe(listener: () => void): () => void;
@@ -60,6 +65,8 @@ export interface FloatingSubtitleBridge {
   syncNow(): void;
   setVoiceStopHandler(handler: (() => Promise<void> | void) | null): void;
   setBoundSessionTitleResolver(resolver: ((sessionId: string | null) => string) | null): void;
+  setAvailableSessions(sessions: readonly FloatingSubtitleSessionOption[]): void;
+  setSessionSwitchHandler(handler: ((sessionId: string) => void) | null): void;
   reset(): void;
 }
 
@@ -85,6 +92,8 @@ export function createFloatingSubtitleBridge(
   let lastSyncedSignature: string | null = null;
   let stopVoiceHandler: (() => Promise<void> | void) | null = options.onStopVoiceCapture ?? null;
   let sessionTitleResolver: ((sessionId: string | null) => string) | null = null;
+  let availableSessions: readonly FloatingSubtitleSessionOption[] = Object.freeze([]);
+  let sessionSwitchHandler: ((sessionId: string) => void) | null = null;
 
   const emit = () => {
     for (const listener of [...listeners]) {
@@ -126,9 +135,13 @@ export function createFloatingSubtitleBridge(
     const wbState = wb.store.getState();
     const isEn = wbState.locale === 'en';
 
+    const matchedSession = voiceSnap.boundSessionId
+      ? availableSessions.find((item) => item.id === voiceSnap.boundSessionId)
+      : undefined;
     const boundTargetLabel = voiceSnap.mode === 'canvas'
       ? (wbState.projectName || (isEn ? 'Active Canvas' : '当前画布'))
-      : (sessionTitleResolver?.(voiceSnap.boundSessionId)
+      : (matchedSession?.title
+        || sessionTitleResolver?.(voiceSnap.boundSessionId)
         || (voiceSnap.boundSessionId
           ? sessionLabel({ id: voiceSnap.boundSessionId })
           : (isEn ? 'Active session' : '当前会话')));
@@ -179,6 +192,7 @@ export function createFloatingSubtitleBridge(
       submitMode: voiceSnap.submitMode,
       boundTargetLabel,
       boundSessionId: voiceSnap.boundSessionId,
+      availableSessions: voiceSnap.mode === 'session' ? availableSessions : [],
       providerId: voiceSnap.providerId,
       partialText: voiceSnap.partialText,
       finalText: voiceSnap.finalText,
@@ -251,6 +265,11 @@ export function createFloatingSubtitleBridge(
       case 'mute-voice':
         stopActiveVoice();
         return;
+      case 'switch-session':
+        orchestrator.bindSession(action.sessionId);
+        sessionSwitchHandler?.(action.sessionId);
+        syncNow();
+        return;
       case 'override-target-node':
         overrideCanvasVoiceCountdownTarget(orchestrator, wb, action.nodeId);
         return;
@@ -280,8 +299,16 @@ export function createFloatingSubtitleBridge(
     cleanups.push(orchestrator.subscribe(syncNow));
     cleanups.push(inkStore.subscribe(syncNow));
     cleanups.push(cuaStore.subscribe(syncNow));
-    cleanups.push(subscribeSessionTurns(syncNow));
-    cleanups.push(wb.store.subscribe(syncNow));
+    cleanups.push(subscribeSessionTurns(() => {
+      const voiceSnap = orchestrator.getSnapshot();
+      if (!voiceSnap.listening && voiceSnap.phase === 'idle' && !snapshot.floatingVisible) return;
+      syncNow();
+    }));
+    cleanups.push(wb.store.subscribe(() => {
+      const voiceSnap = orchestrator.getSnapshot();
+      if (!voiceSnap.listening && voiceSnap.phase === 'idle' && !snapshot.floatingVisible) return;
+      syncNow();
+    }));
 
     const desktop = env.getDesktopBridge();
     if (desktop?.overlays && typeof desktop.overlays.onSubtitleBarEvent === 'function') {
@@ -350,11 +377,33 @@ export function createFloatingSubtitleBridge(
     },
     setBoundSessionTitleResolver(resolver) {
       sessionTitleResolver = resolver;
-      syncNow();
+      if (orchestrator.getSnapshot().listening || snapshot.floatingVisible) {
+        syncNow();
+      }
+    },
+    setAvailableSessions(sessions) {
+      const seen = new Set<string>();
+      const cleaned: FloatingSubtitleSessionOption[] = [];
+      for (const item of sessions ?? []) {
+        const id = typeof item?.id === 'string' ? item.id.trim() : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const title = typeof item?.title === 'string' && item.title.trim() ? item.title.trim() : id;
+        cleaned.push(Object.freeze({ id, title }));
+      }
+      availableSessions = Object.freeze(cleaned);
+      if (orchestrator.getSnapshot().listening || snapshot.floatingVisible) {
+        syncNow();
+      }
+    },
+    setSessionSwitchHandler(handler) {
+      sessionSwitchHandler = handler;
     },
     reset() {
       stopVoiceHandler = options.onStopVoiceCapture ?? null;
       sessionTitleResolver = null;
+      availableSessions = Object.freeze([]);
+      sessionSwitchHandler = null;
       lastSyncedSignature = null;
       setFloatingVisible(false, 'reset');
     },

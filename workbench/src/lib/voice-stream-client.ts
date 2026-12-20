@@ -263,7 +263,12 @@ export function createVoiceHostClient(options: {
         es.onmessage = (msg) => {
           try {
             const parsed = JSON.parse(msg.data) as VoiceStreamServerEvent;
-            if (parsed && typeof parsed === 'object') onEvent(parsed);
+            if (parsed && typeof parsed === 'object') {
+              onEvent(parsed);
+              if (parsed.type === 'closed') {
+                es.close();
+              }
+            }
           } catch {
             /* ignore malformed SSE frame */
           }
@@ -279,6 +284,7 @@ export function createVoiceHostClient(options: {
       // Polling fallback when EventSource is unavailable (e.g. non-DOM environments)
       let stopped = false;
       let cursor = 0;
+      let pollTimer: ReturnType<typeof setTimeout> | null = null;
       const poll = async () => {
         if (stopped) return;
         try {
@@ -290,7 +296,12 @@ export function createVoiceHostClient(options: {
             const payload = (await res.json()) as { events?: VoiceStreamServerEvent[]; nextSeq?: number };
             if (Array.isArray(payload.events)) {
               for (const ev of payload.events) {
+                if (stopped) break;
                 onEvent(ev);
+                if (ev?.type === 'closed') {
+                  stopped = true;
+                  break;
+                }
               }
             }
             if (typeof payload.nextSeq === 'number') cursor = payload.nextSeq;
@@ -299,12 +310,20 @@ export function createVoiceHostClient(options: {
           /* ignore transient poll failures */
         }
         if (!stopped) {
-          setTimeout(() => { void poll(); }, 250);
+          pollTimer = setTimeout(() => {
+            pollTimer = null;
+            void poll();
+          }, 250);
+          (pollTimer as { unref?: () => void }).unref?.();
         }
       };
       void poll();
       return () => {
         stopped = true;
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
       };
     },
   };
@@ -408,6 +427,7 @@ export function createLiveVoiceCaptureSession(options: {
   workspaceId: string | null;
   provider?: DesktopVoiceAsrProvider;
   language?: string;
+  maxQueuedChunks?: number;
   audioCaptureFactory?: VoiceAudioCaptureFactory;
 }): LiveVoiceCaptureSession {
   const env = options.env ?? getDefaultHostEnvironmentPort();
@@ -415,17 +435,57 @@ export function createLiveVoiceCaptureSession(options: {
     fetchImpl: env.runtime.fetch ?? globalThis.fetch,
   });
   const captureFactory = options.audioCaptureFactory ?? startBrowserAudioCapture;
+  const maxQueuedChunks = Math.max(1, Math.trunc(options.maxQueuedChunks ?? 16));
 
   let active = false;
   let streamId: string | null = null;
   let unsubscribeEvents: (() => void) | null = null;
   let captureHandle: VoiceAudioCaptureHandle | null = null;
-  let sendQueue: Promise<void> = Promise.resolve();
+  let startEpoch = 0;
+  let startInFlight: Promise<LiveVoiceStartResult> | null = null;
+  const pendingChunks: Int16Array[] = [];
+  let drainingChunks = false;
+
+  const clearPendingChunks = () => {
+    while (pendingChunks.length > 0) {
+      const chunk = pendingChunks.shift();
+      chunk?.fill(0);
+    }
+  };
+
+  const drainPendingChunks = () => {
+    if (drainingChunks) return;
+    drainingChunks = true;
+    void (async () => {
+      try {
+        while (active && streamId && pendingChunks.length > 0) {
+          const next = pendingChunks.shift();
+          if (!next) continue;
+          const targetStreamId = streamId;
+          try {
+            await hostClient.sendPcm16Chunk(targetStreamId, next);
+          } catch {
+            /* isolate transient chunk upload error */
+          } finally {
+            next.fill(0);
+          }
+        }
+      } finally {
+        drainingChunks = false;
+        if (!active) {
+          clearPendingChunks();
+        } else if (pendingChunks.length > 0 && streamId) {
+          drainPendingChunks();
+        }
+      }
+    })();
+  };
 
   const cleanup = async () => {
     const sid = streamId;
     active = false;
     streamId = null;
+    clearPendingChunks();
 
     if (captureHandle) {
       try { captureHandle.stop(); } catch { /* ignore */ }
@@ -446,125 +506,157 @@ export function createLiveVoiceCaptureSession(options: {
       if (active) {
         return { ok: true, streamId: streamId ?? undefined };
       }
+      if (startInFlight) {
+        return startInFlight;
+      }
 
-      // Check macOS/OS microphone permission BEFORE requesting getUserMedia
-      const permBridge = env.getDesktopBridge()?.permissions;
-      if (permBridge && typeof permBridge.getMediaStatus === 'function') {
+      const myEpoch = ++startEpoch;
+      const runStart = (async (): Promise<LiveVoiceStartResult> => {
+        // Check macOS/OS microphone permission BEFORE requesting getUserMedia
+        const permBridge = env.getDesktopBridge()?.permissions;
+        if (permBridge && typeof permBridge.getMediaStatus === 'function') {
+          try {
+            const mediaStatus = await permBridge.getMediaStatus();
+            if (myEpoch !== startEpoch) {
+              return { ok: false, code: 'START_FAILED', message: 'Voice capture start aborted' };
+            }
+            if (mediaStatus?.microphone === 'denied' || mediaStatus?.microphone === 'restricted') {
+              return {
+                ok: false,
+                code: 'MICROPHONE_PERMISSION_DENIED',
+                message: 'Microphone permission is denied in OS settings',
+              };
+            }
+          } catch {
+            /* continue if status probe unsupported */
+          }
+        }
+
+        if (myEpoch !== startEpoch) {
+          return { ok: false, code: 'START_FAILED', message: 'Voice capture start aborted' };
+        }
+
         try {
-          const mediaStatus = await permBridge.getMediaStatus();
-          if (mediaStatus?.microphone === 'denied' || mediaStatus?.microphone === 'restricted') {
+          const started = await hostClient.startStreamSession({
+            provider: options.provider,
+            language: options.language,
+          });
+          if (myEpoch !== startEpoch) {
+            await hostClient.stopStream(started.streamId).catch(() => {});
+            return { ok: false, code: 'START_FAILED', message: 'Voice capture start aborted' };
+          }
+          streamId = started.streamId;
+          active = true;
+
+          options.orchestrator.startListening({
+            mode: options.mode,
+            sessionId: options.sessionId,
+            workspaceId: options.workspaceId,
+            providerId: started.providerId,
+          });
+
+          unsubscribeEvents = hostClient.subscribeStreamEvents(started.streamId, (ev) => {
+            if (!active) return;
+            if (ev.type === 'closed') {
+              void cleanup();
+              return;
+            }
+            if (ev.type === 'vad_state') {
+              if (ev.noiseIgnored) {
+                options.orchestrator.handleVadEvent({
+                  type: 'noise_ignored',
+                  durationMs: ev.durationMs,
+                  utteranceId: ev.utteranceId,
+                });
+              } else if (ev.speaking && ev.sustained) {
+                options.orchestrator.handleVadEvent({
+                  type: 'speech_sustained',
+                  durationMs: ev.durationMs,
+                  utteranceId: ev.utteranceId,
+                });
+              } else if (ev.speaking) {
+                options.orchestrator.handleVadEvent({
+                  type: 'speech_onset',
+                  durationMs: ev.durationMs,
+                  utteranceId: ev.utteranceId,
+                });
+              } else {
+                options.orchestrator.handleVadEvent({
+                  type: 'silence',
+                  durationMs: ev.durationMs,
+                  utteranceId: ev.utteranceId,
+                });
+              }
+            } else if (ev.type === 'partial' && typeof ev.text === 'string') {
+              options.orchestrator.handlePartialTranscript(ev.text);
+            } else if (ev.type === 'final' && typeof ev.text === 'string') {
+              void options.orchestrator.handleFinalTranscript(ev.text);
+            } else if (ev.type === 'provider_fallback' && typeof ev.to === 'string') {
+              options.orchestrator.setProviderId(ev.to);
+            } else if (ev.type === 'error' && typeof ev.message === 'string') {
+              options.orchestrator.setError(ev.message);
+            }
+          });
+
+          const handle = await captureFactory({
+            onPcm16Chunk: (pcm) => {
+              if (!active || !streamId) return;
+              const copy = new Int16Array(pcm);
+              while (pendingChunks.length >= maxQueuedChunks) {
+                const dropped = pendingChunks.shift();
+                dropped?.fill(0);
+              }
+              pendingChunks.push(copy);
+              drainPendingChunks();
+            },
+          });
+
+          if (myEpoch !== startEpoch || !active) {
+            try { handle.stop(); } catch { /* ignore */ }
+            await cleanup();
+            return { ok: false, code: 'START_FAILED', message: 'Voice capture start aborted' };
+          }
+          captureHandle = handle;
+
+          return {
+            ok: true,
+            streamId: started.streamId,
+            providerId: started.providerId,
+          };
+        } catch (error) {
+          await cleanup();
+          const err = error as Error & { code?: string; name?: string };
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
             return {
               ok: false,
               code: 'MICROPHONE_PERMISSION_DENIED',
-              message: 'Microphone permission is denied in OS settings',
+              message: err.message,
             };
           }
-        } catch {
-          /* continue if status probe unsupported */
-        }
-      }
-
-      try {
-        const started = await hostClient.startStreamSession({
-          provider: options.provider,
-          language: options.language,
-        });
-        streamId = started.streamId;
-        active = true;
-
-        options.orchestrator.startListening({
-          mode: options.mode,
-          sessionId: options.sessionId,
-          workspaceId: options.workspaceId,
-          providerId: started.providerId,
-        });
-
-        unsubscribeEvents = hostClient.subscribeStreamEvents(started.streamId, (ev) => {
-          if (!active) return;
-          if (ev.type === 'vad_state') {
-            if (ev.noiseIgnored) {
-              options.orchestrator.handleVadEvent({
-                type: 'noise_ignored',
-                durationMs: ev.durationMs,
-                utteranceId: ev.utteranceId,
-              });
-            } else if (ev.speaking && ev.sustained) {
-              options.orchestrator.handleVadEvent({
-                type: 'speech_sustained',
-                durationMs: ev.durationMs,
-                utteranceId: ev.utteranceId,
-              });
-            } else if (ev.speaking) {
-              options.orchestrator.handleVadEvent({
-                type: 'speech_onset',
-                durationMs: ev.durationMs,
-                utteranceId: ev.utteranceId,
-              });
-            } else {
-              options.orchestrator.handleVadEvent({
-                type: 'silence',
-                durationMs: ev.durationMs,
-                utteranceId: ev.utteranceId,
-              });
-            }
-          } else if (ev.type === 'partial' && typeof ev.text === 'string') {
-            options.orchestrator.handlePartialTranscript(ev.text);
-          } else if (ev.type === 'final' && typeof ev.text === 'string') {
-            void options.orchestrator.handleFinalTranscript(ev.text);
-          } else if (ev.type === 'provider_fallback' && typeof ev.to === 'string') {
-            options.orchestrator.setProviderId(ev.to);
-          } else if (ev.type === 'error' && typeof ev.message === 'string') {
-            options.orchestrator.setError(ev.message);
+          if (err?.code === 'MODEL_NOT_PREPARED') {
+            return {
+              ok: false,
+              code: 'MODEL_NOT_PREPARED',
+              message: err.message,
+            };
           }
-        });
-
-        captureHandle = await captureFactory({
-          onPcm16Chunk: (pcm) => {
-            if (!active || !streamId) return;
-            const copy = new Int16Array(pcm);
-            const targetStreamId = streamId;
-            sendQueue = sendQueue
-              .then(async () => {
-                if (!active) return;
-                await hostClient.sendPcm16Chunk(targetStreamId, copy);
-              })
-              .catch(() => {})
-              .finally(() => {
-                copy.fill(0);
-              });
-          },
-        });
-
-        return {
-          ok: true,
-          streamId: started.streamId,
-          providerId: started.providerId,
-        };
-      } catch (error) {
-        await cleanup();
-        const err = error as Error & { code?: string; name?: string };
-        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
           return {
             ok: false,
-            code: 'MICROPHONE_PERMISSION_DENIED',
-            message: err.message,
+            code: 'START_FAILED',
+            message: err instanceof Error ? err.message : String(error),
           };
         }
-        if (err?.code === 'MODEL_NOT_PREPARED') {
-          return {
-            ok: false,
-            code: 'MODEL_NOT_PREPARED',
-            message: err.message,
-          };
+      })();
+
+      startInFlight = runStart.finally(() => {
+        if (startInFlight === runStart) {
+          startInFlight = null;
         }
-        return {
-          ok: false,
-          code: 'START_FAILED',
-          message: err instanceof Error ? err.message : String(error),
-        };
-      }
+      });
+      return runStart;
     },
     async stop() {
+      startEpoch += 1;
       await cleanup();
     },
     isActive() {

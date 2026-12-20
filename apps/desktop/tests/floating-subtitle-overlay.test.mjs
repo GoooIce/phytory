@@ -442,11 +442,16 @@ test('createFloatingSubtitleController enforces strict ADR-0040 §5 visibility, 
     assert.equal(subWin.visible, true, 'floating bar reappears after Screen Ink completes');
     assert.equal(subWin.focused, false);
 
-    // Relay cancel-countdown & override-target-node to main renderer
+    // Relay cancel-countdown, override-target-node, and switch-session to main renderer
     assert.equal((await actionHandler(trustedEvt, { kind: 'override-target-node', nodeId: 'n-outlier' })).ok, true);
     assert.deepEqual(mainEvents.at(-1), {
       type: 'action',
       action: { kind: 'override-target-node', nodeId: 'n-outlier' },
+    });
+    assert.equal((await actionHandler(trustedEvt, { kind: 'switch-session', sessionId: 'sess-alt-2' })).ok, true);
+    assert.deepEqual(mainEvents.at(-1), {
+      type: 'action',
+      action: { kind: 'switch-session', sessionId: 'sess-alt-2' },
     });
 
     // Focus main window CTA (for explicit Runtime Host Approval confirmation)
@@ -523,13 +528,18 @@ test('buildSubtitleBarViewModel projects bilingual Session/Canvas modes, high-im
   assert.match(vmZh.inkBadgeText, /1/);
   assert.equal(computeCountdownProgress(canvasState, 1600).ratio, 0.5);
 
-  // Session Mode with Pending Runtime Host Approval (including cua-app-access) + soft pause + no-rollback notice
+  // Session Mode with Pending Runtime Host Approval (including cua-app-access) + soft pause + no-rollback notice + session switcher
   const sessionBlockedEn = normalizeSubtitleBarSyncPayload({
     listening: true,
     mode: 'session',
     phase: 'listening_partial',
     submitMode: 'draft-only',
     boundTargetLabel: 'Primary Cohort Chat',
+    boundSessionId: 'sess-1',
+    availableSessions: [
+      { id: 'sess-1', title: 'Primary Cohort Chat' },
+      { id: 'sess-2', title: 'Secondary Ablation Chat' },
+    ],
     partialText: 'Please approve and continue',
     softPaused: true,
     hasInterruptNotice: true,
@@ -546,6 +556,9 @@ test('buildSubtitleBarViewModel projects bilingual Session/Canvas modes, high-im
 
   const vmEn = buildSubtitleBarViewModel(sessionBlockedEn, { now: 2000 });
   assert.equal(vmEn.showSubmitModeToggle, true);
+  assert.equal(vmEn.showSessionSwitcher, true);
+  assert.equal(vmEn.availableSessions.length, 2);
+  assert.equal(vmEn.boundSessionId, 'sess-1');
   assert.equal(vmEn.isDraftOnly, true);
   assert.equal(vmEn.showApprovalAlert, true);
   assert.match(vmEn.approvalAlertText, /main window/i);
@@ -566,6 +579,7 @@ test('buildSubtitleBarViewModel projects bilingual Session/Canvas modes, high-im
   assert.match(html, /data-action="focus-main-window"/);
   assert.match(html, /data-action="cancel-countdown"/);
   assert.match(html, /data-action="send-now"/);
+  assert.match(html, /id="sb-session-select"/);
   assert.equal(/data-action="approve/i.test(html), false, 'HTML must NEVER contain any approval button');
   assert.match(css, /html\[data-theme="archival-light"\]/);
   assert.match(css, /html\[data-theme="precision-dark"\]/);

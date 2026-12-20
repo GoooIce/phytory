@@ -286,7 +286,7 @@ test('ADR-0040/0041 convergence: voice /stop-all emergency endpoint terminates a
   const policyChecks = []
   const customSeams = createLocalDataPolicySeams({
     readPolicy: (readCtx) => {
-      policyChecks.push(readCtx.source)
+      policyChecks.push(readCtx.sourceKind)
       if (readCtx.resourceId === 'snap-denied') {
         return { decision: 'deny', reason: 'policy_test_denied', policyId: 'test-policy' }
       }

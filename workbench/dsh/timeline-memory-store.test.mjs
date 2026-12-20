@@ -432,4 +432,145 @@ test('ADR-0041 policy seams (CaptureFilterHook, StorageCodec, ReadPolicyHook) wo
   assert.equal(frameCrash.denied, true)
   assert.equal(frameCrash.policyDecision, 'deny')
   assert.ok(readPolicyEvents.length >= 6)
+  assert.ok(readPolicyEvents.every((ev) => ev.sourceKind === 'desktop-timeline-memory'))
+})
+
+test('timeline-memory-store supports async StorageCodec, honors dropKeyframe, fails closed on codec_id mismatch, escapes LIKE wildcards, and locks close()', async (t) => {
+  const root = await createTempRoot(t)
+  const tmDir = join(root, 'tm-async-codec')
+
+  const makeAsyncXorCodec = (codecId, xorKey) => ({
+    codecId,
+    async encodeText(plain) {
+      await Promise.resolve()
+      const bytes = Buffer.from(String(plain), 'utf8')
+      const out = Buffer.alloc(bytes.length)
+      for (let i = 0; i < bytes.length; i += 1) out[i] = bytes[i] ^ xorKey
+      return `AENC:${out.toString('base64')}`
+    },
+    async decodeText(stored) {
+      await Promise.resolve()
+      assert.ok(typeof stored === 'string' && stored.startsWith('AENC:'))
+      const bytes = Buffer.from(stored.slice(5), 'base64')
+      const out = Buffer.alloc(bytes.length)
+      for (let i = 0; i < bytes.length; i += 1) out[i] = bytes[i] ^ xorKey
+      return out.toString('utf8')
+    },
+    async encodeBytes(plain) {
+      await Promise.resolve()
+      const out = new Uint8Array(plain.length)
+      for (let i = 0; i < plain.length; i += 1) out[i] = plain[i] ^ xorKey
+      return out
+    },
+    async decodeBytes(stored) {
+      await Promise.resolve()
+      const out = new Uint8Array(stored.length)
+      for (let i = 0; i < stored.length; i += 1) out[i] = stored[i] ^ xorKey
+      return out
+    },
+  })
+
+  const seenFilterCandidates = []
+  const asyncCodecA = makeAsyncXorCodec('async-xor-v1', 0x33)
+  const storeA = await createTimelineMemoryStore({
+    timelineMemoryDir: tmDir,
+    nowFn: () => Date.parse('2026-12-19T15:00:00.000Z'),
+    storageCodec: asyncCodecA,
+    captureFilter: {
+      async filter(candidate) {
+        seenFilterCandidates.push(candidate)
+        if (candidate.text.includes('DROP_MY_FRAME')) {
+          return {
+            decision: 'redact',
+            text: candidate.text.replace('DROP_MY_FRAME', '[FRAME_REMOVED]'),
+            dropKeyframe: true,
+          }
+        }
+        return { decision: 'keep', text: candidate.text }
+      },
+    },
+  })
+
+  // 1. Async codec round-trip with keyframe
+  const rawFrame = makePayloadBytes(280, 19)
+  const kept = await storeA.ingestCapture({
+    appId: 'org.zotero.zotero',
+    appName: 'Zotero',
+    windowTitle: 'Async Codec Paper',
+    text: 'Observed signal_async_42 across cohort',
+    textSource: 'ax',
+    keyframe: { bytes: rawFrame, mediaType: 'image/png', width: 640, height: 360 },
+  })
+  assert.equal(kept.stored, true)
+  assert.ok(kept.keyframeId)
+  assert.equal(seenFilterCandidates[0].sourceKind, 'desktop-timeline-memory')
+
+  const asyncSearch = await storeA.search({ query: 'signal_async_42' })
+  assert.equal(asyncSearch.ok, true)
+  assert.deepEqual(asyncSearch.entryIds, [kept.entryId])
+  const asyncFrame = await storeA.getKeyframe(kept.keyframeId)
+  assert.equal(asyncFrame.ok, true)
+  assert.deepEqual(Buffer.from(asyncFrame.data), Buffer.from(rawFrame))
+
+  // 2. dropKeyframe: true drops keyframe while preserving redacted text
+  const redactedNoKf = await storeA.ingestCapture({
+    appId: 'org.zotero.zotero',
+    appName: 'Zotero',
+    windowTitle: 'Sensitive Plot',
+    text: 'Plot contains DROP_MY_FRAME marker',
+    textSource: 'ax',
+    keyframe: { bytes: makePayloadBytes(256, 21), mediaType: 'image/png', width: 640, height: 360 },
+  })
+  assert.equal(redactedNoKf.stored, true)
+  assert.equal(redactedNoKf.keyframeId, undefined)
+  const statsA = await storeA.getStats()
+  assert.equal(statsA.keyframeCount, 1)
+
+  // Close safely while serialized on lock
+  await storeA.close()
+
+  // 3. Reopen same DB with mismatched codec -> MUST fail closed on search & getKeyframe
+  const storeB = await createTimelineMemoryStore({
+    timelineMemoryDir: tmDir,
+    nowFn: () => Date.parse('2026-12-19T15:05:00.000Z'),
+    storageCodec: makeAsyncXorCodec('async-xor-v2', 0x77),
+  })
+  registerLifoAfter(t, () => storeB.close())
+
+  const mismatchSearch = await storeB.search({ query: 'signal_async_42' })
+  assert.equal(mismatchSearch.ok, false)
+  assert.match(mismatchSearch.error, /codec/i)
+  const mismatchAll = await storeB.search({})
+  assert.equal(mismatchAll.ok, false)
+  assert.match(mismatchAll.error, /codec/i)
+  const mismatchKf = await storeB.getKeyframe(kept.keyframeId)
+  assert.equal(mismatchKf.ok, false)
+  assert.match(mismatchKf.error, /codec/i)
+
+  // 4. SQLite LIKE wildcard characters (% and _) must be escaped literally
+  const likeStore = await createTimelineMemoryStore({
+    timelineMemoryDir: join(root, 'tm-like'),
+    nowFn: () => Date.parse('2026-12-19T16:00:00.000Z'),
+  })
+  registerLifoAfter(t, () => likeStore.close())
+  const literalPct = await likeStore.ingestCapture({
+    appId: 'org.zotero.zotero',
+    appName: 'Zotero',
+    windowTitle: 'Stats',
+    text: '准确率达到 100% 且参数为 a_b',
+    textSource: 'ax',
+  })
+  await likeStore.ingestCapture({
+    appId: 'org.zotero.zotero',
+    appName: 'Zotero',
+    windowTitle: 'Other',
+    text: '编号 100X 且参数为 aXb',
+    textSource: 'ax',
+  })
+  const pctRes = await likeStore.search({ query: '100%' })
+  assert.equal(pctRes.ok, true)
+  assert.deepEqual(pctRes.entryIds, [literalPct.entryId])
+  const usRes = await likeStore.search({ query: 'a_b' })
+  assert.equal(usRes.ok, true)
+  assert.deepEqual(usRes.entryIds, [literalPct.entryId])
 })

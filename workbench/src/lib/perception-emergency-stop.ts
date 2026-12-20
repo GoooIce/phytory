@@ -26,6 +26,8 @@ export interface EmergencyPauseAllDeps {
   env?: HostEnvironmentPort;
   cuaStore?: CuaActivityStore;
   cancelSession?: (sessionId: string) => Promise<void>;
+  stopVoiceCapture?: () => Promise<boolean | void> | boolean | void;
+  fetchImpl?: typeof fetch;
   reason?: string;
 }
 
@@ -94,6 +96,10 @@ export async function executeEmergencyPauseAllPerception(
 
   const errors: string[] = [];
   const bridge = env.getDesktopBridge();
+  const hasDesktopCapabilities = Boolean(bridge?.capabilities && typeof bridge.capabilities.pauseAll === 'function');
+  const fetchFn: typeof fetch | undefined = deps.fetchImpl
+    ?? env.runtime.fetch
+    ?? (typeof window !== 'undefined' && typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
 
   // Capture active CUA session IDs before revoking
   const cuaBefore = cuaStore.getSnapshot();
@@ -103,16 +109,40 @@ export async function executeEmergencyPauseAllPerception(
   ])];
 
   let capabilitiesPaused = false;
+  let voiceStopped = false;
+  let timelinePaused = false;
   let screenInkCleared = false;
   let subtitleHidden = false;
   let cuaRevokedAppIds: string[] = [];
   const cuaCancelledSessionIds: string[] = [];
 
-  const [capRes, inkRes, subRes, revokeRes, ...cancelResults] = await Promise.allSettled([
+  const postHostFallback = async (path: string, body: Record<string, unknown>): Promise<boolean> => {
+    if (!fetchFn) return false;
+    const res = await fetchFn(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw new Error(`POST ${path} failed (HTTP ${res.status})`);
+    }
+    return true;
+  };
+
+  const tasks: Array<Promise<unknown>> = [
     (async () => {
-      if (bridge?.capabilities && typeof bridge.capabilities.pauseAll === 'function') {
-        await bridge.capabilities.pauseAll();
+      if (hasDesktopCapabilities) {
+        await bridge!.capabilities!.pauseAll!();
         capabilitiesPaused = true;
+        voiceStopped = true;
+        timelinePaused = true;
+      }
+    })(),
+    (async () => {
+      if (typeof deps.stopVoiceCapture === 'function') {
+        const res = await deps.stopVoiceCapture();
+        if (res !== false) voiceStopped = true;
       }
     })(),
     (async () => {
@@ -135,9 +165,34 @@ export async function executeEmergencyPauseAllPerception(
       await cancelSession(sessionId);
       cuaCancelledSessionIds.push(sessionId);
     }),
-  ]);
+  ];
 
-  for (const settled of [capRes, inkRes, subRes, revokeRes, ...cancelResults]) {
+  // When no desktop capabilities bridge exists (e.g. host-only/browser runtime),
+  // fall back to host HTTP emergency stop endpoints so stop is actually enforced.
+  if (!hasDesktopCapabilities && fetchFn) {
+    tasks.push(
+      (async () => {
+        if (await postHostFallback('/thoughtdag/api/voice/stop-all', { reason })) {
+          voiceStopped = true;
+        }
+      })(),
+      (async () => {
+        if (await postHostFallback('/thoughtdag/api/timeline-memory/config', { enabled: false, paused: true })) {
+          timelinePaused = true;
+        }
+      })(),
+      (async () => {
+        if (!bridge?.overlays?.dispatchScreenInk) {
+          if (await postHostFallback('/thoughtdag/api/screen-ink/clear', { reason })) {
+            screenInkCleared = true;
+          }
+        }
+      })(),
+    );
+  }
+
+  const settledList = await Promise.allSettled(tasks);
+  for (const settled of settledList) {
     if (settled.status === 'rejected') {
       errors.push(settled.reason instanceof Error ? settled.reason.message : String(settled.reason));
     }
@@ -145,8 +200,8 @@ export async function executeEmergencyPauseAllPerception(
 
   return Object.freeze({
     capabilitiesPaused,
-    voiceStopped: true,
-    timelinePaused: true,
+    voiceStopped,
+    timelinePaused,
     cuaRevokedAppIds: Object.freeze(cuaRevokedAppIds),
     cuaCancelledSessionIds: Object.freeze(cuaCancelledSessionIds),
     screenInkCleared,

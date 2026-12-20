@@ -56,6 +56,10 @@ export interface ScreenInkStore {
     env?: HostEnvironmentPort,
   ): Promise<boolean>;
   clearOverlay(reason?: string, env?: HostEnvironmentPort): Promise<boolean>;
+  commitActiveCaptureAndWait(
+    options?: { timeoutMs?: number; reason?: string },
+    env?: HostEnvironmentPort,
+  ): Promise<boolean>;
   syncPresentation(
     options: { theme?: WorkbenchTheme; locale?: WorkbenchLocale },
     env?: HostEnvironmentPort,
@@ -278,6 +282,81 @@ export function createScreenInkStore(): ScreenInkStore {
     return Boolean(await overlays.dispatchScreenInk({ action: 'clear', reason }));
   };
 
+  const commitActiveCaptureAndWait = async (
+    options: { timeoutMs?: number; reason?: string } = {},
+    env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+  ): Promise<boolean> => {
+    if (snapshot.activeMode !== 'capture') {
+      return false;
+    }
+    const overlays = env.getDesktopBridge()?.overlays;
+    if (!overlays || typeof overlays.dispatchScreenInk !== 'function') {
+      return false;
+    }
+    const timeoutMs = Math.max(50, Math.min(5_000, Math.trunc(options.timeoutMs ?? 1_500)));
+    const beforeCount = snapshot.pendingSnapshots.length;
+    const beforeLastId = snapshot.pendingSnapshots.at(-1)?.snapshotId ?? null;
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let offListener: (() => void) | null = null;
+
+      const finish = (committed: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (offListener) {
+          offListener();
+          offListener = null;
+        }
+        resolve(committed);
+      };
+
+      const checkState = () => {
+        const cur = snapshot;
+        const curLastId = cur.pendingSnapshots.at(-1)?.snapshotId ?? null;
+        if (cur.pendingSnapshots.length > beforeCount || (curLastId !== null && curLastId !== beforeLastId)) {
+          finish(true);
+          return;
+        }
+        if (cur.activeMode !== 'capture') {
+          finish(false);
+        }
+      };
+
+      offListener = () => {
+        listeners.delete(checkState);
+      };
+      listeners.add(checkState);
+
+      timer = setTimeout(() => {
+        finish(false);
+      }, timeoutMs);
+      (timer as { unref?: () => void }).unref?.();
+
+      void Promise.resolve(
+        overlays.dispatchScreenInk({
+          action: 'commit-active-capture',
+          reason: options.reason ?? 'voice-final',
+        }),
+      )
+        .then((dispatched) => {
+          if (!dispatched) {
+            finish(false);
+          } else {
+            checkState();
+          }
+        })
+        .catch(() => {
+          finish(false);
+        });
+    });
+  };
+
   const syncPresentation = async (
     options: { theme?: WorkbenchTheme; locale?: WorkbenchLocale },
     env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
@@ -304,6 +383,7 @@ export function createScreenInkStore(): ScreenInkStore {
     startDesktopBridgeSubscription,
     startCapture,
     clearOverlay,
+    commitActiveCaptureAndWait,
     syncPresentation,
     addPendingSnapshot,
     removePendingSnapshot,
@@ -320,6 +400,13 @@ export function createScreenInkStore(): ScreenInkStore {
       emit();
     },
   };
+}
+
+export function shouldRestorePendingScreenInk(result: {
+  readonly status: string;
+  readonly submitResult?: { readonly status?: string } | null;
+}): boolean {
+  return result.status !== 'dispatched' || result.submitResult?.status === 'version-error';
 }
 
 export const screenInkStore: ScreenInkStore = createScreenInkStore();

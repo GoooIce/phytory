@@ -167,6 +167,8 @@ export interface CreateVoiceOrchestratorOptions {
   countdownMs?: number;
   minSpeechMs?: number;
   softPauseRecoveryMs?: number;
+  locale?: 'zh' | 'en';
+  getLocale?: () => 'zh' | 'en';
   resolveTurnContext?: VoiceTurnContextResolver;
   canvasRouterHook?: VoiceCanvasRouterHook;
   canvasApprovalInspector?: VoiceCanvasApprovalInspector;
@@ -174,6 +176,7 @@ export interface CreateVoiceOrchestratorOptions {
   onExecuteAction?: (action: VoicePendingAction) => Promise<void> | void;
   onDraftApplied?: (input: { workspaceId: string | null; sessionId: string | null; text: string }) => void;
   onOverlaySync?: (snapshot: VoiceOrchestratorSnapshot) => void;
+  beforeVoiceSubmit?: (input: { mode: VoiceListeningMode; text: string }) => Promise<void> | void;
 }
 
 export interface VoiceOrchestrator {
@@ -186,8 +189,14 @@ export interface VoiceOrchestrator {
     providerId?: string;
   }): void;
   stopListening(): void;
+  setContext(input: {
+    mode: VoiceListeningMode;
+    sessionId: string | null;
+    workspaceId: string | null;
+  }): void;
   bindSession(sessionId: string | null, workspaceId?: string | null): void;
   setSubmitMode(mode: DesktopVoiceSubmitMode): void;
+  setLocale(locale: 'zh' | 'en'): void;
   setProviderId(providerId: string): void;
   setError(error: string | null): void;
   recordInterruptNotice(sessionId?: string | null): void;
@@ -195,6 +204,9 @@ export interface VoiceOrchestrator {
   setTurnContextResolver(resolver: VoiceTurnContextResolver | null): void;
   setDraftAppliedHandler(
     handler: ((input: { workspaceId: string | null; sessionId: string | null; text: string }) => void) | null,
+  ): void;
+  setBeforeVoiceSubmitHandler(
+    handler: ((input: { mode: VoiceListeningMode; text: string }) => Promise<void> | void) | null,
   ): void;
   setCanvasHooks(hooks: {
     router?: VoiceCanvasRouterHook | null;
@@ -226,7 +238,7 @@ const DEFAULT_DRAFT_PORT: VoiceDraftPort = {
 };
 
 export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions = {}): VoiceOrchestrator {
-  const sessionTurnPort: VoiceSessionTurnPort = options.sessionTurnPort ?? sessionTurnRegistry;
+  const getSessionTurnPort = (): VoiceSessionTurnPort => options.sessionTurnPort ?? sessionTurnRegistry;
   const draftPort: VoiceDraftPort = options.draftPort ?? DEFAULT_DRAFT_PORT;
   const clock: VoiceClockPort = options.clock ?? DEFAULT_CLOCK;
   const ttsPort: TtsPlaybackPort = options.ttsPort ?? createNoopTtsPlaybackPort();
@@ -241,6 +253,17 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
   let onExecuteAction: ((action: VoicePendingAction) => Promise<void> | void) | null = options.onExecuteAction ?? null;
   let onDraftApplied: ((input: { workspaceId: string | null; sessionId: string | null; text: string }) => void) | null =
     options.onDraftApplied ?? null;
+  let beforeVoiceSubmit: ((input: { mode: VoiceListeningMode; text: string }) => Promise<void> | void) | null =
+    options.beforeVoiceSubmit ?? null;
+  let currentLocale: 'zh' | 'en' = options.locale === 'en' ? 'en' : 'zh';
+  const resolveLocale = (): 'zh' | 'en' => {
+    const resolved = options.getLocale?.();
+    return resolved === 'en' ? 'en' : (resolved === 'zh' ? 'zh' : currentLocale);
+  };
+  const defaultSessionSubmitLabel = () =>
+    resolveLocale() === 'en' ? 'Send to current session' : '发送到当前会话';
+  const defaultCanvasThoughtLabel = () =>
+    resolveLocale() === 'en' ? 'New thought node' : '新建思维节点';
 
   const listeners = new Set<() => void>();
   let actionSeq = 0;
@@ -387,7 +410,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
 
     // Final safety re-check before submission/execution: never run past a newly arrived Runtime Host Approval
     if (action.mode === 'session') {
-      const liveSnap = sessionTurnPort.getSessionSnapshot(action.sessionId);
+      const liveSnap = getSessionTurnPort().getSessionSnapshot(action.sessionId);
       const approvalCheck = hasPendingRuntimeHostApproval(liveSnap.approvals);
       if (approvalCheck.pending) {
         patchSnapshot({
@@ -436,6 +459,9 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
     });
 
     try {
+      if (beforeVoiceSubmit) {
+        await Promise.resolve(beforeVoiceSubmit({ mode: action.mode, text: action.text })).catch(() => {});
+      }
       if (action.mode === 'canvas' || (action.kind !== 'session_submit' && onExecuteAction)) {
         if (onExecuteAction) {
           await onExecuteAction(action);
@@ -451,15 +477,65 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         if (turnInput) {
           // Clear draft when voice submits directly
           draftPort.setDraft(action.workspaceId, action.sessionId, '');
-          void sessionTurnPort.sendTurn(turnInput);
+          const restoreDraftAndReportError = (message: string) => {
+            if (!draftPort.getDraft(action.workspaceId, action.sessionId).trim()) {
+              draftPort.setDraft(action.workspaceId, action.sessionId, action.text);
+              onDraftApplied?.({
+                workspaceId: action.workspaceId,
+                sessionId: action.sessionId,
+                text: action.text,
+              });
+            }
+            patchSnapshot({
+              phase: snapshot.phase === 'executing' ? 'idle' : snapshot.phase,
+              error: message,
+            });
+          };
+          const settled = Promise.resolve()
+            .then(() => getSessionTurnPort().sendTurn(turnInput))
+            .then(
+              (outcome) => {
+                if (outcome && outcome.ok === false && !outcome.cancelled) {
+                  const fallbackMsg = resolveLocale() === 'en'
+                    ? (outcome.reason === 'session_busy'
+                      ? 'Session is busy; voice draft preserved.'
+                      : 'Failed to send voice turn; draft preserved.')
+                    : (outcome.reason === 'session_busy'
+                      ? '当前会话仍在运行，已保留语音草稿。'
+                      : '语音发送失败，已保留草稿。');
+                  restoreDraftAndReportError(outcome.error ?? fallbackMsg);
+                }
+              },
+              (err) => {
+                restoreDraftAndReportError(err instanceof Error ? err.message : String(err));
+              },
+            );
+          // Let immediate rejection / session_busy settle before returning without blocking long-running turns
+          await Promise.race([
+            settled,
+            Promise.resolve().then(() => {}).then(() => {}).then(() => {}),
+          ]);
         } else {
           draftPort.setDraft(action.workspaceId, action.sessionId, action.text);
+          onDraftApplied?.({
+            workspaceId: action.workspaceId,
+            sessionId: action.sessionId,
+            text: action.text,
+          });
         }
       }
       patchSnapshot({
         phase: 'idle',
       });
     } catch (error) {
+      if (action.mode === 'session' && action.text.trim()) {
+        draftPort.setDraft(action.workspaceId, action.sessionId, action.text);
+        onDraftApplied?.({
+          workspaceId: action.workspaceId,
+          sessionId: action.sessionId,
+          text: action.text,
+        });
+      }
       patchSnapshot({
         phase: 'idle',
         error: error instanceof Error ? error.message : String(error),
@@ -520,6 +596,32 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         heldClientStepsCount: 0,
       });
     },
+    setContext({ mode, sessionId, workspaceId }) {
+      const modeChanged = mode !== snapshot.mode;
+      const targetChanged = modeChanged
+        || sessionId !== snapshot.boundSessionId
+        || workspaceId !== snapshot.boundWorkspaceId;
+      if (!targetChanged) return;
+      if (snapshot.phase === 'countdown_pending') {
+        invalidatePendingCountdown({ preserveDraft: false });
+      }
+      if (snapshot.softPaused) {
+        exitSoftPauseAndResume();
+      }
+      patchSnapshot({
+        mode,
+        boundSessionId: sessionId,
+        boundWorkspaceId: workspaceId,
+        ...(snapshot.phase === 'countdown_pending'
+          ? {
+              phase: 'idle',
+              countdownAction: null,
+              countdownRemainingMs: 0,
+              countdownStartedAt: null,
+            }
+          : {}),
+      });
+    },
     bindSession(sessionId, workspaceId) {
       const targetChanged = sessionId !== snapshot.boundSessionId;
       if (targetChanged && snapshot.phase === 'countdown_pending') {
@@ -556,6 +658,9 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
       }
       patchSnapshot({ submitMode: mode });
     },
+    setLocale(locale) {
+      currentLocale = locale === 'en' ? 'en' : 'zh';
+    },
     setProviderId(providerId) {
       if (typeof providerId === 'string' && providerId.trim()) {
         patchSnapshot({ providerId: providerId.trim() });
@@ -585,6 +690,9 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
     },
     setDraftAppliedHandler(handler) {
       onDraftApplied = handler;
+    },
+    setBeforeVoiceSubmitHandler(handler) {
+      beforeVoiceSubmit = handler;
     },
     setCanvasHooks({ router, executor, approvalInspector, hasRunningTurn }) {
       if (router !== undefined) canvasRouterHook = router;
@@ -630,7 +738,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
 
         // Stage 1 Soft Pause when bound session or active canvas node is running (and no pending approval)
         if (snapshot.mode === 'session') {
-          const boundSnap = sessionTurnPort.getSessionSnapshot(snapshot.boundSessionId);
+          const boundSnap = getSessionTurnPort().getSessionSnapshot(snapshot.boundSessionId);
           const approvalCheck = hasPendingRuntimeHostApproval(boundSnap.approvals);
           if (boundSnap.sending && !approvalCheck.pending && !snapshot.softPaused) {
             patchSnapshot({
@@ -708,7 +816,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
       // HARD RED LINE: Zero verbal approval for ANY pending Runtime Host Approval
       // (covers BOTH `confirm`/`approval` AND `form`/`question` including `cua-app-access`).
       if (mode === 'session') {
-        const boundSnap = sessionTurnPort.getSessionSnapshot(targetSessionId);
+        const boundSnap = getSessionTurnPort().getSessionSnapshot(targetSessionId);
         const approvalCheck = hasPendingRuntimeHostApproval(boundSnap.approvals);
         if (approvalCheck.pending) {
           if (snapshot.softPaused) {
@@ -737,6 +845,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         // Confirmed non-empty utterance landed while target session is running -> cancelTurn() + notice
         let interruptedRunningTurn = false;
         if (boundSnap.sending) {
+          const interruptEpoch = ++countdownEpoch;
           dropHeldClientSteps();
           patchSnapshot({
             softPaused: false,
@@ -745,7 +854,15 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
             partialText: '',
             finalText: text,
           });
-          await sessionTurnPort.cancelTurn(targetSessionId);
+          await getSessionTurnPort().cancelTurn(targetSessionId);
+          if (
+            interruptEpoch !== countdownEpoch
+            || !snapshot.listening
+            || snapshot.mode !== 'session'
+            || snapshot.boundSessionId !== targetSessionId
+          ) {
+            return { outcome: 'superseded' };
+          }
           interruptedRunningTurn = true;
         }
 
@@ -756,6 +873,19 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
               at: clock.now(),
             })
           : snapshot.interruptNotice;
+
+        if (beforeVoiceSubmit) {
+          const preCommitEpoch = ++countdownEpoch;
+          await Promise.resolve(beforeVoiceSubmit({ mode: 'session', text })).catch(() => {});
+          if (
+            preCommitEpoch !== countdownEpoch
+            || !snapshot.listening
+            || snapshot.mode !== 'session'
+            || snapshot.boundSessionId !== targetSessionId
+          ) {
+            return { outcome: 'superseded' };
+          }
+        }
 
         if (snapshot.submitMode === 'draft-only') {
           draftPort.setDraft(targetWorkspaceId, targetSessionId, text);
@@ -777,7 +907,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         const action: VoicePendingAction = Object.freeze({
           id: `va-${++actionSeq}`,
           kind: 'session_submit',
-          label: '发送到当前会话',
+          label: defaultSessionSubmitLabel(),
           targetLabel: targetSessionId,
           sessionId: targetSessionId,
           workspaceId: targetWorkspaceId,
@@ -822,10 +952,6 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         }
       }
 
-      if (snapshot.softPaused) {
-        exitSoftPauseAndResume();
-      }
-
       const routingEpoch = ++countdownEpoch;
       patchSnapshot({
         phase: 'routing',
@@ -834,9 +960,16 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         approvalBlockedNotice: null,
       });
 
+      if (beforeVoiceSubmit) {
+        await Promise.resolve(beforeVoiceSubmit({ mode: 'canvas', text })).catch(() => {});
+        if (routingEpoch !== countdownEpoch || !snapshot.listening || snapshot.mode !== 'canvas') {
+          return { outcome: 'superseded' };
+        }
+      }
+
       let routed: Omit<VoicePendingAction, 'id' | 'text' | 'mode' | 'sessionId' | 'workspaceId'> = {
         kind: 'create_thought',
-        label: '新建思维节点',
+        label: defaultCanvasThoughtLabel(),
         targetLabel: null,
         highImpact: false,
       };
@@ -851,7 +984,7 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
           // Safe deterministic fallback on router error
           routed = {
             kind: 'create_thought',
-            label: '新建思维节点',
+            label: defaultCanvasThoughtLabel(),
             targetLabel: null,
             highImpact: false,
           };
@@ -862,6 +995,16 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         return { outcome: 'superseded' };
       }
 
+      const isInterruptAction = routed.kind === 'interrupt_node';
+      if (snapshot.softPaused) {
+        if (isInterruptAction) {
+          clearSoftPauseRecoveryTimer();
+          dropHeldClientSteps();
+        } else {
+          exitSoftPauseAndResume();
+        }
+      }
+
       const action: VoicePendingAction = Object.freeze({
         id: `va-${++actionSeq}`,
         ...routed,
@@ -870,7 +1013,13 @@ export function createVoiceOrchestrator(options: CreateVoiceOrchestratorOptions 
         sessionId: targetSessionId,
         workspaceId: targetWorkspaceId,
       });
-      scheduleCountdown(action);
+      scheduleCountdown(action, isInterruptAction
+        ? {
+            softPaused: false,
+            softPauseReason: null,
+            heldClientStepsCount: 0,
+          }
+        : {});
       return { outcome: 'scheduled_countdown', actionId: action.id };
     },
     cancelCountdown() {

@@ -271,3 +271,23 @@ test('streaming speech engine cancel immediately zeroes and releases retained PC
   assert.equal(engine.getRetainedAudioBytes(), 0, 'cancel must immediately release retained audio in RAM');
   assert.equal(events.some((e) => e.type === 'final'), false, 'cancel must not emit final transcript');
 });
+
+test('streaming speech engine does not allocate unused sherpa CircularBuffer per frame', () => {
+  let circularConstructed = 0;
+  const { sherpa } = createStrictFakeSherpa({ decodeFn: () => 'ok' });
+  const wrappedSherpa = {
+    ...sherpa,
+    CircularBuffer: class TrackingCircularBuffer {
+      constructor() {
+        circularConstructed += 1;
+      }
+    },
+  };
+  const engine = createStreamingSpeechEngine({
+    sherpa: wrappedSherpa,
+    config: { model: '/m', tokens: '/t', vad: '/v' },
+  });
+  engine.acceptPcm16(makeTonePcm16(200));
+  engine.close();
+  assert.equal(circularConstructed, 0);
+});

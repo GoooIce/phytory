@@ -149,3 +149,26 @@ test('saveDesktopPrefs merges partial updates without clobbering locale or capab
   );
   assert.equal(await readFile(victim, 'utf8'), 'UNTOUCHED');
 });
+
+test('saveDesktopPrefs serializes concurrent updates per filePath without clobbering disjoint fields', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-prefs-serial-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = resolveDesktopPaths({ platform: 'linux', env: { PHYTORY_DATA_DIR: root }, home: root });
+
+  await Promise.all([
+    saveDesktopPrefs(dirs.desktopPrefsFile, { locale: 'en' }),
+    saveDesktopPrefs(dirs.desktopPrefsFile, { experimentalDesktopCapabilitiesEnabled: true }),
+    saveDesktopPrefs(dirs.desktopPrefsFile, { voiceListeningEnabled: true }),
+    saveDesktopPrefs(dirs.desktopPrefsFile, { timelineMemoryEnabled: true }),
+    saveDesktopPrefs(dirs.desktopPrefsFile, { cuaEnabled: true }),
+    saveDesktopPrefs(dirs.desktopPrefsFile, { voiceAsrProvider: 'sensevoice-local' }),
+  ]);
+
+  const finalPrefs = await loadDesktopPrefs(dirs.desktopPrefsFile);
+  assert.equal(finalPrefs.locale, 'en');
+  assert.equal(finalPrefs.experimentalDesktopCapabilitiesEnabled, true);
+  assert.equal(finalPrefs.voiceListeningEnabled, true);
+  assert.equal(finalPrefs.timelineMemoryEnabled, true);
+  assert.equal(finalPrefs.cuaEnabled, true);
+  assert.equal(finalPrefs.voiceAsrProvider, 'sensevoice-local');
+});

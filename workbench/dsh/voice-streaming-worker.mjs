@@ -133,11 +133,6 @@ export function createStreamingSpeechEngine({
     maxUtteranceSeconds + silenceFinalizeMs / 1000 + 2,
   );
 
-  // Optional CircularBuffer for pre-roll framing; whenever read, MUST pass explicit `false`.
-  const ringBuffer = typeof sherpa.CircularBuffer === 'function'
-    ? new sherpa.CircularBuffer(Math.round(sampleRate * 2))
-    : null;
-
   let utteranceSeq = 0;
   let activeUtteranceId = null;
   let speechChunks = [];
@@ -172,9 +167,6 @@ export function createStreamingSpeechEngine({
     retainedSamples = 0;
     frameRemainder.fill(0);
     frameRemainder = new Float32Array(0);
-    if (ringBuffer && typeof ringBuffer.reset === 'function') {
-      ringBuffer.reset();
-    }
     speechDurationMs = 0;
     silenceDurationMs = 0;
     speechSustainedEmitted = false;
@@ -302,17 +294,6 @@ export function createStreamingSpeechEngine({
   function processFrame(frame) {
     const frameMs = (frame.length / sampleRate) * 1000;
     const rms = computePcm16Rms(frame);
-    if (ringBuffer && typeof ringBuffer.push === 'function') {
-      ringBuffer.push(frame);
-      if (typeof ringBuffer.size === 'function' && ringBuffer.size() > sampleRate) {
-        // Explicit `false` even for ring inspection
-        const excess = ringBuffer.size() - sampleRate;
-        if (typeof ringBuffer.get === 'function' && typeof ringBuffer.head === 'function') {
-          ringBuffer.get(ringBuffer.head(), Math.min(excess, SILERO_WINDOW_SAMPLES), false);
-        }
-        ringBuffer.pop(excess);
-      }
-    }
 
     detector.acceptWaveform(frame);
     const vadDetected = typeof detector.isDetected === 'function'

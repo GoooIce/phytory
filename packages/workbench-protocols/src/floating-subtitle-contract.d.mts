@@ -14,6 +14,7 @@ export type FloatingSubtitleActionKind =
   | 'send-now'
   | 'toggle-submit-mode'
   | 'mute-voice'
+  | 'switch-session'
   | 'override-target-node'
   | 'override-create-thought'
   | 'override-create-note'
@@ -71,6 +72,11 @@ export interface FloatingSubtitleCanvasTarget {
   readonly title: string;
 }
 
+export interface FloatingSubtitleSessionTarget {
+  readonly id: string;
+  readonly title: string;
+}
+
 export interface FloatingSubtitleBarState {
   readonly listening: boolean;
   readonly mode: 'session' | 'canvas';
@@ -78,6 +84,7 @@ export interface FloatingSubtitleBarState {
   readonly submitMode: DesktopVoiceSubmitMode;
   readonly boundTargetLabel: string;
   readonly boundSessionId: string | null;
+  readonly availableSessions: readonly FloatingSubtitleSessionTarget[];
   readonly providerId: string;
   readonly partialText: string;
   readonly finalText: string | null;
@@ -99,8 +106,9 @@ export interface FloatingSubtitleBarState {
 }
 
 export type FloatingSubtitleAction =
-  | Readonly<{ kind: Exclude<FloatingSubtitleActionKind, 'override-target-node'> }>
-  | Readonly<{ kind: 'override-target-node'; nodeId: string }>;
+  | Readonly<{ kind: Exclude<FloatingSubtitleActionKind, 'override-target-node' | 'switch-session'> }>
+  | Readonly<{ kind: 'override-target-node'; nodeId: string }>
+  | Readonly<{ kind: 'switch-session'; sessionId: string }>;
 
 export type FloatingSubtitleMainEvent =
   | Readonly<{ type: 'visibility-changed'; visible: boolean; reason: string }>

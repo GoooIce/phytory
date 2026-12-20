@@ -11,11 +11,19 @@ export interface ReadPolicyTimeRange {
 
 export interface ReadPolicyContext {
   readonly sourceKind: string;
+  readonly action?: string;
+  readonly tool?: string;
   readonly appId?: string | null;
   readonly appName?: string | null;
+  readonly apps?: readonly string[];
+  readonly query?: string;
+  readonly keyframeId?: string | null;
+  readonly displayId?: string | null;
   readonly resourceId?: string | null;
   readonly resourcePath?: string | null;
   readonly timeRange?: ReadPolicyTimeRange | null;
+  readonly capturedAt?: string | number | null;
+  readonly strokeCount?: number;
   readonly sessionId?: string | null;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
@@ -53,6 +61,8 @@ export interface CaptureFilterCandidate {
   readonly appName?: string | null;
   readonly windowTitle?: string | null;
   readonly text?: string | null;
+  readonly textSource?: string;
+  readonly hasKeyframe?: boolean;
   readonly frameMeta?: Readonly<Record<string, unknown>> | null;
   readonly capturedAt?: string | number | null;
   readonly metadata?: Readonly<Record<string, unknown>>;
@@ -61,6 +71,7 @@ export interface CaptureFilterCandidate {
 export interface CaptureFilterVerdict {
   readonly decision: CaptureFilterDecision;
   readonly text?: string | null;
+  readonly dropKeyframe?: boolean;
   readonly reason?: string;
   readonly ruleId?: string;
 }

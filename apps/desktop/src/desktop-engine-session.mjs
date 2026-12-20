@@ -378,6 +378,7 @@ export function createDesktopEngineSession({
         formaRuntime,
         safeMode: currentSafeMode,
         devHmr: resolvedDevHmr,
+        experimentalDesktopCapabilitiesEnabled: effectiveCapabilities.experimentalDesktopCapabilitiesEnabled,
         cuaEnabled: effectiveCapabilities.cuaEnabled,
         voiceListeningEnabled: effectiveCapabilities.voiceListeningEnabled,
         timelineMemoryEnabled: effectiveCapabilities.timelineMemoryEnabled,

@@ -859,7 +859,8 @@ export function buildScreenInkMetadataMarker(meta) {
       ? { keyframeId: meta.keyframeId.trim() }
       : {}),
   };
-  return `${METADATA_MARKER_PREFIX}${JSON.stringify(payload)} -->`;
+  const encodedPayload = JSON.stringify(payload).replaceAll('-->', '--\\u003e');
+  return `${METADATA_MARKER_PREFIX}${encodedPayload} -->`;
 }
 
 export function extractScreenInkMetadataMarkers(text) {

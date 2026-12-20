@@ -6,8 +6,12 @@
  * Permanently clamps `blockSystemInput: true` and `systemInputWritable: false` and never
  * exposes any interface to unlock physical mouse/keyboard takeover.
  */
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { DESKTOP_CUA_BLOCK_SYSTEM_INPUT } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  getDefaultHostEnvironmentPort,
+  type HostEnvironmentPort,
+} from './host-environment-port.ts';
 import type {
   HostCuaActiveApp,
   HostCuaApplicationGrant,
@@ -250,8 +254,9 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
     if (bridge && typeof bridge.refresh === 'function') {
       setSnapshot(Object.freeze({ ...snapshot, loading: true, error: null }));
       try {
-        const next = await bridge.refresh();
-        const clamped = clampCuaSnapshot(next, { loading: false, revoking: snapshot.revoking });
+        const refreshed = await bridge.refresh();
+        const latest = typeof bridge.getSnapshot === 'function' ? bridge.getSnapshot() : refreshed;
+        const clamped = clampCuaSnapshot(latest ?? refreshed, { loading: false, revoking: snapshot.revoking });
         setSnapshot(clamped);
         return clamped;
       } catch (error) {
@@ -452,6 +457,7 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
   };
 
   const watchSessionApps = (sessionId: string): (() => void) => {
+    ensureBridgeBound();
     const bridge = getHostCua();
     if (bridge && typeof bridge.watchSessionApps === 'function') {
       return bridge.watchSessionApps(sessionId);
@@ -533,4 +539,136 @@ export function useCuaActivitySnapshot(
     return store.start();
   }, [store, autoStart]);
   return snapshot;
+}
+
+export interface CuaWorkbenchWatcher {
+  start(): () => void;
+  syncSessions(sessionIds: Iterable<string | null | undefined>): void;
+}
+
+/**
+ * Coordinates `cuaActivityStore.refresh()` and `watchSessionApps(sid)` at the
+ * main workbench root whenever Controlled Computer Use (CUA) is enabled so
+ * top-bar `unified-agent-activity.ts` and emergency stop see live `activeApps`.
+ */
+export function createCuaWorkbenchWatcher({
+  env = getDefaultHostEnvironmentPort(),
+  cuaStore = cuaActivityStore,
+}: {
+  env?: HostEnvironmentPort;
+  cuaStore?: CuaActivityStore;
+} = {}): CuaWorkbenchWatcher {
+  let active = false;
+  let cuaEnabled = false;
+  let desiredSessions = new Set<string>();
+  const activeWatchers = new Map<string, () => void>();
+  let stopStore: (() => void) | null = null;
+  let stopCapSub: (() => void) | null = null;
+
+  const disposeAllWatchers = () => {
+    for (const stop of activeWatchers.values()) {
+      try { stop(); } catch { /* ignore */ }
+    }
+    activeWatchers.clear();
+  };
+
+  const reconcileWatchers = () => {
+    if (!active || !cuaEnabled) {
+      disposeAllWatchers();
+      return;
+    }
+    for (const [sid, stop] of [...activeWatchers.entries()]) {
+      if (!desiredSessions.has(sid)) {
+        activeWatchers.delete(sid);
+        try { stop(); } catch { /* ignore */ }
+      }
+    }
+    for (const sid of desiredSessions) {
+      if (!activeWatchers.has(sid)) {
+        activeWatchers.set(sid, cuaStore.watchSessionApps(sid));
+      }
+    }
+  };
+
+  const applyCuaEnabled = (nextEnabled: boolean) => {
+    const changed = nextEnabled !== cuaEnabled;
+    cuaEnabled = nextEnabled;
+    if (!active) return;
+    reconcileWatchers();
+    if (cuaEnabled && changed) {
+      void cuaStore.refresh();
+    }
+  };
+
+  return {
+    start() {
+      if (active) return () => {};
+      active = true;
+      stopStore = cuaStore.start();
+      const capBridge = env.getDesktopBridge()?.capabilities;
+      if (capBridge && typeof capBridge.get === 'function') {
+        void capBridge.get()
+          .then((snap) => {
+            if (!active || !snap) return;
+            applyCuaEnabled(Boolean(snap.effective?.cuaEnabled));
+          })
+          .catch(() => {});
+        if (typeof capBridge.onChange === 'function') {
+          stopCapSub = capBridge.onChange((next) => {
+            if (!active || !next) return;
+            applyCuaEnabled(Boolean(next.effective?.cuaEnabled));
+          });
+        }
+      } else if (cuaStore.getSnapshot().available) {
+        applyCuaEnabled(true);
+      }
+
+      return () => {
+        active = false;
+        cuaEnabled = false;
+        disposeAllWatchers();
+        try { stopCapSub?.(); } catch { /* ignore */ }
+        stopCapSub = null;
+        try { stopStore?.(); } catch { /* ignore */ }
+        stopStore = null;
+      };
+    },
+    syncSessions(sessionIds) {
+      const next = new Set<string>();
+      for (const raw of sessionIds) {
+        if (typeof raw === 'string' && raw.trim()) {
+          next.add(raw.trim());
+        }
+      }
+      desiredSessions = next;
+      reconcileWatchers();
+    },
+  };
+}
+
+export function useCuaWorkbenchSync(
+  sessionIds: readonly (string | null | undefined)[],
+  options: { env?: HostEnvironmentPort; cuaStore?: CuaActivityStore } = {},
+): void {
+  const watcherRef = useRef<CuaWorkbenchWatcher | null>(null);
+  const env = options.env;
+  const cuaStore = options.cuaStore;
+
+  useEffect(() => {
+    const watcher = createCuaWorkbenchWatcher({ env, cuaStore });
+    watcherRef.current = watcher;
+    const stop = watcher.start();
+    return () => {
+      watcherRef.current = null;
+      stop();
+    };
+  }, [env, cuaStore]);
+
+  const sessionKey = [...new Set(
+    sessionIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim()),
+  )].sort().join('\0');
+
+  useEffect(() => {
+    watcherRef.current?.syncSessions(sessionKey ? sessionKey.split('\0') : []);
+  }, [sessionKey]);
 }

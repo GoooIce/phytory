@@ -227,9 +227,38 @@ test('executeEmergencyPauseAllPerception isolates subsystem errors so Screen Ink
   });
 
   assert.equal(result.capabilitiesPaused, false);
+  assert.equal(result.voiceStopped, false, 'voiceStopped must not be hardcoded true when pauseAll fails and no fallback succeeded');
+  assert.equal(result.timelinePaused, false, 'timelinePaused must not be hardcoded true when pauseAll fails and no fallback succeeded');
   assert.equal(result.screenInkCleared, true);
   assert.equal(result.subtitleHidden, true);
   assert.equal(result.cuaRevokedAppIds.length, 2);
   assert.equal(result.errors.length, 1);
   assert.equal(screenInkCalls.length, 1);
+});
+
+test('executeEmergencyPauseAllPerception falls back to host HTTP stop endpoints when no desktop bridge exists', async () => {
+  const calledPaths: string[] = [];
+  const env = createInMemoryHostEnvironmentPort();
+  const fakeCua = makeFakeHostCuaBridge();
+  const cuaStore = createCuaActivityStore({ getHostCuaBridge: () => fakeCua.bridge });
+  await cuaStore.refresh();
+
+  const result = await executeEmergencyPauseAllPerception({
+    env,
+    cuaStore,
+    cancelSession: async () => {},
+    fetchImpl: (async (url: string | URL | Request) => {
+      calledPaths.push(String(url));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch,
+    reason: 'web-fallback',
+  });
+
+  assert.equal(result.capabilitiesPaused, false);
+  assert.equal(result.voiceStopped, true);
+  assert.equal(result.timelinePaused, true);
+  assert.equal(result.screenInkCleared, true);
+  assert.equal(calledPaths.some((p) => p.includes('/thoughtdag/api/voice/stop-all')), true);
+  assert.equal(calledPaths.some((p) => p.includes('/thoughtdag/api/timeline-memory/config')), true);
+  assert.equal(calledPaths.some((p) => p.includes('/thoughtdag/api/screen-ink/clear')), true);
 });

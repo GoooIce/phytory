@@ -1968,19 +1968,24 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
 
     // Protect disk-backed Work-Item Projection Nodes from destructive physical disk delete via voice:
     // hide them non-destructively in view instead (keeping .md truth safe).
+    // Defer hiding until sibling Thought Node stops & graph transaction succeed to avoid partial-failure dirty state.
     const workItemPlan = planWorkItemDeleteBoundary({
       nodes: initial.nodes,
       targetIds: [...targets],
       snapshot: initial.phytorySnapshot,
     });
+    const deferredWorkItemNodeIds: string[] = [];
+    const deferredWorkItemIds: string[] = [];
     if (workItemPlan !== null) {
       const workItemNodeIds = new Set(workItemPlan.items.map((item) => item.nodeId));
       const workItemIds = workItemPlan.items.map((item) => item.workItemId);
-      workItemWriteback.hideWorkItemsInView(workItemIds);
       const nonWorkTargets = [...targets].filter((id) => !workItemNodeIds.has(id));
       if (nonWorkTargets.length === 0) {
+        workItemWriteback.hideWorkItemsInView(workItemIds);
         return { ok: true, deletedIds: [...workItemNodeIds], stoppedIds: [] };
       }
+      deferredWorkItemNodeIds.push(...workItemNodeIds);
+      deferredWorkItemIds.push(...workItemIds);
       targets.clear();
       for (const id of nonWorkTargets) targets.add(id);
     }
@@ -2067,12 +2072,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         error: tx.ok ? '目标节点已不存在' : tx.message,
       };
     }
+    if (deferredWorkItemIds.length > 0) {
+      workItemWriteback.hideWorkItemsInView(deferredWorkItemIds);
+    }
     get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: finalTargets.size, edgeCount: 0 }), {
       undoable: true,
     });
     return {
       ok: true,
-      deletedIds: [...finalTargets],
+      deletedIds: [...deferredWorkItemNodeIds, ...finalTargets],
       stoppedIds,
     };
   },

@@ -168,7 +168,15 @@ export function getDesktopMenuCopy(locale = 'zh') {
 function normalizeCapabilitiesMenuState(raw) {
   const source = raw && typeof raw === 'object' ? (raw.effective && typeof raw.effective === 'object' ? raw.effective : raw) : {};
   const safeMode = Boolean(raw?.safeMode);
-  const voiceListeningEnabled = !safeMode && source.voiceListeningEnabled === true;
+  const voiceCapabilityEnabled = !safeMode && source.voiceListeningEnabled === true;
+  const hasExplicitVoiceActive = typeof raw?.voiceListeningActive === 'boolean'
+    || typeof source.voiceListeningActive === 'boolean';
+  const explicitVoiceActive = typeof raw?.voiceListeningActive === 'boolean'
+    ? raw.voiceListeningActive
+    : source.voiceListeningActive;
+  const voiceListeningEnabled = hasExplicitVoiceActive
+    ? (voiceCapabilityEnabled && explicitVoiceActive === true)
+    : voiceCapabilityEnabled;
   const timelineMemoryEnabled = !safeMode && source.timelineMemoryEnabled === true;
   const cuaEnabled = !safeMode && source.cuaEnabled === true;
   return Object.freeze({

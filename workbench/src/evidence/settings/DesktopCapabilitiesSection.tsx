@@ -72,6 +72,20 @@ export function DesktopCapabilitiesSection({
     void cuaStore.refresh();
   }, [cuaStore, effective.cuaEnabled]);
 
+  useEffect(() => {
+    const permBridge = env.getDesktopBridge()?.permissions;
+    if (!permBridge || typeof permBridge.getMediaStatus !== 'function') return;
+    let cancelled = false;
+    void permBridge.getMediaStatus()
+      .then((status) => {
+        if (!cancelled) setMediaPermStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [env]);
+
   const controlsLocked = !hasCapabilitiesBridge || safeMode || saving || pausingAll;
   const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
 
@@ -170,6 +184,7 @@ export function DesktopCapabilitiesSection({
   };
 
   const handleStartScreenInk = async () => {
+    if (!prefs.experimentalDesktopCapabilitiesEnabled || safeMode) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'settings', locale });
@@ -178,7 +193,13 @@ export function DesktopCapabilitiesSection({
 
   const sysStatus = cuaSnap.systemStatus;
   const isWindowsCua = sysStatus?.platform === 'windows';
-  const darwinAccessibility = sysStatus?.platform === 'darwin' ? sysStatus.accessibility : null;
+  const darwinAccessibility = sysStatus?.platform === 'darwin'
+    ? sysStatus.accessibility
+    : (mediaPermStatus?.accessibility === 'granted'
+      ? true
+      : mediaPermStatus?.accessibility === 'denied'
+        ? false
+        : null);
   const darwinScreenRecording = sysStatus?.platform === 'darwin'
     ? sysStatus.screenRecording
     : (mediaPermStatus?.screen === 'granted' ? true : mediaPermStatus?.screen === 'denied' ? false : null);
@@ -515,7 +536,7 @@ export function DesktopCapabilitiesSection({
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={controlsLocked}
+            disabled={subSwitchesLocked}
             onClick={() => { void handleStartScreenInk(); }}
             data-desktop-cap-start-screen-ink=""
           >
@@ -532,7 +553,7 @@ export function DesktopCapabilitiesSection({
             type="text"
             className="wb-ink-shortcut-input"
             value={shortcutDraft}
-            disabled={controlsLocked}
+            disabled={subSwitchesLocked}
             placeholder={isEn ? 'e.g. CommandOrControl+Shift+I' : '例如 CommandOrControl+Shift+I'}
             aria-label={isEn ? 'Custom Screen Ink shortcut' : '屏幕标注自定义快捷键'}
             data-desktop-cap-screen-ink-shortcut={prefs.screenInkShortcut ?? ''}
@@ -544,7 +565,7 @@ export function DesktopCapabilitiesSection({
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={controlsLocked}
+            disabled={subSwitchesLocked}
             onClick={() => { void handleSaveScreenInkShortcut(); }}
             data-desktop-cap-save-screen-ink-shortcut=""
           >
@@ -553,7 +574,7 @@ export function DesktopCapabilitiesSection({
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={controlsLocked || (!prefs.screenInkShortcut && !shortcutDraft)}
+            disabled={subSwitchesLocked || (!prefs.screenInkShortcut && !shortcutDraft)}
             onClick={() => { void handleResetScreenInkShortcut(); }}
             data-desktop-cap-reset-screen-ink-shortcut=""
           >

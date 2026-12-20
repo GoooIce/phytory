@@ -66,6 +66,7 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly formaBin?: string | null;
   readonly safeMode?: boolean;
   readonly devHmr?: boolean;
+  readonly experimentalDesktopCapabilitiesEnabled?: boolean;
   readonly cuaEnabled?: boolean;
   readonly voiceListeningEnabled?: boolean;
   readonly timelineMemoryEnabled?: boolean;
