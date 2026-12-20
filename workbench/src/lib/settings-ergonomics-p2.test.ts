@@ -620,10 +620,10 @@ test('#F11 / ADR-0037 / ADR-0043 SessionChatPane uses host-truth session titles 
   assert.match(out.composerStandardHtml, /wb-session-send-btn--end/);
   assert.doesNotMatch(out.composerStandardHtml, /data-quick-tasks-trigger=/);
 
-  // 4. Static contract check for outside pointerdown & Escape closing `moreOpen` and zero retired domain-packs deep-link
+  // 4. Static contract check for removed single-item overflow menu (#319) and zero retired domain-packs deep-link
   const paneSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'session/SessionChatPane.tsx'), 'utf8');
-  assert.match(paneSrc, /addEventListener\('pointerdown', onPointerDown, true\)/);
-  assert.match(paneSrc, /event\.key !== 'Escape'/);
+  assert.doesNotMatch(paneSrc, /data-session-chat-more=/);
+  assert.doesNotMatch(paneSrc, /data-session-chat-menu=/);
   assert.doesNotMatch(paneSrc, /openSettingsSection\('desktop-domain-packs'\)/);
 });
 

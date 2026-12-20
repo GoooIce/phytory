@@ -83,6 +83,70 @@ async function defaultCancelSession(sessionId: string): Promise<void> {
   await Promise.allSettled(tasks);
 }
 
+export interface SyncEmergencyPauseFromHostDeps {
+  cuaStore?: CuaActivityStore;
+  cancelSession?: (sessionId: string) => Promise<void>;
+  stopVoiceCapture?: () => Promise<boolean | void> | boolean | void;
+  reason?: string;
+}
+
+export interface SyncEmergencyPauseFromHostResult {
+  readonly cuaCancelledSessionIds: readonly string[];
+  readonly errors: readonly string[];
+}
+
+/**
+ * Renderer-local post-pause sync after Electron main has already executed
+ * `pause-all-perception` as the single authoritative owner.
+ *
+ * Emits the local emergency-stop signal, stops any active local voice capture,
+ * cancels active CUA turns, and refreshes `cuaStore` — NEVER re-calling
+ * `capabilities.pauseAll()`, overlay IPCs, `cuaStore.revokeAllApps()`, or host
+ * HTTP stop/revoke endpoints.
+ */
+export async function syncEmergencyPauseFromHost(
+  deps: SyncEmergencyPauseFromHostDeps = {},
+): Promise<SyncEmergencyPauseFromHostResult> {
+  const cuaStore = deps.cuaStore ?? cuaActivityStore;
+  const cancelSession = deps.cancelSession ?? defaultCancelSession;
+  const reason = deps.reason?.trim() || 'desktop-menu';
+
+  emitPerceptionEmergencyStop({ reason, timestamp: Date.now() });
+
+  const errors: string[] = [];
+  const cuaBefore = cuaStore.getSnapshot();
+  const activeCuaSessionIds = [...new Set([
+    ...cuaBefore.activeApps.filter((a) => a.status === 'running').map((a) => a.sessionId),
+    ...cuaBefore.pendingApprovals.map((a) => a.sessionId),
+  ])];
+  const cuaCancelledSessionIds: string[] = [];
+
+  const tasks: Array<Promise<unknown>> = [
+    (async () => {
+      if (typeof deps.stopVoiceCapture === 'function') {
+        await deps.stopVoiceCapture();
+      }
+    })(),
+    ...activeCuaSessionIds.map(async (sessionId) => {
+      await cancelSession(sessionId);
+      cuaCancelledSessionIds.push(sessionId);
+    }),
+    cuaStore.refresh(),
+  ];
+
+  const settledList = await Promise.allSettled(tasks);
+  for (const settled of settledList) {
+    if (settled.status === 'rejected') {
+      errors.push(settled.reason instanceof Error ? settled.reason.message : String(settled.reason));
+    }
+  }
+
+  return Object.freeze({
+    cuaCancelledSessionIds: Object.freeze(cuaCancelledSessionIds),
+    errors: Object.freeze(errors),
+  });
+}
+
 export async function executeEmergencyPauseAllPerception(
   deps: EmergencyPauseAllDeps = {},
 ): Promise<EmergencyPauseAllResult> {

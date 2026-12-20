@@ -320,7 +320,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
                 : (isEn ? `${currentTitle} (click to rename)` : `${currentTitle}（点击重命名）`))}
             aria-label={isEn ? `Canvas title: ${currentTitle}. Click to rename` : `画布标题：${currentTitle}，点击原地重命名`}
             onClick={startEdit}
-            onDoubleClick={startEdit}
           >
             <span className="wb-canvas-title-text">{currentTitle}</span>
             {projectTitleLocked ? (
@@ -380,16 +379,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             <span>{statusText}</span>
           </div>
           <hr className="wb-menu-sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-canvas-title-action="rename"
-            onClick={() => startEdit()}
-          >
-            <Icon name="edit" />
-            <span>{isEn ? 'Rename canvas' : '重命名画布'}</span>
-          </button>
           <button
             type="button"
             role="menuitem"

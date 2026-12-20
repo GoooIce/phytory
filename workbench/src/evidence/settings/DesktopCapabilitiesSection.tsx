@@ -446,8 +446,8 @@ export function DesktopCapabilitiesSection({
         <span className="wb-settings-toggle-copy">
           <strong>
             {isEn
-              ? 'Block physical mouse & keyboard takeover (blockSystemInput: true)'
-              : '禁止接管物理鼠标和键盘（blockSystemInput: true）'}
+              ? 'Block physical mouse & keyboard takeover'
+              : '禁止接管物理鼠标和键盘'}
           </strong>
           <span className="wb-settings-note">
             {isEn

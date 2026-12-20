@@ -747,6 +747,8 @@ test('CanvasSidebar sets data-phytory-stage-fullscreen to hide outer sidebar cle
     await expandedWithWs.flush()
     assert.ok(findOne(expandedWithWs.tree(), n => n.props?.['data-td-canvas-rename-form'] === canvasId))
   }
+  const proj1Row = findOne(expandedWithWs.tree(), n => n.props?.['data-td-project'] === 'proj-1')
+  assert.equal(proj1Row.props.onDoubleClick, undefined, 'sidebar canvas row must not duplicate rename trigger via onDoubleClick')
   await openManualRename('proj-1')
   expandedWithWs.dispatchDocumentEvent('keydown', { key: 'Escape', isComposing: false, preventDefault() {} })
   await expandedWithWs.flush()

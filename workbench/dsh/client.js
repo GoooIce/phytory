@@ -713,7 +713,7 @@
       saveName: "保存名称",
       cancelRename: "取消命名",
       canvasCreatedKeepDefaultHint: "画布已创建；取消命名会保留默认名称。",
-      canvasTitleLockedTooltip: "{name}（已锁定自动命名，双击重命名）",
+      canvasTitleLockedTooltip: "{name}（已锁定自动命名）",
       canvasMoreActionsAria: "{name} 的更多操作",
       canvasActionsAria: "{name} 的操作",
       canvasTitleLockedStatus: "标题已锁定 · 手动命名",
@@ -1008,7 +1008,7 @@
       saveName: "Save name",
       cancelRename: "Cancel",
       canvasCreatedKeepDefaultHint: "Canvas created; cancelling keeps the default name.",
-      canvasTitleLockedTooltip: "{name} (auto-naming locked; double-click to rename)",
+      canvasTitleLockedTooltip: "{name} (auto-naming locked)",
       canvasMoreActionsAria: "More actions for {name}",
       canvasActionsAria: "Actions for {name}",
       canvasTitleLockedStatus: "Title locked · Manual",
@@ -6963,13 +6963,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
               "aria-current": isCanvasActive ? "true" : void 0,
               "data-td-project": isArchived ? void 0 : canvas.id,
               "data-td-canvas-archived": isArchived ? canvas.id : void 0,
-              onClick: open,
-              onDoubleClick: isArchived ? void 0 : (event) => {
-                event.stopPropagation();
-                closeAllMenus();
-                setCanvasNote(null);
-                setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? "", created: false });
-              }
+              onClick: open
             },
             h(SidebarIcon, { name: "canvas", size: 15 }),
             h("span", { className: "dsh-td-ws-label" }, canvas.name),
@@ -8436,6 +8430,13 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         priority: -100,
         locale: WB_NS
       }, PhytoryModelConnectionOnboarding));
+      if (new URLSearchParams(loc?.search ?? "").get("inspector") !== "1") {
+        ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+          name: "shell.overlay",
+          id: "experimental-inspector.launcher",
+          priority: -100
+        }, () => null));
+      }
       if (new URLSearchParams(loc?.search ?? "").get("tdPanel") !== "off" && typeof ctx.layout.selectPanel === "function") {
         let tries = 0;
         const openDefault = () => {

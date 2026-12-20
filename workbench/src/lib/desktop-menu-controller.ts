@@ -30,7 +30,11 @@ import {
   createSidebarCanvas,
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
-import { executeEmergencyPauseAllPerception } from './perception-emergency-stop.ts';
+import { cuaActivityStore, type CuaActivityStore } from './cua-activity-slice.ts';
+import {
+  executeEmergencyPauseAllPerception,
+  syncEmergencyPauseFromHost,
+} from './perception-emergency-stop.ts';
 import { liveVoiceController, type LiveVoiceController } from './live-voice-controller.ts';
 import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
 
@@ -57,6 +61,7 @@ export interface DesktopMenuControllerOptions {
   getActiveElement?: () => unknown;
   createCanvas?: (name?: string, options?: { workspaceId?: string | null }) => Promise<string | null>;
   voiceController?: LiveVoiceController;
+  cuaStore?: CuaActivityStore;
 }
 
 export interface DesktopMenuController {
@@ -134,6 +139,7 @@ export function createDesktopMenuController(
   const getActiveElement = options.getActiveElement ?? defaultGetActiveElement;
   const createCanvas = options.createCanvas ?? createSidebarCanvas;
   const voiceController = options.voiceController ?? liveVoiceController;
+  const cuaStore = options.cuaStore ?? cuaActivityStore;
   const hasExplicitVoiceController = Boolean(options.voiceController);
   let hostAdapter: DesktopMenuHostAdapter = { ...(options.hostAdapter ?? {}) };
 
@@ -401,6 +407,23 @@ export function createDesktopMenuController(
     const menuBridge = env.getDesktopBridge()?.menu;
     if (menuBridge && typeof menuBridge.onCommand === 'function') {
       offCommand = menuBridge.onCommand((commandId) => {
+        // Electron main is the single authoritative executor for native menu/tray
+        // `pause-all-perception`; renderer only runs local cleanup, CUA refresh & toast.
+        if (commandId === 'pause-all-perception') {
+          void syncEmergencyPauseFromHost({
+            cuaStore,
+            reason: 'desktop-menu',
+          }).then(() => {
+            const locale = store.getState().locale;
+            store.getState().notify(
+              'info',
+              locale === 'en'
+                ? 'Paused desktop perception and controlled CUA.'
+                : '已暂停全部桌面感知与受控桌面操控。',
+            );
+          });
+          return;
+        }
         void handleCommand(commandId);
       });
     }

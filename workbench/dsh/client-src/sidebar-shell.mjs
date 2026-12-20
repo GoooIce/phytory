@@ -1815,14 +1815,6 @@ export function createSidebarShellComponents({
               'data-td-project': isArchived ? undefined : canvas.id,
               'data-td-canvas-archived': isArchived ? canvas.id : undefined,
               onClick: open,
-              onDoubleClick: isArchived
-                ? undefined
-                : (event) => {
-                  event.stopPropagation()
-                  closeAllMenus()
-                  setCanvasNote(null)
-                  setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
-                },
             },
             h(SidebarIcon, { name: 'canvas', size: 15 }),
             h('span', { className: 'dsh-td-ws-label' }, canvas.name),

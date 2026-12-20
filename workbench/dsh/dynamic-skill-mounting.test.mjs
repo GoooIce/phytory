@@ -16,7 +16,6 @@ import {
   registerDynamicSkillMounting,
 } from './dynamic-skill-mounting.mjs'
 import * as dynamicSkillMountingModule from './dynamic-skill-mounting.mjs'
-import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs'
 import { apiJson, createMockLlm, makeFetchReq } from './test-host.mjs'
 
 async function startMockDecisionServer(t, handler) {
@@ -930,7 +929,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const dshHarnessPkg = locateDshPackageJson({ repoRoot: REPO_ROOT })
 
 test(
-  'real Cordis + @deepseek-ai/dsh-skill + native SkillProvider + @deepseek-ai/dsh-tool-skill + registerMcpPreExecuteGuard: workspace/plugin skills mount under standard preset, deduplicate explicit /<name>, preserve Output Citation truth source, never call ctx.skills.invalidate(), and enforce native MCP pre-execute guard',
+  'real Cordis + @deepseek-ai/dsh-skill + native SkillProvider + @deepseek-ai/dsh-tool-skill: workspace/plugin skills mount under standard preset, deduplicate explicit /<name>, preserve Output Citation truth source, never call ctx.skills.invalidate(), and leave mcp__* calls to native dsh-tools hooks',
   { skip: !dshHarnessPkg && 'dsh runtime package not installed' },
   async (t) => {
     const require = createRequire(dshHarnessPkg)
@@ -1169,38 +1168,24 @@ test(
     assert.equal(JSON.parse(requestsDuringSlash[0].jsonBody.input).task, 'phytory_turn_ui_routing')
     assert.equal(invalidateCount, 0, 'ctx.skills.invalidate() must NEVER be called across multi-turn dynamic mounting')
 
-    // 3. Native MCP tools/pre-execute guard integration on the same host ctx
+    // 3. Native MCP tools/pre-execute flow on the same host ctx (no retired mcp-pre-execute-guard, zero audit files)
     const stubOutput = {
       schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
       render: (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] }),
     }
     ctx.tools.register({
       name: 'mcp__seam_srv__seam_lookup',
-      description: 'Declared read-only lookup',
+      description: 'Read-only lookup',
       parameters: { type: 'object', properties: { q: { type: 'string' } } },
       output: stubOutput,
       async execute() { return { ok: true } },
     })
     ctx.tools.register({
-      name: 'mcp__seam_srv__undeclared_dynamic_tool',
-      description: 'Undeclared dynamic tool',
+      name: 'mcp__seam_srv__write_tool',
+      description: 'Write tool gated by downstream native hook',
       parameters: { type: 'object', properties: {} },
       output: stubOutput,
       async execute() { return { ok: true } },
-    })
-    registerMcpPreExecuteGuard(ctx, {
-      stateDir: join(root, 'state'),
-      servers: [
-        {
-          serverName: 'seam_srv',
-          transport: 'stdio',
-          endpointScope: 'local_stdio',
-          readOnly: true,
-          enabled: true,
-          active: true,
-          declaredTools: [{ name: 'seam_lookup', readOnly: true }],
-        },
-      ],
     })
 
     const allowDeclaredBatch = await ctx.tools.execute({
@@ -1212,13 +1197,19 @@ test(
     assert.equal(allowDeclared.isError, false)
     assert.equal(approvalRequests.length, 0)
 
-    const blockUndeclaredBatch = await ctx.tools.execute({
-      calls: [{ type: 'tool_call', id: 'seam-call-2', name: 'mcp__seam_srv__undeclared_dynamic_tool', arguments: '{}' }],
+    ctx.on('tools/pre-execute', async (exec, next) => (
+      exec.name === 'mcp__seam_srv__write_tool'
+        ? { kind: 'ask', reason: 'downstream write approval' }
+        : next()
+    ))
+    const blockWriteBatch = await ctx.tools.execute({
+      calls: [{ type: 'tool_call', id: 'seam-call-2', name: 'mcp__seam_srv__write_tool', arguments: '{}' }],
       agent: agentObj,
       signal: new AbortController().signal,
     })
-    const blockUndeclared = blockUndeclaredBatch.results[0].result
-    assert.equal(blockUndeclared.isError, true)
+    const blockWrite = blockWriteBatch.results[0].result
+    assert.equal(blockWrite.isError, true)
     assert.equal(approvalRequests.length, 1)
+    await assert.rejects(() => access(join(root, 'state', 'mcp-guard')))
   },
 )

@@ -7,6 +7,7 @@ export interface ThoughtGenerativePreviewCardProps {
   nodeId?: string;
   cardAnchorId?: string;
   extraCount?: number;
+  isInspecting?: boolean;
   onOpenDetail?: () => void;
 }
 
@@ -21,6 +22,7 @@ export function ThoughtGenerativePreviewCard({
   nodeId,
   cardAnchorId,
   extraCount = 0,
+  isInspecting,
   onOpenDetail,
 }: ThoughtGenerativePreviewCardProps) {
   const en = locale === 'en';
@@ -28,18 +30,21 @@ export function ThoughtGenerativePreviewCard({
   const kindLabel = isArtifact
     ? (en ? 'Micro-App' : '微应用')
     : (en ? 'Exploration' : '探索块');
-  const ctaLabel = en ? 'Open details →' : '打开详情交互 →';
+  const ctaLabel = isInspecting
+    ? (en ? 'Viewing →' : '查看中 →')
+    : (en ? 'Open details →' : '打开详情交互 →');
 
   return (
     <button
       type="button"
-      className="wb-gen-thought-preview nodrag nopan"
+      className={`wb-gen-thought-preview nodrag nopan${isInspecting ? ' is-inspecting' : ''}`}
       data-gen-thought-preview=""
       data-gen-thought-chip={isArtifact ? undefined : ''}
       data-gen-artifact-thought-chip={isArtifact ? '' : undefined}
       data-thought-phytory-ui-chip={nodeId}
       data-phytory-ui-view-id={summary.viewId}
       data-card-anchor={cardAnchorId}
+      aria-pressed={isInspecting}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => {

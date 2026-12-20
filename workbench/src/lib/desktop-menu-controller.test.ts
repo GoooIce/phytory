@@ -17,6 +17,8 @@ import { applyCanvasCameraInit } from '../canvas/CanvasRoute.tsx';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory, recordHistory } from './history.ts';
 import { subscribeSidebarSearchFocus } from './sidebar-bridge.ts';
+import { subscribePerceptionEmergencyStop } from './perception-emergency-stop.ts';
+import { createCuaActivityStore } from './cua-activity-slice.ts';
 
 function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
   useWorkbench.setState({
@@ -1076,4 +1078,83 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
   assert.equal(voiceOn, false);
   assert.equal(overlayInkCalls.some((c) => c.action === 'clear'), true);
   assert.equal(overlaySubtitleCalls.some((c) => c.visible === false), true);
+});
+
+test('#317: native menu/tray pause-all-perception event performs local-only emergency sync without duplicate pauseAll/revoke/overlay calls', async () => {
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  let pauseCalls = 0;
+  let inkCalls = 0;
+  let subtitleCalls = 0;
+  let revokeCalls = 0;
+  let refreshCalls = 0;
+  const emergencyEvents: string[] = [];
+
+  const fakeFetch: typeof fetch = async (url: string | URL | Request) => {
+    const s = String(url);
+    if (s.includes('/cua/revoke')) {
+      revokeCalls += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (s.includes('/cua/status')) {
+      refreshCalls += 1;
+      return new Response(JSON.stringify({ available: true, activeApps: [], applications: { allowedApps: [], blockedApps: [], persistentAvailable: true } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const testCuaStore = createCuaActivityStore({
+    getHostCuaBridge: () => null,
+    fetchImpl: fakeFetch,
+  });
+
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      menu: fakeMenu.bridge,
+      capabilities: {
+        get: async () => { throw new Error('unused'); },
+        update: async () => { throw new Error('unused'); },
+        pauseAll: async () => {
+          pauseCalls += 1;
+          throw new Error('must not call pauseAll again when main already executed pause-all-perception');
+        },
+        onChange: () => () => {},
+      },
+      overlays: {
+        syncSubtitleBar: async () => {
+          subtitleCalls += 1;
+          return true;
+        },
+        dispatchScreenInk: async () => {
+          inkCalls += 1;
+          return true;
+        },
+      },
+    },
+  });
+
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    cuaStore: testCuaStore,
+    hasOpenModal: () => true,
+  });
+  const offEmergency = subscribePerceptionEmergencyStop((detail) => {
+    emergencyEvents.push(detail.reason);
+  });
+  const stop = controller.start();
+  try {
+    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, locale: 'zh', toasts: [] });
+    fakeMenu.emit('pause-all-perception');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(pauseCalls, 0, 'native menu/tray pause-all must not re-invoke capabilities.pauseAll');
+    assert.equal(inkCalls, 0, 'native menu/tray pause-all must not re-invoke dispatchScreenInk');
+    assert.equal(subtitleCalls, 0, 'native menu/tray pause-all must not re-invoke syncSubtitleBar');
+    assert.equal(revokeCalls, 0, 'native menu/tray pause-all must not re-invoke /cua/revoke');
+    assert.deepEqual(emergencyEvents, ['desktop-menu']);
+    assert.equal(refreshCalls, 1, 'should refresh cuaStore once after host emergency stop');
+    assert.equal(useWorkbench.getState().toasts.length, 1);
+  } finally {
+    stop();
+    offEmergency();
+  }
 });
