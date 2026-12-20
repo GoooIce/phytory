@@ -1249,7 +1249,6 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: null,
-    workspaceInitPrompt: null,
     nodes: graph.nodes,
     edges: graph.edges,
     history: emptyHistory(),
@@ -1271,7 +1270,7 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
   assert.equal(createCalls, 0);
 
-  // 2) `/handoff` on unbound workspace MUST trigger workspace init gate without switching mode or dispatching
+  // 2) `/handoff` on unbound workspace without picker returns blocked-workspace without switching mode or dispatching
   const handoffRes = await executeDraftSubmitWithGates({
     nodeId: draftId,
     text: '/handoff 整理阶段交接',
@@ -1279,13 +1278,11 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     forceOutputCitation: true,
   });
   assert.equal(handoffRes.status, 'blocked-workspace');
-  assert.ok(useWorkbench.getState().workspaceInitPrompt, 'workspace init prompt must open for /handoff on unbound workspace');
   assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
   assert.equal(createCalls, 0);
-  useWorkbench.setState({ workspaceInitPrompt: null });
 
   // 3) Bound workspace + missing workspace-ref Reference Source MUST block at referenceGate without dispatching
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-bound' });
+  useWorkbench.setState({ phytoryWorkspaceId: 'ws-bound' });
   addBranchReference(draftId, 'missing-ref-file');
   const refRes = await executeDraftSubmitWithGates({
     nodeId: draftId,
@@ -1300,7 +1297,6 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   assert.equal(createCalls, 0);
 
   // 4) Once blocking source is removed and gates pass, forceOutputCitation switches to output-citation and dispatches cleanly!
-  useWorkbench.setState({ workspaceInitPrompt: null });
   removeBranchReference(draftId, 'missing-ref-file');
   const latest = useWorkbench.getState();
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', nodes: latest.nodes, edges: latest.edges }, graph);
@@ -1327,7 +1323,7 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.dshTurnState, 'completed');
 });
 
-test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInitPrompt while preserving referenceGate, activeCarryBlock, and explicit /handoff (#295)', async t => {
+test('executeDraftSubmitWithGates never blocks ordinary sends while preserving referenceGate, activeCarryBlock, and explicit /handoff (#295/#326)', async t => {
   let createCalls = 0;
   installOfflineHostEnv(t, {
     onCreate: async () => { createCalls += 1; return `sess-noblock-${createCalls}`; },
@@ -1351,7 +1347,6 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
     projectRecovery: null,
     phytoryWorkspaceId: null,
     phytorySnapshot: null,
-    workspaceInitPrompt: null,
     nodes: graph.nodes,
     edges: graph.edges,
     history: emptyHistory(),
@@ -1372,7 +1367,6 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
     await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: ordinaryDraftId, projectId }).catch(() => {});
   });
   assert.equal(ordinaryRes.status, 'dispatched');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null, 'ordinary send must never open workspaceInitPrompt');
   assert.equal(createCalls, 1);
 
   for (let i = 0; i < 100 && useWorkbench.getState().nodes.find(n => n.id === ordinaryDraftId)?.data.dshTurnState !== 'completed'; i++) {
@@ -1383,7 +1377,6 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
   useWorkbench.setState({
     phytoryWorkspaceId: 'ws-external-uninit',
     phytorySnapshot: null,
-    workspaceInitPrompt: null,
   });
   const uninitDraftId = openThoughtDraft();
   const latest2 = useWorkbench.getState();
@@ -1399,7 +1392,6 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
     await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: uninitDraftId, projectId }).catch(() => {});
   });
   assert.equal(uninitRes.status, 'dispatched');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(createCalls, 2);
 
   for (let i = 0; i < 100 && useWorkbench.getState().nodes.find(n => n.id === uninitDraftId)?.data.dshTurnState !== 'completed'; i++) {
@@ -1420,7 +1412,6 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
     effectiveWorkspaceId: 'ws-external-uninit',
   });
   await new Promise((resolve) => setTimeout(resolve, 15));
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null, 'concrete uninitialized workspace uses lightweight confirm, not heavy workspaceInitPrompt');
   assert.equal(usePhytoryInitConfirmStore.getState().pending?.workspaceId, 'ws-external-uninit');
   assert.equal(usePhytoryInitConfirmStore.getState().pending?.action, 'handoff');
   usePhytoryInitConfirmStore.getState().cancelPending();
@@ -1491,7 +1482,6 @@ test('executeDraftSubmitWithGates /handoff toast reports generated Handoff Packe
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-321',
     phytorySnapshot: { initialized: true, workspaceId: 'ws-321' } as never,
-    workspaceInitPrompt: null,
     nodes: graph.nodes,
     edges: graph.edges,
     history: emptyHistory(),

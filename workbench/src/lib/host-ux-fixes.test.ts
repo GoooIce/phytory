@@ -10,10 +10,8 @@ const repoRoot = resolve(resolveDir, '..', '..', '..');
 
 interface HostUxHarness {
   runAppShellAndLedgerBridgeScenario: () => {
-    canvasDialogMatches: number;
-    sessionDialogMatches: number;
-    sessionDialogHasConfirm: boolean;
-    sessionDialogHasReason: boolean;
+    canvasLegacyInitMatches: number;
+    sessionLegacyInitMatches: number;
     themeSwitcherHtml: string;
     sendCanvasFirst: {
       handled: boolean;
@@ -101,11 +99,6 @@ const harnessPromise = (async () => {
           nodes: [],
           edges: [],
           history: emptyHistory(),
-          workspaceInitPrompt: {
-            mode: 'onboarding',
-            command: 'workspace-onboarding',
-            reason: '会话模式工作区初始化测试提示',
-          },
         };
 
         const canvasHtml = withSsrPatch({ ...baseState, route: 'canvas' }, () =>
@@ -115,8 +108,8 @@ const harnessPromise = (async () => {
           renderToStaticMarkup(React.createElement(WorkbenchApp)),
         );
 
-        const canvasDialogMatches = (canvasHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
-        const sessionDialogMatches = (sessionHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
+        const canvasLegacyInitMatches = (canvasHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
+        const sessionLegacyInitMatches = (sessionHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
 
         // Isolated Panel phytory:stage-send-canvas & phytory:stage-export-image
         resetWorkbenchStore({
@@ -235,10 +228,8 @@ const harnessPromise = (async () => {
         resetWorkbenchStore();
 
         return {
-          canvasDialogMatches,
-          sessionDialogMatches,
-          sessionDialogHasConfirm: /data-workspace-init-confirm=""/.test(sessionHtml),
-          sessionDialogHasReason: sessionHtml.includes('会话模式工作区初始化测试提示'),
+          canvasLegacyInitMatches,
+          sessionLegacyInitMatches,
           themeSwitcherHtml: canvasHtml,
           sendCanvasFirst: {
             handled: Boolean(r1 && r1.handled),
@@ -345,14 +336,12 @@ const harnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('WorkspaceInitDialog mounts in App shell across Canvas and Session routes without double-mounting, and Extension Panel handles stage-send-canvas & stage-export-image', async () => {
+test('App shell retires legacy WorkspaceInitDialog across Canvas and Session routes, and Extension Panel handles stage-send-canvas & stage-export-image (#326)', async () => {
   const harness = await harnessPromise;
   const out = harness.runAppShellAndLedgerBridgeScenario();
 
-  assert.equal(out.canvasDialogMatches, 1, 'WorkspaceInitDialog must mount exactly once in Canvas Mode');
-  assert.equal(out.sessionDialogMatches, 1, 'WorkspaceInitDialog must stay mounted in Session Mode');
-  assert.equal(out.sessionDialogHasConfirm, true, 'WorkspaceInitDialog must render active prompt controls in Session Mode');
-  assert.equal(out.sessionDialogHasReason, true);
+  assert.equal(out.canvasLegacyInitMatches, 0, 'legacy WorkspaceInitDialog must not mount in Canvas Mode');
+  assert.equal(out.sessionLegacyInitMatches, 0, 'legacy WorkspaceInitDialog must not mount in Session Mode');
 
   // Header theme switcher uses compact single-button popover trigger (ADR-0029 T2) without 3-button strip or native title
   assert.match(out.themeSwitcherHtml, /data-workbench-theme-switcher=""/);

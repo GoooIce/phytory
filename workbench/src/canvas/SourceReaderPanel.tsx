@@ -52,6 +52,7 @@ import {
   formatSourceExcerptAnchorLabel,
 } from '../lib/research-excerpt.ts';
 import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
 import { renderMaterialPreview } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
@@ -498,13 +499,8 @@ export function SourceReaderPanel({
   const canBindWorkspace = !readOnly && !workspaceId && targetDescriptor.hasWorkspacePath;
   const handleBindWorkspace = useCallback(() => {
     if (!canBindWorkspace) return;
-    useWorkbench.getState().openWorkspaceInitPrompt({
-      mode: 'bind',
-      command: 'read-source',
-      reason: copy.degradation.bindWorkspaceReason,
-      sourceNodeId: node.id,
-    });
-  }, [canBindWorkspace, copy.degradation.bindWorkspaceReason, node.id]);
+    void addLocalWorkspaceViaNativePicker({ sourceNodeId: node.id });
+  }, [canBindWorkspace, node.id]);
 
   const handleRelocateFromDegradation = useCallback(() => {
     if (!capabilities.canRelocateSourcePath) return;

@@ -521,6 +521,14 @@ export function createHostBridge(adapter = {}) {
     if (typeof getSummary === 'function') readModelConnectionSummaryImpl = getSummary
   }
 
+  let addWorkspaceFlowImpl = null
+  const bindAddWorkspaceFlow = (handler) => {
+    addWorkspaceFlowImpl = typeof handler === 'function' ? handler : null
+    return () => {
+      if (addWorkspaceFlowImpl === handler) addWorkspaceFlowImpl = null
+    }
+  }
+
   const currentSession = () => {
     const snapshot = sessions?.list?.getSnapshot?.()
     if (!snapshot?.byId) return null
@@ -1193,6 +1201,19 @@ export function createHostBridge(adapter = {}) {
       const picked = await Promise.resolve(picker.call(uiWorkspace))
       return typeof picked === 'string' && picked.trim() ? picked.trim() : null
     },
+    addWorkspace: async () => {
+      if (typeof addWorkspaceFlowImpl === 'function') {
+        return addWorkspaceFlowImpl()
+      }
+      if (typeof uiWorkspace?.pickDirectory !== 'function') {
+        const err = new Error(translate('hbErrWorkspacePickerUnavailable'))
+        err.code = 'PICKER_UNAVAILABLE'
+        throw err
+      }
+      const picked = await researchMaterials.pickDirectory()
+      if (!picked) return null
+      return researchMaterials.createWorkspace({ path: picked })
+    },
     createWorkspace: async (input) => {
       const rawPath = typeof input === 'string'
         ? input.trim()
@@ -1790,6 +1811,7 @@ export function createHostBridge(adapter = {}) {
     cua,
     hostApi,
     bindModelConnection,
+    bindAddWorkspaceFlow,
     syncSessionStatus,
     syncCuaAccess,
   }

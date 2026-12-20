@@ -74,59 +74,6 @@ export function getWorkspaceDialogCopy(locale: WorkbenchLocale = 'zh') {
       savingBtn: en ? 'Saving…' : '保存中…',
       saveBtn: en ? 'Save conventions' : '保存约定',
     },
-    init: {
-      errorCannotCreate: en
-        ? 'Direct workspace creation is not supported in this runtime. Add a local directory from the left workspace sidebar first.'
-        : '当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。',
-      defaultCanvasTitle: en ? 'Default Canvas' : '默认画布',
-      notifyCreatedWithInit: (title: string) => (
-        en
-          ? `Created and loaded default workspace "${title}" with .phytory/ initialized`
-          : `已建立并加载默认工作区「${title}」，同时初始化 .phytory/ 目录`
-      ),
-      notifyCreatedOnly: (title: string) => (
-        en ? `Created and loaded default workspace "${title}"` : `已建立并加载默认工作区「${title}」`
-      ),
-      notifySwitchedWithInit: en
-        ? 'Switched active workspace and initialized .phytory/ and .gitignore'
-        : '已切换当前工作区并初始化 .phytory/ 目录与 .gitignore',
-      notifySwitchedOnly: en ? 'Switched active workspace' : '已切换当前工作区',
-      notifyBoundWithInit: en
-        ? 'Bound local workspace and initialized .phytory/ and .gitignore'
-        : '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore',
-      notifyBoundOnly: en ? 'Bound local workspace' : '已绑定本地工作区',
-      titleSetup: en ? 'Set up default local workspace' : '建立默认本地工作区',
-      titleBind: en ? 'Bind & initialize local workspace' : '绑定并初始化本地工作区',
-      tabsAriaLabel: en ? 'Workspace setup method' : '工作区建立方式',
-      tabCreate: en ? 'Create local folder' : '新建本地目录',
-      tabExisting: en ? 'Choose existing folder' : '选择已有目录',
-      nameLabel: en ? 'Workspace name' : '工作区名称',
-      locationLabel: en ? 'Parent folder' : '存放位置',
-      changeLocationBtn: en ? 'Change…' : '更改位置',
-      targetDirPreview: (path: string) => (en ? `Target folder: ${path}` : `目标目录：${path}`),
-      existingPathLabel: en ? 'Local workspace path' : '本地工作区路径',
-      existingPathPlaceholder: en
-        ? 'Enter an absolute local directory path, or click Browse'
-        : '输入本地目录绝对路径，或点击右侧选择',
-      browseDirBtn: en ? 'Browse…' : '选择目录…',
-      switchToBindBtn: en ? 'Choose from existing workspaces instead' : '改为从已有工作区列表中选择',
-      selectWorkspaceLabel: en ? 'Select local workspace directory' : '选择本地工作区目录',
-      workspaceOptionLabel: (title: string, pathOrId: string) => (
-        en ? `${title} (${pathOrId})` : `${title}（${pathOrId}）`
-      ),
-      switchToSetupBtn: en ? '+ Create or select another local folder' : '+ 新建或选择其他本地目录',
-      initPhytoryBefore: en ? 'Also initialize ' : '同时初始化 ',
-      initPhytoryBetween: en ? ' directory and ' : ' 目录与 ',
-      initPhytoryHelp: en
-        ? 'Enables triage, specs, slices, and file watching right away; uncheck if using an existing Git repo you prefer not to touch yet.'
-        : '开启后可立即使用接诊、立题、切片与文件监听；选择既有 Git 仓库且暂不想写入目录时可取消勾选。',
-      dismissSetupBtn: en ? 'Skip for now, explore freely' : '暂不建立，先自由探索',
-      dismissBindBtn: en ? 'Skip for now (keep exploring)' : '暂不绑定（继续自由探索）',
-      busyBtn: en ? 'Working…' : '处理中…',
-      confirmSetupBtn: en ? 'Create & set as default workspace' : '建立并设为默认工作区',
-      confirmBindWithInitBtn: en ? 'Bind & initialize .phytory/' : '绑定并初始化 .phytory/',
-      confirmBindOnlyBtn: en ? 'Bind workspace' : '绑定工作区',
-    },
     phytoryConfirm: {
       title: en ? 'Initialize .phytory/ in this workspace?' : '在当前工作区初始化 .phytory/？',
       targetDirLabel: en ? 'Target directory: ' : '目标目录：',

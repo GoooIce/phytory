@@ -443,9 +443,6 @@ test('explicit persistence actions (import copy, source excerpt, work-item write
     triageCreatePromptOpen: false,
     notify: () => {},
     focusNode: () => {},
-    openWorkspaceInitPrompt: () => {
-      throw new Error('concrete workspace must not open heavy workspaceInitPrompt');
-    },
     transactGraph: (intent, expect, recipe) =>
       executeGraphTransaction({
         intent,

@@ -563,6 +563,63 @@ test('researchMaterials workspace lifecycle & openWorkspacePreservingPanel keeps
   assert.equal(selectedPanels.at(-1), WORKBENCH_PANEL_ID)
 })
 
+test('researchMaterials.addWorkspace delegates to bound directory flow, falls back to native pickDirectory -> createWorkspace, and rejects PICKER_UNAVAILABLE when absent (#326)', async () => {
+  const created = []
+  let flowCalls = 0
+  let pickResult = '/tmp/native-picked'
+  let hasPicker = true
+
+  const bridge = createHostBridge({
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: {
+      list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [] }), subscribe: () => () => {} },
+      async create(payload) {
+        created.push(payload)
+        return { workspaceId: 'ws-native', path: payload.path, title: 'native-picked', sessionIds: [] }
+      },
+    },
+    uiWorkspace: {
+      get pickDirectory() {
+        return hasPicker ? (async () => pickResult) : undefined
+      },
+    },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId: WORKBENCH_PANEL_ID }) }, selectPanel: () => {} },
+  })
+
+  // 1. Without bound directoryFlow: calls native pickDirectory -> createWorkspace
+  const added = await bridge.researchMaterials.addWorkspace()
+  assert.equal(added?.workspaceId, 'ws-native')
+  assert.deepEqual(created, [{ path: '/tmp/native-picked' }])
+
+  // 2. Cancelled native picker returns null without creating a workspace
+  pickResult = null
+  const cancelled = await bridge.researchMaterials.addWorkspace()
+  assert.equal(cancelled, null)
+  assert.equal(created.length, 1)
+
+  // 3. Missing native picker rejects cleanly with PICKER_UNAVAILABLE
+  hasPicker = false
+  await assert.rejects(
+    () => bridge.researchMaterials.addWorkspace(),
+    (err) => err && err.code === 'PICKER_UNAVAILABLE',
+  )
+
+  // 4. Bound directory flow (e.g. sidebar-shell slot) takes precedence over pickDirectory
+  const unbind = bridge.bindAddWorkspaceFlow(async () => {
+    flowCalls += 1
+    return { workspaceId: 'ws-flow', path: '/tmp/flow-dir', title: 'flow-dir', existed: false }
+  })
+  const fromFlow = await bridge.researchMaterials.addWorkspace()
+  assert.equal(flowCalls, 1)
+  assert.equal(fromFlow?.workspaceId, 'ws-flow')
+  unbind()
+  await assert.rejects(
+    () => bridge.researchMaterials.addWorkspace(),
+    (err) => err && err.code === 'PICKER_UNAVAILABLE',
+  )
+})
+
 test('researchMaterials exposes dsh native initializeDefault and defaultWorkspaceId across snapshot, cache, fallback, and deletion (#295)', async () => {
   const listeners = new Set()
   let items = []

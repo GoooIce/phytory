@@ -41,7 +41,7 @@ const VALID_PNG_BASE64 = Buffer.concat([
   Buffer.from('IHDRstub'),
 ]).toString('base64')
 
-test('workbench state persists session-associations, workspace-bindings, and role-library atomically with schemaVersion 1', async t => {
+test('workbench state persists session-associations and workspace-bindings atomically with schemaVersion 1', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wb-state-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const handler = createWorkbenchStateHandler({ stateDir: dir })
@@ -71,17 +71,6 @@ test('workbench state persists session-associations, workspace-bindings, and rol
   assert.deepEqual((await call(handler, makeReq('GET', '/workspace-bindings'))).body, {
     schemaVersion: 1,
     bindings: { p1: 'ws-1' },
-  })
-
-  const putRoles = await call(handler, makeReq('PUT', '/role-library', {
-    custom: [{ id: 'r1', nameEn: 'Role 1', nameZh: '角色1', prompt: 'p', promptZh: 'p' }],
-    hidden: ['skeptic'],
-  }))
-  assert.equal(putRoles.status, 200)
-  assert.deepEqual((await call(handler, makeReq('GET', '/role-library'))).body, {
-    schemaVersion: 1,
-    custom: [{ id: 'r1', nameEn: 'Role 1', nameZh: '角色1', prompt: 'p', promptZh: 'p' }],
-    hidden: ['skeptic'],
   })
 })
 
@@ -210,39 +199,18 @@ test('registerWorkbenchState registers prefix route on webServer', () => {
   assert.equal(routes[0].path, '/thoughtdag/api/workbench/state')
 })
 
-test('workspace-onboarding persists defaultWorkspaceId and onboardingDismissed atomically', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wb-state-onboard-'))
+test('retired /workspace-onboarding and /role-library routes return 404 (ADR-0043 #326)', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-state-retired-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const handler = createWorkbenchStateHandler({ stateDir: dir })
 
-  const initial = await call(handler, makeReq('GET', '/workspace-onboarding'))
-  assert.equal(initial.status, 200)
-  assert.deepEqual(initial.body, {
-    schemaVersion: 1,
-    defaultWorkspaceId: null,
-    onboardingDismissed: false,
-  })
-
-  const updated = await call(handler, makeReq('PUT', '/workspace-onboarding', {
-    defaultWorkspaceId: 'ws-default',
-    onboardingDismissed: true,
-  }))
-  assert.equal(updated.status, 200)
-  assert.deepEqual(updated.body, {
-    schemaVersion: 1,
-    defaultWorkspaceId: 'ws-default',
-    onboardingDismissed: true,
-  })
-
-  const readBack = await call(handler, makeReq('GET', '/workspace-onboarding'))
-  assert.equal(readBack.status, 200)
-  assert.deepEqual(readBack.body, updated.body)
-
-  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { defaultWorkspaceId: 123 }))).status, 400)
-  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { onboardingDismissed: 'yes' }))).status, 400)
+  assert.equal((await call(handler, makeReq('GET', '/workspace-onboarding'))).status, 404)
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { defaultWorkspaceId: 'ws-1' }))).status, 404)
+  assert.equal((await call(handler, makeReq('GET', '/role-library'))).status, 404)
+  assert.equal((await call(handler, makeReq('PUT', '/role-library', { custom: [], hidden: [] }))).status, 404)
 })
 
-test('workspace-onboarding PUT succeeds when stateDir does not yet exist under a symlinked parent (e.g. macOS /tmp) while keeping symlink & CSRF fences', async t => {
+test('workspace-bindings PUT succeeds when stateDir does not yet exist under a symlinked parent (e.g. macOS /tmp) while keeping symlink & CSRF fences', async t => {
   const root = await mkdtemp(join(tmpdir(), 'wb-state-symparent-'))
   t.after(() => rm(root, { recursive: true, force: true }))
 
@@ -256,21 +224,19 @@ test('workspace-onboarding PUT succeeds when stateDir does not yet exist under a
   const missingStateDir = join(symParent, 'phytory-verify-3089-state')
   const handler = createWorkbenchStateHandler({ stateDir: missingStateDir })
 
-  const browserGet = await call(handler, makeReq('GET', '/workspace-onboarding', undefined, {
+  const browserGet = await call(handler, makeReq('GET', '/workspace-bindings', undefined, {
     host: '127.0.0.1:3089',
     'sec-fetch-site': 'same-origin',
   }))
   assert.equal(browserGet.status, 200)
   assert.deepEqual(browserGet.body, {
     schemaVersion: 1,
-    defaultWorkspaceId: null,
-    onboardingDismissed: false,
+    bindings: {},
   })
 
-  const browserPut = await call(handler, makeReq('PUT', '/workspace-onboarding', {
+  const browserPut = await call(handler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-alpha',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-alpha' },
   }, {
     host: '127.0.0.1:3089',
     origin: 'http://127.0.0.1:3089',
@@ -279,42 +245,37 @@ test('workspace-onboarding PUT succeeds when stateDir does not yet exist under a
   assert.equal(browserPut.status, 200)
   assert.deepEqual(browserPut.body, {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-alpha',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-alpha' },
   })
 
-  const persisted = JSON.parse(await readFile(join(realParent, 'phytory-verify-3089-state', 'workspace-onboarding.json'), 'utf8'))
-  assert.equal(persisted.defaultWorkspaceId, 'ws-alpha')
-  assert.equal(persisted.onboardingDismissed, true)
+  const persisted = JSON.parse(await readFile(join(realParent, 'phytory-verify-3089-state', 'workspace-bindings.json'), 'utf8'))
+  assert.deepEqual(persisted.bindings, { p1: 'ws-alpha' })
 
   // Same-origin browser PUT with Sec-Fetch-Site: same-origin succeeds even if Origin is absent,
   // while cross-site, same-site without Origin, or missing both Origin and Sec-Fetch-Site remain 403.
-  const sameOriginNoOrigin = await call(handler, makeReq('PUT', '/workspace-onboarding', {
+  const sameOriginNoOrigin = await call(handler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-beta',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-beta' },
   }, {
     host: '127.0.0.1:3089',
     origin: '',
     'sec-fetch-site': 'same-origin',
   }))
   assert.equal(sameOriginNoOrigin.status, 200)
-  assert.equal(sameOriginNoOrigin.body.defaultWorkspaceId, 'ws-beta')
+  assert.deepEqual(sameOriginNoOrigin.body.bindings, { p1: 'ws-beta' })
 
-  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', {
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-evil',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-evil' },
   }, {
     host: '127.0.0.1:3089',
     origin: '',
     'sec-fetch-site': 'same-site',
   }))).status, 403)
 
-  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', {
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-evil',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-evil' },
   }, {
     host: '127.0.0.1:3089',
     origin: 'http://evil.example',
@@ -325,23 +286,21 @@ test('workspace-onboarding PUT succeeds when stateDir does not yet exist under a
   const symStateDir = join(root, 'sym-state-root')
   await symlink(realParent, symStateDir)
   const symRootHandler = createWorkbenchStateHandler({ stateDir: symStateDir })
-  assert.equal((await call(symRootHandler, makeReq('PUT', '/workspace-onboarding', {
+  assert.equal((await call(symRootHandler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-alpha',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-alpha' },
   }))).status, 403)
 
   // Symlinked state file INSIDE stateDir MUST still be rejected with 403
   const outsideFile = join(root, 'outside.json')
-  await writeFile(outsideFile, '{"schemaVersion":1,"defaultWorkspaceId":null,"onboardingDismissed":false}\n', 'utf8')
+  await writeFile(outsideFile, '{"schemaVersion":1,"bindings":{}}\n', 'utf8')
   const innerSymDir = join(root, 'inner-sym-state')
   await mkdir(innerSymDir, { recursive: true })
-  await symlink(outsideFile, join(innerSymDir, 'workspace-onboarding.json'))
+  await symlink(outsideFile, join(innerSymDir, 'workspace-bindings.json'))
   const innerSymHandler = createWorkbenchStateHandler({ stateDir: innerSymDir })
-  assert.equal((await call(innerSymHandler, makeReq('PUT', '/workspace-onboarding', {
+  assert.equal((await call(innerSymHandler, makeReq('PUT', '/workspace-bindings', {
     schemaVersion: 1,
-    defaultWorkspaceId: 'ws-alpha',
-    onboardingDismissed: true,
+    bindings: { p1: 'ws-alpha' },
   }))).status, 403)
 })
 

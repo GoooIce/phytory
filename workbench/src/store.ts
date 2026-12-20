@@ -411,14 +411,6 @@ export interface WorkbenchState {
   workItemConflicts: Record<string, WorkItemConflictState>;
   promotionPrompt: { sourceNodeId: string } | null;
   triageCreatePromptOpen: boolean;
-  workspaceInitPrompt: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  } | null;
 
   /** Guarded canvas graph transaction seam (Q15, Q17, Q20). */
   transactGraph: <TResult = void>(
@@ -455,15 +447,6 @@ export interface WorkbenchState {
     targetEffortSlug?: string;
     targetEffortId?: string;
   }) => Promise<{ ok: boolean; targetNodeId?: string; error?: string }>;
-  openWorkspaceInitPrompt: (req: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  }) => void;
-  closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
   setSettingsCategory: (category: SettingsCategory) => void;
@@ -1060,7 +1043,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   workItemConflicts: {},
   promotionPrompt: null,
   triageCreatePromptOpen: false,
-  workspaceInitPrompt: null,
 
   transactGraph: <TResult = void>(
     intent: Exclude<GraphWriteIntent, 'persist'>,
@@ -1103,16 +1085,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   addProvenanceEdge: (sourceNodeId, targetNodeId) => workItemWriteback.addProvenanceEdge(sourceNodeId, targetNodeId),
   promoteThoughtNode: (input) => workItemWriteback.promoteThoughtNode(input),
   pinArtifactToCanvas: (artifact, ownerNodeId) => workItemWriteback.pinArtifactToCanvas(artifact, ownerNodeId),
-  openWorkspaceInitPrompt: (workspaceInitPrompt) => set((state) => {
-    if (!canWriteGraph(state, 'graph-edit', {
-      allowUngrouped: true,
-      targetNodeIds: workspaceInitPrompt.sourceNodeId ? [workspaceInitPrompt.sourceNodeId] : undefined,
-    }).ok) {
-      return {};
-    }
-    return { workspaceInitPrompt };
-  }),
-  closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
   setRoute: (route) => {
     const normalized = (route as string) === 'sessions' ? 'session' : route;
@@ -3875,6 +3847,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     removeNodes,
     nextFocusNonce,
     writeHiddenWorkItemIds,
+    bindCanvasWorkspace: (projectId, workspaceId) => coordinator.bindProjectWorkspace(projectId, workspaceId),
     client: options.workItemWriteback,
   });
 

@@ -80,11 +80,6 @@ interface SidebarScopeHarness {
     inactiveSnapWs: string | null | undefined;
   }>;
   runBridgeExtensionsAndSettingsScenario: () => Promise<{
-    openedInCanvas: boolean;
-    promptInCanvas: { mode?: string; command: string; reason: string; preserveActiveCanvasBinding?: boolean } | null;
-    openedInSession: boolean;
-    dialogRenderedInSession: boolean;
-    openedInReadOnly: boolean;
     openSettingsResult: boolean;
     modeRightAfterOpenSettings: {
       route: string;
@@ -109,8 +104,8 @@ interface SidebarScopeHarness {
     domainPackHealthRetired: boolean;
   }>;
   runSidebarWorkspaceInitPreserveBindingScenario: () => Promise<{
-    promptPreserveFlag: boolean | undefined;
     afterSidebarCreate: {
+      status: string;
       createdWorkspaceId: string | null;
       sessionModeWorkspaceId: string | null;
       canvasBinding: string | undefined;
@@ -118,29 +113,27 @@ interface SidebarScopeHarness {
       projectCount: number;
     };
     afterSidebarCreateOnEmptyCorpus: {
+      status: string;
       createdWorkspaceId: string | null;
       sessionModeWorkspaceId: string | null;
       projectCount: number;
       source: string | null;
     };
-    afterSidebarBindExisting: {
-      sessionModeWorkspaceId: string | null;
-      canvasBinding: string | undefined;
-      phytoryWorkspaceId: string | null;
+    afterSidebarReadOnly: {
+      status: string;
     };
     afterHeaderCreate: {
+      status: string;
       createdWorkspaceId: string | null;
       canvasBinding: string | undefined;
       phytoryWorkspaceId: string | null;
     };
     afterUngroupedAdopt: {
-      dialogOpenedHtml: string;
+      status: string;
       createdWorkspaceId: string | null;
       canvasBinding: string | undefined;
       phytoryWorkspaceId: string | null;
       ungroupedReadOnly: boolean;
-      bindExistingOk: boolean;
-      boundWorkspaceId: string | null;
     };
   }>;
   runSidebarCollapsedBridgeScenario: () => {
@@ -170,13 +163,8 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
-      import {
-        WorkspaceInitDialog,
-        executeWorkspaceInitBindExisting,
-        executeWorkspaceInitCreateOrAdopt,
-      } from '../canvas/WorkspaceInitDialog.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
-      import { sidebarBridge } from './sidebar-bridge.ts';
+      import { addLocalWorkspaceViaNativePicker, sidebarBridge } from './sidebar-bridge.ts';
       import {
         clearDomainExtensions,
         registerDomainExtension,
@@ -537,39 +525,7 @@ const harnessPromise = (async () => {
             history: emptyHistory(),
           });
 
-          // 1. openWorkspaceInitDialog works in Canvas Mode, Session Mode, and respects readOnly guard
-          const openedInCanvas = sidebarBridge.openWorkspaceInitDialog();
-          const promptInCanvas = useWorkbench.getState().workspaceInitPrompt;
-          useWorkbench.getState().closeWorkspaceInitPrompt();
-
-          useWorkbench.getState().enterSessionMode();
-          const openedInSession = sidebarBridge.openWorkspaceInitDialog({
-            reason: '从侧栏统一创建工作区',
-          });
-          const initState = useWorkbench.getInitialState();
-          const prevRoute = initState.route;
-          const prevPrompt = initState.workspaceInitPrompt;
-          const prevReady = initState.ready;
-          initState.route = 'session';
-          initState.workspaceInitPrompt = useWorkbench.getState().workspaceInitPrompt;
-          initState.ready = true;
-          let sessionHtml = '';
-          try {
-            sessionHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
-          } finally {
-            initState.route = prevRoute;
-            initState.workspaceInitPrompt = prevPrompt;
-            initState.ready = prevReady;
-          }
-          const dialogRenderedInSession = /data-workspace-init-dialog=""/.test(sessionHtml)
-            && sessionHtml.includes('从侧栏统一创建工作区');
-          useWorkbench.getState().closeWorkspaceInitPrompt();
-
-          useWorkbench.setState({ readOnly: true });
-          const openedInReadOnly = sidebarBridge.openWorkspaceInitDialog();
-          useWorkbench.setState({ readOnly: false });
-
-          // 2. openSettingsSection('desktop-release') sets aux/advanced/desktop-release
+          // 1. openSettingsSection('desktop-release') sets aux/advanced/desktop-release
           //    and preserves active section after SettingsRoute consumes one-shot settingsFocusSection
           const openSettingsResult = sidebarBridge.openSettingsSection('desktop-release');
           const m1 = sidebarBridge.readWorkbenchMode();
@@ -611,11 +567,6 @@ const harnessPromise = (async () => {
           resetWorkbenchStore();
 
           return {
-            openedInCanvas,
-            promptInCanvas,
-            openedInSession,
-            dialogRenderedInSession,
-            openedInReadOnly,
             openSettingsResult,
             modeRightAfterOpenSettings,
             modeAfterClearFocusSection,
@@ -677,39 +628,34 @@ const harnessPromise = (async () => {
           });
           rememberCanvasWorkspace('proj-open', 'ws-existing');
 
-          sidebarBridge.openWorkspaceInitDialog();
-          const promptPreserveFlag = useWorkbench.getState().workspaceInitPrompt?.preserveActiveCanvasBinding;
+          const makeAddHost = (path) => ({
+            canPickDirectory: () => false,
+            pickDirectory: async () => null,
+            canCreateWorkspace: () => true,
+            createWorkspace: async () => ({ workspaceId: 'unused' }),
+            addWorkspace: async () => {
+              nextCreatedIdx += 1;
+              const ws = { workspaceId: 'ws-created-' + nextCreatedIdx, title: path.split('/').pop(), path, sessionIds: [] };
+              workspaces.push(ws);
+              return ws;
+            },
+          });
 
-          // 1. Sidebar create must update Workspace Scope without rebinding the open canvas
-          const wsCreated1 = await executeWorkspaceInitCreateOrAdopt({
-            setupKind: 'create',
-            parentDir: '/Users/dev',
-            folderName: 'scope-ws',
-            existingPath: '',
-            initPhytory: false,
+          // 1. Session-mode / preserveActiveCanvasBinding add updates session workspace without rebinding open canvas
+          const r1 = await addLocalWorkspaceViaNativePicker({
             preserveActiveCanvasBinding: true,
+            host: makeAddHost('/Users/dev/scope-ws'),
           });
           const afterSidebarCreate = {
-            createdWorkspaceId: wsCreated1,
+            status: r1.status,
+            createdWorkspaceId: r1.status === 'added' ? r1.workspaceId : null,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
             canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
             phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
             projectCount: useWorkbench.getState().projects.length,
           };
 
-          // 2. Sidebar bind-existing must update active session workspace without rebinding the open canvas
-          await executeWorkspaceInitBindExisting({
-            selectedWorkspaceId: 'ws-other',
-            initPhytory: false,
-            preserveActiveCanvasBinding: true,
-          });
-          const afterSidebarBindExisting = {
-            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
-            canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
-            phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
-          };
-
-          // 3. Sidebar create on empty corpus must NOT auto-create a canvas
+          // 2. Preserve binding on empty corpus must NOT auto-create a canvas
           useWorkbench.setState({
             source: 'corpus',
             projectId: null,
@@ -717,22 +663,25 @@ const harnessPromise = (async () => {
             phytoryWorkspaceId: null,
             route: 'canvas',
           });
-          const wsCreated2 = await executeWorkspaceInitCreateOrAdopt({
-            setupKind: 'create',
-            parentDir: '/Users/dev',
-            folderName: 'corpus-scope-ws',
-            existingPath: '',
-            initPhytory: false,
+          const r2 = await addLocalWorkspaceViaNativePicker({
             preserveActiveCanvasBinding: true,
+            host: makeAddHost('/Users/dev/corpus-scope-ws'),
           });
           const afterSidebarCreateOnEmptyCorpus = {
-            createdWorkspaceId: wsCreated2,
+            status: r2.status,
+            createdWorkspaceId: r2.status === 'added' ? r2.workspaceId : null,
             sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
             projectCount: useWorkbench.getState().projects.length,
             source: useWorkbench.getState().source,
           };
 
-          // 4. Non-sidebar (top-header) onboarding preserves existing canvas-binding behavior
+          // 3. Read-only mode blocks addLocalWorkspaceViaNativePicker
+          useWorkbench.setState({ readOnly: true });
+          const rRo = await addLocalWorkspaceViaNativePicker({ host: makeAddHost('/Users/dev/blocked') });
+          useWorkbench.setState({ readOnly: false });
+          const afterSidebarReadOnly = { status: rRo.status };
+
+          // 4. Canvas-binding add binds the active canvas with zero .phytory/ initialization
           useWorkbench.setState({
             source: 'project',
             projectId: 'proj-open',
@@ -740,21 +689,17 @@ const harnessPromise = (async () => {
             phytoryWorkspaceId: 'ws-existing',
             route: 'canvas',
           });
-          const wsCreated3 = await executeWorkspaceInitCreateOrAdopt({
-            setupKind: 'create',
-            parentDir: '/Users/dev',
-            folderName: 'header-bind-ws',
-            existingPath: '',
-            initPhytory: false,
-            preserveActiveCanvasBinding: false,
+          const r3 = await addLocalWorkspaceViaNativePicker({
+            host: makeAddHost('/Users/dev/header-bind-ws'),
           });
           const afterHeaderCreate = {
-            createdWorkspaceId: wsCreated3,
+            status: r3.status,
+            createdWorkspaceId: r3.status === 'added' ? r3.workspaceId : null,
             canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
             phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
           };
 
-          // 5. Ungrouped read-only canvas (+ Add workspace) must allow opening WorkspaceInitDialog and adopting/binding a workspace
+          // 5. Ungrouped read-only canvas (+ Add workspace) allows native add and binding
           useWorkbench.setState({
             source: 'project',
             projectId: 'proj-ungrouped',
@@ -763,61 +708,23 @@ const harnessPromise = (async () => {
             ungroupedReadOnly: true,
             phytoryWorkspaceId: null,
             route: 'canvas',
-            workspaceInitPrompt: {
-              mode: 'onboarding',
-              command: 'workspace-onboarding',
-              reason: '添加本地工作区以解除未分组只读状态',
-            },
           });
-          const initSnap = useWorkbench.getInitialState();
-          const prevPrompt = initSnap.workspaceInitPrompt;
-          const prevUngrouped = initSnap.ungroupedReadOnly;
-          let dialogOpenedHtml = '';
-          try {
-            initSnap.workspaceInitPrompt = useWorkbench.getState().workspaceInitPrompt;
-            initSnap.ungroupedReadOnly = true;
-            dialogOpenedHtml = renderToStaticMarkup(React.createElement(WorkspaceInitDialog));
-          } finally {
-            initSnap.workspaceInitPrompt = prevPrompt;
-            initSnap.ungroupedReadOnly = prevUngrouped;
-          }
-          const wsCreatedUngrouped = await executeWorkspaceInitCreateOrAdopt({
-            setupKind: 'existing',
-            parentDir: '',
-            folderName: '',
-            existingPath: '/Users/dev/adopted-ungrouped',
-            initPhytory: false,
-            preserveActiveCanvasBinding: false,
+          const r4 = await addLocalWorkspaceViaNativePicker({
+            host: makeAddHost('/Users/dev/adopted-ungrouped'),
           });
-          const ungroupedAfterCreate = {
-            createdWorkspaceId: wsCreatedUngrouped,
+          const afterUngroupedAdopt = {
+            status: r4.status,
+            createdWorkspaceId: r4.status === 'added' ? r4.workspaceId : null,
             canvasBinding: resolveCanvasWorkspaceBinding('proj-ungrouped', [], []).workspaceId,
             phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
             ungroupedReadOnly: useWorkbench.getState().ungroupedReadOnly,
           };
-          // Also verify executeWorkspaceInitBindExisting works when ungroupedReadOnly === true
-          useWorkbench.setState({
-            ungroupedReadOnly: true,
-            phytoryWorkspaceId: null,
-          });
-          const bindExistingOk = await executeWorkspaceInitBindExisting({
-            selectedWorkspaceId: 'ws-existing',
-            initPhytory: false,
-            preserveActiveCanvasBinding: false,
-          });
-          const afterUngroupedAdopt = {
-            dialogOpenedHtml,
-            ...ungroupedAfterCreate,
-            bindExistingOk,
-            boundWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
-          };
 
           resetWorkbenchStore();
           return {
-            promptPreserveFlag,
             afterSidebarCreate,
             afterSidebarCreateOnEmptyCorpus,
-            afterSidebarBindExisting,
+            afterSidebarReadOnly,
             afterHeaderCreate,
             afterUngroupedAdopt,
           };
@@ -944,17 +851,9 @@ test('creating a canvas via sidebarBridge assigns explicit or derived active wor
   assert.equal(res.createdSessionWorkspaceId, 'ws-perf');
 });
 
-test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active settings section, and retires Domain Pack health summary', async () => {
+test('sidebarBridge exposes openSettingsSection, active settings section, and retires openWorkspaceInitDialog & Domain Pack health summary (#326)', async () => {
   const harness = await harnessPromise;
   const res = await harness.runBridgeExtensionsAndSettingsScenario();
-
-  assert.equal(res.openedInCanvas, true);
-  assert.equal(res.promptInCanvas?.mode, 'onboarding');
-  assert.equal(res.promptInCanvas?.command, 'workspace-onboarding');
-  assert.equal(res.promptInCanvas?.preserveActiveCanvasBinding, true);
-  assert.equal(res.openedInSession, true);
-  assert.equal(res.dialogRenderedInSession, true);
-  assert.equal(res.openedInReadOnly, false);
 
   assert.equal(res.openSettingsResult, true);
   assert.deepEqual(res.modeRightAfterOpenSettings, {
@@ -980,41 +879,39 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
   assert.equal(res.domainPackHealthRetired, true);
 });
 
-test('sidebar WorkspaceInitDialog preserves existing open canvas binding and does not auto-create a canvas (ADR-0025 §1-§2)', async () => {
+test('addLocalWorkspaceViaNativePicker preserves canvas binding when requested, respects readOnly, and unlocks ungrouped canvases (#326)', async () => {
   const harness = await harnessPromise;
   const res = await harness.runSidebarWorkspaceInitPreserveBindingScenario();
 
-  assert.equal(res.promptPreserveFlag, true);
   assert.deepEqual(res.afterSidebarCreate, {
+    status: 'added',
     createdWorkspaceId: 'ws-created-1',
     sessionModeWorkspaceId: 'ws-created-1',
     canvasBinding: 'ws-existing',
     phytoryWorkspaceId: 'ws-existing',
     projectCount: 1,
   });
-  assert.deepEqual(res.afterSidebarBindExisting, {
-    sessionModeWorkspaceId: 'ws-other',
-    canvasBinding: 'ws-existing',
-    phytoryWorkspaceId: 'ws-existing',
-  });
   assert.deepEqual(res.afterSidebarCreateOnEmptyCorpus, {
+    status: 'added',
     createdWorkspaceId: 'ws-created-2',
     sessionModeWorkspaceId: 'ws-created-2',
     projectCount: 0,
     source: 'corpus',
   });
+  assert.equal(res.afterSidebarReadOnly.status, 'blocked');
   assert.deepEqual(res.afterHeaderCreate, {
+    status: 'added',
     createdWorkspaceId: 'ws-created-3',
     canvasBinding: 'ws-created-3',
     phytoryWorkspaceId: 'ws-created-3',
   });
-  assert.match(res.afterUngroupedAdopt.dialogOpenedHtml, /data-workspace-init-confirm=""/, 'WorkspaceInitDialog must open on ungrouped read-only canvas');
-  assert.equal(res.afterUngroupedAdopt.createdWorkspaceId, 'ws-created-4');
-  assert.equal(res.afterUngroupedAdopt.canvasBinding, 'ws-created-4');
-  assert.equal(res.afterUngroupedAdopt.phytoryWorkspaceId, 'ws-created-4');
-  assert.equal(res.afterUngroupedAdopt.ungroupedReadOnly, false);
-  assert.equal(res.afterUngroupedAdopt.bindExistingOk, true);
-  assert.equal(res.afterUngroupedAdopt.boundWorkspaceId, 'ws-existing');
+  assert.deepEqual(res.afterUngroupedAdopt, {
+    status: 'added',
+    createdWorkspaceId: 'ws-created-4',
+    canvasBinding: 'ws-created-4',
+    phytoryWorkspaceId: 'ws-created-4',
+    ungroupedReadOnly: false,
+  });
 });
 
 test('Q8=A & Q10=A: sidebar-bridge exposes reactive sessionActivities channel and syncs sidebar session renames', async () => {

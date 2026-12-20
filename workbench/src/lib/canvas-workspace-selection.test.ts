@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   UNBOUND_WORKSPACE_SENTINEL,
+  addWorkspaceViaNativePicker,
   ensureWorkspaceDirectory,
   fetchDefaultWorkspaceDirectory,
   getDefaultWorkspaceId,
@@ -349,4 +350,90 @@ test('isDefaultWorkspaceSummary and createInMemoryMaterialsHost normalize Window
   });
   assert.equal(loadingRes.workspaceId, null);
   assert.equal(loadingRes.waitForReadyHost, true);
+});
+
+test('addWorkspaceViaNativePicker prefers host.addWorkspace, falls back to pickDirectory -> createWorkspace, handles cancel/unavailable, and never initializes .phytory/ (#326)', async () => {
+  let addCalls = 0;
+  let pickCalls = 0;
+  let createCalls = 0;
+
+  // 1. Prefers host.addWorkspace (e.g. sidebar directoryFlow slot)
+  const flowHost = {
+    canPickDirectory: () => true,
+    pickDirectory: async () => { pickCalls += 1; return '/tmp/wrong'; },
+    canCreateWorkspace: () => true,
+    createWorkspace: async (input: string | { path: string; title?: string }) => {
+      createCalls += 1;
+      const p = typeof input === 'string' ? input : input.path;
+      return { workspaceId: 'ws-create', path: p, title: 'create', existed: false };
+    },
+    addWorkspace: async () => {
+      addCalls += 1;
+      return { workspaceId: 'ws-flow', path: '/tmp/flow', title: 'Flow Repo', existed: false };
+    },
+  };
+  const flowRes = await addWorkspaceViaNativePicker({ host: flowHost });
+  assert.deepEqual(flowRes, {
+    status: 'added',
+    workspaceId: 'ws-flow',
+    path: '/tmp/flow',
+    title: 'Flow Repo',
+    existed: false,
+  });
+  assert.equal(addCalls, 1);
+  assert.equal(pickCalls, 0);
+  assert.equal(createCalls, 0);
+
+  // 2. Cancelled addWorkspace returns cancelled silently
+  const cancelFlowRes = await addWorkspaceViaNativePicker({
+    host: { ...flowHost, addWorkspace: async () => null },
+  });
+  assert.deepEqual(cancelFlowRes, { status: 'cancelled' });
+
+  // 3. Unavailable picker error maps cleanly to status: 'unavailable'
+  const unavailFlowRes = await addWorkspaceViaNativePicker({
+    host: {
+      ...flowHost,
+      addWorkspace: async () => {
+        const err = new Error('picker unavailable') as Error & { code?: string };
+        err.code = 'PICKER_UNAVAILABLE';
+        throw err;
+      },
+    },
+  });
+  assert.equal(unavailFlowRes.status, 'unavailable');
+
+  // 4. Without addWorkspace: uses pickDirectory -> createWorkspace (zero .phytory/ init)
+  const fallbackRes = await addWorkspaceViaNativePicker({
+    host: {
+      canPickDirectory: () => true,
+      pickDirectory: async () => { pickCalls += 1; return '/tmp/picked-direct'; },
+      canCreateWorkspace: () => true,
+      createWorkspace: async (input) => {
+        createCalls += 1;
+        const p = typeof input === 'string' ? input : input.path;
+        return { workspaceId: 'ws-direct', path: p, title: 'picked-direct', existed: false };
+      },
+    },
+  });
+  assert.deepEqual(fallbackRes, {
+    status: 'added',
+    workspaceId: 'ws-direct',
+    path: '/tmp/picked-direct',
+    title: 'picked-direct',
+    existed: false,
+  });
+  assert.equal(pickCalls, 1);
+  assert.equal(createCalls, 1);
+
+  // 5. Without addWorkspace and without pickDirectory returns unavailable
+  const noPickerRes = await addWorkspaceViaNativePicker({
+    host: {
+      canPickDirectory: () => false,
+      pickDirectory: async () => null,
+      canCreateWorkspace: () => true,
+      createWorkspace: async () => ({ workspaceId: 'never' }),
+    },
+  });
+  assert.equal(noPickerRes.status, 'unavailable');
 });

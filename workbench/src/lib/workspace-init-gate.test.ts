@@ -107,7 +107,6 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
 
   t.after(() => {
     useWorkbench.setState({
-      workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
       sessionModeWorkspaceId: null,
       readOnly: false,
@@ -120,26 +119,24 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostWorkspaces = [{ workspaceId: 'ws-default', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
   hostDefaultWorkspaceId = 'ws-default';
   hostPhase = 'ready';
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
 
   const inheritedCanvasId = await useWorkbench.getState().createCanvas('继承默认画布');
   assert.ok(inheritedCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-default');
   assert.equal(resolveCanvasWorkspaceBinding(inheritedCanvasId, [], []).workspaceId, 'ws-default');
   assert.equal(isExplicitlyUnboundCanvasWorkspace(inheritedCanvasId), false);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   // 2. No dsh defaultWorkspaceId but a workspace exists -> assigns concrete first registered workspace (never __unbound__)
   hostWorkspaces = [{ workspaceId: 'ws-remaining', title: '剩余工作区', sessionIds: [] }];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const fallbackCanvasId = await useWorkbench.getState().createCanvas('回退具体工作区画布');
   assert.ok(fallbackCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-remaining');
   assert.equal(resolveCanvasWorkspaceBinding(fallbackCanvasId, [], []).workspaceId, 'ws-remaining');
   assert.equal(isExplicitlyUnboundCanvasWorkspace(fallbackCanvasId), false);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   // 3. Explicit empty / __unbound__ option still assigns concrete workspace (never creates new __unbound__ canvas)
   const noUnboundCanvasId = await useWorkbench.getState().createCanvas('禁止新建未绑定画布', {
@@ -160,35 +157,32 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
     path: '/Users/demo/Documents/deepseek-harness/default-workspace',
     sessionIds: [],
   };
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const initializedCanvasId = await useWorkbench.getState().createCanvas('首启自动默认工作区画布');
   assert.ok(initializedCanvasId);
   assert.equal(initializeDefaultCalls, 1);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-init-default');
   assert.equal(resolveCanvasWorkspaceBinding(initializedCanvasId, [], []).workspaceId, 'ws-init-default');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
   assert.equal(storageEntries.has('phytory.workspace-onboarding-dismissed.v1'), false);
 
   // 5. Never prompt when host researchMaterials bridge is absent
   hasResearchMaterials = false;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   // 6. hostMaterials still 'loading' when createCanvas runs -> assigns concrete workspace once 'ready' fires
   hasResearchMaterials = true;
   hostPhase = 'loading';
   hostWorkspaces = [];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null, readOnly: false });
 
   const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
   assert.ok(lateInheritCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 1);
 
   hostWorkspaces = [{ workspaceId: 'ws-late', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }];
@@ -197,14 +191,13 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   emitWorkspaceChange();
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-late');
   assert.equal(resolveCanvasWorkspaceBinding(lateInheritCanvasId, [], []).workspaceId, 'ws-late');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0, 'subscription must clean up after ready');
 
   // 7. 'loading' -> user switches away to a legacy __unbound__ project before 'ready' -> unsubscribes without mutating it
   hostPhase = 'loading';
   hostWorkspaces = [];
   hostDefaultWorkspaceId = null;
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
+  useWorkbench.setState({ phytoryWorkspaceId: null, sessionModeWorkspaceId: null });
 
   const abandonedCanvasId = await useWorkbench.getState().createCanvas('切走前新建画布');
   assert.ok(abandonedCanvasId);
@@ -220,7 +213,6 @@ test('createCanvas always assigns concrete dsh workspace (via target, active, de
   hostPhase = 'ready';
   emitWorkspaceChange();
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, null, 'legacy __unbound__ canvas must stay ungrouped');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0);
 });
 
@@ -338,7 +330,6 @@ test('hydrateWorkbench adopts dsh native defaultWorkspaceId / initializeDefault 
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(initCalls, 1);
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-created-default');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(storageEntries.has('phytory.default-workspace.v1'), false);
   assert.equal(storageEntries.has('phytory.workspace-onboarding-dismissed.v1'), false);
 

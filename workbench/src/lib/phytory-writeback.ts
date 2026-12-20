@@ -25,7 +25,12 @@ import {
   type GraphWriteExpectation,
   type GraphWriteResult,
 } from './canvas-graph-transaction.ts';
-import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import {
+  addWorkspaceViaNativePicker,
+  inheritedCanvasWorkspace,
+  rememberCanvasWorkspace,
+  type AddWorkspaceViaNativePickerResult,
+} from './canvas-workspace-selection.ts';
 import { NODE_WIDTH, nodeCenter, nodeRect } from './graph.ts';
 import type { StorageLike } from './host-environment-port.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
@@ -844,14 +849,7 @@ export interface WorkItemWritebackStoreSlice extends GraphTransactionStateSlice 
   triageCreatePromptOpen: boolean;
   notify: (kind: 'info' | 'success' | 'error', text: string) => void;
   focusNode: (id: string, options?: { draftInput?: boolean }) => void;
-  openWorkspaceInitPrompt: (req: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  }) => void;
+  locale?: 'zh' | 'en';
   transactGraph: <TResult = void>(
     intent: 'graph-edit',
     expect: GraphWriteExpectation | undefined,
@@ -876,6 +874,8 @@ export interface WorkItemWritebackControllerDeps<
   removeNodes: (state: TState, targets: Set<string>) => GraphTransactionPatch<TState>;
   nextFocusNonce: (state: { focusRequest: { id: string; nonce: number } | null; focusHandledNonce: number }) => number;
   writeHiddenWorkItemIds?: (projectId: string | null, ids: string[]) => void;
+  bindCanvasWorkspace?: (projectId: string, workspaceId: string) => void;
+  addWorkspace?: (options?: { locale?: 'zh' | 'en' }) => Promise<AddWorkspaceViaNativePickerResult>;
   client?: Partial<WorkItemWritebackClient>;
   ensurePhytoryInitialized?: (input: {
     workspaceId: string;
@@ -1320,40 +1320,67 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
         },
       }));
 
+  const addWorkspace = deps.addWorkspace ?? addWorkspaceViaNativePicker;
+  const bindPickedWorkspace = (projectId: string | null, workspaceId: string): void => {
+    if (projectId && deps.bindCanvasWorkspace) {
+      deps.bindCanvasWorkspace(projectId, workspaceId);
+      return;
+    }
+    if (projectId) {
+      rememberCanvasWorkspace(projectId, workspaceId);
+    }
+    deps.setState({ phytoryWorkspaceId: workspaceId } as Partial<TState>);
+  };
+
   const openPromotionPrompt = (sourceNodeId: string): void => {
     const state = deps.getState();
     if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
     const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
     if (!sourceNode || sourceNode.data.archived || isWorkItemProjectionNode(sourceNode)) return;
+    const proceedWithWorkspace = (wsId: string): void => {
+      const current = deps.getState();
+      if (!canWriteGraph(current, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
+      const liveSource = current.nodes.find((node) => node.id === sourceNodeId);
+      if (!liveSource || liveSource.data.archived || isWorkItemProjectionNode(liveSource)) return;
+      if (current.phytorySnapshot?.initialized === true && current.phytorySnapshot.workspaceId === wsId) {
+        deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+        return;
+      }
+      const capturedProjectId = current.projectId;
+      const capturedEpoch = current.bindingEpoch;
+      void ensurePhytory({ workspaceId: wsId, action: 'promote' }).then((gate) => {
+        if (!gate.ok) {
+          if (gate.status === 'error' && gate.error) {
+            deps.getState().notify('error', gate.error);
+          }
+          return;
+        }
+        const latest = deps.getState();
+        if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) return;
+        if (!canWriteGraph(latest, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
+        const latestSource = latest.nodes.find((node) => node.id === sourceNodeId);
+        if (!latestSource || latestSource.data.archived || isWorkItemProjectionNode(latestSource)) return;
+        deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+      });
+    };
     if (!state.phytoryWorkspaceId) {
-      state.openWorkspaceInitPrompt({
-        command: 'init-workspace',
-        reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先为当前画布选择所属工作区并完成初始化。',
-        sourceNodeId,
+      const capturedProjectId = state.projectId;
+      void addWorkspace({ locale: state.locale }).then((added) => {
+        if (added.status !== 'added') {
+          if (added.status === 'error' || added.status === 'unavailable') {
+            deps.getState().notify('error', added.error);
+          }
+          return;
+        }
+        const latest = deps.getState();
+        if (latest.projectId !== capturedProjectId) return;
+        if (!canWriteGraph(latest, 'graph-edit', { allowUngrouped: true, targetNodeIds: [sourceNodeId] }).ok) return;
+        bindPickedWorkspace(capturedProjectId, added.workspaceId);
+        proceedWithWorkspace(added.workspaceId);
       });
       return;
     }
-    if (state.phytorySnapshot?.initialized === true && state.phytorySnapshot.workspaceId === state.phytoryWorkspaceId) {
-      deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
-      return;
-    }
-    const capturedProjectId = state.projectId;
-    const capturedWsId = state.phytoryWorkspaceId;
-    const capturedEpoch = state.bindingEpoch;
-    void ensurePhytory({ workspaceId: capturedWsId, action: 'promote' }).then((gate) => {
-      if (!gate.ok) {
-        if (gate.status === 'error' && gate.error) {
-          deps.getState().notify('error', gate.error);
-        }
-        return;
-      }
-      const latest = deps.getState();
-      if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, capturedWsId, capturedEpoch)) return;
-      if (!canWriteGraph(latest, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
-      const latestSource = latest.nodes.find((node) => node.id === sourceNodeId);
-      if (!latestSource || latestSource.data.archived || isWorkItemProjectionNode(latestSource)) return;
-      deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
-    });
+    proceedWithWorkspace(state.phytoryWorkspaceId);
   };
 
   const closePromotionPrompt = (): void => {
@@ -1363,32 +1390,46 @@ export function createWorkItemCanvasWritebackController<TState extends WorkItemW
   const openTriageCreatePrompt = (): void => {
     const state = deps.getState();
     if (!canWriteGraph(state, 'graph-edit').ok) return;
+    const proceedWithWorkspace = (wsId: string): void => {
+      const current = deps.getState();
+      if (!canWriteGraph(current, 'graph-edit').ok) return;
+      if (current.phytorySnapshot?.initialized === true && current.phytorySnapshot.workspaceId === wsId) {
+        deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+        return;
+      }
+      const capturedProjectId = current.projectId;
+      const capturedEpoch = current.bindingEpoch;
+      void ensurePhytory({ workspaceId: wsId, action: 'triage' }).then((gate) => {
+        if (!gate.ok) {
+          if (gate.status === 'error' && gate.error) {
+            deps.getState().notify('error', gate.error);
+          }
+          return;
+        }
+        const latest = deps.getState();
+        if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) return;
+        if (!canWriteGraph(latest, 'graph-edit').ok) return;
+        deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+      });
+    };
     if (!state.phytoryWorkspaceId) {
-      state.openWorkspaceInitPrompt({
-        command: 'triage',
-        reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先为当前画布选择所属工作区并完成初始化。',
+      const capturedProjectId = state.projectId;
+      void addWorkspace({ locale: state.locale }).then((added) => {
+        if (added.status !== 'added') {
+          if (added.status === 'error' || added.status === 'unavailable') {
+            deps.getState().notify('error', added.error);
+          }
+          return;
+        }
+        const latest = deps.getState();
+        if (latest.projectId !== capturedProjectId) return;
+        if (!canWriteGraph(latest, 'graph-edit', { allowUngrouped: true }).ok) return;
+        bindPickedWorkspace(capturedProjectId, added.workspaceId);
+        proceedWithWorkspace(added.workspaceId);
       });
       return;
     }
-    if (state.phytorySnapshot?.initialized === true && state.phytorySnapshot.workspaceId === state.phytoryWorkspaceId) {
-      deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
-      return;
-    }
-    const capturedProjectId = state.projectId;
-    const capturedWsId = state.phytoryWorkspaceId;
-    const capturedEpoch = state.bindingEpoch;
-    void ensurePhytory({ workspaceId: capturedWsId, action: 'triage' }).then((gate) => {
-      if (!gate.ok) {
-        if (gate.status === 'error' && gate.error) {
-          deps.getState().notify('error', gate.error);
-        }
-        return;
-      }
-      const latest = deps.getState();
-      if (!deps.getCoordinator().isBindingCurrent(capturedProjectId, capturedWsId, capturedEpoch)) return;
-      if (!canWriteGraph(latest, 'graph-edit').ok) return;
-      deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
-    });
+    proceedWithWorkspace(state.phytoryWorkspaceId);
   };
 
   const closeTriageCreatePrompt = (): void => {
