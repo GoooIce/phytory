@@ -237,8 +237,25 @@ export function startDesktopApp({
   }
 
   let floatingSubtitle = null;
+  let liveVoiceListeningActive = false;
+
+  function syncMenuCapabilitiesWithLiveVoice(snapshot = buildCapabilitiesSnapshot()) {
+    const activeVoice = Boolean(
+      !snapshot.safeMode
+      && snapshot.effective?.voiceListeningEnabled
+      && liveVoiceListeningActive,
+    );
+    menuShell?.syncCapabilitiesState({
+      ...snapshot,
+      voiceListeningActive: activeVoice,
+    });
+  }
 
   function broadcastSubtitleBarEvent(eventPayload) {
+    if (eventPayload?.type === 'action' && eventPayload?.action?.kind === 'mute-voice') {
+      liveVoiceListeningActive = false;
+      syncMenuCapabilitiesWithLiveVoice();
+    }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
     try {
@@ -277,12 +294,19 @@ export function startDesktopApp({
     electron,
     platform,
     onMainEvent: broadcastSubtitleBarEvent,
-    onStartScreenInk: (opts) => (engine.safeMode ? false : screenInkOverlay.startCapture(opts)),
+    onStartScreenInk: (opts) => {
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+      return engine.safeMode || !effective.experimentalDesktopCapabilitiesEnabled
+        ? false
+        : screenInkOverlay.startCapture(opts);
+    },
     onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
   });
 
   engine.onScreenInkCommand((command) => {
-    if (engine.safeMode) return;
+    if (engine.safeMode && command?.action !== 'clear') return;
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+    if (!effective.experimentalDesktopCapabilitiesEnabled && command?.action !== 'clear') return;
     void screenInkOverlay.dispatch(command).catch(() => {});
   });
 
@@ -290,9 +314,26 @@ export function startDesktopApp({
     const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
-    screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
+    screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
+      safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+    });
     floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
+  }
+
+  async function syncScreenInkHostConfig(snapshot) {
+    if (!engine.getHostSession()) return;
+    try {
+      await engine.fetchHost('/thoughtdag/api/screen-ink/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          experimentalDesktopCapabilitiesEnabled: snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+        }),
+      });
+    } catch {
+      /* best-effort hot sync; persisted prefs also apply on next host boot */
+    }
   }
 
   async function syncTimelineMemoryHostConfig(snapshot) {
@@ -323,10 +364,21 @@ export function startDesktopApp({
         currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
       }
       const snapshot = buildCapabilitiesSnapshot();
-      screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
+      screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
+        safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+      });
+      if (!snapshot.effective.experimentalDesktopCapabilitiesEnabled) {
+        screenInkOverlay.clear({ reason: 'experimental-disabled' });
+      }
+      if (!snapshot.effective.voiceListeningEnabled || snapshot.safeMode) {
+        liveVoiceListeningActive = false;
+      }
       floatingSubtitle.syncCapabilities(snapshot);
-      await syncTimelineMemoryHostConfig(snapshot);
-      menuShell?.syncCapabilitiesState(snapshot);
+      await Promise.all([
+        syncTimelineMemoryHostConfig(snapshot),
+        syncScreenInkHostConfig(snapshot),
+      ]);
+      syncMenuCapabilitiesWithLiveVoice(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
       return snapshot;
     });
@@ -346,6 +398,20 @@ export function startDesktopApp({
     }
   }
 
+  function readAccessibilityStatus() {
+    if (platform !== 'darwin') {
+      return 'unsupported';
+    }
+    if (typeof systemPreferences?.isTrustedAccessibilityClient !== 'function') {
+      return 'unsupported';
+    }
+    try {
+      return systemPreferences.isTrustedAccessibilityClient(false) ? 'granted' : 'denied';
+    } catch {
+      return 'unknown';
+    }
+  }
+
   async function loadMainWindowUrl(url) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (classifyDesktopSurface(url) === 'shell') {
@@ -359,6 +425,7 @@ export function startDesktopApp({
   }
 
   async function pauseAllPerceptionAndControl(reason = 'pause-all-perception') {
+    liveVoiceListeningActive = false;
     screenInkOverlay.clear({ reason });
     const [, , , , snapshot] = await Promise.all([
       floatingSubtitle.emergencyHide(reason),
@@ -462,6 +529,7 @@ export function startDesktopApp({
       return Object.freeze({
         microphone: readMediaAccessStatus('microphone'),
         screen: readMediaAccessStatus('screen'),
+        accessibility: readAccessibilityStatus(),
       });
     });
 
@@ -477,12 +545,23 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, async (event, payload) => {
       assertTrustedAppSender(event);
-      return floatingSubtitle.syncState(payload);
+      const visible = await floatingSubtitle.syncState(payload);
+      const nextLive = Boolean(floatingSubtitle.getState()?.listening);
+      if (nextLive !== liveVoiceListeningActive) {
+        liveVoiceListeningActive = nextLive;
+        syncMenuCapabilitiesWithLiveVoice();
+      }
+      return visible;
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, async (event, payload) => {
       assertTrustedAppSender(event);
-      if (engine.safeMode && payload?.action !== 'clear') {
+      const isAlwaysAllowedAction = payload?.action === 'clear' || payload?.action === 'sync-presentation';
+      if (engine.safeMode && !isAlwaysAllowedAction) {
+        return false;
+      }
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+      if (!effective.experimentalDesktopCapabilitiesEnabled && !isAlwaysAllowedAction) {
         return false;
       }
       if (payload?.action === 'sync-presentation') {

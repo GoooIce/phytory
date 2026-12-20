@@ -16,6 +16,7 @@ import { assertExampleReadyForDispatch } from '../research-canvas-examples.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';
+import { voiceOrchestrator } from '../voice-orchestrator-store.ts';
 import { resolveCanvasTurnDeps } from './adapters.ts';
 import { executeDshTurnInternal } from './dsh-track.ts';
 import {
@@ -332,13 +333,30 @@ const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
 const startedQueues = new WeakMap<WorkbenchStoreInstance, () => void>();
 let scheduled = false;
+let heldForSoftPause = false;
+
+function flushPending() {
+  for (const { projectId, nodeId, deps } of pending.values()) void runOne(projectId, nodeId, deps);
+}
 
 function schedule() {
   if (scheduled) return;
   scheduled = true;
   queueMicrotask(() => {
     scheduled = false;
-    for (const { projectId, nodeId, deps } of pending.values()) void runOne(projectId, nodeId, deps);
+    if (pending.size === 0) return;
+    const voiceSnap = voiceOrchestrator.getSnapshot();
+    if (!voiceSnap.softPaused || voiceSnap.heldClientStepsCount === 0) {
+      heldForSoftPause = false;
+    }
+    if (heldForSoftPause) return;
+    const ranImmediately = voiceOrchestrator.runOrHoldClientStep(() => {
+      heldForSoftPause = false;
+      flushPending();
+    });
+    if (!ranImmediately) {
+      heldForSoftPause = true;
+    }
   });
 }
 

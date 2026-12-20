@@ -60,6 +60,7 @@ let currentOverlayState = {
   palette: null,
 };
 let submitting = false;
+let lastCommitRequestId = 0;
 
 function announce(text) {
   if (liveStatus) liveStatus.textContent = text;
@@ -142,14 +143,14 @@ const drawController = createScreenInkDrawController({
   },
   onCancel(reason) {
     submitting = false;
-    void bridge?.cancel?.(reason);
+    void Promise.resolve(bridge?.cancel?.(reason)).catch(() => {});
   },
   onSubmit(payload) {
     if (submitting) return;
     submitting = true;
     syncToolbarState();
     announce(getCopy().statusSubmitting);
-    void Promise.resolve(bridge?.submit?.(payload)).finally(() => {
+    void Promise.resolve(bridge?.submit?.(payload)).catch(() => {}).finally(() => {
       submitting = false;
       drawController.clear();
       syncToolbarState();
@@ -172,6 +173,16 @@ function applyOverlayState(nextState) {
   if (currentOverlayState.mode !== 'capture' || prevMode !== 'capture') {
     submitting = false;
     drawController.clear();
+  }
+  if (typeof nextState.commitRequestId === 'number' && nextState.commitRequestId > lastCommitRequestId) {
+    lastCommitRequestId = nextState.commitRequestId;
+    if (currentOverlayState.mode === 'capture' && !submitting) {
+      if (drawController.getSnapshot().canSubmit) {
+        drawController.submit();
+      } else {
+        drawController.cancel('voice-commit-empty');
+      }
+    }
   }
   if (chrome) {
     chrome.hidden = currentOverlayState.mode !== 'capture';
@@ -266,4 +277,4 @@ bridge?.onState?.((nextState) => {
 
 void Promise.resolve(bridge?.ready?.()).then((initialState) => {
   if (initialState) applyOverlayState(initialState);
-});
+}).catch(() => {});

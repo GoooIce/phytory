@@ -20,6 +20,7 @@ import {
   type VoiceHostClient,
   type VoiceRuntimeStatusSnapshot,
 } from '../voice-stream-client.ts';
+import { voiceOrchestrator } from '../voice-orchestrator-store.ts';
 
 export interface VoiceModelSliceSnapshot {
   readonly loading: boolean;
@@ -322,6 +323,7 @@ export function createVoiceModelController(
   const setSubmitMode = async (mode: DesktopVoiceSubmitMode): Promise<void> => {
     patchSnapshot({ busy: true, error: null });
     try {
+      voiceOrchestrator.setSubmitMode(mode);
       const capBridge = env.getDesktopBridge()?.capabilities;
       if (capBridge) {
         await capBridge.update({ voiceSubmitMode: mode });

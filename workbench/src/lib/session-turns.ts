@@ -305,24 +305,66 @@ function extractScreenInkSnapshotsFromUserData(data: Record<string, any>): Sessi
     });
   };
 
+  const structuredCandidates: unknown[] = [];
+  const filenameFallbackCandidates: Array<{ snapshotId: string; source: string }> = [];
+  const textMarkers: Array<Record<string, unknown>> = [];
+  const namedAttachmentSnapshotIds = new Set<string>();
+  let realAttachmentCount = 0;
+  let unnamedRealAttachmentCount = 0;
+
+  const recordNamedId = (raw: unknown): boolean => {
+    const rec = asRecord(raw);
+    if (!rec) return false;
+    const id = typeof rec.snapshotId === 'string' && rec.snapshotId.trim()
+      ? rec.snapshotId.trim()
+      : (typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '');
+    if (!id) return false;
+    namedAttachmentSnapshotIds.add(id);
+    return true;
+  };
+
   if (Array.isArray(data.screenInkSnapshots)) {
-    for (const item of data.screenInkSnapshots) pushCandidate(item);
+    for (const item of data.screenInkSnapshots) {
+      structuredCandidates.push(item);
+      if (recordNamedId(item)) realAttachmentCount += 1;
+    }
   }
   const meta = asRecord(data.metadata);
   if (Array.isArray(meta?.screenInkSnapshots)) {
-    for (const item of meta.screenInkSnapshots) pushCandidate(item);
+    for (const item of meta.screenInkSnapshots) {
+      structuredCandidates.push(item);
+      if (recordNamedId(item)) realAttachmentCount += 1;
+    }
   }
   if (Array.isArray(data.attachments)) {
     for (const item of data.attachments) {
       const rec = asRecord(item);
       if (!rec) continue;
-      if (rec.kind === 'screen-ink-snapshot') pushCandidate(rec);
-      else if (asRecord(rec.screenInk)) pushCandidate(rec.screenInk);
+      realAttachmentCount += 1;
+      let matchedNamed = false;
+      if (rec.kind === 'screen-ink-snapshot') {
+        structuredCandidates.push(rec);
+        matchedNamed = recordNamedId(rec);
+      } else if (asRecord(rec.screenInk)) {
+        structuredCandidates.push(rec.screenInk);
+        matchedNamed = recordNamedId(rec.screenInk);
+      } else if (typeof rec.name === 'string') {
+        const parsedName = parseScreenInkAttachmentFilename(rec.name);
+        if (parsedName) {
+          namedAttachmentSnapshotIds.add(parsedName.snapshotId);
+          filenameFallbackCandidates.push({
+            snapshotId: parsedName.snapshotId,
+            source: 'screen-ink-attachment',
+          });
+          matchedNamed = true;
+        }
+      }
+      if (!matchedNamed) unnamedRealAttachmentCount += 1;
     }
   }
   if (typeof data.content === 'string') {
     for (const marker of extractScreenInkMetadataMarkers(data.content)) {
-      pushCandidate(marker);
+      textMarkers.push(marker as unknown as Record<string, unknown>);
     }
   }
   if (Array.isArray(data.content)) {
@@ -331,34 +373,78 @@ function extractScreenInkSnapshotsFromUserData(data: Record<string, any>): Sessi
       if (!rec) continue;
       if (rec.type === 'text' && typeof rec.text === 'string') {
         for (const marker of extractScreenInkMetadataMarkers(rec.text)) {
-          pushCandidate(marker);
+          textMarkers.push(marker as unknown as Record<string, unknown>);
         }
       } else if (rec.type === 'screen_ink_snapshot') {
-        pushCandidate(rec);
+        realAttachmentCount += 1;
+        structuredCandidates.push(rec);
+        if (!recordNamedId(rec)) unnamedRealAttachmentCount += 1;
       } else if (asRecord(rec.screenInk)) {
-        pushCandidate(rec.screenInk);
+        realAttachmentCount += 1;
+        structuredCandidates.push(rec.screenInk);
+        if (!recordNamedId(rec.screenInk)) unnamedRealAttachmentCount += 1;
       } else {
         const attachment = asRecord(rec.attachment);
+        const blockMeta = asRecord(rec.metadata);
+        const isAttachmentBlock = Boolean(
+          attachment
+          || rec.type === 'image'
+          || rec.type === 'file'
+          || blockMeta?.kind === 'screen-ink-snapshot',
+        );
+        if (!isAttachmentBlock) continue;
+        realAttachmentCount += 1;
+        let matchedNamed = false;
         if (attachment) {
           if (attachment.kind === 'screen-ink-snapshot') {
-            pushCandidate(attachment);
+            structuredCandidates.push(attachment);
+            matchedNamed = recordNamedId(attachment) || matchedNamed;
           } else if (asRecord(attachment.screenInk)) {
-            pushCandidate(attachment.screenInk);
+            structuredCandidates.push(attachment.screenInk);
+            matchedNamed = recordNamedId(attachment.screenInk) || matchedNamed;
           } else if (typeof attachment.name === 'string') {
             const parsedName = parseScreenInkAttachmentFilename(attachment.name);
             if (parsedName) {
-              pushCandidate({
+              namedAttachmentSnapshotIds.add(parsedName.snapshotId);
+              filenameFallbackCandidates.push({
                 snapshotId: parsedName.snapshotId,
                 source: 'screen-ink-attachment',
               });
+              matchedNamed = true;
             }
           }
         }
-        const blockMeta = asRecord(rec.metadata);
-        if (blockMeta?.kind === 'screen-ink-snapshot') pushCandidate(blockMeta);
+        if (blockMeta?.kind === 'screen-ink-snapshot') {
+          structuredCandidates.push(blockMeta);
+          matchedNamed = recordNamedId(blockMeta) || matchedNamed;
+        }
+        if (!matchedNamed) unnamedRealAttachmentCount += 1;
       }
     }
   }
+
+  for (const item of structuredCandidates) pushCandidate(item);
+
+  // Anti-forgery: HTML comment metadata markers are ONLY honored when backed by
+  // a real uploaded image/file attachment on this user message.
+  if (realAttachmentCount > 0 && textMarkers.length > 0) {
+    let remainingUnnamedBudget = unnamedRealAttachmentCount;
+    for (const marker of textMarkers) {
+      const markerId = typeof marker.snapshotId === 'string' && marker.snapshotId.trim()
+        ? marker.snapshotId.trim()
+        : '';
+      if (!markerId) continue;
+      if (namedAttachmentSnapshotIds.has(markerId)) {
+        pushCandidate(marker);
+      } else if (remainingUnnamedBudget > 0) {
+        remainingUnnamedBudget -= 1;
+        pushCandidate(marker);
+      }
+    }
+  }
+
+  for (const fallback of filenameFallbackCandidates) pushCandidate(fallback);
+
   return out;
 }
 

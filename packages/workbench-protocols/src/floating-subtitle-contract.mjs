@@ -34,6 +34,7 @@ export const FLOATING_SUBTITLE_ACTION_KINDS = Object.freeze([
   'send-now',
   'toggle-submit-mode',
   'mute-voice',
+  'switch-session',
   'override-target-node',
   'override-create-thought',
   'override-create-note',
@@ -64,6 +65,7 @@ const VALID_SUBMIT_MODES = new Set(['auto-countdown', 'draft-only']);
 const MAX_SHORT_TEXT = 160;
 const MAX_CAPTION_TEXT = 420;
 const MAX_CANVAS_TARGETS = 24;
+const MAX_SESSION_TARGETS = 24;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -190,6 +192,22 @@ function normalizeCanvasTargets(rawList) {
   return Object.freeze(out);
 }
 
+function normalizeAvailableSessions(rawList) {
+  if (!Array.isArray(rawList)) return Object.freeze([]);
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    if (out.length >= MAX_SESSION_TARGETS) break;
+    if (!isPlainObject(item)) continue;
+    const id = sanitizeText(item.id, 128);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const title = sanitizeText(item.title, 120) || id;
+    out.push(Object.freeze({ id, title }));
+  }
+  return Object.freeze(out);
+}
+
 export function createDefaultSubtitleBarState({ theme = 'archival-light', locale = 'zh' } = {}) {
   return Object.freeze({
     listening: false,
@@ -198,6 +216,7 @@ export function createDefaultSubtitleBarState({ theme = 'archival-light', locale
     submitMode: 'auto-countdown',
     boundTargetLabel: '',
     boundSessionId: null,
+    availableSessions: Object.freeze([]),
     providerId: 'sensevoice-local',
     partialText: '',
     finalText: null,
@@ -313,6 +332,9 @@ export function normalizeSubtitleBarSyncPayload(raw, fallbackState = null) {
   const canvasTargets = Object.hasOwn(raw, 'canvasTargets')
     ? normalizeCanvasTargets(raw.canvasTargets)
     : (Array.isArray(base.canvasTargets) ? base.canvasTargets : Object.freeze([]));
+  const availableSessions = Object.hasOwn(raw, 'availableSessions')
+    ? normalizeAvailableSessions(raw.availableSessions)
+    : (Array.isArray(base.availableSessions) ? base.availableSessions : Object.freeze([]));
 
   const error = Object.hasOwn(raw, 'error')
     ? (sanitizeText(raw.error, 240) || null)
@@ -332,6 +354,7 @@ export function normalizeSubtitleBarSyncPayload(raw, fallbackState = null) {
     submitMode,
     boundTargetLabel,
     boundSessionId,
+    availableSessions,
     providerId,
     partialText: listening ? partialText : '',
     finalText,
@@ -365,6 +388,11 @@ export function normalizeFloatingSubtitleAction(raw) {
     const nodeId = sanitizeText(raw.nodeId, 128);
     if (!nodeId) return null;
     return Object.freeze({ kind, nodeId });
+  }
+  if (kind === 'switch-session') {
+    const sessionId = sanitizeText(raw.sessionId, 128);
+    if (!sessionId) return null;
+    return Object.freeze({ kind, sessionId });
   }
   return Object.freeze({ kind });
 }

@@ -151,6 +151,7 @@ export function buildDshRuntimeOverlay({
   formaBin,
   safeMode = false,
   devHmr = false,
+  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -193,6 +194,12 @@ export function buildDshRuntimeOverlay({
   const effectiveCuaEnabled = !normalizedSafeMode && Boolean(cuaEnabled);
   const effectiveVoiceListeningEnabled = !normalizedSafeMode && Boolean(voiceListeningEnabled);
   const effectiveTimelineMemoryEnabled = !normalizedSafeMode && Boolean(timelineMemoryEnabled);
+  const effectiveExperimentalDesktopCapabilitiesEnabled = !normalizedSafeMode && (
+    Boolean(experimentalDesktopCapabilitiesEnabled)
+    || effectiveCuaEnabled
+    || effectiveVoiceListeningEnabled
+    || effectiveTimelineMemoryEnabled
+  );
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
   const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
   const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
@@ -239,6 +246,7 @@ export function buildDshRuntimeOverlay({
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
     safeMode: normalizedSafeMode,
+    experimentalDesktopCapabilitiesEnabled: effectiveExperimentalDesktopCapabilitiesEnabled,
     desktopCapabilities: {
       voiceListeningEnabled: effectiveVoiceListeningEnabled,
       timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
@@ -251,6 +259,9 @@ export function buildDshRuntimeOverlay({
       retentionDays: resolvedTimelineRetentionDays,
       maxBytes: resolvedTimelineMaxBytes,
     },
+    ...(resolvedVoiceAsrProvider ? { voiceAsrProvider: resolvedVoiceAsrProvider } : {}),
+    ...(resolvedVoiceModelDir ? { voiceModelDirectory: resolvedVoiceModelDir } : {}),
+    ...(resolvedVoiceVadPath ? { voiceVadModelPath: resolvedVoiceVadPath } : {}),
   };
 
   const overlay = ALWAYS_DISABLED_PLUGIN_IDS.map((id) => ({ id, disabled: true }));
@@ -349,6 +360,7 @@ export async function writeDesktopRuntimeConfig({
   formaBin,
   safeMode = false,
   devHmr = false,
+  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -413,6 +425,7 @@ export async function writeDesktopRuntimeConfig({
     formaBin,
     safeMode,
     devHmr,
+    experimentalDesktopCapabilitiesEnabled,
     cuaEnabled,
     voiceListeningEnabled,
     timelineMemoryEnabled,

@@ -488,12 +488,16 @@ export async function executeStructuredTurnInternal(
       },
     });
 
-    const submitOptions = options?.preset || options?.model || options?.reasoningEffort
+    const hasScreenInkAttachments = Array.isArray(options?.screenInkAttachments) && options.screenInkAttachments.length > 0;
+    const submitOptions = options?.preset || options?.model || options?.reasoningEffort || hasScreenInkAttachments
       ? {
-        ...(options.preset ? { agentPreset: preparedTurn.preset } : {}),
-        ...(options.model ? { model: preparedTurn.model } : {}),
-        ...(options.reasoningEffort && preparedTurn.reasoningEffort
+        ...(options?.preset ? { agentPreset: preparedTurn.preset } : {}),
+        ...(options?.model ? { model: preparedTurn.model } : {}),
+        ...(options?.reasoningEffort && preparedTurn.reasoningEffort
           ? { reasoningEffort: preparedTurn.reasoningEffort }
+          : {}),
+        ...(hasScreenInkAttachments
+          ? { attachments: options!.screenInkAttachments }
           : {}),
       }
       : undefined;

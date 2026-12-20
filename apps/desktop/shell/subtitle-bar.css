@@ -192,6 +192,8 @@ body {
   font-weight: 600;
 }
 
+.sb-target[hidden],
+.sb-select[hidden],
 .sb-ink-chip[hidden],
 .sb-notice[hidden],
 .sb-countdown[hidden],
@@ -506,6 +508,13 @@ body {
   color: var(--sb-text);
   font-family: inherit;
   font-size: 11px;
+}
+
+.sb-select--session {
+  flex: 0 1 190px;
+  max-width: 190px;
+  min-block-size: 20px;
+  padding: 1px 6px;
 }
 
 .sb-sr-only {

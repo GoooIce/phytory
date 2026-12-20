@@ -13,6 +13,8 @@ import {
 } from '../../../packages/workbench-protocols/src/screen-ink-contract.mjs';
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const MAX_PNG_DIMENSION = 16_384;
+const MAX_PNG_PIXELS = 64 * 1024 * 1024;
 
 // Standard IEEE 802.3 CRC-32 lookup table for PNG chunks
 const CRC32_TABLE = (() => {
@@ -118,6 +120,9 @@ export function decodePngRgba(buffer) {
       throw new Error(`Truncated PNG chunk ${type}`);
     }
     if (type === 'IHDR') {
+      if (length !== 13) {
+        throw new Error(`Invalid PNG IHDR chunk length: ${length}`);
+      }
       width = buf.readUInt32BE(dataStart);
       height = buf.readUInt32BE(dataStart + 4);
       bitDepth = buf[dataStart + 8];
@@ -131,14 +136,18 @@ export function decodePngRgba(buffer) {
     offset = dataEnd + 4;
   }
 
+  if (width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION || width * height > MAX_PNG_PIXELS) {
+    throw new Error(`PNG dimensions exceed safety limit (${width}x${height})`);
+  }
+
   if (width <= 0 || height <= 0 || bitDepth !== 8 || interlace !== 0 || (colorType !== 2 && colorType !== 6)) {
     throw new Error(`Unsupported PNG format (w=${width}, h=${height}, depth=${bitDepth}, colorType=${colorType}, interlace=${interlace})`);
   }
 
   const bpp = colorType === 6 ? 4 : 3;
   const stride = width * bpp;
-  const inflated = inflateSync(Buffer.concat(idatChunks));
   const expectedLen = (stride + 1) * height;
+  const inflated = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedLen });
   if (inflated.length < expectedLen) {
     throw new Error(`PNG scanline buffer underflow (${inflated.length} < ${expectedLen})`);
   }
@@ -249,7 +258,7 @@ function drawFilledTriangle(rgba, width, height, p0, p1, p2, rgb) {
   }
 }
 
-function downscaleRgbaBilinear(src, srcW, srcH, dstW, dstH) {
+function downscaleRgbaNearest(src, srcW, srcH, dstW, dstH) {
   const out = new Uint8Array(dstW * dstH * 4);
   const scaleX = srcW / dstW;
   const scaleY = srcH / dstH;
@@ -279,6 +288,7 @@ export function compositeScreenAndInkPng({
   displayBounds = { width: 1440, height: 900 },
   theme = 'archival-light',
   maxEdge = 1600,
+  maxSnapshotBytes = SCREEN_INK_MAX_SNAPSHOT_BYTES,
   nativeImage = null,
 } = {}) {
   const logicalW = Math.max(1, Number(displayBounds?.width) || 1440);
@@ -315,7 +325,7 @@ export function compositeScreenAndInkPng({
     const scale = maxEdge / longEdge;
     const nextW = Math.max(1, Math.round(width * scale));
     const nextH = Math.max(1, Math.round(height * scale));
-    rgba = downscaleRgbaBilinear(rgba, width, height, nextW, nextH);
+    rgba = downscaleRgbaNearest(rgba, width, height, nextW, nextH);
     width = nextW;
     height = nextH;
   }
@@ -387,15 +397,35 @@ export function compositeScreenAndInkPng({
     }
   }
 
-  if (buffer.byteLength > SCREEN_INK_MAX_SNAPSHOT_BYTES) {
-    const shrink = Math.sqrt((SCREEN_INK_MAX_SNAPSHOT_BYTES * 0.75) / buffer.byteLength);
+  if (buffer.byteLength > maxSnapshotBytes) {
+    const wasJpeg = mediaType === 'image/jpeg';
+    const shrink = Math.sqrt((maxSnapshotBytes * 0.75) / buffer.byteLength);
     const nextW = Math.max(1, Math.round(width * shrink));
     const nextH = Math.max(1, Math.round(height * shrink));
-    const shrunk = downscaleRgbaBilinear(rgba, width, height, nextW, nextH);
+    const shrunk = downscaleRgbaNearest(rgba, width, height, nextW, nextH);
     width = nextW;
     height = nextH;
-    buffer = encodePngRgba({ width, height, rgba: shrunk, compressionLevel: 9 });
+    const shrunkPng = encodePngRgba({ width, height, rgba: shrunk, compressionLevel: 9 });
+    buffer = shrunkPng;
     mediaType = 'image/png';
+    if (
+      (wasJpeg || shrunkPng.byteLength > maxSnapshotBytes)
+      && nativeImage
+      && typeof nativeImage.createFromBuffer === 'function'
+    ) {
+      try {
+        const img = nativeImage.createFromBuffer(shrunkPng);
+        if (img && typeof img.toJPEG === 'function') {
+          const jpeg = img.toJPEG(78);
+          if (jpeg && jpeg.byteLength > 0 && (wasJpeg || jpeg.byteLength < shrunkPng.byteLength)) {
+            buffer = jpeg;
+            mediaType = 'image/jpeg';
+          }
+        }
+      } catch {
+        /* retain PNG fallback if nativeImage JPEG conversion fails */
+      }
+    }
   }
 
   return Object.freeze({

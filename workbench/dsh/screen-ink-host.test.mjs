@@ -118,6 +118,7 @@ test('screen_ink_annotate renders all 5 primitives and auto-clears on turn end, 
   const dispatched = []
   const fake = createFakeDshHostCtx()
   registerScreenInkHost(fake.ctx, {
+    experimentalDesktopCapabilitiesEnabled: true,
     dispatchOverlay: (cmd) => dispatched.push(cmd),
   })
 
@@ -197,6 +198,46 @@ test('screen_ink_annotate renders all 5 primitives and auto-clears on turn end, 
   fake.dispose()
 })
 
+test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on experimentalDesktopCapabilitiesEnabled and withdraws them when disabled', async () => {
+  const dispatched = []
+  const fake = createFakeDshHostCtx()
+  registerScreenInkHost(fake.ctx, {
+    dispatchOverlay: (cmd) => dispatched.push(cmd),
+  })
+
+  // Default OFF -> zero Screen Ink tools exposed
+  assert.equal(fake.tools.get(SCREEN_INK_ANNOTATE_TOOL_NAME), undefined)
+  assert.equal(fake.tools.get(SCREEN_INK_CLEAR_TOOL_NAME), undefined)
+
+  // Hot-enable via POST /config -> tools mount immediately
+  const onRes = await fake.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/config`, {
+    experimentalDesktopCapabilitiesEnabled: true,
+  })
+  assert.equal(onRes.status, 200)
+  assert.equal(onRes.json.enabled, true)
+  assert.ok(fake.tools.get(SCREEN_INK_ANNOTATE_TOOL_NAME))
+  assert.ok(fake.tools.get(SCREEN_INK_CLEAR_TOOL_NAME))
+
+  // Annotate while enabled
+  const tool = fake.tools.get(SCREEN_INK_ANNOTATE_TOOL_NAME)
+  const annRes = await tool.execute({
+    primitives: [{ kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.2, height: 0.2 }],
+  }, {})
+  assert.equal(annRes.ok, true)
+
+  // Hot-disable -> tools immediately withdrawn and active overlay cleared
+  const offRes = await fake.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/config`, {
+    experimentalDesktopCapabilitiesEnabled: false,
+  })
+  assert.equal(offRes.status, 200)
+  assert.equal(offRes.json.enabled, false)
+  assert.equal(fake.tools.get(SCREEN_INK_ANNOTATE_TOOL_NAME), undefined)
+  assert.equal(fake.tools.get(SCREEN_INK_CLEAR_TOOL_NAME), undefined)
+  assert.equal(dispatched.at(-1)?.action, 'clear')
+
+  fake.dispose()
+})
+
 test('POST /thoughtdag/api/screen-ink/snapshot/authorize enforces ADR-0041 ReadPolicyHook (default allow, custom deny blocks)', async () => {
   // Default allow-first
   const allowHost = createFakeDshHostCtx()
@@ -235,6 +276,7 @@ test('POST /thoughtdag/api/screen-ink/snapshot/authorize enforces ADR-0041 ReadP
     snapshotId: 'ink-deny-1',
     sessionId: 'sess-2',
     apps: ['Preview'],
+    strokeCount: 3,
   })
   assert.equal(denied.status, 403)
   assert.equal(denied.json.ok, false)
@@ -242,7 +284,8 @@ test('POST /thoughtdag/api/screen-ink/snapshot/authorize enforces ADR-0041 ReadP
   assert.equal(denied.json.decision, 'deny')
   assert.equal(denied.json.reason, 'blocked_by_enterprise_policy')
   assert.equal(seenContexts.length, 1)
-  assert.equal(seenContexts[0].source, 'screen-ink-snapshot')
+  assert.equal(seenContexts[0].sourceKind, 'screen-ink-snapshot')
+  assert.equal(seenContexts[0].strokeCount, 3)
   denyHost.dispose()
 })
 
@@ -403,4 +446,70 @@ test('host-bridge observer.submit uploads Screen Ink composite image via dsh-cli
 
   observer.release()
   deniedObs.release()
+})
+
+test('host-bridge /snapshot/authorize fails closed on HTTP 500/503, decision: ask, or non-true allowed while preserving 404 backwards-compat', async () => {
+  const sessionId = 'sess-ink-fc'
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+  const makeBridgeWithAuthResp = (authResp) => {
+    let promptCount = 0
+    const session = {
+      getSnapshot: () => ({ openState: 'open', running: false, removed: false, openError: null }),
+      subscribe: () => () => {},
+      projections: { faceOf: () => ({ getSnapshot: () => 'standard' }) },
+      beginSubmission: () => ({ requestId: 'req-fc', abandon() {} }),
+      prompt: async () => { promptCount += 1; return { ok: true } },
+    }
+    const bridge = createHostBridge({
+      sessions: {
+        list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+        refresh: async () => {},
+        retain: () => ({ ready: Promise.resolve({ session, eventSource: null }), release() {} }),
+      },
+      uiSession: {},
+      uiWorkspace: {},
+      workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
+      layout: {},
+      locale: { getSnapshot: () => ({ active: 'zh-CN' }), bind: () => (k) => k },
+      fetchImpl: async (url) => {
+        if (String(url).includes('/thoughtdag/api/screen-ink/snapshot/authorize')) {
+          return authResp
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+      tWorkbench: (k) => k,
+    })
+    return { bridge, getPromptCount: () => promptCount }
+  }
+
+  for (const [label, resp] of [
+    ['500 server error', new Response('Internal Error', { status: 500 })],
+    ['503 unavailable', new Response(JSON.stringify({ error: 'busy' }), { status: 503 })],
+    ['200 ask decision', new Response(JSON.stringify({ ok: true, decision: 'ask', reason: 'requires_approval' }), { status: 200 })],
+    ['200 missing allowed:true', new Response(JSON.stringify({ ok: true }), { status: 200 })],
+  ]) {
+    const { bridge, getPromptCount } = makeBridgeWithAuthResp(resp)
+    const obs = await bridge.canvasExecution.observe(sessionId, () => {})
+    await assert.rejects(
+      () => obs.submit('check', async () => {}, undefined, [], {
+        skipPresetCheck: true,
+        attachments: [{ kind: 'screen-ink-snapshot', snapshotId: 'ink-fc-1', mediaType: 'image/png', dataBase64: pngBytes.toString('base64') }],
+      }),
+      /ReadPolicyHook|blocked/i,
+      `expected fail-closed on ${label}`,
+    )
+    assert.equal(getPromptCount(), 0, `${label} must not submit prompt`)
+    obs.release()
+  }
+
+  // 404 backwards-compat still passes
+  const compat = makeBridgeWithAuthResp(new Response('Not Found', { status: 404 }))
+  const obs404 = await compat.bridge.canvasExecution.observe(sessionId, () => {})
+  const res404 = await obs404.submit('check', async () => {}, undefined, [], {
+    skipPresetCheck: true,
+    attachments: [{ kind: 'screen-ink-snapshot', snapshotId: 'ink-fc-404', mediaType: 'image/png', dataBase64: pngBytes.toString('base64') }],
+  })
+  assert.equal(res404.accepted, true)
+  assert.equal(compat.getPromptCount(), 1)
+  obs404.release()
 })

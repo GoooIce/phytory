@@ -20,12 +20,16 @@ import {
 } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
-import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
+import { InlineVoiceBar, type VoiceBoundSessionOption } from '../components/InlineVoiceBar.tsx';
 import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
 import {
   floatingSubtitleBridge,
   useFloatingSubtitleVisible,
 } from '../lib/floating-subtitle-bridge.ts';
+import {
+  liveVoiceController,
+  useLiveVoiceControllerSnapshot,
+} from '../lib/live-voice-controller.ts';
 import {
   screenInkStore,
   useScreenInkSnapshot,
@@ -38,10 +42,6 @@ import {
   voiceOrchestrator,
 } from '../lib/voice-orchestrator-store.ts';
 import {
-  createLiveVoiceCaptureSession,
-  type LiveVoiceCaptureSession,
-} from '../lib/voice-stream-client.ts';
-import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
 } from '../lib/ComposerAutocompletePopups.tsx';
@@ -52,7 +52,8 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { hostRejected } from '../lib/host-bridge.ts';
+import { hostRejected, listSessions } from '../lib/host-bridge.ts';
+import { sessionLabel } from '../lib/session-label.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
@@ -92,6 +93,7 @@ export interface SessionChatPaneProps {
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
+  availableSessions?: readonly VoiceBoundSessionOption[];
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -374,6 +376,7 @@ export function SessionChatPane({
   onSelectSession,
   onSendTurnToCanvas,
   onOpenCanvasNode,
+  availableSessions: providedAvailableSessions,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -428,8 +431,8 @@ export function SessionChatPane({
   const [titleDraft, setTitleDraft] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
-  const [voiceMicDenied, setVoiceMicDenied] = useState(false);
-  const voiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
+  const [hostAvailableSessions, setHostAvailableSessions] = useState<readonly VoiceBoundSessionOption[]>([]);
+  const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
   const screenInkSnap = useScreenInkSnapshot(screenInkStore);
   const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
@@ -969,98 +972,73 @@ export function SessionChatPane({
   ]);
 
   useEffect(() => {
-    floatingSubtitleBridge.setBoundSessionTitleResolver(() => resolvedTitle);
+    let cancelled = false;
+    const targetCwd = composer.resolveWorkspaceCwd(workspaceId);
+    void listSessions()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res.sessions)) return;
+        const filtered = targetCwd
+          ? res.sessions.filter((item) => !item.cwd || item.cwd === targetCwd)
+          : res.sessions;
+        const source = filtered.length > 0 ? filtered : res.sessions;
+        setHostAvailableSessions(
+          source.slice(0, 24).map((item) => ({
+            id: item.id,
+            title: sessionLabel(item),
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [composer, workspaceId, effectiveSessionId, voiceSnap.listening]);
+
+  const availableVoiceSessions = useMemo<VoiceBoundSessionOption[]>(() => {
+    const out: VoiceBoundSessionOption[] = [];
+    const seen = new Set<string>();
+    const pushOpt = (opt: VoiceBoundSessionOption) => {
+      const key = opt.id ?? '__new__';
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(opt);
+    };
+    if (effectiveSessionId) {
+      pushOpt({ id: effectiveSessionId, title: resolvedTitle });
+    }
+    if (Array.isArray(providedAvailableSessions)) {
+      for (const item of providedAvailableSessions) {
+        if (item.id) pushOpt(item);
+      }
+    }
+    for (const item of hostAvailableSessions) {
+      if (item.id) pushOpt(item);
+    }
+    return out;
+  }, [effectiveSessionId, resolvedTitle, providedAvailableSessions, hostAvailableSessions]);
+
+  useEffect(() => {
+    floatingSubtitleBridge.setBoundSessionTitleResolver((sid) => {
+      const matched = sid ? availableVoiceSessions.find((s) => s.id === sid) : undefined;
+      return matched?.title || resolvedTitle;
+    });
+    floatingSubtitleBridge.setAvailableSessions(
+      availableVoiceSessions
+        .filter((s): s is { id: string; title: string } => typeof s.id === 'string' && s.id.length > 0),
+    );
     return () => {
       floatingSubtitleBridge.setBoundSessionTitleResolver(null);
     };
-  }, [resolvedTitle]);
-
-  useEffect(() => {
-    const stopActiveSessionVoice = async () => {
-      const activeCapture = voiceCaptureRef.current;
-      voiceCaptureRef.current = null;
-      if (activeCapture) {
-        await activeCapture.stop();
-      } else if (voiceOrchestrator.getSnapshot().listening) {
-        voiceOrchestrator.stopListening();
-      }
-    };
-    floatingSubtitleBridge.setVoiceStopHandler(stopActiveSessionVoice);
-    return () => {
-      floatingSubtitleBridge.setVoiceStopHandler(null);
-      const activeCapture = voiceCaptureRef.current;
-      voiceCaptureRef.current = null;
-      if (activeCapture) {
-        void activeCapture.stop();
-      }
-    };
-  }, []);
+  }, [resolvedTitle, availableVoiceSessions]);
 
   const handleToggleLiveVoice = useCallback(async () => {
     if (writeBlocked) return;
-    if (voiceSnap.listening || voiceCaptureRef.current?.isActive()) {
-      const activeCapture = voiceCaptureRef.current;
-      voiceCaptureRef.current = null;
-      if (activeCapture) {
-        await activeCapture.stop();
-      } else {
-        voiceOrchestrator.stopListening();
-      }
-      return;
-    }
-
-    setVoiceMicDenied(false);
-    const env = getDefaultHostEnvironmentPort();
-    const capBridge = env.getDesktopBridge()?.capabilities;
-    if (capBridge) {
-      try {
-        const cap = await capBridge.get();
-        if (cap?.prefs?.voiceSubmitMode) {
-          voiceOrchestrator.setSubmitMode(cap.prefs.voiceSubmitMode);
-        }
-        if (cap && !cap.effective.voiceListeningEnabled) {
-          voiceOrchestrator.setError(
-            isEn
-              ? 'Live Voice Listening is off. Enable it in Settings → Advanced → Desktop Perception.'
-              : '实时语音监听尚未开启，请先前往「设置 → 高级与诊断 → 桌面感知与受控操控」开启开关。',
-          );
-          return;
-        }
-      } catch {
-        /* ignore capability probe failure */
-      }
-    }
-
-    const capture = createLiveVoiceCaptureSession({
-      orchestrator: voiceOrchestrator,
-      env,
+    await liveVoiceController.toggleCapture({
       mode: 'session',
       sessionId: effectiveSessionId,
       workspaceId,
-      language: locale === 'en' ? 'en' : 'auto',
     });
-    voiceCaptureRef.current = capture;
-    const started = await capture.start();
-    if (!started.ok) {
-      voiceCaptureRef.current = null;
-      if (started.code === 'MICROPHONE_PERMISSION_DENIED') {
-        setVoiceMicDenied(true);
-        return;
-      }
-      if (started.code === 'MODEL_NOT_PREPARED') {
-        voiceOrchestrator.setError(
-          isEn
-            ? 'Local SenseVoice model is not prepared yet. Download or import it in Settings → Live Voice Models.'
-            : '本地 SenseVoice 模型尚未准备，请先前往「设置 → 实时语音模型与麦克风」按需下载或离线导入。',
-        );
-        return;
-      }
-      voiceOrchestrator.setError(
-        started.message
-          || (isEn ? 'Unable to start Live Voice Listening.' : '无法启动实时语音监听，请检查麦克风与语音引擎状态。'),
-      );
-    }
-  }, [writeBlocked, voiceSnap.listening, effectiveSessionId, workspaceId, locale, isEn]);
+  }, [writeBlocked, effectiveSessionId, workspaceId]);
 
   const handleOpenVoiceMicSettings = useCallback(() => {
     const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
@@ -1795,8 +1773,13 @@ export function SessionChatPane({
         <InlineVoiceBar
           snapshot={voiceSnap}
           locale={locale}
-          boundSessionTitle={resolvedTitle}
-          micPermissionDenied={voiceMicDenied}
+          boundSessionTitle={
+            (voiceSnap.boundSessionId
+              ? availableVoiceSessions.find((s) => s.id === voiceSnap.boundSessionId)?.title
+              : undefined) || resolvedTitle
+          }
+          availableSessions={availableVoiceSessions}
+          micPermissionDenied={liveVoiceSnap.micPermissionDenied}
           disabled={writeBlocked}
           suppressedByFloatingBar={floatingSubtitleVisible}
           onToggleListening={() => { void handleToggleLiveVoice(); }}
@@ -1804,13 +1787,12 @@ export function SessionChatPane({
           onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
           onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
           onToggleSubmitMode={() => {
-            voiceOrchestrator.setSubmitMode(
-              voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only',
-            );
+            const nextMode = voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
+            void liveVoiceController.setSubmitMode(nextMode);
           }}
           onOpenMicSettings={handleOpenVoiceMicSettings}
           onDismissNotices={() => {
-            setVoiceMicDenied(false);
+            liveVoiceController.clearMicPermissionDenied();
             voiceOrchestrator.dismissNotices();
           }}
         />

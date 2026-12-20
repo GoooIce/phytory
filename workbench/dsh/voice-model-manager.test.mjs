@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -256,4 +256,73 @@ test('VoiceModelManager offline import uses user local modelDirectory & vadModel
   assert.equal(fetchCalls, 0, 'offline preparation must perform zero external network calls');
   assert.equal(manager.getSnapshot().phase, 'standby');
   assert.equal(manager.getSnapshot().offlineImported, true);
+});
+
+test('VoiceModelManager rejects symlinks in managed assets/destDir and fails closed on invalid offline paths without falling back to online download', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-voice-sec-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const { assets, buffers } = makeAssetFixtures();
+  let fetchCalls = 0;
+  const fetchFn = async () => {
+    fetchCalls += 1;
+    throw new Error('Network download must not run when offline path is invalid or symlinked');
+  };
+
+  // 1. Symlinked managed asset file must NOT pass matchesPinnedAsset (lstat rejects symlinks)
+  const dataRoot1 = join(root, 'cache-sym-file');
+  const modelSubdir1 = join(dataRoot1, 'models', 'sensevoice-onnx');
+  const vadSubdir1 = join(dataRoot1, 'models', 'silero');
+  await mkdir(modelSubdir1, { recursive: true });
+  await mkdir(vadSubdir1, { recursive: true });
+  const outsideModel = join(root, 'outside-model.onnx');
+  await writeFile(outsideModel, buffers['model.int8.onnx']);
+  await symlink(outsideModel, join(modelSubdir1, 'model.int8.onnx'));
+  await writeFile(join(modelSubdir1, 'tokens.txt'), buffers['tokens.txt']);
+  await writeFile(join(vadSubdir1, 'silero_vad.onnx'), buffers['silero_vad.onnx']);
+
+  const mgr1 = createVoiceModelManager({ dataRoot: dataRoot1, assets, fetchFn });
+  const symInspect = await mgr1.inspect();
+  assert.equal(symInspect.ready, false);
+  assert.ok(symInspect.missingAssets.includes('model'));
+
+  // 2. Symlinked parent destDir must fail closed before downloading
+  const dataRoot2 = join(root, 'cache-sym-dir');
+  const realOutsideDir = join(root, 'outside-dir');
+  await mkdir(join(dataRoot2, 'models'), { recursive: true });
+  await mkdir(realOutsideDir, { recursive: true });
+  await symlink(realOutsideDir, join(dataRoot2, 'models', 'sensevoice-onnx'));
+
+  const mgr2 = createVoiceModelManager({ dataRoot: dataRoot2, assets, fetchFn });
+  await assert.rejects(
+    () => mgr2.prepare(),
+    /symlink|symbolic link/i,
+  );
+  assert.equal(fetchCalls, 0);
+
+  // 3. Explicit non-empty invalid offline paths (relative path / symlinked offline dir) must fail closed, NEVER download online!
+  const mgr3 = createVoiceModelManager({ dataRoot: join(root, 'cache-invalid-offline'), assets, fetchFn });
+  await assert.rejects(
+    () => mgr3.prepare({ modelDirectory: 'relative/not-abs', vadModelPath: null }),
+    /absolute|invalid|offline/i,
+  );
+  assert.equal(fetchCalls, 0, 'invalid modelDirectory must never fall back to online download');
+
+  await assert.rejects(
+    () => mgr3.prepare({ modelDirectory: null, vadModelPath: 'relative/vad.onnx' }),
+    /absolute|invalid|offline/i,
+  );
+  assert.equal(fetchCalls, 0, 'invalid vadModelPath must never fall back to online download');
+
+  const symOfflineDir = join(root, 'sym-offline-dir');
+  const realOfflineDir = join(root, 'real-offline-dir');
+  await mkdir(realOfflineDir, { recursive: true });
+  await writeFile(join(realOfflineDir, 'model.int8.onnx'), 'M');
+  await writeFile(join(realOfflineDir, 'tokens.txt'), 'T');
+  await symlink(realOfflineDir, symOfflineDir);
+  await assert.rejects(
+    () => mgr3.prepare({ modelDirectory: symOfflineDir, vadModelPath: null }),
+    /symlink|invalid|offline|missing/i,
+  );
+  assert.equal(fetchCalls, 0);
 });

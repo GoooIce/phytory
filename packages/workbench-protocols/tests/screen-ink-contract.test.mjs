@@ -332,4 +332,18 @@ test('Screen Ink attachment filenames and metadata markers round-trip cleanly wi
     strokeCount: 3,
   });
   assert.equal(stripScreenInkMetadataMarkers(combined), '请解释圈出来的峰值');
+
+  // Escapes `-->` inside metadata strings as `--\u003e` so HTML comment cannot be prematurely closed
+  const trickyMarker = buildScreenInkMetadataMarker({
+    snapshotId: 'ink-escape-1',
+    source: 'user-->capture',
+    apps: ['App --> Title'],
+  });
+  assert.equal(trickyMarker.includes('-->'), true);
+  assert.equal(trickyMarker.indexOf('-->'), trickyMarker.length - 3, 'only the closing HTML comment delimiter may contain literal -->');
+  assert.match(trickyMarker, /--\\u003e/);
+  const parsedTricky = extractScreenInkMetadataMarkers(`check\n${trickyMarker}`);
+  assert.equal(parsedTricky.length, 1);
+  assert.equal(parsedTricky[0].source, 'user-->capture');
+  assert.deepEqual(parsedTricky[0].apps, ['App --> Title']);
 });

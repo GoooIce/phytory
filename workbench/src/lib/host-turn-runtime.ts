@@ -622,7 +622,13 @@ export interface InMemoryHostTurnPortSeed {
     sessionId: string;
     prompt: string;
     requestId: string;
-    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
+    options?: {
+      agentPreset?: string;
+      model?: string;
+      reasoningEffort?: string;
+      skipPresetCheck?: boolean;
+      attachments?: readonly unknown[];
+    };
   }) => Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
   onCancelSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
   onAnswerApproval?: (input: {
@@ -664,7 +670,13 @@ export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
     prompt: string;
     requestId: string;
     attachments?: readonly unknown[];
-    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
+    options?: {
+      agentPreset?: string;
+      model?: string;
+      reasoningEffort?: string;
+      skipPresetCheck?: boolean;
+      attachments?: readonly unknown[];
+    };
   }>;
   readonly approvalCalls: Array<{
     via: 'observer' | 'fallback';

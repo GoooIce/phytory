@@ -99,6 +99,7 @@ async function electronShellFixture(
   let permissionRequestHandler = null;
   const mediaAccessStatusCalls = [];
   const askForMediaAccessCalls = [];
+  const accessibilityPromptCalls = [];
   const app = new EventEmitter();
   let boot;
   let window = null;
@@ -260,6 +261,10 @@ async function electronShellFixture(
         mediaAccessStatusCalls.push(mediaType);
         return 'not-determined';
       },
+      isTrustedAccessibilityClient(prompt) {
+        accessibilityPromptCalls.push(prompt);
+        return false;
+      },
       askForMediaAccess(mediaType) {
         askForMediaAccessCalls.push(mediaType);
         return Promise.resolve(false);
@@ -339,6 +344,7 @@ async function electronShellFixture(
     handlers,
     mediaAccessStatusCalls,
     askForMediaAccessCalls,
+    accessibilityPromptCalls,
     requestPermission(webContents, permission, details = {}) {
       let granted = null;
       permissionRequestHandler(webContents, permission, (allowed) => { granted = allowed; }, details);
@@ -1556,9 +1562,10 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
     await assert.rejects(fixture.invokeFromShell(appOnlyChannel, {}), /Unauthorized IPC sender/);
   }
 
-  // 8. Media status check is strictly read-only and openSystemSettings enforces target allowlist
+  // 8. Media status check is strictly read-only (including accessibility with prompt=false) and openSystemSettings enforces target allowlist
   const mediaStatus = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS);
-  assert.deepEqual(mediaStatus, { microphone: 'not-determined', screen: 'not-determined' });
+  assert.deepEqual(mediaStatus, { microphone: 'not-determined', screen: 'not-determined', accessibility: 'denied' });
+  assert.deepEqual(fixture.accessibilityPromptCalls, [false]);
   assert.deepEqual(fixture.askForMediaAccessCalls, []);
   assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'microphone'), true);
   assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'evil-target'), false);
@@ -1698,6 +1705,19 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
 test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, credentials, and loopback dsh cookies (#313)', async (t) => {
   const fixture = await electronShellFixture(t, { platform: 'darwin' });
   await fixture.start();
+
+  // Screen Ink dispatch is gated behind experimentalDesktopCapabilitiesEnabled
+  const blockedBeforeOptIn = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {
+    action: 'annotate',
+    coordinateSpace: 'normalized',
+    primitives: [
+      { kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.25, height: 0.2, color: 'accent', label: 'Inspect' },
+    ],
+  });
+  assert.equal(blockedBeforeOptIn, false);
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+  });
 
   // Trigger Model -> User annotation through mainWindow SCREEN_INK_DISPATCH
   const ok = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {

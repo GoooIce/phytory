@@ -18,6 +18,7 @@ const el = {
   title: document.getElementById('sb-title'),
   provider: document.getElementById('sb-provider'),
   target: document.getElementById('sb-target'),
+  sessionSelect: document.getElementById('sb-session-select'),
   inkChip: document.getElementById('sb-ink-chip'),
   toolbar: document.getElementById('sb-toolbar'),
   submitModeBtn: document.getElementById('sb-submit-mode-btn'),
@@ -116,6 +117,27 @@ function syncCanvasTargetOptions(vm) {
   el.overrideSelect.setAttribute('aria-label', vm.copy.overrideTargetAria);
 }
 
+function syncSessionOptions(vm) {
+  if (!el.sessionSelect) return;
+  const sessions = vm.availableSessions;
+  const currentId = vm.boundSessionId || '';
+  const signature = `${vm.locale}|${sessions.map((s) => `${s.id}:${s.title}`).join('|')}`;
+  if (el.sessionSelect.dataset.sig !== signature) {
+    el.sessionSelect.dataset.sig = signature;
+    el.sessionSelect.replaceChildren();
+    for (const item of sessions) {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = `${vm.copy.sessionPrefix}: ${item.title}`;
+      el.sessionSelect.appendChild(opt);
+    }
+  }
+  if (sessions.some((s) => s.id === currentId)) {
+    el.sessionSelect.value = currentId;
+  }
+  el.sessionSelect.setAttribute('aria-label', vm.copy.switchSessionAria);
+}
+
 function renderState(nextState) {
   if (!nextState || typeof nextState !== 'object') return;
   currentState = nextState;
@@ -141,8 +163,15 @@ function renderState(nextState) {
   if (el.title) el.title.textContent = vm.statusTitle;
   if (el.provider) el.provider.textContent = vm.providerLabel;
   if (el.target) {
+    el.target.hidden = vm.showSessionSwitcher;
     el.target.textContent = vm.targetBadgeText;
     el.target.title = vm.targetBadgeText;
+  }
+  if (el.sessionSelect) {
+    el.sessionSelect.hidden = !vm.showSessionSwitcher;
+    if (vm.showSessionSwitcher) {
+      syncSessionOptions(vm);
+    }
   }
   if (el.inkChip) {
     el.inkChip.hidden = vm.pendingInkCount === 0;
@@ -245,13 +274,19 @@ document.addEventListener('click', (event) => {
   else if (kind === 'cancel-countdown') announce(vm.copy.statusCancelled);
   else if (kind === 'send-now') announce(vm.copy.statusSentNow);
   else if (kind === 'start-screen-ink') announce(vm.copy.statusInkStarted);
-  void bridge?.dispatchAction?.({ kind });
+  void Promise.resolve(bridge?.dispatchAction?.({ kind })).catch(() => {});
 });
 
 el.overrideSelect?.addEventListener('change', (event) => {
   const nodeId = event.currentTarget?.value?.trim?.() ?? '';
   if (!nodeId) return;
-  void bridge?.dispatchAction?.({ kind: 'override-target-node', nodeId });
+  void Promise.resolve(bridge?.dispatchAction?.({ kind: 'override-target-node', nodeId })).catch(() => {});
+});
+
+el.sessionSelect?.addEventListener('change', (event) => {
+  const sessionId = event.currentTarget?.value?.trim?.() ?? '';
+  if (!sessionId) return;
+  void Promise.resolve(bridge?.dispatchAction?.({ kind: 'switch-session', sessionId })).catch(() => {});
 });
 
 // Roving tabindex fallback ONLY when native focusgroup is unsupported
@@ -288,4 +323,4 @@ bridge?.onState?.((nextState) => {
 
 void Promise.resolve(bridge?.ready?.()).then((initialState) => {
   if (initialState) renderState(initialState);
-});
+}).catch(() => {});

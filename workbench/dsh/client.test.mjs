@@ -1614,8 +1614,13 @@ test('host-bridge recognizes cua-app-access question-form (waterfall & rpc) and 
   ])
   obs.release()
 
-  // 2. hostApi.cua never exposes setSystemInputBlocked and hard-locks blockSystemInput: true
+  // 2. hostApi.cua never exposes setSystemInputBlocked, returns referentially stable snapshots for React 19 even with 0 subscribers, and hard-locks blockSystemInput: true
   assert.equal('setSystemInputBlocked' in cuaBridge.hostApi.cua, false)
+  assert.equal(
+    Object.is(cuaBridge.hostApi.cua.getSnapshot(), cuaBridge.hostApi.cua.getSnapshot()),
+    true,
+    'cua.getSnapshot() must remain referentially stable when cuaListeners.size === 0 (React 19 useSyncExternalStore)',
+  )
   const stopWatch = cuaBridge.hostApi.cua.watchSessionApps('sess-cua')
   await cuaBridge.hostApi.cua.refresh()
   const snap = cuaBridge.hostApi.cua.getSnapshot()

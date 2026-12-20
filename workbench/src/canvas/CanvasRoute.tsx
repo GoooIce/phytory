@@ -142,15 +142,15 @@ import {
   floatingSubtitleBridge,
   useFloatingSubtitleVisible,
 } from '../lib/floating-subtitle-bridge.ts';
+import {
+  liveVoiceController,
+  useLiveVoiceControllerSnapshot,
+} from '../lib/live-voice-controller.ts';
 import { defaultWorkbench } from '../store.ts';
 import {
   useVoiceOrchestratorSnapshot,
   voiceOrchestrator,
 } from '../lib/voice-orchestrator-store.ts';
-import {
-  createLiveVoiceCaptureSession,
-  type LiveVoiceCaptureSession,
-} from '../lib/voice-stream-client.ts';
 
 interface FoldChainData {
   count: number;
@@ -1289,9 +1289,8 @@ function CanvasSurface() {
   }, [canvasWritable, resolveViewportCenterPosition]);
 
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
   const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
-  const canvasVoiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
-  const [canvasVoiceMicDenied, setCanvasVoiceMicDenied] = useState(false);
 
   const canvasVoiceTargets = useMemo(
     () => buildCanvasVoiceCatalog({ nodes, edges, selectedIds, selectedId, focusRequest }).map((item) => ({
@@ -1305,89 +1304,18 @@ function CanvasSurface() {
     const unbind = bindCanvasVoiceToOrchestrator(voiceOrchestrator, {
       resolveViewportAnchor: () => resolveViewportCenterPosition(-NODE_WIDTH / 2, -110),
     });
-    const stopActiveCanvasVoice = async () => {
-      const activeCapture = canvasVoiceCaptureRef.current;
-      canvasVoiceCaptureRef.current = null;
-      if (activeCapture) {
-        await activeCapture.stop();
-      } else if (voiceOrchestrator.getSnapshot().listening) {
-        voiceOrchestrator.stopListening();
-      }
-    };
-    floatingSubtitleBridge.setVoiceStopHandler(stopActiveCanvasVoice);
     return () => {
       unbind();
-      floatingSubtitleBridge.setVoiceStopHandler(null);
-      const activeCapture = canvasVoiceCaptureRef.current;
-      canvasVoiceCaptureRef.current = null;
-      if (activeCapture) {
-        void activeCapture.stop();
-      }
     };
   }, [resolveViewportCenterPosition]);
 
   const handleToggleCanvasLiveVoice = useCallback(async () => {
-    const isEn = locale === 'en';
-    if ((voiceSnap.listening && voiceSnap.mode === 'canvas') || canvasVoiceCaptureRef.current?.isActive()) {
-      const activeCapture = canvasVoiceCaptureRef.current;
-      canvasVoiceCaptureRef.current = null;
-      if (activeCapture) {
-        await activeCapture.stop();
-      } else {
-        voiceOrchestrator.stopListening();
-      }
-      return;
-    }
-
-    setCanvasVoiceMicDenied(false);
-    const env = getDefaultHostEnvironmentPort();
-    const capBridge = env.getDesktopBridge()?.capabilities;
-    if (capBridge) {
-      try {
-        const cap = await capBridge.get();
-        if (cap && !cap.effective.voiceListeningEnabled) {
-          voiceOrchestrator.setError(
-            isEn
-              ? 'Live Voice Listening is off. Enable it in Settings → Advanced → Desktop Perception.'
-              : '实时语音监听尚未开启，请先前往「设置 → 高级与诊断 → 桌面感知与受控操控」开启开关。',
-          );
-          return;
-        }
-      } catch {
-        /* ignore capability probe failure */
-      }
-    }
-
-    const capture = createLiveVoiceCaptureSession({
-      orchestrator: voiceOrchestrator,
-      env,
+    await liveVoiceController.toggleCapture({
       mode: 'canvas',
       sessionId: null,
       workspaceId: phytoryWorkspaceId,
-      language: locale === 'en' ? 'en' : 'auto',
     });
-    canvasVoiceCaptureRef.current = capture;
-    const started = await capture.start();
-    if (!started.ok) {
-      canvasVoiceCaptureRef.current = null;
-      if (started.code === 'MICROPHONE_PERMISSION_DENIED') {
-        setCanvasVoiceMicDenied(true);
-        return;
-      }
-      if (started.code === 'MODEL_NOT_PREPARED') {
-        voiceOrchestrator.setError(
-          isEn
-            ? 'Local SenseVoice model is not prepared yet. Download or import it in Settings → Live Voice Models.'
-            : '本地 SenseVoice 模型尚未准备，请先前往「设置 → 实时语音模型与麦克风」按需下载或离线导入。',
-        );
-        return;
-      }
-      voiceOrchestrator.setError(
-        started.message
-          || (isEn ? 'Unable to start Live Voice Listening.' : '无法启动实时语音监听，请检查麦克风与语音引擎状态。'),
-      );
-    }
-  }, [voiceSnap.listening, voiceSnap.mode, locale, phytoryWorkspaceId]);
+  }, [phytoryWorkspaceId]);
 
   const handleOpenCanvasVoiceMicSettings = useCallback(() => {
     const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
@@ -1988,29 +1916,28 @@ function CanvasSurface() {
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>
-        {(voiceSnap.mode === 'canvas' || canvasVoiceMicDenied) ? (
+        {(voiceSnap.mode === 'canvas' || liveVoiceSnap.micPermissionDenied) ? (
           <div className="wb-canvas-voice-dock nodrag nopan" data-canvas-voice-dock="">
             <InlineVoiceBar
               snapshot={voiceSnap}
               locale={locale}
               boundSessionTitle={projectName || (locale === 'en' ? 'Active Canvas' : '当前画布')}
               canvasTargets={canvasVoiceTargets}
-              micPermissionDenied={canvasVoiceMicDenied}
+              micPermissionDenied={liveVoiceSnap.micPermissionDenied}
               suppressedByFloatingBar={floatingSubtitleVisible}
               onToggleListening={() => { void handleToggleCanvasLiveVoice(); }}
               onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
               onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
               onToggleSubmitMode={() => {
-                voiceOrchestrator.setSubmitMode(
-                  voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only',
-                );
+                const nextMode = voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
+                void liveVoiceController.setSubmitMode(nextMode);
               }}
               onOverrideTargetNode={handleOverrideCanvasVoiceTarget}
               onOverrideToCreateThought={handleOverrideCanvasVoiceToThought}
               onOverrideToCreateNote={handleOverrideCanvasVoiceToNote}
               onOpenMicSettings={handleOpenCanvasVoiceMicSettings}
               onDismissNotices={() => {
-                setCanvasVoiceMicDenied(false);
+                liveVoiceController.clearMicPermissionDenied();
                 voiceOrchestrator.dismissNotices();
               }}
             />

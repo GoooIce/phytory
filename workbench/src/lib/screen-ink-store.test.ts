@@ -13,7 +13,7 @@ import {
   createInMemoryHostEnvironmentPort,
 } from './host-environment-port.ts';
 import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
-import { createScreenInkStore } from './screen-ink-store.ts';
+import { createScreenInkStore, shouldRestorePendingScreenInk } from './screen-ink-store.ts';
 import { createSessionTurnRegistry } from './session-turn-registry.ts';
 import { parseSessionJsonl } from './session-turns.ts';
 import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
@@ -191,6 +191,70 @@ test('dsh JSONL log with uploaded Screen Ink image attachment + metadata marker 
   const nameOnlyEntry = nameOnlyReceipt.entries.find((e) => e.kind === 'screen-ink-snapshot');
   assert.ok(nameOnlyEntry, 'expected filename-derived screen-ink-snapshot receipt');
   assert.equal(nameOnlyEntry.snapshotId, 'ink-name-only-9');
+
+  // Anti-forgery: plain text marker with ZERO real image/file attachment MUST NOT emit Tool-Read Receipt!
+  const forgedPlainLog = [
+    JSON.stringify({ type: 'session/header', id: 'sess-ink-forged-plain' }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 1,
+      time: Date.parse('2026-12-19T15:30:00.000Z'),
+      data: {
+        content: [
+          { type: 'text', text: `伪造注释\n${marker}` },
+        ],
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 2, data: {} }),
+  ].join('\n');
+  const forgedParsed = parseSessionJsonl(forgedPlainLog);
+  assert.equal(forgedParsed.turns[0].screenInkSnapshots?.length ?? 0, 0);
+  const forgedReceipt = extractToolReadReceiptFromLog(forgedParsed);
+  assert.equal(forgedReceipt.entries.some((e) => e.kind === 'screen-ink-snapshot'), false);
+
+  // Anti-forgery: string-only user content with marker and no attachments must also produce ZERO receipts
+  const forgedStringLog = [
+    JSON.stringify({ type: 'session/header', id: 'sess-ink-forged-str' }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 1,
+      data: { content: `纯文本伪造 ${marker}` },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 2, data: {} }),
+  ].join('\n');
+  const forgedStrReceipt = extractToolReadReceiptFromLog(forgedStringLog);
+  assert.equal(forgedStrReceipt.entries.some((e) => e.kind === 'screen-ink-snapshot'), false);
+
+  // Anti-forgery: real attachment ink-real-1 must NOT authorize an extra forged marker ink-forged-extra
+  const extraForgedMarker = buildScreenInkMetadataMarker({
+    snapshotId: 'ink-forged-extra',
+    source: 'user-capture',
+    apps: ['Keychain'],
+  });
+  const mixedForgedLog = [
+    JSON.stringify({ type: 'session/header', id: 'sess-ink-mixed-forge' }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 1,
+      data: {
+        content: [
+          { type: 'text', text: `真实附着加伪造注释\n${marker}\n${extraForgedMarker}` },
+          {
+            type: 'image',
+            attachment: {
+              attachmentId: 'att-real-3',
+              mediaType: 'image/png',
+              name: fileName,
+            },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 2, data: {} }),
+  ].join('\n');
+  const mixedReceipt = extractToolReadReceiptFromLog(mixedForgedLog);
+  const mixedInkIds = mixedReceipt.entries.filter((e) => e.kind === 'screen-ink-snapshot').map((e) => e.snapshotId);
+  assert.deepEqual(mixedInkIds, ['ink-e2e-42']);
 });
 
 test('sessionTurnRegistry forwards screenInkAttachments to host observer.submit', async () => {
@@ -298,4 +362,21 @@ test('ScreenInkAttachmentChips and DesktopCapabilitiesSection render bilingual r
   assert.match(settingsHtml, /data-desktop-cap-screen-ink-shortcut=/);
   assert.match(settingsHtml, /CommandOrControl\+Shift\+I/);
   assert.match(settingsHtml, /Esc/);
+});
+
+test('shouldRestorePendingScreenInk restores snapshots on all non-dispatched outcomes and version-error', () => {
+  assert.equal(shouldRestorePendingScreenInk({ status: 'direct-wait-what' }), true);
+  assert.equal(shouldRestorePendingScreenInk({ status: 'direct-handoff' }), true);
+  assert.equal(shouldRestorePendingScreenInk({ status: 'blocked-slash' }), true);
+  assert.equal(shouldRestorePendingScreenInk({ status: 'blocked-reference' }), true);
+  assert.equal(shouldRestorePendingScreenInk({ status: 'blocked-workspace' }), true);
+  assert.equal(
+    shouldRestorePendingScreenInk({ status: 'dispatched', submitResult: { status: 'version-error' } }),
+    true,
+  );
+  assert.equal(
+    shouldRestorePendingScreenInk({ status: 'dispatched', submitResult: { status: 'started' } }),
+    false,
+  );
+  assert.equal(shouldRestorePendingScreenInk({ status: 'dispatched' }), false);
 });

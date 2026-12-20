@@ -46,6 +46,9 @@ const ALLOWED_PROVIDERS = new Set(['auto', 'sensevoice-local', 'deepseek-asr']);
 const MAX_VOICE_CHUNK_BODY_BYTES = 512 * 1024;
 const MAX_STORED_STREAM_EVENTS = 256;
 const MAX_CLOUD_UTTERANCE_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
+const DEFAULT_STREAM_IDLE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_SSE_KEEPALIVE_MS = 20_000;
 const WORKER_SCRIPT_PATH = fileURLToPath(new URL('./voice-streaming-worker.mjs', import.meta.url));
 
 function resolveVoiceDataRoot(config = {}) {
@@ -75,7 +78,14 @@ function sanitizeOptionalAbsPath(raw) {
   return resolve(trimmed);
 }
 
-function spawnIsolatedVoiceWorker({ paths, language, dshNodeModulesDir, onEvent, onError }) {
+export function spawnIsolatedVoiceWorker({
+  paths,
+  language,
+  dshNodeModulesDir,
+  workerScriptPath = WORKER_SCRIPT_PATH,
+  onEvent,
+  onError,
+}) {
   const workerConfig = {
     model: paths.model,
     tokens: paths.tokens,
@@ -86,7 +96,7 @@ function spawnIsolatedVoiceWorker({ paths, language, dshNodeModulesDir, onEvent,
 
   const child = spawn(
     process.execPath,
-    [WORKER_SCRIPT_PATH, JSON.stringify(workerConfig)],
+    [workerScriptPath, JSON.stringify(workerConfig)],
     {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
@@ -145,28 +155,44 @@ function spawnIsolatedVoiceWorker({ paths, language, dshNodeModulesDir, onEvent,
     },
     async terminate() {
       if (closed) return;
-      closed = true;
       sendLine({ type: 'close' });
+      closed = true;
       rl.close();
       try {
-        child.kill('SIGTERM');
+        child.stdin?.end?.();
       } catch {
-        /* already exited */
+        /* ignore */
       }
       await new Promise((resolveExit) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(termTimer);
+          clearTimeout(forceTimer);
+          resolveExit();
+        };
+        const termTimer = setTimeout(() => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            /* already exited */
+          }
+        }, 50);
+        termTimer.unref?.();
         const forceTimer = setTimeout(() => {
           try {
             child.kill('SIGKILL');
           } catch {
             /* ignore */
           }
-          resolveExit();
+          finish();
         }, 500);
         forceTimer.unref?.();
-        child.once('exit', () => {
-          clearTimeout(forceTimer);
-          resolveExit();
-        });
+        child.once('exit', finish);
+        if (child.exitCode !== null || child.signalCode !== null) {
+          finish();
+        }
       });
     },
     getRetainedAudioBytes() {
@@ -175,7 +201,7 @@ function spawnIsolatedVoiceWorker({ paths, language, dshNodeModulesDir, onEvent,
   };
 }
 
-function createCloudAsrStreamAdapter({ speechToText, cloudTranscriber, language, onEvent }) {
+export function createCloudAsrStreamAdapter({ speechToText, cloudTranscriber, language, onEvent }) {
   const chunks = [];
   let totalBytes = 0;
   let speechMs = 0;
@@ -262,8 +288,14 @@ function createCloudAsrStreamAdapter({ speechToText, cloudTranscriber, language,
     sendChunk(pcmBuf) {
       if (closed || pcmBuf.byteLength === 0) return;
       const sampleCount = Math.floor(pcmBuf.byteLength / 2);
-      const samples = new Int16Array(pcmBuf.buffer, pcmBuf.byteOffset, sampleCount);
+      if (sampleCount === 0) return;
+      const samples = new Int16Array(sampleCount);
+      const view = new DataView(pcmBuf.buffer, pcmBuf.byteOffset, sampleCount * 2);
+      for (let i = 0; i < sampleCount; i += 1) {
+        samples[i] = view.getInt16(i * 2, true);
+      }
       const rms = computePcm16Rms(samples);
+      samples.fill(0);
       const chunkMs = (sampleCount / VOICE_PCM_SAMPLE_RATE) * 1000;
 
       if (rms >= VOICE_DEFAULT_RMS_THRESHOLD) {
@@ -317,6 +349,16 @@ export function createVoiceRuntime(ctx, config = {}) {
   const workerFactory = typeof config.workerFactory === 'function' ? config.workerFactory : null;
   const cloudTranscriber = typeof config.cloudTranscriber === 'function' ? config.cloudTranscriber : null;
   const ttsPort = config.ttsPort ?? createNoopTtsPlaybackPort();
+  const nowFn = typeof config.nowFn === 'function' ? config.nowFn : () => Date.now();
+  const maxConcurrentStreams = Number.isInteger(config.maxConcurrentStreams) && config.maxConcurrentStreams > 0
+    ? config.maxConcurrentStreams
+    : DEFAULT_MAX_CONCURRENT_STREAMS;
+  const streamIdleTtlMs = Number.isFinite(config.streamIdleTtlMs) && config.streamIdleTtlMs >= 100
+    ? Math.trunc(config.streamIdleTtlMs)
+    : DEFAULT_STREAM_IDLE_TTL_MS;
+  const sseKeepAliveMs = Number.isFinite(config.sseKeepAliveMs) && config.sseKeepAliveMs >= 10
+    ? Math.trunc(config.sseKeepAliveMs)
+    : DEFAULT_SSE_KEEPALIVE_MS;
 
   let configuredProvider = ALLOWED_PROVIDERS.has(config.voiceAsrProvider) ? config.voiceAsrProvider : 'auto';
   let configuredLanguage = typeof config.language === 'string' && config.language.trim() ? config.language.trim() : 'auto';
@@ -329,8 +371,49 @@ export function createVoiceRuntime(ctx, config = {}) {
   let preferredDownloadSource = normalizeVoiceDownloadOrigin(config.downloadSource);
 
   const streams = new Map();
+  let idleSweepTimer = null;
+
+  function stopIdleSweepTimer() {
+    if (idleSweepTimer !== null) {
+      clearInterval(idleSweepTimer);
+      idleSweepTimer = null;
+    }
+  }
+
+  async function pruneIdleStreams() {
+    const nowMs = nowFn();
+    const expired = [];
+    for (const [id, rec] of streams.entries()) {
+      if (nowMs - rec.getLastActivityAt() >= streamIdleTtlMs) {
+        expired.push([id, rec]);
+      }
+    }
+    for (const [id] of expired) {
+      streams.delete(id);
+    }
+    if (streams.size === 0) {
+      stopIdleSweepTimer();
+    }
+    await Promise.allSettled(
+      expired.map(async ([, rec]) => {
+        rec.pushEvent({ type: 'closed', reason: 'idle_timeout' });
+        rec.closeSseSubscribers();
+        await Promise.resolve(rec.adapter.terminate());
+      }),
+    );
+  }
+
+  function ensureIdleSweepTimer() {
+    if (idleSweepTimer !== null || streams.size === 0) return;
+    const interval = Math.max(50, Math.min(30_000, Math.floor(streamIdleTtlMs / 2)));
+    idleSweepTimer = setInterval(() => {
+      void pruneIdleStreams().catch(() => {});
+    }, interval);
+    idleSweepTimer.unref?.();
+  }
 
   async function terminateAllActiveStreams() {
+    stopIdleSweepTimer();
     const active = [...streams.values()];
     streams.clear();
     await Promise.allSettled(
@@ -349,6 +432,19 @@ export function createVoiceRuntime(ctx, config = {}) {
     ...(config.fetchFn ? { fetchFn: config.fetchFn } : {}),
     onCancelTerminateWorker: terminateAllActiveStreams,
   });
+
+  function validateAllowedDownloadSource(raw) {
+    if (raw === null || raw === '') return null;
+    const cleanOrigin = normalizeVoiceDownloadOrigin(raw);
+    if (!cleanOrigin) {
+      failHostRoute(400, 'Invalid downloadSource origin');
+    }
+    const allowedSources = modelManager.getSnapshot().downloadSources;
+    if (!allowedSources.includes(cleanOrigin)) {
+      failHostRoute(400, `Unsupported downloadSource origin: ${cleanOrigin}`);
+    }
+    return cleanOrigin;
+  }
 
   function isCloudAsrAvailable() {
     if (cloudTranscriber) return true;
@@ -413,13 +509,19 @@ export function createVoiceRuntime(ctx, config = {}) {
 
   function createStreamRecord({ streamId, providerId, mode, adapter }) {
     let seq = 0;
+    let lastActivityAt = nowFn();
     const events = [];
     const sseListeners = new Set();
 
+    const touch = () => {
+      lastActivityAt = nowFn();
+    };
+
     const pushEvent = (payload) => {
+      touch();
       const event = {
         seq: ++seq,
-        at: Date.now(),
+        at: nowFn(),
         ...payload,
       };
       events.push(event);
@@ -452,6 +554,8 @@ export function createVoiceRuntime(ctx, config = {}) {
       providerId,
       mode,
       adapter,
+      touch,
+      getLastActivityAt: () => lastActivityAt,
       pushEvent,
       eventsSince(sinceSeq) {
         return events.filter((ev) => ev.seq > sinceSeq);
@@ -570,28 +674,19 @@ export function createVoiceRuntime(ctx, config = {}) {
           });
         }
         const body = await readBody();
+        // Validate ALL inputs before mutating any runtime state
         const nextModelDir = Object.hasOwn(body, 'modelDirectory')
           ? sanitizeOptionalAbsPath(body.modelDirectory)
           : offlineModelDirectory;
         const nextVadPath = Object.hasOwn(body, 'vadModelPath')
           ? sanitizeOptionalAbsPath(body.vadModelPath)
           : offlineVadModelPath;
+        const explicitSource = Object.hasOwn(body, 'downloadSource')
+          ? validateAllowedDownloadSource(body.downloadSource)
+          : preferredDownloadSource;
+
         if (nextModelDir !== undefined) offlineModelDirectory = nextModelDir;
         if (nextVadPath !== undefined) offlineVadModelPath = nextVadPath;
-
-        const explicitSource = Object.hasOwn(body, 'downloadSource')
-          ? (body.downloadSource === null || body.downloadSource === ''
-            ? null
-            : normalizeVoiceDownloadOrigin(body.downloadSource))
-          : preferredDownloadSource;
-        if (
-          Object.hasOwn(body, 'downloadSource')
-          && body.downloadSource !== null
-          && body.downloadSource !== ''
-          && !explicitSource
-        ) {
-          failHostRoute(400, 'Invalid downloadSource origin');
-        }
         preferredDownloadSource = explicitSource;
 
         const prepPromise = modelManager.prepare({
@@ -643,33 +738,40 @@ export function createVoiceRuntime(ctx, config = {}) {
       methods: ['POST'],
       handle: async ({ readBody }) => {
         const body = await readBody();
+        // Validate ALL fields before mutating any state
+        let nextProvider = configuredProvider;
         if (Object.hasOwn(body, 'provider')) {
           if (!ALLOWED_PROVIDERS.has(body.provider)) {
             failHostRoute(400, `Invalid voice provider: ${String(body.provider)}`);
           }
-          configuredProvider = body.provider;
+          nextProvider = body.provider;
         }
+        let nextLanguage = configuredLanguage;
         if (Object.hasOwn(body, 'language') && typeof body.language === 'string' && body.language.trim()) {
-          configuredLanguage = body.language.trim().slice(0, 32);
+          nextLanguage = body.language.trim().slice(0, 32);
         }
         let offlineChanged = false;
+        let nextModelDir = offlineModelDirectory;
         if (Object.hasOwn(body, 'modelDirectory')) {
-          offlineModelDirectory = sanitizeOptionalAbsPath(body.modelDirectory);
+          nextModelDir = sanitizeOptionalAbsPath(body.modelDirectory);
           offlineChanged = true;
         }
+        let nextVadPath = offlineVadModelPath;
         if (Object.hasOwn(body, 'vadModelPath')) {
-          offlineVadModelPath = sanitizeOptionalAbsPath(body.vadModelPath);
+          nextVadPath = sanitizeOptionalAbsPath(body.vadModelPath);
           offlineChanged = true;
         }
+        let nextDownloadSource = preferredDownloadSource;
         if (Object.hasOwn(body, 'downloadSource')) {
-          if (body.downloadSource === null || body.downloadSource === '') {
-            preferredDownloadSource = null;
-          } else {
-            const cleanOrigin = normalizeVoiceDownloadOrigin(body.downloadSource);
-            if (!cleanOrigin) failHostRoute(400, 'Invalid downloadSource origin');
-            preferredDownloadSource = cleanOrigin;
-          }
+          nextDownloadSource = validateAllowedDownloadSource(body.downloadSource);
         }
+
+        configuredProvider = nextProvider;
+        configuredLanguage = nextLanguage;
+        offlineModelDirectory = nextModelDir;
+        offlineVadModelPath = nextVadPath;
+        preferredDownloadSource = nextDownloadSource;
+
         if (offlineChanged) {
           await modelManager.inspect({
             modelDirectory: offlineModelDirectory,
@@ -689,6 +791,12 @@ export function createVoiceRuntime(ctx, config = {}) {
         if (safeMode) {
           failHostRoute(403, 'Live Voice Listening is disabled in Safe Mode', {
             code: 'SAFE_MODE_DISABLED',
+          });
+        }
+        await pruneIdleStreams();
+        if (streams.size >= maxConcurrentStreams) {
+          failHostRoute(429, `Maximum concurrent voice streams (${maxConcurrentStreams}) exceeded`, {
+            code: 'MAX_STREAMS_EXCEEDED',
           });
         }
         const body = await readBody();
@@ -711,6 +819,7 @@ export function createVoiceRuntime(ctx, config = {}) {
           adapter: resolved.adapter,
         });
         streams.set(streamId, record);
+        ensureIdleSweepTimer();
         if (resolved.fallbackFrom) {
           record.pushEvent({
             type: 'provider_fallback',
@@ -733,6 +842,7 @@ export function createVoiceRuntime(ctx, config = {}) {
       handle: async ({ params, readBody }) => {
         const record = streams.get(params.streamId);
         if (!record) failHostRoute(404, 'Voice streaming session not found');
+        record.touch();
         const body = await readBody({ maxBytes: MAX_VOICE_CHUNK_BODY_BYTES });
         if (typeof body.pcm16Base64 !== 'string' || !body.pcm16Base64) {
           failHostRoute(400, 'pcm16Base64 is required');
@@ -752,6 +862,7 @@ export function createVoiceRuntime(ctx, config = {}) {
       handle: async ({ params }) => {
         const record = streams.get(params.streamId);
         if (!record) failHostRoute(404, 'Voice streaming session not found');
+        record.touch();
         await Promise.resolve(record.adapter.flush());
         return { ok: true };
       },
@@ -776,6 +887,9 @@ export function createVoiceRuntime(ctx, config = {}) {
         const record = streams.get(params.streamId);
         if (!record) return { ok: true, alreadyStopped: true };
         streams.delete(params.streamId);
+        if (streams.size === 0) {
+          stopIdleSweepTimer();
+        }
         record.pushEvent({ type: 'closed', reason: 'stopped' });
         record.closeSseSubscribers();
         await Promise.resolve(record.adapter.terminate());
@@ -788,6 +902,7 @@ export function createVoiceRuntime(ctx, config = {}) {
       handle: async ({ params, searchParams, req, res, transport }) => {
         const record = streams.get(params.streamId);
         if (!record) failHostRoute(404, 'Voice streaming session not found');
+        record.touch();
         const rawSince = searchParams.get('since');
         const since = rawSince ? Number(rawSince) : 0;
         if (!Number.isFinite(since) || since < 0) {
@@ -813,12 +928,31 @@ export function createVoiceRuntime(ctx, config = {}) {
           'x-accel-buffering': 'no',
         });
 
-        for (const existing of record.eventsSince(since)) {
-          res.write(`data: ${JSON.stringify(existing)}\n\n`);
+        let cleaned = false;
+        let keepAlive = null;
+        let unsubscribe = () => {};
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (keepAlive !== null) {
+            clearInterval(keepAlive);
+            keepAlive = null;
+          }
+          unsubscribe();
+        };
+
+        try {
+          for (const existing of record.eventsSince(since)) {
+            res.write(`data: ${JSON.stringify(existing)}\n\n`);
+          }
+        } catch {
+          cleanup();
+          return HOST_ROUTE_RAW_HANDLED;
         }
 
-        const unsubscribe = record.subscribe((event) => {
+        unsubscribe = record.subscribe((event) => {
           if (event === null) {
+            cleanup();
             try {
               res.end();
             } catch {
@@ -829,23 +963,22 @@ export function createVoiceRuntime(ctx, config = {}) {
           try {
             res.write(`data: ${JSON.stringify(event)}\n\n`);
           } catch {
-            unsubscribe();
+            cleanup();
           }
         });
 
-        const keepAlive = setInterval(() => {
+        keepAlive = setInterval(() => {
           try {
             res.write(': keepalive\n\n');
           } catch {
-            clearInterval(keepAlive);
+            cleanup();
           }
-        }, 20_000);
+        }, sseKeepAliveMs);
         keepAlive.unref?.();
 
-        req?.on?.('close', () => {
-          clearInterval(keepAlive);
-          unsubscribe();
-        });
+        req?.on?.('close', cleanup);
+        res?.on?.('close', cleanup);
+        res?.on?.('error', cleanup);
 
         return HOST_ROUTE_RAW_HANDLED;
       },

@@ -350,6 +350,9 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     retentionDays: 5,
     maxBytes: 512 * 1024 * 1024,
   });
+  assert.equal(enabledTd.config.voiceAsrProvider, 'sensevoice-local');
+  assert.equal(enabledTd.config.voiceModelDirectory, join(root, 'offline-models', 'sensevoice'));
+  assert.equal(enabledTd.config.voiceVadModelPath, join(root, 'offline-models', 'silero_vad.onnx'));
 
   // 3. safeMode: true forcefully disables all three capabilities and omits voice bundle
   const safeOut = await writeDesktopRuntimeConfig({

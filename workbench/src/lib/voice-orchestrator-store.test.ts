@@ -402,3 +402,72 @@ test('Action override hook resets 1.2s countdown cleanly for future Canvas Mode 
   assert.equal(externalActionCalls.length, 1);
   assert.equal((externalActionCalls[0] as { kind: string }).kind, 'create_note');
 });
+
+test('voice orchestrator awaits sendTurn with draft recovery on failure, re-checks state after cancelTurn, and localizes default labels', async () => {
+  const clock = makeFakeClock(20_000);
+  const drafts = new Map<string, string>();
+  const draftAppliedEvents: Array<{ sessionId: string | null; text: string }> = [];
+  let sendingState = false;
+  let sendOutcome: { ok: boolean; sessionId: string | null; reason?: 'session_busy' | 'error'; error?: string } = {
+    ok: false,
+    sessionId: 'sess-1',
+    reason: 'error',
+    error: 'Host rejected turn',
+  };
+  const cancelBox: { resolve: (() => void) | null } = { resolve: null };
+
+  const orch = createVoiceOrchestrator({
+    clock,
+    locale: 'en',
+    sessionTurnPort: {
+      getSessionSnapshot: () => ({ sending: sendingState, approvals: [] }),
+      sendTurn: async () => sendOutcome,
+      cancelTurn: () => new Promise<void>((resolve) => {
+        cancelBox.resolve = resolve;
+      }),
+    },
+    draftPort: {
+      getDraft: (ws, sid) => drafts.get(`${ws ?? ''}:${sid ?? ''}`) ?? '',
+      setDraft: (ws, sid, text) => { drafts.set(`${ws ?? ''}:${sid ?? ''}`, text); },
+    },
+    resolveTurnContext: ({ sessionId, workspaceId, text }) => ({
+      sessionId,
+      workspaceId,
+      displayPrompt: text,
+      outgoingPrompt: text,
+      agentPreset: 'standard',
+      model: 'harness/agent',
+    }),
+    onDraftApplied: (ev) => draftAppliedEvents.push({ sessionId: ev.sessionId, text: ev.text }),
+  });
+
+  // 1. Localized English label + await sendTurn failure restores draft & surfaces error
+  orch.startListening({ mode: 'session', sessionId: 'sess-1', workspaceId: 'ws-1' });
+  await orch.handleFinalTranscript('Check the regression residuals');
+  assert.equal(orch.getSnapshot().countdownAction?.label, 'Send to current session');
+
+  await orch.commitCountdownNow();
+  assert.equal(drafts.get('ws-1:sess-1'), 'Check the regression residuals');
+  assert.equal(orch.getSnapshot().error, 'Host rejected turn');
+  assert.ok(draftAppliedEvents.some((e) => e.text === 'Check the regression residuals'));
+
+  // 2. Canvas fallback default label respects English locale
+  orch.startListening({ mode: 'canvas', sessionId: null, workspaceId: 'ws-1' });
+  await orch.handleFinalTranscript('Explore alternative pathway');
+  assert.equal(orch.getSnapshot().countdownAction?.label, 'New thought node');
+
+  // 3. Re-check listening / boundSessionId / epoch after await cancelTurn()
+  sendingState = true;
+  sendOutcome = { ok: true, sessionId: 'sess-1' };
+  orch.startListening({ mode: 'session', sessionId: 'sess-1', workspaceId: 'ws-1' });
+  const interruptPromise = orch.handleFinalTranscript('Stop and run cohort B');
+  await flushMicrotasks();
+  assert.ok(cancelBox.resolve, 'expected cancelTurn to be in-flight');
+  // Switch session while cancelTurn is awaiting
+  orch.bindSession('sess-2', 'ws-1');
+  cancelBox.resolve();
+  const interruptOutcome = await interruptPromise;
+  assert.equal(interruptOutcome.outcome, 'superseded');
+  assert.equal(orch.getSnapshot().phase, 'idle');
+  assert.equal(orch.getSnapshot().countdownAction, null);
+});

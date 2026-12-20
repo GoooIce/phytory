@@ -53,6 +53,62 @@ function parseJsonSafe(raw, fallback = null) {
   }
 }
 
+function parseImageDimensions(bytes) {
+  if (!bytes || bytes.byteLength < 10) return null
+  const buf = bytes instanceof Uint8Array
+    ? bytes
+    : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // PNG: 8-byte signature + IHDR chunk (width at 16..19, height at 20..23)
+  if (
+    buf.byteLength >= 24
+    && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+    const width = view.getUint32(16, false)
+    const height = view.getUint32(20, false)
+    if (width > 0 && height > 0) return { width, height }
+    return null
+  }
+  // JPEG: SOI (FF D8), scan marker segments for SOF0..SOF15 (excluding DHT C4, JPG C8, DAC CC)
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2
+    while (offset + 4 <= buf.byteLength) {
+      while (offset < buf.byteLength && buf[offset] !== 0xff) offset += 1
+      while (offset < buf.byteLength && buf[offset] === 0xff) offset += 1
+      if (offset >= buf.byteLength) break
+      const marker = buf[offset]
+      offset += 1
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        continue
+      }
+      if (offset + 2 > buf.byteLength) break
+      const segLen = (buf[offset] << 8) | buf[offset + 1]
+      if (segLen < 2 || offset + segLen > buf.byteLength) break
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+      if (isSof && segLen >= 7 && offset + 7 <= buf.byteLength) {
+        const height = (buf[offset + 3] << 8) | buf[offset + 4]
+        const width = (buf[offset + 5] << 8) | buf[offset + 6]
+        if (width > 0 && height > 0) return { width, height }
+        return null
+      }
+      offset += segLen
+    }
+  }
+  return null
+}
+
+function isSameForegroundTarget(a, b) {
+  if (!a || !b) return false
+  const idA = String(a.appId || a.appName || '').trim().toLowerCase()
+  const idB = String(b.appId || b.appName || '').trim().toLowerCase()
+  if (!idA || idA !== idB) return false
+  const widA = Number.isInteger(a.windowId) && a.windowId > 0 ? a.windowId : (Number.isInteger(a.hwnd) && a.hwnd > 0 ? a.hwnd : null)
+  const widB = Number.isInteger(b.windowId) && b.windowId > 0 ? b.windowId : (Number.isInteger(b.hwnd) && b.hwnd > 0 ? b.hwnd : null)
+  if (widA !== null && widB !== null && widA !== widB) return false
+  return true
+}
+
 function normalizeSelectableAppsList(rawList) {
   if (!Array.isArray(rawList)) return []
   const byKey = new Map()
@@ -95,6 +151,7 @@ JSON.stringify(out);
 
 const MAC_FOREGROUND_WINDOW_JXA = `
 ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
 var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
 if (!app) {
   'null';
@@ -103,14 +160,40 @@ if (!app) {
   var appId = ObjC.unwrap(app.bundleIdentifier) || appName;
   var pid = Number(app.processIdentifier) || 0;
   var windowTitle = '';
+  var windowId = 0;
   try {
-    var se = Application('System Events');
-    var procs = se.applicationProcesses.whose({ unixId: pid });
-    if (procs.length > 0 && procs[0].windows.length > 0) {
-      windowTitle = String(procs[0].windows[0].name() || '');
+    var opts = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements;
+    var winList = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(opts, $.kCGNullWindowID));
+    if (winList) {
+      for (var i = 0; i < winList.count; i++) {
+        var info = winList.objectAtIndex(i);
+        var ownerPid = Number(ObjC.unwrap(info.objectForKey('kCGWindowOwnerPID')) || 0);
+        var layer = Number(ObjC.unwrap(info.objectForKey('kCGWindowLayer')) || 0);
+        if (ownerPid === pid && layer === 0) {
+          var wid = Number(ObjC.unwrap(info.objectForKey('kCGWindowNumber')) || 0);
+          var bounds = info.objectForKey('kCGWindowBounds');
+          var bw = bounds ? Number(ObjC.unwrap(bounds.objectForKey('Width')) || 0) : 0;
+          var bh = bounds ? Number(ObjC.unwrap(bounds.objectForKey('Height')) || 0) : 0;
+          if (wid > 0 && bw > 0 && bh > 0) {
+            windowId = wid;
+            var cgName = ObjC.unwrap(info.objectForKey('kCGWindowName')) || '';
+            if (cgName) windowTitle = String(cgName);
+            break;
+          }
+        }
+      }
     }
   } catch (e) {}
-  JSON.stringify({ appId: appId, appName: appName, windowTitle: windowTitle, pid: pid });
+  if (!windowTitle) {
+    try {
+      var se = Application('System Events');
+      var procs = se.applicationProcesses.whose({ unixId: pid });
+      if (procs.length > 0 && procs[0].windows.length > 0) {
+        windowTitle = String(procs[0].windows[0].name() || '');
+      }
+    } catch (e) {}
+  }
+  JSON.stringify({ appId: appId, appName: appName, windowTitle: windowTitle, pid: pid, windowId: windowId });
 }
 `.trim()
 
@@ -261,25 +344,27 @@ export function createMacOsTimelineCaptureAdapter({
     },
 
     async captureWindowFrame(windowInfo, { maxWidth = DEFAULT_TIMELINE_THUMBNAIL_MAX_WIDTH } = {}) {
+      const windowId = windowInfo?.windowId
+      if (typeof windowId !== 'number' || !Number.isInteger(windowId) || windowId <= 0) {
+        return null
+      }
       let tempDir = null
       try {
         tempDir = await mkdtemp(join(tmpdir(), 'phytory-tm-frame-'))
         const imgPath = join(tempDir, 'frame.jpg')
-        const capArgs = ['-x', '-t', 'jpg']
-        if (typeof windowInfo?.windowId === 'number' && Number.isInteger(windowInfo.windowId) && windowInfo.windowId > 0) {
-          capArgs.push('-l', String(windowInfo.windowId))
-        }
-        capArgs.push(imgPath)
+        const capArgs = ['-x', '-t', 'jpg', '-l', String(windowId), imgPath]
         await execFileFn('/usr/sbin/screencapture', capArgs)
         const widthCap = Math.max(320, Math.min(1920, Math.trunc(maxWidth) || DEFAULT_TIMELINE_THUMBNAIL_MAX_WIDTH))
         await execFileFn('/usr/bin/sips', ['-Z', String(widthCap), '-s', 'formatOptions', '70', imgPath]).catch(() => {})
         const bytes = await readFile(imgPath)
         if (!bytes || bytes.byteLength === 0) return null
+        const outBytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        const dims = parseImageDimensions(outBytes)
         return {
-          bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          bytes: outBytes,
           mediaType: 'image/jpeg',
-          width: widthCap,
-          height: Math.round((widthCap * 9) / 16),
+          width: dims?.width ?? null,
+          height: dims?.height ?? null,
         }
       } catch {
         return null
@@ -342,6 +427,7 @@ if (-not $p) { 'null'; exit 0 }
   appName = $p.ProcessName
   windowTitle = $sb.ToString()
   pid = [int]$procId
+  hwnd = [int64]$h.ToInt64()
 } | ConvertTo-Json -Compress
 `.trim()
 
@@ -391,15 +477,32 @@ const WIN_CAPTURE_FRAME_PS = `
 $outPath = $env:PHYTORY_TM_FRAME_PATH
 $maxW = [int]($env:PHYTORY_TM_MAX_WIDTH)
 if ($maxW -lt 320) { $maxW = 960 }
+$hwndRaw = $env:PHYTORY_TM_HWND
+if ([string]::IsNullOrWhiteSpace($hwndRaw)) { exit 0 }
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class PhytoryWinCap {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+}
+"@
+$hWnd = [IntPtr]([int64]$hwndRaw)
+if ($hWnd -eq [IntPtr]::Zero -or [PhytoryWinCap]::GetForegroundWindow() -ne $hWnd) { exit 0 }
+$rect = New-Object PhytoryWinCap+RECT
+if (-not [PhytoryWinCap]::GetWindowRect($hWnd, [ref]$rect)) { exit 0 }
+$srcW = $rect.Right - $rect.Left
+$srcH = $rect.Bottom - $rect.Top
+if ($srcW -le 0 -or $srcH -le 0) { exit 0 }
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$bmp = New-Object System.Drawing.Bitmap($srcW, $srcH)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$scale = [Math]::Min(1.0, ($maxW / [double]$bounds.Width))
-$w = [int]([Math]::Round($bounds.Width * $scale))
-$h = [int]([Math]::Round($bounds.Height * $scale))
+$g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($srcW, $srcH)))
+$scale = [Math]::Min(1.0, ($maxW / [double]$srcW))
+$w = [Math]::Max(1, [int]([Math]::Round($srcW * $scale)))
+$h = [Math]::Max(1, [int]([Math]::Round($srcH * $scale)))
 $scaled = New-Object System.Drawing.Bitmap($bmp, $w, $h)
 $scaled.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $g.Dispose(); $bmp.Dispose(); $scaled.Dispose()
@@ -439,6 +542,9 @@ export function createWindowsTimelineCaptureAdapter({
           appName: id.appName,
           windowTitle: typeof parsed?.windowTitle === 'string' ? parsed.windowTitle : '',
           ...(typeof parsed?.pid === 'number' && parsed.pid > 0 ? { pid: parsed.pid } : {}),
+          ...(typeof parsed?.hwnd === 'number' && Number.isSafeInteger(parsed.hwnd) && parsed.hwnd > 0
+            ? { hwnd: parsed.hwnd, windowId: parsed.hwnd }
+            : {}),
         }
       } catch {
         return null
@@ -454,7 +560,11 @@ export function createWindowsTimelineCaptureAdapter({
       }
     },
 
-    async captureWindowFrame(_windowInfo, { maxWidth = DEFAULT_TIMELINE_THUMBNAIL_MAX_WIDTH } = {}) {
+    async captureWindowFrame(windowInfo, { maxWidth = DEFAULT_TIMELINE_THUMBNAIL_MAX_WIDTH } = {}) {
+      const rawHwnd = windowInfo?.hwnd ?? windowInfo?.windowId
+      if (typeof rawHwnd !== 'number' || !Number.isSafeInteger(rawHwnd) || rawHwnd <= 0) {
+        return null
+      }
       let tempDir = null
       try {
         tempDir = await mkdtemp(join(tmpdir(), 'phytory-tm-frame-'))
@@ -463,15 +573,18 @@ export function createWindowsTimelineCaptureAdapter({
         const { stdout } = await runPs(WIN_CAPTURE_FRAME_PS, {
           PHYTORY_TM_FRAME_PATH: imgPath,
           PHYTORY_TM_MAX_WIDTH: String(widthCap),
+          PHYTORY_TM_HWND: String(rawHwnd),
         })
         const bytes = await readFile(imgPath)
         if (!bytes || bytes.byteLength === 0) return null
+        const outBytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        const dims = parseImageDimensions(outBytes)
         const [rawW, rawH] = String(stdout ?? '').trim().split(',').map(Number)
         return {
-          bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          bytes: outBytes,
           mediaType: 'image/jpeg',
-          width: Number.isInteger(rawW) && rawW > 0 ? rawW : widthCap,
-          height: Number.isInteger(rawH) && rawH > 0 ? rawH : Math.round((widthCap * 9) / 16),
+          width: dims?.width ?? (Number.isInteger(rawW) && rawW > 0 ? rawW : null),
+          height: dims?.height ?? (Number.isInteger(rawH) && rawH > 0 ? rawH : null),
         }
       } catch {
         return null
@@ -642,12 +755,40 @@ export function createTimelineMemoryCaptureScheduler({
       const axNonSpaceLen = axText.replace(/\s+/g, '').length
       const needsOcrFallback = axNonSpaceLen < minAxCharsForOcrSkip
 
+      // Re-verify foreground window & whitelist before capturing frame to avoid TOCTOU leak
+      if (!isEnabled || isPaused || isSafeMode) {
+        return { captured: false, reason: 'disabled' }
+      }
+      const fgBeforeFrame = await adapter.getForegroundWindow?.()
+      if (
+        !fgBeforeFrame
+        || !matchesTimelineAppWhitelist(fgBeforeFrame, currentWhitelist)
+        || !isSameForegroundTarget(fg, fgBeforeFrame)
+      ) {
+        return { captured: false, reason: 'foreground_changed' }
+      }
+
       // 2. Capture window frame for visual change detection (and OCR fallback when needed)
       let frame = null
       try {
-        frame = await adapter.captureWindowFrame?.(fg, { maxWidth: thumbnailMaxWidth }) ?? null
+        frame = await adapter.captureWindowFrame?.(fgBeforeFrame, { maxWidth: thumbnailMaxWidth }) ?? null
       } catch {
         frame = null
+      }
+
+      // Re-verify foreground window remained whitelisted after frame capture
+      if (frame) {
+        const fgAfterFrame = await adapter.getForegroundWindow?.()
+        if (
+          !isEnabled
+          || isPaused
+          || isSafeMode
+          || !fgAfterFrame
+          || !matchesTimelineAppWhitelist(fgAfterFrame, currentWhitelist)
+          || !isSameForegroundTarget(fg, fgAfterFrame)
+        ) {
+          return { captured: false, reason: 'foreground_changed' }
+        }
       }
 
       // Compute lightweight visual change diff against previous saved keyframe baseline

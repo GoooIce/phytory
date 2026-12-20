@@ -556,7 +556,8 @@ test('Screen Ink overlay controller enforces click-through Mode 1 + TTL auto-cle
     assert.equal(submitAllow.ok, true);
     assert.equal(submitAllow.allowed, true);
     assert.equal(readPolicyContexts.length, 1);
-    assert.equal(readPolicyContexts[0].source, 'screen-ink-snapshot');
+    assert.equal(readPolicyContexts[0].sourceKind, 'screen-ink-snapshot');
+    assert.equal(readPolicyContexts[0].strokeCount, 1);
     const capturedEvent = eventsToMain.at(-1);
     assert.equal(capturedEvent?.type, 'snapshot-captured');
     assert.equal(capturedEvent?.snapshot?.mediaType, 'image/png');
@@ -601,4 +602,180 @@ test('Screen Ink overlay controller enforces click-through Mode 1 + TTL auto-cle
 
     controller.dispose();
   }
+});
+
+test('Screen Ink overlay controller deduplicates concurrent ensureOverlayWindow, cancels stale loadURL on clear/dispose, and prevents re-entrant submit', async () => {
+  let resolveLoadUrl;
+  const loadUrlReady = new Promise((resolve) => { resolveLoadUrl = resolve; });
+  const fake = createFakeScreenInkElectron();
+  const OrigWin = fake.electron.BrowserWindow;
+  class SlowLoadBrowserWindow extends OrigWin {
+    async loadURL(url) {
+      await loadUrlReady;
+      return super.loadURL(url);
+    }
+  }
+  fake.electron.BrowserWindow = SlowLoadBrowserWindow;
+
+  let captureResolve;
+  let captureCount = 0;
+  const captureGate = new Promise((resolve) => { captureResolve = resolve; });
+  const controller = createScreenInkOverlayController({
+    electron: fake.electron,
+    platform: 'darwin',
+    captureScreenFrame: async () => {
+      captureCount += 1;
+      await captureGate;
+      return {
+        buffer: encodePngRgba({ width: 16, height: 16, rgba: new Uint8Array(16 * 16 * 4).fill(200) }),
+        apps: ['Zotero'],
+      };
+    },
+  });
+  controller.registerIpcHandlers();
+
+  // 1. Concurrent annotate + startCapture while loadURL is pending must create ONLY ONE window
+  const p1 = controller.annotate({
+    primitives: [{ kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.2, height: 0.2 }],
+  });
+  const p2 = controller.startCapture({ source: 'topbar' });
+  // Clear BEFORE loadURL resolves -> neither p1 nor p2 may show stale overlay
+  controller.clear({ reason: 'cancel-during-load' });
+  resolveLoadUrl();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(fake.createdWindows.length, 1, 'concurrent ensureOverlayWindow must deduplicate BrowserWindow creation');
+  assert.equal(r1.ok, false);
+  assert.equal(r2.ok, false);
+  assert.equal(controller.getState().mode, 'idle');
+  assert.equal(fake.createdWindows[0].visible, false);
+
+  // 2. Re-entrant handleOverlaySubmit must reject second concurrent submission cleanly
+  await controller.startCapture({ source: 'topbar' });
+  const overlayWin = fake.createdWindows[0];
+  const trustedEvent = { sender: overlayWin.webContents, senderFrame: overlayWin.webContents.mainFrame };
+  const submitHandler = fake.ipcHandlers.get(SCREEN_INK_OVERLAY_CHANNELS.SUBMIT);
+  const sub1 = submitHandler(trustedEvent, {
+    strokes: [{ tool: 'pen', color: 'danger', strokeWidth: 2, points: [{ x: 1, y: 1 }, { x: 5, y: 5 }] }],
+  });
+  const sub2 = submitHandler(trustedEvent, {
+    strokes: [{ tool: 'pen', color: 'danger', strokeWidth: 2, points: [{ x: 1, y: 1 }, { x: 5, y: 5 }] }],
+  });
+  const res2 = await sub2;
+  assert.equal(res2.ok, false);
+  assert.equal(res2.error, 'submit_in_progress');
+  captureResolve();
+  const res1 = await sub1;
+  assert.equal(res1.ok, true);
+  assert.equal(captureCount, 1);
+
+  controller.dispose();
+});
+
+test('screen-ink-compositor enforces PNG IHDR/resolution/zlib bomb guards and preserves JPEG encoding on oversize downscale', async () => {
+  const { deflateSync } = await import('node:zlib');
+  const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  // 1. Bad IHDR length (14 instead of 13) must throw
+  const badIhdrChunk = Buffer.concat([
+    Buffer.from([0, 0, 0, 14]),
+    Buffer.from('IHDR', 'ascii'),
+    Buffer.alloc(14),
+    Buffer.alloc(4),
+  ]);
+  assert.throws(
+    () => decodePngRgba(Buffer.concat([PNG_SIG, badIhdrChunk, Buffer.alloc(12)])),
+    /IHDR/i,
+  );
+
+  // 2. Excessive PNG resolution (e.g. 30000 x 30000) must throw before inflating
+  const hugeIhdrData = Buffer.alloc(13);
+  hugeIhdrData.writeUInt32BE(30000, 0);
+  hugeIhdrData.writeUInt32BE(30000, 4);
+  hugeIhdrData[8] = 8;
+  hugeIhdrData[9] = 6;
+  const hugePng = Buffer.concat([
+    PNG_SIG,
+    Buffer.from([0, 0, 0, 13]), Buffer.from('IHDR', 'ascii'), hugeIhdrData, Buffer.alloc(4),
+    Buffer.from([0, 0, 0, 0]), Buffer.from('IEND', 'ascii'), Buffer.alloc(4),
+  ]);
+  assert.throws(() => decodePngRgba(hugePng), /dimension|resolution|limit|pixels/i);
+
+  // 3. Zlib decompression bomb (1x1 image whose IDAT expands to 2 MB) must fail via maxOutputLength
+  const tinyIhdr = Buffer.alloc(13);
+  tinyIhdr.writeUInt32BE(1, 0);
+  tinyIhdr.writeUInt32BE(1, 4);
+  tinyIhdr[8] = 8;
+  tinyIhdr[9] = 6;
+  const bombData = deflateSync(Buffer.alloc(2 * 1024 * 1024));
+  const bombLen = Buffer.alloc(4);
+  bombLen.writeUInt32BE(bombData.length, 0);
+  const bombPng = Buffer.concat([
+    PNG_SIG,
+    Buffer.from([0, 0, 0, 13]), Buffer.from('IHDR', 'ascii'), tinyIhdr, Buffer.alloc(4),
+    bombLen, Buffer.from('IDAT', 'ascii'), bombData, Buffer.alloc(4),
+    Buffer.from([0, 0, 0, 0]), Buffer.from('IEND', 'ascii'), Buffer.alloc(4),
+  ]);
+  assert.throws(() => decodePngRgba(bombPng), /maxOutputLength|length|buffer|limit/i);
+
+  // 4. Oversize JPEG downscale must preserve JPEG mediaType when nativeImage is available
+  const w = 800;
+  const h = 600;
+  const noisy = new Uint8Array(w * h * 4);
+  let seed = 1337;
+  for (let i = 0; i < noisy.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    noisy[i] = (seed >>> 24) & 0xff;
+    noisy[i + 1] = (seed >>> 16) & 0xff;
+    noisy[i + 2] = (seed >>> 8) & 0xff;
+    noisy[i + 3] = 255;
+  }
+  const bigPng = encodePngRgba({ width: w, height: h, rgba: noisy, compressionLevel: 1 });
+  assert.ok(bigPng.byteLength > 1_100_000);
+  let jpegCalls = 0;
+  const fakeNativeImage = {
+    createFromBuffer(buf) {
+      return {
+        toJPEG() {
+          jpegCalls += 1;
+          // First JPEG call is smaller than PNG (>900KB) yet exceeds maxSnapshotBytes (1_050_000), forcing downscale
+          return jpegCalls === 1
+            ? Buffer.alloc(Math.min(buf.byteLength - 1, 1_080_000), 0xff)
+            : Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+        },
+      };
+    },
+  };
+  const comp = compositeScreenAndInkPng({
+    screenPng: bigPng,
+    displayBounds: { width: w, height: h },
+    maxSnapshotBytes: 1_050_000,
+    nativeImage: fakeNativeImage,
+  });
+  assert.equal(comp.mediaType, 'image/jpeg', 'oversize JPEG downscale must preserve JPEG encoding');
+  assert.ok(jpegCalls >= 2);
+});
+
+test('Screen Ink overlay controller dispatches commit-active-capture only while capturing and increments commitRequestId', async () => {
+  const fake = createFakeScreenInkElectron();
+  const controller = createScreenInkOverlayController({
+    electron: fake.electron,
+    platform: 'darwin',
+  });
+  controller.registerIpcHandlers();
+
+  // Idle mode -> commit-active-capture returns false
+  assert.equal(await controller.dispatch({ action: 'commit-active-capture', reason: 'voice-final' }), false);
+
+  // Capture mode -> commit-active-capture pushes incremented commitRequestId via STATE_PUSH
+  await controller.startCapture({ source: 'topbar' });
+  const overlayWin = fake.createdWindows[0];
+  const beforeCount = overlayWin.sentMessages.length;
+  assert.equal(await controller.dispatch({ action: 'commit-active-capture', reason: 'voice-final' }), true);
+  assert.equal(overlayWin.sentMessages.length, beforeCount + 1);
+  const lastPush = overlayWin.sentMessages.at(-1);
+  assert.equal(lastPush.channel, SCREEN_INK_OVERLAY_CHANNELS.STATE_PUSH);
+  assert.equal(lastPush.payload.mode, 'capture');
+  assert.equal(lastPush.payload.commitRequestId, 1);
+
+  controller.dispose();
 });

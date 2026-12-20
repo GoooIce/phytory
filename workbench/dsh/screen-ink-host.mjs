@@ -167,8 +167,14 @@ export function registerScreenInkHost(ctx, config = {}) {
     ?? config?.policySeams?.readPolicy
     ?? DEFAULT_READ_POLICY_HOOK
 
+  let enabled = !safeMode && Boolean(
+    config?.experimentalDesktopCapabilitiesEnabled
+    ?? config?.desktopCapabilities?.experimentalDesktopCapabilitiesEnabled
+    ?? false,
+  )
   let activeBatch = null
   let ttlTimer = null
+  let toolDisposers = []
   const disposers = []
 
   const clearTtlTimer = () => {
@@ -196,6 +202,9 @@ export function registerScreenInkHost(ctx, config = {}) {
   const annotate = (rawArgs = {}) => {
     if (safeMode) {
       return { ok: false, error: 'Screen Ink annotations are disabled in Safe Mode' }
+    }
+    if (!enabled) {
+      return { ok: false, error: 'Screen Ink annotations require Experimental Desktop Capabilities to be enabled' }
     }
     const batch = normalizeScreenInkAnnotationBatch(rawArgs, { now: nowFn() })
     if (batch.primitives.length === 0) {
@@ -235,34 +244,58 @@ export function registerScreenInkHost(ctx, config = {}) {
     }
   }
 
+  const withdrawTools = () => {
+    const active = toolDisposers
+    toolDisposers = []
+    for (const dispose of active.reverse()) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch {
+        /* ignore tool teardown errors */
+      }
+    }
+  }
+
+  const tools = safeService(ctx, 'tools')
+  const syncTools = () => {
+    const shouldExpose = !safeMode && enabled
+    if (!shouldExpose) {
+      withdrawTools()
+      return
+    }
+    if (toolDisposers.length > 0) return
+    if (!tools || typeof tools.register !== 'function') return
+    toolDisposers = [
+      tools.register(buildScreenInkAnnotateTool(controller)),
+      tools.register(buildScreenInkClearTool(controller)),
+    ]
+  }
+
+  const setEnabled = (nextEnabled) => {
+    const normalized = !safeMode && Boolean(nextEnabled)
+    const changed = normalized !== enabled
+    enabled = normalized
+    if (!enabled) {
+      clear({ reason: 'experimental-disabled' })
+    }
+    syncTools()
+    return { ok: true, enabled, changed }
+  }
+
   const controller = {
     getState: () => ({
+      enabled,
       active: activeBatch !== null,
       batch: activeBatch,
     }),
+    setEnabled,
     annotate,
     clear,
   }
 
-  // Register Agent visual guidance tools (skipped in Safe Mode)
-  const tools = safeService(ctx, 'tools')
-  if (!safeMode && tools && typeof tools.register === 'function') {
-    const mountTools = () => {
-      const toolDisposers = [
-        tools.register(buildScreenInkAnnotateTool(controller)),
-        tools.register(buildScreenInkClearTool(controller)),
-      ]
-      return () => {
-        for (const dispose of toolDisposers.reverse()) {
-          if (typeof dispose === 'function') dispose()
-        }
-      }
-    }
-    const disposeTools = typeof ctx?.effect === 'function'
-      ? ctx.effect(mountTools, 'workbench screen-ink guidance tools')
-      : mountTools()
-    if (typeof disposeTools === 'function') disposers.push(disposeTools)
-  }
+  // Register Agent visual guidance tools ONLY when experimentalDesktopCapabilitiesEnabled is active (skipped in Safe Mode)
+  syncTools()
+  disposers.push(withdrawTools)
 
   // Deterministic auto-clear lifecycle hooks on session turn transitions & agent disposal
   if (typeof ctx?.on === 'function') {
@@ -297,6 +330,23 @@ export function registerScreenInkHost(ctx, config = {}) {
       handle: async () => controller.getState(),
     },
     {
+      path: '/config',
+      methods: ['POST'],
+      label: 'workbench screen-ink config',
+      handle: async ({ readBody }) => {
+        const body = await readBody({
+          allowedFields: ['enabled', 'experimentalDesktopCapabilitiesEnabled'],
+        })
+        const rawFlag = Object.hasOwn(body, 'experimentalDesktopCapabilitiesEnabled')
+          ? body.experimentalDesktopCapabilitiesEnabled
+          : body?.enabled
+        if (typeof rawFlag !== 'boolean') {
+          failHostRoute(400, 'boolean enabled or experimentalDesktopCapabilitiesEnabled is required')
+        }
+        return setEnabled(rawFlag)
+      },
+    },
+    {
       path: '/clear',
       methods: ['POST'],
       label: 'workbench screen-ink clear',
@@ -328,13 +378,17 @@ export function registerScreenInkHost(ctx, config = {}) {
         const apps = Array.isArray(body?.apps)
           ? body.apps.filter((a) => typeof a === 'string' && a.trim()).map((a) => a.trim())
           : []
+        const strokeCount = typeof body?.strokeCount === 'number' && Number.isFinite(body.strokeCount) && body.strokeCount >= 0
+          ? Math.trunc(body.strokeCount)
+          : undefined
         const verdict = await evaluateReadPolicy(readPolicyHook, {
-          source: 'screen-ink-snapshot',
+          sourceKind: 'screen-ink-snapshot',
           tool: 'screen_ink_snapshot',
           resourceId: snapshotId,
           ...(typeof body?.sessionId === 'string' && body.sessionId.trim() ? { sessionId: body.sessionId.trim() } : {}),
           ...(typeof body?.displayId === 'string' && body.displayId.trim() ? { displayId: body.displayId.trim() } : {}),
           ...(typeof body?.capturedAt === 'string' && body.capturedAt.trim() ? { capturedAt: body.capturedAt.trim() } : {}),
+          ...(strokeCount !== undefined ? { strokeCount } : {}),
           apps,
         })
         if (verdict.decision !== 'allow') {

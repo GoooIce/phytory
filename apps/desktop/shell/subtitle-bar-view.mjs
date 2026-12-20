@@ -38,6 +38,7 @@ export const SUBTITLE_BAR_COPY = Object.freeze({
     cancelCanvas: '取消',
     overrideTargetPlaceholder: '改选目标节点…',
     overrideTargetAria: '改选画布目标节点',
+    switchSessionAria: '切换绑定目标会话',
     overrideCreateThought: '改为思维节点',
     overrideCreateNote: '改为便签',
     softPauseText: '检测到持续人声，已软停顿挂起后续步骤（短杂音将自动恢复）。',
@@ -86,6 +87,7 @@ export const SUBTITLE_BAR_COPY = Object.freeze({
     cancelCanvas: 'Cancel',
     overrideTargetPlaceholder: 'Switch target node…',
     overrideTargetAria: 'Switch target canvas node',
+    switchSessionAria: 'Switch bound target session',
     overrideCreateThought: 'New thought',
     overrideCreateNote: 'New note',
     softPauseText: 'Speech detected — soft-paused undispatched steps (short noise resumes automatically).',
@@ -185,6 +187,11 @@ export function buildSubtitleBarViewModel(state = {}, { now = Date.now() } = {})
   }
 
   const canvasTargets = Array.isArray(state?.canvasTargets) ? state.canvasTargets : [];
+  const availableSessions = Array.isArray(state?.availableSessions) ? state.availableSessions : [];
+  const boundSessionId = typeof state?.boundSessionId === 'string' && state.boundSessionId.trim()
+    ? state.boundSessionId.trim()
+    : null;
+  const showSessionSwitcher = !isCanvasMode && availableSessions.length > 1;
 
   return Object.freeze({
     locale,
@@ -198,6 +205,9 @@ export function buildSubtitleBarViewModel(state = {}, { now = Date.now() } = {})
     providerLabel: state?.providerId === 'deepseek-asr' ? copy.providerCloud : copy.providerLocal,
     statusTitle: listening ? copy.listeningTitle : copy.standbyTitle,
     targetBadgeText,
+    boundSessionId,
+    availableSessions,
+    showSessionSwitcher,
     pendingInkCount,
     inkBadgeText,
     screenInkActive: Boolean(state?.screenInkActive),

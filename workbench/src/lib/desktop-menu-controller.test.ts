@@ -1072,10 +1072,16 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
     hasOpenModal: () => false,
   });
 
-  // 1. toggle-voice-listening when master experimental gate is OFF opens Settings desktop-capabilities (never silently enables opt-in!)
+  // 1. toggle-voice-listening & start-screen-ink when master experimental gate is OFF open Settings desktop-capabilities (never silently enable opt-in!)
   resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
   assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
   assert.equal(voiceOn, false);
+  assert.equal(useWorkbench.getState().route, 'aux');
+  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('start-screen-ink'), true);
+  assert.equal(overlayInkCalls.length, 0, 'start-screen-ink must be gated behind experimental master switch');
   assert.equal(useWorkbench.getState().route, 'aux');
   assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
 

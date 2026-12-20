@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createInMemoryHost, registerLifoAfter } from './test-host.mjs';
-import { createVoiceRuntime } from './voice-runtime.mjs';
+import { createCloudAsrStreamAdapter, createVoiceRuntime, spawnIsolatedVoiceWorker } from './voice-runtime.mjs';
 
 function makePcm16Base64(durationMs, amplitude = 12_000) {
   const sampleCount = Math.round((durationMs / 1000) * 16_000);
@@ -252,4 +252,187 @@ test('POST /api/voice/prepare/cancel immediately terminates active streaming wor
   assert.equal(cancelled.status, 200);
   assert.equal(cancelled.body.cancelled, true);
   assert.equal(terminated, 1, 'cancel must terminate active streaming worker immediately');
+});
+
+test('voice runtime: Cloud ASR handles odd byteOffset PCM buffers without RangeError, terminate sends close line first, SSE cleans up, stream cap & allowlist enforced', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-voice-hardening-'));
+  registerLifoAfter(t, () => rm(root, { recursive: true, force: true }));
+
+  // 1. Odd byteOffset Buffer must not throw RangeError in Cloud ASR adapter
+  const cloudEvents = [];
+  const cloudAdapter = createCloudAsrStreamAdapter({
+    language: 'zh',
+    cloudTranscriber: async () => ({ text: '对齐测试通过', audioSeconds: 0.4 }),
+    onEvent: (ev) => cloudEvents.push(ev),
+  });
+  const pcmRaw = Buffer.from(makePcm16Base64(350), 'base64');
+  const backing = Buffer.alloc(pcmRaw.byteLength + 3);
+  pcmRaw.copy(backing, 1); // odd byteOffset = 1!
+  const oddSlice = backing.subarray(1, 1 + pcmRaw.byteLength);
+  assert.equal(oddSlice.byteOffset % 2, 1);
+  assert.doesNotThrow(() => cloudAdapter.sendChunk(oddSlice));
+  await cloudAdapter.flush();
+  assert.ok(cloudEvents.some((e) => e.type === 'final' && e.text === '对齐测试通过'));
+  await cloudAdapter.terminate();
+
+  // 2. spawnIsolatedVoiceWorker.terminate() must send `{ type: "close" }` BEFORE setting closed = true
+  const echoScript = join(root, 'fake-worker.mjs');
+  const receivedFile = join(root, 'worker-stdin.txt');
+  await writeFile(
+    echoScript,
+    [
+      'import { writeFileSync } from "node:fs";',
+      'import { createInterface } from "node:readline";',
+      'const rl = createInterface({ input: process.stdin });',
+      'rl.on("line", (line) => {',
+      `  writeFileSync(${JSON.stringify(receivedFile)}, line + "\\n", { flag: "a" });`,
+      '  if (line.includes("\\"close\\"")) process.exit(0);',
+      '});',
+      'process.stdout.write(JSON.stringify({ type: "ready" }) + "\\n");',
+    ].join('\n'),
+  );
+  const worker = spawnIsolatedVoiceWorker({
+    paths: { model: '/m', tokens: '/t', vad: '/v' },
+    language: 'zh',
+    workerScriptPath: echoScript,
+    onEvent: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  await worker.terminate();
+  const { readFile } = await import('node:fs/promises');
+  const stdinLines = await readFile(receivedFile, 'utf8').catch(() => '');
+  assert.match(stdinLines, /"type":"close"/);
+
+  // 3. /configure and /prepare validate downloadSource allowlist BEFORE mutating state; /session/start enforces concurrency cap & idle TTL; SSE cleans up keepAlive
+  const offlineModelDir = join(root, 'offline-sv');
+  await mkdir(offlineModelDir, { recursive: true });
+  await writeFile(join(offlineModelDir, 'model.int8.onnx'), 'M');
+  await writeFile(join(offlineModelDir, 'tokens.txt'), 'T');
+  const offlineVadPath = join(root, 'silero_vad.onnx');
+  await writeFile(offlineVadPath, 'V');
+
+  let fakeNow = 10_000;
+  let idleTerminated = 0;
+  const runtime = createVoiceRuntime(
+    {},
+    {
+      dataRoot: join(root, 'voice-data'),
+      origins: ['https://huggingface.co', 'https://hf-mirror.com'],
+      maxConcurrentStreams: 2,
+      streamIdleTtlMs: 1_000,
+      sseKeepAliveMs: 20,
+      nowFn: () => fakeNow,
+      workerFactory: () => ({
+        sendChunk() {},
+        flush() {},
+        cancel() {},
+        async terminate() { idleTerminated += 1; },
+        getRetainedAudioBytes() { return 0; },
+      }),
+    },
+  );
+  registerLifoAfter(t, () => runtime.dispose());
+  const host = createInMemoryHost(runtime.nodeHandler, { prefix: '/thoughtdag' });
+
+  // /configure rejects unallowed downloadSource origin AND does not mutate provider/paths
+  const badCfg = await host.post('/api/voice/configure', {
+    provider: 'deepseek-asr',
+    modelDirectory: offlineModelDir,
+    downloadSource: 'https://evil-mirror.example.com',
+  });
+  assert.equal(badCfg.status, 400);
+  const stAfterBadCfg = await host.get('/api/voice/status');
+  assert.equal(stAfterBadCfg.body.configuredProvider, 'auto');
+  assert.equal(stAfterBadCfg.body.offlinePaths.modelDirectory, null);
+
+  // /prepare rejects unallowed downloadSource BEFORE mutating offlineModelDirectory
+  const badPrep = await host.post('/api/voice/prepare', {
+    modelDirectory: offlineModelDir,
+    vadModelPath: offlineVadPath,
+    downloadSource: 'https://evil-mirror.example.com',
+  });
+  assert.equal(badPrep.status, 400);
+  const stAfterBadPrep = await host.get('/api/voice/status');
+  assert.equal(stAfterBadPrep.body.offlinePaths.modelDirectory, null);
+
+  // Valid offline prepare
+  const okPrep = await host.post('/api/voice/prepare', {
+    modelDirectory: offlineModelDir,
+    vadModelPath: offlineVadPath,
+    wait: true,
+  });
+  assert.equal(okPrep.status, 200);
+
+  // Concurrency cap (maxConcurrentStreams = 2)
+  const s1 = await host.post('/api/voice/session/start', {});
+  assert.equal(s1.status, 200);
+  const s2 = await host.post('/api/voice/session/start', {});
+  assert.equal(s2.status, 200);
+  const s3 = await host.post('/api/voice/session/start', {});
+  assert.equal(s3.status, 429);
+
+  // SSE cleanup when stream stops (no further keepalive writes after stop!)
+  let writesAfterEnd = 0;
+  let resEnded = false;
+  const fakeReq = { method: 'GET', url: `/thoughtdag/api/voice/session/${s1.body.streamId}/events`, headers: { host: '127.0.0.1' }, on() {} };
+  const fakeRes = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead() { this.headersSent = true; },
+    write() {
+      if (resEnded) writesAfterEnd += 1;
+    },
+    end() { resEnded = true; this.writableEnded = true; },
+    on() {},
+  };
+  await runtime.nodeHandler(fakeReq, fakeRes);
+  await host.post(`/api/voice/session/${s1.body.streamId}/stop`, {});
+  assert.equal(resEnded, true);
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(writesAfterEnd, 0, 'SSE keepAlive timer must be cleared immediately when stream closes');
+
+  // Idle TTL cleanup prunes s2 when clock advances past streamIdleTtlMs, allowing a new stream to start
+  fakeNow += 2_000;
+  const s4 = await host.post('/api/voice/session/start', {});
+  assert.equal(s4.status, 200);
+  assert.ok(idleTerminated >= 2, 'idle stream must be terminated on TTL expiry');
+});
+
+test('voice runtime preserves offline model paths and ASR provider across restart from buildDshRuntimeOverlay hostConfig', async (t) => {
+  const { buildDshRuntimeOverlay } = await import('../../packages/workbench-protocols/src/dsh-runtime-overlay.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'phytory-voice-restart-'));
+  registerLifoAfter(t, () => rm(root, { recursive: true, force: true }));
+
+  const offlineModelDir = join(root, 'offline-sv');
+  await mkdir(offlineModelDir, { recursive: true });
+  await writeFile(join(offlineModelDir, 'model.int8.onnx'), 'M');
+  await writeFile(join(offlineModelDir, 'tokens.txt'), 'T');
+  const offlineVadPath = join(root, 'silero_vad.onnx');
+  await writeFile(offlineVadPath, 'V');
+
+  const overlay = buildDshRuntimeOverlay({
+    dshPluginPath: join(root, 'index.mjs'),
+    credentialsPluginPath: join(root, 'cred.mjs'),
+    dataDir: join(root, 'data'),
+    voiceListeningEnabled: true,
+    voiceAsrProvider: 'sensevoice-local',
+    voiceModelDirectory: offlineModelDir,
+    voiceVadModelPath: offlineVadPath,
+  });
+  const tdInsert = overlay.find((p) => Array.isArray(p.insert))?.insert.find((i) => i.id === 'thoughtdag');
+  assert.ok(tdInsert?.config);
+
+  const runtime = createVoiceRuntime({}, {
+    ...tdInsert.config,
+    dataRoot: join(root, 'voice-data'),
+  });
+  registerLifoAfter(t, () => runtime.dispose());
+  const host = createInMemoryHost(runtime.nodeHandler, { prefix: '/thoughtdag' });
+  const status = await host.get('/api/voice/status');
+  assert.equal(status.status, 200);
+  assert.equal(status.body.configuredProvider, 'sensevoice-local');
+  assert.equal(status.body.offlinePaths.modelDirectory, offlineModelDir);
+  assert.equal(status.body.offlinePaths.vadModelPath, offlineVadPath);
+  assert.equal(status.body.preparation.phase, 'standby');
+  assert.equal(status.body.preparation.offlineImported, true);
 });

@@ -742,6 +742,35 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
   assert.equal(safePresentation.hasActivePerception, false);
   assert.equal(safePresentation.title, '');
   assert.match(safePresentation.statusLabel, /安全模式/);
+
+  // Explicit voiceListeningActive=false reflects actual live capture state rather than stale pref alone
+  const prefOnCaptureOff = formatDesktopTrayPresentation({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: {
+      voiceListeningEnabled: true,
+      voiceListeningActive: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+      safeMode: false,
+    },
+  });
+  assert.equal(prefOnCaptureOff.hasActivePerception, false);
+  assert.equal(prefOnCaptureOff.title, '');
+  const menuPrefOnCaptureOff = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: {
+      voiceListeningEnabled: true,
+      voiceListeningActive: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+      safeMode: false,
+    },
+  });
+  const viewSub = menuPrefOnCaptureOff.find((m) => m.label === '视图').submenu;
+  const toggleVoiceItem = viewSub.find((i) => i.id === 'toggle-voice-listening');
+  assert.equal(toggleVoiceItem.label, '开始实时语音监听');
 });
 
 test('buildDesktopContextMenuTemplate stays silent on blank canvas/unselected cards and builds bilingual editable/selection menus with dev-only Inspect Element', () => {

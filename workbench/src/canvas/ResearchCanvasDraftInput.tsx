@@ -73,7 +73,7 @@ import {
 } from '../lib/draft-autocomplete-placement.ts';
 import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
-import { screenInkStore, useScreenInkSnapshot } from '../lib/screen-ink-store.ts';
+import { screenInkStore, shouldRestorePendingScreenInk, useScreenInkSnapshot } from '../lib/screen-ink-store.ts';
 import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -645,21 +645,18 @@ export function ResearchCanvasDraftInput({
         forceOutputCitation,
         ...(pendingInkSnapshots.length > 0 ? { screenInkAttachments: pendingInkSnapshots } : {}),
       });
+      if (shouldRestorePendingScreenInk(result) && pendingInkSnapshots.length > 0) {
+        screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+      }
       if (
         result.status === 'blocked-slash'
         || result.status === 'blocked-reference'
         || result.status === 'blocked-workspace'
       ) {
-        if (pendingInkSnapshots.length > 0) {
-          screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
-        }
         if (result.error) setError(result.error);
         return;
       }
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
-        if (pendingInkSnapshots.length > 0) {
-          screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
-        }
         setLiveVersionError(result.submitResult.error);
       } else if (result.status === 'dispatched') {
         composer.resetTransientAfterSubmit();

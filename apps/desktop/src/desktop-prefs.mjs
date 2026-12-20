@@ -8,6 +8,7 @@
  * Never persists or exposes any writable `blockSystemInput` field.
  */
 import { lstat, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
   DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_DATA_SCHEMA_VERSION,
@@ -18,7 +19,10 @@ import {
 import {
   assertNoSymlinkFileTarget,
   atomicWriteJsonFile,
+  createSerialPathLock,
 } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
+
+const prefsSaveLock = createSerialPathLock();
 
 function buildDefaultPrefs() {
   return {
@@ -78,24 +82,26 @@ export async function saveDesktopPrefs(filePath, prefs) {
     return false;
   }
 
-  // Fail closed on symlink targets before reading or writing
-  await assertNoSymlinkFileTarget(filePath);
+  return prefsSaveLock.withLock(resolve(filePath), async () => {
+    // Fail closed on symlink targets before reading or writing
+    await assertNoSymlinkFileTarget(filePath);
 
-  const existing = await loadDesktopPrefs(filePath);
-  const mergedLocale = hasValidLocale ? prefs.locale : existing.locale;
-  const mergedCapabilities = normalizeDesktopCapabilitiesPrefs({
-    ...existing,
-    ...capabilityPatch,
+    const existing = await loadDesktopPrefs(filePath);
+    const mergedLocale = hasValidLocale ? prefs.locale : existing.locale;
+    const mergedCapabilities = normalizeDesktopCapabilitiesPrefs({
+      ...existing,
+      ...capabilityPatch,
+    });
+
+    const payload = {
+      schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
+      ...(mergedLocale !== null ? { locale: mergedLocale } : {}),
+      ...mergedCapabilities,
+      timelineAppWhitelist: [...mergedCapabilities.timelineAppWhitelist],
+      updatedAt: new Date().toISOString(),
+    };
+
+    await atomicWriteJsonFile({ filePath, value: payload, mode: 0o600, dirMode: 0o700 });
+    return true;
   });
-
-  const payload = {
-    schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
-    ...(mergedLocale !== null ? { locale: mergedLocale } : {}),
-    ...mergedCapabilities,
-    timelineAppWhitelist: [...mergedCapabilities.timelineAppWhitelist],
-    updatedAt: new Date().toISOString(),
-  };
-
-  await atomicWriteJsonFile({ filePath, value: payload, mode: 0o600, dirMode: 0o700 });
-  return true;
 }

@@ -18,8 +18,9 @@ import {
   navigateToUnifiedActivity,
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
-import { cuaActivityStore } from './lib/cua-activity-slice.ts';
+import { cuaActivityStore, useCuaWorkbenchSync } from './lib/cua-activity-slice.ts';
 import { floatingSubtitleBridge } from './lib/floating-subtitle-bridge.ts';
+import { liveVoiceController } from './lib/live-voice-controller.ts';
 import { screenInkStore } from './lib/screen-ink-store.ts';
 import { sessionLabel } from './lib/session-label.ts';
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
@@ -178,6 +179,15 @@ export function WorkbenchApp({
   );
 
   const agentActivity = useUnifiedAgentActivity(locale);
+  const watchedCuaSessionIds = useMemo(() => {
+    const ids: string[] = [];
+    if (sessionModeSessionId) ids.push(sessionModeSessionId);
+    for (const item of agentActivity.items) {
+      if (item.sessionId) ids.push(item.sessionId);
+    }
+    return ids;
+  }, [sessionModeSessionId, agentActivity.items]);
+  useCuaWorkbenchSync(watchedCuaSessionIds);
   const hasExpandableActivityMenu = agentActivity.totalCount > 1 || agentActivity.cuaItems.length > 0;
   const [activityMenuOpen, setActivityMenuOpen] = useState(initialActivityMenuOpen);
   useEffect(() => {
@@ -272,6 +282,7 @@ export function WorkbenchApp({
 
   useEffect(() => screenInkStore.startDesktopBridgeSubscription(), []);
   useEffect(() => floatingSubtitleBridge.start(), []);
+  useEffect(() => liveVoiceController.start(), []);
 
   useEffect(() => {
     void screenInkStore.syncPresentation({ theme, locale });

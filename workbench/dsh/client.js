@@ -394,6 +394,139 @@
     return { FloatingPopover };
   }
 
+  // ../packages/workbench-protocols/src/screen-ink-contract.mjs
+  var SCREEN_INK_API_BASE_PATH = "/thoughtdag/api/screen-ink";
+  var SCREEN_INK_ATTACHMENT_KIND = "screen-ink-snapshot";
+  var SCREEN_INK_PRIMITIVE_KINDS = Object.freeze([
+    "highlight_box",
+    "circle",
+    "arrow",
+    "spotlight_dim",
+    "short_label"
+  ]);
+  var SCREEN_INK_DRAW_TOOLS = Object.freeze(["pen", "rect", "arrow"]);
+  var SCREEN_INK_SEMANTIC_COLORS = Object.freeze(["accent", "warn", "danger", "info", "ok"]);
+  var SCREEN_INK_THEMES = Object.freeze(["archival-light", "precision-dark", "command-dark"]);
+  var SCREEN_INK_MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+  var SCREEN_INK_OVERLAY_CHANNELS = Object.freeze({
+    STATE_PUSH: "phytory:screen-ink-overlay:state",
+    READY: "phytory:screen-ink-overlay:ready",
+    CANCEL: "phytory:screen-ink-overlay:cancel",
+    SUBMIT: "phytory:screen-ink-overlay:submit"
+  });
+  var SCREEN_INK_THEME_PALETTES = Object.freeze({
+    "archival-light": Object.freeze({
+      accent: "#1f6f54",
+      warn: "#b4691e",
+      danger: "#c23a3a",
+      info: "#0369a1",
+      ok: "#1f7a56",
+      toolbarBg: "rgba(252, 251, 248, 0.96)",
+      toolbarInk: "#18181b",
+      toolbarMuted: "#52525b",
+      toolbarBorder: "#d6d3cb",
+      toolbarActiveBg: "#e4f2ec",
+      toolbarActiveInk: "#15543e",
+      badgeBg: "rgba(24, 24, 27, 0.90)",
+      badgeInk: "#fafaf9",
+      scrim: "rgba(24, 24, 27, 0.42)"
+    }),
+    "precision-dark": Object.freeze({
+      accent: "#22c58b",
+      warn: "#e5a93c",
+      danger: "#ef6b6b",
+      info: "#38bdf8",
+      ok: "#22c58b",
+      toolbarBg: "rgba(16, 23, 32, 0.95)",
+      toolbarInk: "#eef4f8",
+      toolbarMuted: "#9fb0c3",
+      toolbarBorder: "#2d3f54",
+      toolbarActiveBg: "#122a24",
+      toolbarActiveInk: "#38d69d",
+      badgeBg: "rgba(10, 15, 20, 0.92)",
+      badgeInk: "#eef4f8",
+      scrim: "rgba(5, 12, 23, 0.54)"
+    }),
+    "command-dark": Object.freeze({
+      accent: "#2dd4bf",
+      warn: "#f0b44c",
+      danger: "#f27474",
+      info: "#60a5fa",
+      ok: "#34d399",
+      toolbarBg: "rgba(17, 24, 22, 0.95)",
+      toolbarInk: "#edf5f1",
+      toolbarMuted: "#9cb2a9",
+      toolbarBorder: "#2a3d36",
+      toolbarActiveBg: "#12312a",
+      toolbarActiveInk: "#5eead4",
+      badgeBg: "rgba(11, 17, 15, 0.92)",
+      badgeInk: "#edf5f1",
+      scrim: "rgba(8, 14, 12, 0.56)"
+    })
+  });
+  var PRIMITIVE_KIND_SET = new Set(SCREEN_INK_PRIMITIVE_KINDS);
+  var DRAW_TOOL_SET = new Set(SCREEN_INK_DRAW_TOOLS);
+  var SEMANTIC_COLOR_SET = new Set(SCREEN_INK_SEMANTIC_COLORS);
+  var THEME_SET = new Set(SCREEN_INK_THEMES);
+  var MAX_LABEL_CHARS = 120;
+  function isPlainObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+  function sanitizeShortText(value, maxChars = MAX_LABEL_CHARS) {
+    if (typeof value !== "string") return "";
+    return value.replace(/[\0\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxChars);
+  }
+  var MODIFIER_ALIASES = Object.freeze({
+    commandorcontrol: "CommandOrControl",
+    cmdorctrl: "CommandOrControl",
+    command: "Command",
+    cmd: "Command",
+    meta: "Command",
+    super: "Super",
+    control: "Control",
+    ctrl: "Control",
+    alt: "Alt",
+    option: "Alt",
+    opt: "Alt",
+    shift: "Shift"
+  });
+  var MODIFIER_ORDER = Object.freeze(["CommandOrControl", "Command", "Control", "Super", "Alt", "Shift"]);
+  var SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]{1,96}$/;
+  var METADATA_MARKER_PREFIX = "<!-- phytory:screen-ink-snapshot ";
+  function extensionForMediaType(mediaType) {
+    switch (String(mediaType || "").toLowerCase()) {
+      case "image/jpeg":
+      case "image/jpg":
+        return "jpg";
+      case "image/webp":
+        return "webp";
+      case "image/gif":
+        return "gif";
+      default:
+        return "png";
+    }
+  }
+  function buildScreenInkAttachmentFilename(snapshotId, mediaType = "image/png") {
+    const safeId = typeof snapshotId === "string" && SAFE_SNAPSHOT_ID_RE.test(snapshotId.trim()) ? snapshotId.trim() : "snapshot";
+    return `screen-ink-snapshot__${safeId}.${extensionForMediaType(mediaType)}`;
+  }
+  function buildScreenInkMetadataMarker(meta) {
+    if (!isPlainObject(meta)) return "";
+    const snapshotId = typeof meta.snapshotId === "string" && SAFE_SNAPSHOT_ID_RE.test(meta.snapshotId.trim()) ? meta.snapshotId.trim() : "";
+    if (!snapshotId) return "";
+    const apps = Array.isArray(meta.apps) ? [...new Set(meta.apps.filter((a) => typeof a === "string" && a.trim()).map((a) => sanitizeShortText(a, 64)))] : void 0;
+    const payload = {
+      snapshotId,
+      ...typeof meta.source === "string" && meta.source.trim() ? { source: sanitizeShortText(meta.source, 64) } : {},
+      ...apps && apps.length > 0 ? { apps } : {},
+      ...typeof meta.capturedAt === "string" && meta.capturedAt.trim() ? { capturedAt: sanitizeShortText(meta.capturedAt, 48) } : {},
+      ...typeof meta.strokeCount === "number" && Number.isFinite(meta.strokeCount) && meta.strokeCount >= 0 ? { strokeCount: Math.trunc(meta.strokeCount) } : {},
+      ...typeof meta.keyframeId === "string" && SAFE_SNAPSHOT_ID_RE.test(meta.keyframeId.trim()) ? { keyframeId: meta.keyframeId.trim() } : {}
+    };
+    const encodedPayload = JSON.stringify(payload).replaceAll("-->", "--\\u003e");
+    return `${METADATA_MARKER_PREFIX}${encodedPayload} -->`;
+  }
+
   // dsh/client-src/sidebar-locale.mjs
   var WB_NS = "dsh-thoughtdag-workbench";
   var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
@@ -1128,33 +1261,8 @@
   }
 
   // dsh/client-src/host-bridge.mjs
-  var SCREEN_INK_API_BASE_PATH = "/thoughtdag/api/screen-ink";
-  var SCREEN_INK_ATTACHMENT_KIND = "screen-ink-snapshot";
-  var SAFE_SCREEN_INK_ID_RE = /^[A-Za-z0-9._-]{1,96}$/;
   var ALLOWED_IMAGE_MEDIA_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
   var DSH_FILE_UPLOAD_PATH = "/api/session/uploadFileBinary";
-  function buildScreenInkAttachmentFilename(snapshotId, mediaType = "image/png") {
-    const safeId = typeof snapshotId === "string" && SAFE_SCREEN_INK_ID_RE.test(snapshotId.trim()) ? snapshotId.trim() : "snapshot";
-    const lower = String(mediaType || "").toLowerCase();
-    const ext = lower === "image/jpeg" || lower === "image/jpg" ? "jpg" : lower === "image/webp" ? "webp" : lower === "image/gif" ? "gif" : "png";
-    return `screen-ink-snapshot__${safeId}.${ext}`;
-  }
-  function buildScreenInkMetadataMarker(meta) {
-    if (!meta || typeof meta !== "object") return "";
-    const snapshotId = typeof meta.snapshotId === "string" && SAFE_SCREEN_INK_ID_RE.test(meta.snapshotId.trim()) ? meta.snapshotId.trim() : "";
-    if (!snapshotId) return "";
-    const cleanShort = (val, max) => typeof val === "string" ? val.replace(/[\0\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
-    const apps = Array.isArray(meta.apps) ? [...new Set(meta.apps.map((a) => cleanShort(a, 64)).filter(Boolean))] : void 0;
-    const payload = {
-      snapshotId,
-      ...cleanShort(meta.source, 64) ? { source: cleanShort(meta.source, 64) } : {},
-      ...apps && apps.length > 0 ? { apps } : {},
-      ...cleanShort(meta.capturedAt, 48) ? { capturedAt: cleanShort(meta.capturedAt, 48) } : {},
-      ...typeof meta.strokeCount === "number" && Number.isFinite(meta.strokeCount) && meta.strokeCount >= 0 ? { strokeCount: Math.trunc(meta.strokeCount) } : {},
-      ...typeof meta.keyframeId === "string" && SAFE_SCREEN_INK_ID_RE.test(meta.keyframeId.trim()) ? { keyframeId: meta.keyframeId.trim() } : {}
-    };
-    return `<!-- phytory:screen-ink-snapshot ${JSON.stringify(payload)} -->`;
-  }
   function decodeBase64ToBytes(rawBase64) {
     const clean = typeof rawBase64 === "string" ? rawBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
     if (!clean) return new Uint8Array(0);
@@ -1901,15 +2009,18 @@
                       ...typeof att.strokeCount === "number" ? { strokeCount: att.strokeCount } : {}
                     })
                   });
-                  if (authRes && authRes.status !== 404) {
+                  if (!authRes) {
+                    throw new Error("Screen Ink snapshot blocked by ReadPolicyHook (no_response)");
+                  }
+                  if (authRes.status !== 404) {
                     let authJson = null;
                     try {
                       authJson = await authRes.json();
                     } catch {
                       authJson = null;
                     }
-                    if (authRes.status === 403 || authJson?.allowed === false || authJson?.decision === "deny") {
-                      const reason = authJson?.reason || "read_policy_denied";
+                    if (!authRes.ok || authJson?.allowed !== true) {
+                      const reason = authJson?.reason || (typeof authJson?.decision === "string" && authJson.decision !== "allow" ? authJson.decision : null) || `http_${authRes.status || 0}`;
                       throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`);
                     }
                   }
@@ -2515,12 +2626,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       ...typeof item.iconPath === "string" ? { iconPath: item.iconPath } : {}
     })) : [];
     const cua = {
-      getSnapshot: () => {
-        if (cuaListeners.size === 0) {
-          cuaCachedSnapshot = buildCuaSnapshot();
-        }
-        return cuaCachedSnapshot;
-      },
+      getSnapshot: () => cuaCachedSnapshot,
       subscribe: (listener) => {
         if (typeof listener !== "function") return () => {
         };
