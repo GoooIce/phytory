@@ -269,3 +269,22 @@ test('cua-status-bridge tracks cua/operation-submit active apps, enforces hard-l
     host.dispose()
   }
 })
+
+test('cua-status-bridge does not crash when Cordis strict ctx.root getter throws without inject', async () => {
+  const host = createFakeCuaHostCtx({ cuaAccess: null })
+  Object.defineProperty(host.ctx, 'root', {
+    get() {
+      throw new Error('cannot get property "root" without inject')
+    },
+    configurable: true,
+  })
+  try {
+    const res = await host.callNode('GET', '/thoughtdag/api/cua/status')
+    assert.equal(res.status, 200)
+    assert.equal(res.body.available, false)
+    assert.equal(res.body.blockSystemInput, true)
+    assert.equal(res.body.systemInputWritable, false)
+  } finally {
+    host.dispose()
+  }
+})

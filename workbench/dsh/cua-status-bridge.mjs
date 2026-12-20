@@ -70,7 +70,7 @@ export function registerCuaStatusBridge(ctx, config = {}) {
   const resolveCuaAccess = () => (
     injectedCuaAccess
     ?? safeService(ctx, 'cuaAccess')
-    ?? safeService(ctx?.root, 'cuaAccess')
+    ?? safeService(safeService(ctx, 'root'), 'cuaAccess')
     ?? null
   )
 
