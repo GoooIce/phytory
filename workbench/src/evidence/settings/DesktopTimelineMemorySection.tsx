@@ -40,6 +40,7 @@ export function DesktopTimelineMemorySection({
   const { snapshot, controller } = useTimelineMemoryController(env, {
     initialStatus,
     initialSelectableApps,
+    locale,
   });
   const isEn = locale === 'en';
   const { status, selectableApps, loading, saving, clearing, error, notice } = snapshot;
