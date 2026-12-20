@@ -4,11 +4,10 @@
  * Owns the full desktop backend engine lifecycle independent of Electron GUI primitives:
  *   1. Isolated ADR-0039 directory preparation
  *   2. Forward-only schemaVersion downgrade guard (`inspectDataCompatibility`)
- *   3. Fail-closed OS CredentialVault initialization
- *   4. Managed Python & Forma CLI runtime resolution
- *   5. `@deepseek-ai/dsh` runtime discovery
- *   6. Dynamic desktop runtime overlay configuration
- *   7. Host supervisor startup and loopback session authentication
+ *   3. Managed Python & Forma CLI runtime resolution
+ *   4. `@deepseek-ai/dsh` runtime discovery
+ *   5. Dynamic desktop runtime overlay configuration (native `dsh-credentials-local`, ADR-0042)
+ *   6. Host supervisor startup and loopback session authentication
  *
  * Also manages clean teardown (`hostSupervisor.stop`), engine restart,
  * `@deepseek-ai/dsh-app-boot` `sanitizeProfile` recovery, secret-redacted recovery
@@ -28,11 +27,9 @@ import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
   resolveEffectiveDesktopCapabilities,
-  toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { DESKTOP_PROFILE_BUNDLES } from '../../../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
-import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { loadDesktopPrefs } from './desktop-prefs.mjs';
 import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
@@ -130,7 +127,6 @@ export function resolveDesktopBootstrapOptions({
   appPath,
   dirs = null,
 } = {}) {
-  const startupEnvSnapshot = { ...env };
   const workbenchDevOrigin = !isPackaged
     ? normalizeLoopbackDevOrigin(
       env?.PHYTORY_WORKBENCH_DEV_ORIGIN
@@ -144,7 +140,6 @@ export function resolveDesktopBootstrapOptions({
     appPath,
   });
   return {
-    startupEnvSnapshot,
     workbenchDevOrigin,
     devHmrEnabled,
     dirs: resolvedDirs,
@@ -154,7 +149,6 @@ export function resolveDesktopBootstrapOptions({
 export function createDesktopEngineSession({
   argv = process.argv,
   env = process.env,
-  startupEnvSnapshot: providedStartupEnvSnapshot = null,
   resourcesPath = process.resourcesPath,
   isPackaged = false,
   appPath,
@@ -169,7 +163,6 @@ export function createDesktopEngineSession({
   shellDir = null,
   electronBin = process.execPath,
   hostEntryPath = null,
-  credentialsPluginPath = null,
   dshPluginPath = null,
   dshNodeModulesDir: explicitDshNodeModulesDir = null,
   homeDir = homedir(),
@@ -177,11 +170,8 @@ export function createDesktopEngineSession({
   verifyPythonChecksums = false,
   verifyFormaChecksums,
 
-  cryptoAdapter = null,
-  envFallback = null,
   hostSupervisorFactory = null,
   createHostSupervisor = null,
-  createCredentialVault = (opts) => new CredentialVault(opts),
   locateDshNodeModulesFn = locateDshNodeModules,
   resolvePythonRuntimeFn = resolveManagedPythonRuntime,
   resolveFormaRuntimeFn = resolveManagedFormaRuntime,
@@ -205,7 +195,6 @@ export function createDesktopEngineSession({
   });
 
   const dirs = bootstrap.dirs;
-  const resolvedEnvFallback = envFallback ?? providedStartupEnvSnapshot ?? bootstrap.startupEnvSnapshot;
   const resolvedWorkbenchDevOrigin = explicitWorkbenchDevOrigin !== undefined
     ? (packaged ? null : normalizeLoopbackDevOrigin(explicitWorkbenchDevOrigin))
     : bootstrap.workbenchDevOrigin;
@@ -230,8 +219,6 @@ export function createDesktopEngineSession({
     : join(effectiveAppRoot, 'shell');
 
   const resolvedHostEntryPath = hostEntryPath ?? join(effectiveDesktopSrcDir, 'host-entry.mjs');
-  const resolvedCredentialsPluginPath =
-    credentialsPluginPath ?? join(effectiveDesktopSrcDir, 'dsh-credentials-plugin.mjs');
 
   const makeHostSupervisor =
     hostSupervisorFactory ?? createHostSupervisor ?? ((opts) => new DesktopHostSupervisor(opts));
@@ -245,7 +232,6 @@ export function createDesktopEngineSession({
   let state = DESKTOP_ENGINE_STATES.IDLE;
   let hostSupervisor = null;
   let hostSession = null;
-  let credentialVault = null;
   let pythonRuntime = null;
   let formaRuntime = null;
   let bootedCapabilities = resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
@@ -323,18 +309,7 @@ export function createDesktopEngineSession({
       currentStep = 'compatibility';
       await inspectDataCompatibilityFn({ dirs });
 
-      // 3. OS-backed CredentialVault initialization (fail-closed)
-      currentStep = 'credential-vault';
-      credentialVault = null;
-      const nextVault = createCredentialVault({
-        filePath: dirs.secretsFile,
-        cryptoAdapter,
-        envFallback: resolvedEnvFallback,
-      });
-      await nextVault.initialize();
-      credentialVault = nextVault;
-
-      // 4. Managed Python & Forma CLI runtime resolution
+      // 3. Managed Python & Forma CLI runtime resolution
       currentStep = 'python-runtime';
       pythonRuntime = resolvePythonRuntimeFn({
         runtimeDir: dirs.runtimeDir,
@@ -378,14 +353,12 @@ export function createDesktopEngineSession({
         dshHomeDir: dirs.dshHomeDir,
         repoRoot: effectiveOverlayRepoRoot,
         dshPluginPath: resolvedDshPluginPath,
-        credentialsPluginPath: resolvedCredentialsPluginPath,
         dshNodeModulesDir,
         dataDir: dirs.dataDir,
         timelineMemoryDir: dirs.timelineMemoryDir,
         pythonRuntime,
         formaRuntime,
         devHmr: resolvedDevHmr,
-        experimentalDesktopCapabilitiesEnabled: effectiveCapabilities.experimentalDesktopCapabilitiesEnabled,
         cuaEnabled: effectiveCapabilities.cuaEnabled,
         voiceListeningEnabled: effectiveCapabilities.voiceListeningEnabled,
         timelineMemoryEnabled: effectiveCapabilities.timelineMemoryEnabled,
@@ -407,7 +380,6 @@ export function createDesktopEngineSession({
         overlayFile,
         dshHomeDir: dirs.dshHomeDir,
         dataDir: dirs.dataDir,
-        credentialVault,
         formaBin: formaRuntime?.executable || null,
         ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
         env,
@@ -500,6 +472,36 @@ export function createDesktopEngineSession({
     }
   }
 
+  async function setCuaEnabled(enabled, timeoutMs) {
+    const nextEnabled = Boolean(enabled);
+    if (!hostSupervisor?.isRunning || typeof hostSupervisor.setCuaEnabled !== 'function') {
+      return { ok: false, reason: 'host-unavailable' };
+    }
+    try {
+      const res = await hostSupervisor.setCuaEnabled(nextEnabled, timeoutMs);
+      if (res?.ok) {
+        bootedCapabilities = Object.freeze({
+          ...bootedCapabilities,
+          cuaEnabled: nextEnabled,
+        });
+      }
+      return res;
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async function revokeAllCua(timeoutMs) {
+    if (!hostSupervisor?.isRunning || typeof hostSupervisor.revokeAllCua !== 'function') {
+      return { ok: true, revokedIds: [], failedIds: [] };
+    }
+    try {
+      return await hostSupervisor.revokeAllCua(timeoutMs);
+    } catch (error) {
+      return { ok: false, revokedIds: [], failedIds: [], error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   async function resolveWorkspaceRootById(workspaceId) {
     if (!hostSession?.baseUrl || !workspaceId) return null;
     try {
@@ -560,30 +562,6 @@ export function createDesktopEngineSession({
       workbenchDevOrigin,
       fetchFn: overrideFetchFn,
     });
-  }
-
-  function requireCredentialVault() {
-    if (!credentialVault) {
-      throw new CredentialVaultUnavailableError();
-    }
-    return credentialVault;
-  }
-
-  async function describeCredential(ref) {
-    const vault = requireCredentialVault();
-    return toSafeCredentialInfo(await vault.describe(ref));
-  }
-
-  async function setCredential(ref, value) {
-    const vault = requireCredentialVault();
-    await vault.set(ref, value);
-    return toSafeCredentialInfo(await vault.describe(ref));
-  }
-
-  async function unsetCredential(ref) {
-    const vault = requireCredentialVault();
-    await vault.unset(ref);
-    return toSafeCredentialInfo(await vault.describe(ref));
   }
 
   async function ensureLogsDir() {
@@ -683,7 +661,6 @@ export function createDesktopEngineSession({
     getState: () => state,
     getHostSession: () => (hostSession ? { ...hostSession } : null),
     getHostSupervisor: () => hostSupervisor,
-    getCredentialVault: () => credentialVault,
     getPythonRuntime: () => pythonRuntime,
     getPythonRuntimeInfo,
     getFormaRuntime: () => formaRuntime,
@@ -695,12 +672,11 @@ export function createDesktopEngineSession({
     restart,
     stop,
     inspectActiveTasks,
+    setCuaEnabled,
+    revokeAllCua,
     resolveWorkspaceRootById,
     fetchHost,
     createProtocolHandler,
-    describeCredential,
-    setCredential,
-    unsetCredential,
     ensureLogsDir,
     sanitizeProfileAndRestart,
     onStateChanged: addStateListener,

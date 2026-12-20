@@ -44,7 +44,6 @@ import {
   type DesktopVoiceSubmitMode,
   type EffectiveDesktopCapabilities,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import type { WizardSecretReceipt } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { writeClipboardText } from './browser-compat.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
@@ -55,7 +54,6 @@ import {
 } from './execution-channel.ts';
 import {
   defaultMaterialsHost,
-  fetchFastDecisionModels,
   getHostModelConnectionSummary,
   hostVersion,
   listModels,
@@ -64,8 +62,6 @@ import {
   openHostModelConnection,
   type DshPresetOption,
   type DshSkillOption,
-  type FastDecisionFetchResult,
-  type FastDecisionModelsSnapshot,
   type HostModel,
   type HostModelCatalog,
   type HostModelConnectionSummary,
@@ -103,12 +99,6 @@ export type {
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
 
-export interface DesktopCredentialStatusInfo {
-  configured?: boolean;
-  source?: string;
-  writable?: boolean;
-}
-
 export interface DesktopDroppedPathResult {
   ok: boolean;
   insideWorkspace: boolean;
@@ -116,12 +106,6 @@ export interface DesktopDroppedPathResult {
   kind?: 'file' | 'directory';
   size?: number;
   mtimeMs?: number;
-}
-
-export interface DesktopCredentialsBridge {
-  describe?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
-  set?: (ref: string, value: string) => Promise<DesktopCredentialStatusInfo>;
-  unset?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
 }
 
 export interface DesktopWorkspaceBridge {
@@ -137,17 +121,10 @@ export interface DesktopWorkspaceBridge {
 }
 
 export interface DesktopWizardBridge {
-  writeSecret?: (payload: {
-    stepId: string;
-    key: string;
-    value: string;
-  }) => Promise<WizardSecretReceipt>;
-  probeKeys?: (keys: string[]) => Promise<unknown>;
   openExternalUrl?: (targetUrl: string) => Promise<{ ok: boolean }>;
 }
 
 export interface DesktopBridge {
-  credentials?: DesktopCredentialsBridge;
   releaseInfo?: DesktopReleaseInfoBridge;
   workspace?: DesktopWorkspaceBridge;
   wizard?: DesktopWizardBridge;
@@ -329,16 +306,10 @@ export interface HostDiagnosticsSnapshot {
   readonly error: string | null;
 }
 
-export interface FastDecisionModelsReader {
-  fetchModels(options?: { refresh?: boolean }): Promise<FastDecisionFetchResult<FastDecisionModelsSnapshot>>;
-}
-
 export interface HostEnvironmentRuntimePort {
   readonly storage: StorageLike | null;
   readonly fetch: typeof fetch | null;
   readonly materialsHost: MaterialsHost;
-  readonly fastDecisionClient: FastDecisionModelsReader;
-  readonly initialFastDecisionModels: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   canSyncHostState(): boolean;
   downloadText(filename: string, text: string, mimeType?: string): void;
   writeClipboard(text: string): Promise<void>;
@@ -834,7 +805,6 @@ export interface BrowserHostEnvironmentOptions {
   }) => Promise<HostSkillsFetchResult>;
   skillCacheTtlMs?: number;
   materialsHost?: MaterialsHost;
-  fastDecisionClient?: FastDecisionModelsReader;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1168,10 +1138,6 @@ export function createBrowserHostEnvironmentPort(
       return getFetch();
     },
     materialsHost: options.materialsHost ?? defaultMaterialsHost,
-    fastDecisionClient: options.fastDecisionClient ?? {
-      fetchModels: (probeOptions) => fetchFastDecisionModels(probeOptions, { fetchImpl: getFetch() ?? undefined }),
-    },
-    initialFastDecisionModels: null,
     canSyncHostState() {
       return typeof window !== 'undefined' && typeof document !== 'undefined' && typeof globalThis.fetch === 'function';
     },
@@ -1397,8 +1363,6 @@ export interface InMemoryHostEnvironmentOptions {
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   canOpenDshSettings?: () => boolean;
   openDshSettings?: (sectionId?: string) => boolean;
-  fastDecisionClient?: FastDecisionModelsReader;
-  initialFastDecisionModels?: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
@@ -1443,9 +1407,8 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
 
   const getSnapshotSync = (): DesktopCapabilitiesSnapshot => {
     const effective = resolveEffectiveDesktopCapabilities(prefs);
-    const restartRequired =
-      effective.cuaEnabled !== booted.cuaEnabled
-      || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
+    // CUA hot-toggles live via dsh-cua volatile(); only voice plugin mounting still requires restart (#336).
+    const restartRequired = effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
     return Object.freeze({
       prefs,
       effective,
@@ -1661,10 +1624,6 @@ export function createInMemoryHostEnvironmentPort(
     storage: storageInit.storage,
     fetch: options.fetch ?? null,
     materialsHost: options.materialsHost ?? createInMemoryMaterialsHost(),
-    fastDecisionClient: options.fastDecisionClient ?? {
-      fetchModels: async () => options.initialFastDecisionModels ?? { ok: false, offline: true, error: 'offline' },
-    },
-    initialFastDecisionModels: options.initialFastDecisionModels ?? null,
     canSyncHostState() {
       return typeof options.fetch === 'function';
     },

@@ -90,7 +90,6 @@ test('FloatingSubtitleBridge syncs Session & Canvas voice state, 3 themes, zh/en
   const clock = makeClock();
   const capHandle = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });
@@ -239,7 +238,6 @@ test('Canvas Mode voice submission from floating subtitle bar supports target/ac
   const clock = makeClock();
   const capHandle = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });
@@ -421,7 +419,6 @@ test('Direct executeCanvasVoiceAction preserves pending Screen Ink snapshots if 
 test('FloatingSubtitleBridge supports availableSessions + switch-session action and skips idle workbench store ticks', () => {
   const capHandle = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });

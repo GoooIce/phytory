@@ -930,7 +930,6 @@ test('pause-all-perception delegates to desktop capabilities bridge pauseAll and
           pauseCalls += 1;
           return {
             prefs: {
-              experimentalDesktopCapabilitiesEnabled: true,
               voiceListeningEnabled: false,
               timelineMemoryEnabled: false,
               cuaEnabled: false,
@@ -944,7 +943,6 @@ test('pause-all-perception delegates to desktop capabilities bridge pauseAll and
               screenInkShortcut: null,
             },
             effective: {
-              experimentalDesktopCapabilitiesEnabled: true,
               voiceListeningEnabled: false,
               timelineMemoryEnabled: false,
               cuaEnabled: false,
@@ -980,11 +978,10 @@ test('pause-all-perception delegates to desktop capabilities bridge pauseAll and
   assert.equal(pauseCalls, 1);
 });
 
-test('#311: desktop menu controller wires pause-all-perception to clear overlays, toggle-voice-listening with opt-in gate, and start-screen-ink', async () => {
+test('#311: desktop menu controller wires pause-all-perception to clear overlays, toggle-voice-listening directly without master switch, and gates start-screen-ink on any active capability', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const overlayInkCalls: Array<Record<string, unknown>> = [];
   const overlaySubtitleCalls: Array<Record<string, unknown>> = [];
-  let masterOn = false;
   let voiceOn = false;
 
   const env = createInMemoryHostEnvironmentPort({
@@ -993,7 +990,6 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
       capabilities: {
         get: async () => ({
           prefs: {
-            experimentalDesktopCapabilitiesEnabled: masterOn,
             voiceListeningEnabled: voiceOn,
             timelineMemoryEnabled: false,
             cuaEnabled: false,
@@ -1007,8 +1003,7 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
             screenInkShortcut: null,
           },
           effective: {
-            experimentalDesktopCapabilitiesEnabled: masterOn,
-            voiceListeningEnabled: masterOn && voiceOn,
+            voiceListeningEnabled: voiceOn,
             timelineMemoryEnabled: false,
             cuaEnabled: false,
             blockSystemInput: true,
@@ -1045,30 +1040,25 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
     hasOpenModal: () => false,
   });
 
-  // 1. toggle-voice-listening & start-screen-ink when master experimental gate is OFF open Settings desktop-capabilities (never silently enable opt-in!)
-  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
-  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
-  assert.equal(voiceOn, false);
-  assert.equal(useWorkbench.getState().route, 'aux');
-  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
-
+  // 1. start-screen-ink when all 3 capabilities are OFF opens Settings desktop-capabilities
   resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
   assert.equal(await controller.handleCommand('start-screen-ink'), true);
-  assert.equal(overlayInkCalls.length, 0, 'start-screen-ink must be gated behind experimental master switch');
+  assert.equal(overlayInkCalls.length, 0, 'start-screen-ink requires at least one enabled capability');
   assert.equal(useWorkbench.getState().route, 'aux');
   assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
 
-  // 2. When master gate IS enabled, toggle-voice-listening flips voice on and off
-  masterOn = true;
+  // 2. toggle-voice-listening flips voice on directly (no 4th master switch) and enables start-screen-ink
   resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
   assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
   assert.equal(voiceOn, true);
-  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
-  assert.equal(voiceOn, false);
 
   // 3. start-screen-ink dispatches start-capture over overlays bridge
   assert.equal(await controller.handleCommand('start-screen-ink'), true);
   assert.deepEqual(overlayInkCalls.at(-1), { action: 'start-capture', source: 'desktop-menu' });
+
+  // Toggle voice back off
+  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
+  assert.equal(voiceOn, false);
 
   // 4. pause-all-perception clears Screen Ink and hides floating subtitle bar
   voiceOn = true;
@@ -1087,21 +1077,39 @@ test('#317: native menu/tray pause-all-perception event performs local-only emer
   let refreshCalls = 0;
   const emergencyEvents: string[] = [];
 
-  const fakeFetch: typeof fetch = async (url: string | URL | Request) => {
-    const s = String(url);
-    if (s.includes('/cua/revoke')) {
-      revokeCalls += 1;
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }
-    if (s.includes('/cua/status')) {
-      refreshCalls += 1;
-      return new Response(JSON.stringify({ available: true, activeApps: [], applications: { allowedApps: [], blockedApps: [], persistentAvailable: true } }), { status: 200 });
-    }
-    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  const fakeCuaSnap = {
+    available: true,
+    blockSystemInput: true as const,
+    systemInputWritable: false as const,
+    activeApps: [],
+    pendingApprovals: [],
+    allowedApps: [],
+    blockedApps: [],
+    persistentAvailable: true,
+    systemStatus: null,
+    loading: false,
+    error: null,
   };
   const testCuaStore = createCuaActivityStore({
-    getHostCuaBridge: () => null,
-    fetchImpl: fakeFetch,
+    getHostCuaBridge: () => ({
+      getSnapshot: () => fakeCuaSnap,
+      subscribe: () => () => {},
+      refresh: async () => {
+        refreshCalls += 1;
+        return fakeCuaSnap;
+      },
+      revoke: async () => {
+        revokeCalls += 1;
+        return { ok: true, revokedIds: [] };
+      },
+      revokeAll: async () => {
+        revokeCalls += 1;
+        return { ok: true, revokedIds: [], failedIds: [] };
+      },
+      openSettings: async () => true,
+      requestPermission: async () => null,
+      watchSessionApps: () => () => {},
+    }),
   });
 
   const env = createInMemoryHostEnvironmentPort({

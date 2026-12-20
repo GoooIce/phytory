@@ -158,9 +158,10 @@ export function registerScreenInkHost(ctx, config = {}) {
     ? config.dispatchOverlay
     : defaultDispatchOverlay
 
+  const dc = config?.desktopCapabilities
   let enabled = Boolean(
-    config?.experimentalDesktopCapabilitiesEnabled
-    ?? config?.desktopCapabilities?.experimentalDesktopCapabilitiesEnabled
+    config?.screenInkEnabled
+    ?? (dc && (dc.voiceListeningEnabled || dc.timelineMemoryEnabled || dc.cuaEnabled))
     ?? false,
   )
   let activeBatch = null
@@ -192,7 +193,7 @@ export function registerScreenInkHost(ctx, config = {}) {
 
   const annotate = (rawArgs = {}) => {
     if (!enabled) {
-      return { ok: false, error: 'Screen Ink annotations require Experimental Desktop Capabilities to be enabled' }
+      return { ok: false, error: 'Screen Ink annotations require at least one desktop capability to be enabled' }
     }
     const batch = normalizeScreenInkAnnotationBatch(rawArgs, { now: nowFn() })
     if (batch.primitives.length === 0) {
@@ -281,7 +282,7 @@ export function registerScreenInkHost(ctx, config = {}) {
     clear,
   }
 
-  // Register Agent visual guidance tools ONLY when experimentalDesktopCapabilitiesEnabled is active
+  // Register Agent visual guidance tools ONLY when at least one desktop capability is active
   syncTools()
   disposers.push(withdrawTools)
 
@@ -323,15 +324,12 @@ export function registerScreenInkHost(ctx, config = {}) {
       label: 'workbench screen-ink config',
       handle: async ({ readBody }) => {
         const body = await readBody({
-          allowedFields: ['enabled', 'experimentalDesktopCapabilitiesEnabled'],
+          allowedFields: ['enabled'],
         })
-        const rawFlag = Object.hasOwn(body, 'experimentalDesktopCapabilitiesEnabled')
-          ? body.experimentalDesktopCapabilitiesEnabled
-          : body?.enabled
-        if (typeof rawFlag !== 'boolean') {
-          failHostRoute(400, 'boolean enabled or experimentalDesktopCapabilitiesEnabled is required')
+        if (typeof body?.enabled !== 'boolean') {
+          failHostRoute(400, 'boolean enabled is required')
         }
-        return setEnabled(rawFlag)
+        return setEnabled(body.enabled)
       },
     },
     {

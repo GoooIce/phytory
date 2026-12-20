@@ -9,9 +9,6 @@ import {
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
 } from './floating-subtitle-contract.mjs';
 import {
-  PERMISSION_GUIDE_OVERLAY_CHANNELS,
-} from './permission-guide-contract.mjs';
-import {
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 } from './screen-ink-contract.mjs';
@@ -19,7 +16,6 @@ import {
 export {
   FLOATING_SUBTITLE_ACTION_KINDS,
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
-  PERMISSION_GUIDE_OVERLAY_CHANNELS,
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 };
@@ -38,34 +34,18 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
-export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
-  'resolve',
-  'describe',
-  'set',
-  'unset',
-  'readRecord',
-  'describeRecord',
-  'listRecords',
-  'writeRecord',
-  'deleteRecord',
-]);
 
 export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   APP_INFO: 'phytory:app:info',
   RELEASE_INFO: 'phytory:release:info',
   RELEASE_OPEN_PAGE: 'phytory:release:open-page',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
-  CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
-  CREDENTIALS_SET: 'phytory:credentials:set',
-  CREDENTIALS_UNSET: 'phytory:credentials:unset',
   RECOVERY_STATUS: 'phytory:recovery:status',
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
   RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
-  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
-  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
   MENU_COMMAND: 'phytory:menu:command',
   MENU_SYNC_STATE: 'phytory:menu:sync-state',
@@ -94,7 +74,6 @@ export const MIN_TIMELINE_MAX_BYTES = 64 * 1024 * 1024;
 export const MAX_TIMELINE_MAX_BYTES = 20 * 1024 * 1024 * 1024;
 
 export const DEFAULT_DESKTOP_CAPABILITIES_PREFS = Object.freeze({
-  experimentalDesktopCapabilitiesEnabled: false,
   voiceListeningEnabled: false,
   timelineMemoryEnabled: false,
   cuaEnabled: false,
@@ -175,12 +154,10 @@ export function isValidMainToHostMessage(msg) {
       return true;
     case 'quit-inspection':
       return Number.isSafeInteger(msg.requestId);
-    case 'credentials-rpc-result':
-      return (
-        Number.isSafeInteger(msg.requestId) &&
-        typeof msg.ok === 'boolean' &&
-        (msg.error === undefined || typeof msg.error === 'string')
-      );
+    case 'set-cua-enabled':
+      return Number.isSafeInteger(msg.requestId) && typeof msg.enabled === 'boolean';
+    case 'revoke-all-cua':
+      return Number.isSafeInteger(msg.requestId);
     default:
       return false;
   }
@@ -207,13 +184,15 @@ export function isValidHostToMainMessage(msg) {
         (msg.tasks === undefined || (Array.isArray(msg.tasks) && msg.tasks.every(isValidActiveTaskSummary))) &&
         (msg.error === undefined || typeof msg.error === 'string')
       );
-    case 'credentials-rpc':
-      return (
-        Number.isSafeInteger(msg.requestId) &&
-        DESKTOP_CREDENTIAL_RPC_OPS.includes(msg.op)
-      );
     case 'screen-ink-command':
       return isPlainObject(msg.command) && typeof msg.command.action === 'string';
+    case 'set-cua-enabled-result':
+    case 'revoke-all-cua-result':
+      return (
+        Number.isSafeInteger(msg.requestId) &&
+        typeof msg.ok === 'boolean' &&
+        (msg.error === undefined || typeof msg.error === 'string')
+      );
     default:
       return false;
   }
@@ -392,7 +371,6 @@ export function sanitizeDesktopCapabilitiesPatch(rawPatch) {
   const patch = {};
 
   for (const boolKey of [
-    'experimentalDesktopCapabilitiesEnabled',
     'voiceListeningEnabled',
     'timelineMemoryEnabled',
     'cuaEnabled',
@@ -468,17 +446,15 @@ export function normalizeDesktopCapabilitiesPrefs(raw) {
 
 /**
  * Resolve effective runtime desktop capability switches given persisted prefs.
- * Enforces opt-in gating behind the experimental master switch and permanently
- * locks `blockSystemInput: true` (ADR-0040 §1).
+ * The three opt-in capabilities toggle independently (all default false) and
+ * `blockSystemInput: true` remains permanently locked (ADR-0040 / ADR-0043).
  */
 export function resolveEffectiveDesktopCapabilities(rawPrefs) {
   const normalized = normalizeDesktopCapabilitiesPrefs(rawPrefs);
-  const masterOn = normalized.experimentalDesktopCapabilitiesEnabled === true;
   return Object.freeze({
-    experimentalDesktopCapabilitiesEnabled: masterOn,
-    voiceListeningEnabled: masterOn && normalized.voiceListeningEnabled === true,
-    timelineMemoryEnabled: masterOn && normalized.timelineMemoryEnabled === true,
-    cuaEnabled: masterOn && normalized.cuaEnabled === true,
+    voiceListeningEnabled: normalized.voiceListeningEnabled === true,
+    timelineMemoryEnabled: normalized.timelineMemoryEnabled === true,
+    cuaEnabled: normalized.cuaEnabled === true,
     blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   });
 }

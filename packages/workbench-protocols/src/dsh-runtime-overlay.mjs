@@ -8,7 +8,8 @@
  *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, and `product-analytics`
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
- *     `deepseek-auth`, `llm-deepseek-account`).
+ *     `deepseek-auth`, `llm-deepseek-account`) and native `@deepseek-ai/dsh-credentials-local`
+ *     (`credentials`, storing isolated `<dsh-home>/.credentials.yaml` at `0o600`, ADR-0042).
  *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`).
  *   - Persists overlay and `desktop-profile/` (`package.json`, `cordis.patch.yml`)
  *     atomically with `0o600` file / `0o700` dir permissions via `hardened-local-fs.mjs`.
@@ -176,7 +177,6 @@ export function buildDshRuntimeOverlay({
   mode = DSH_RUNTIME_MODES.DESKTOP,
   repoRoot,
   dshPluginPath,
-  credentialsPluginPath,
   requireHostEntry = false,
   dshNodeModulesDir = '',
   dshHomeDir = null,
@@ -195,7 +195,6 @@ export function buildDshRuntimeOverlay({
   formaRuntime = null,
   formaBin,
   devHmr = false,
-  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -222,27 +221,10 @@ export function buildDshRuntimeOverlay({
     throw new Error(`Phytory workbench host entry not found: ${resolvedPlugin}`);
   }
 
-  const resolvedCredPlugin = credentialsPluginPath
-    ? resolve(credentialsPluginPath)
-    : repoRoot
-      ? join(resolve(repoRoot), 'apps', 'desktop', 'src', 'dsh-credentials-plugin.mjs')
-      : null;
-  if (!resolvedCredPlugin) {
-    throw new Error(
-      'Either credentialsPluginPath or repoRoot must be provided in desktop overlay mode',
-    );
-  }
-
   const normalizedDevHmr = Boolean(devHmr);
   const effectiveCuaEnabled = Boolean(cuaEnabled);
   const effectiveVoiceListeningEnabled = Boolean(voiceListeningEnabled);
   const effectiveTimelineMemoryEnabled = Boolean(timelineMemoryEnabled);
-  const effectiveExperimentalDesktopCapabilitiesEnabled = (
-    Boolean(experimentalDesktopCapabilitiesEnabled)
-    || effectiveCuaEnabled
-    || effectiveVoiceListeningEnabled
-    || effectiveTimelineMemoryEnabled
-  );
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
   const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
   const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
@@ -288,7 +270,6 @@ export function buildDshRuntimeOverlay({
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
-    experimentalDesktopCapabilitiesEnabled: effectiveExperimentalDesktopCapabilitiesEnabled,
     desktopCapabilities: {
       voiceListeningEnabled: effectiveVoiceListeningEnabled,
       timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
@@ -307,7 +288,6 @@ export function buildDshRuntimeOverlay({
   };
 
   const overlay = ALWAYS_DISABLED_PLUGIN_IDS.map((id) => ({ id, disabled: true }));
-  overlay.push({ id: 'credentials', disabled: true });
   if (!normalizedDevHmr) {
     for (const id of HMR_PLUGIN_IDS) {
       overlay.push({ id, disabled: true });
@@ -316,13 +296,6 @@ export function buildDshRuntimeOverlay({
 
   overlay.push({
     insert: [
-      {
-        id: 'phytory-credentials',
-        name: pathToFileURL(resolvedCredPlugin).href,
-        config: {
-          dshNodeModulesDir: resolvedDshNodeModulesDir || '',
-        },
-      },
       {
         id: 'thoughtdag',
         name: pathToFileURL(resolvedPlugin).href,
@@ -352,7 +325,9 @@ export function buildDshRuntimeOverlay({
       config: {
         agentPreset: CUA_DEFAULT_AGENT_PRESET,
         blockSystemInput: true,
-        offerSkill: effectiveCuaEnabled,
+        // `cua-macos` / `cua-windows` only mount inside ComputerUseGroup while `cuaEnabled` is true,
+        // so keeping `offerSkill: true` enables live `volatile()` hot-toggle of the `computer-use` skill.
+        offerSkill: true,
         ...(providerId === 'cua-macos' && resolvedCuaMacosHelperPath
           ? { helperPath: resolvedCuaMacosHelperPath }
           : {}),
@@ -393,7 +368,6 @@ export async function writeDesktopRuntimeConfig({
   dshHomeDir,
   repoRoot,
   dshPluginPath,
-  credentialsPluginPath,
   dshNodeModulesDir,
   dataDir,
   timelineMemoryDir = null,
@@ -404,7 +378,6 @@ export async function writeDesktopRuntimeConfig({
   formaRuntime = null,
   formaBin,
   devHmr = false,
-  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -456,7 +429,6 @@ export async function writeDesktopRuntimeConfig({
     mode: DSH_RUNTIME_MODES.DESKTOP,
     repoRoot,
     dshPluginPath,
-    credentialsPluginPath,
     dshNodeModulesDir,
     dshHomeDir: resolvedHome,
     dataDir,
@@ -468,7 +440,6 @@ export async function writeDesktopRuntimeConfig({
     formaRuntime,
     formaBin,
     devHmr,
-    experimentalDesktopCapabilitiesEnabled,
     cuaEnabled,
     voiceListeningEnabled,
     timelineMemoryEnabled,

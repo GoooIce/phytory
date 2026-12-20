@@ -9,16 +9,6 @@ export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
 export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool' | 'forma_tool';
-export type DesktopCredentialRpcOp =
-  | 'resolve'
-  | 'describe'
-  | 'set'
-  | 'unset'
-  | 'readRecord'
-  | 'describeRecord'
-  | 'listRecords'
-  | 'writeRecord'
-  | 'deleteRecord';
 
 export interface ActiveTaskSummary {
   readonly id: string;
@@ -67,7 +57,6 @@ export type DesktopPermissionSettingsTarget = 'microphone' | 'screen' | 'accessi
 export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown' | 'unsupported';
 
 export interface DesktopCapabilitiesPrefs {
-  readonly experimentalDesktopCapabilitiesEnabled: boolean;
   readonly voiceListeningEnabled: boolean;
   readonly timelineMemoryEnabled: boolean;
   readonly cuaEnabled: boolean;
@@ -84,7 +73,6 @@ export interface DesktopCapabilitiesPrefs {
 export type DesktopCapabilitiesPrefsPatch = Partial<DesktopCapabilitiesPrefs>;
 
 export interface EffectiveDesktopCapabilities {
-  readonly experimentalDesktopCapabilitiesEnabled: boolean;
   readonly voiceListeningEnabled: boolean;
   readonly timelineMemoryEnabled: boolean;
   readonly cuaEnabled: boolean;
@@ -114,7 +102,6 @@ export interface DesktopCapabilitiesBridge {
 export interface DesktopPermissionSettingsOpenOptions {
   readonly locale?: DesktopMenuLocale;
   readonly theme?: 'archival-light' | 'precision-dark' | 'command-dark';
-  readonly showDragGuide?: boolean;
 }
 
 export interface DesktopPermissionsBridge {
@@ -170,24 +157,18 @@ export interface DesktopMenuBridge {
 }
 
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
-export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
 
 export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   APP_INFO: 'phytory:app:info';
   RELEASE_INFO: 'phytory:release:info';
   RELEASE_OPEN_PAGE: 'phytory:release:open-page';
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info';
-  CREDENTIALS_DESCRIBE: 'phytory:credentials:describe';
-  CREDENTIALS_SET: 'phytory:credentials:set';
-  CREDENTIALS_UNSET: 'phytory:credentials:unset';
   RECOVERY_STATUS: 'phytory:recovery:status';
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot';
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry';
   RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path';
-  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';
-  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys';
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url';
   MENU_COMMAND: 'phytory:menu:command';
   MENU_SYNC_STATE: 'phytory:menu:sync-state';
@@ -229,15 +210,6 @@ export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
   READY: 'phytory:screen-ink-overlay:ready';
   CANCEL: 'phytory:screen-ink-overlay:cancel';
   SUBMIT: 'phytory:screen-ink-overlay:submit';
-}>;
-
-export declare const PERMISSION_GUIDE_OVERLAY_CHANNELS: Readonly<{
-  STATE_PUSH: 'phytory:permission-guide-overlay:state';
-  READY: 'phytory:permission-guide-overlay:ready';
-  START_DRAG: 'phytory:permission-guide-overlay:start-drag';
-  REVEAL_IN_FINDER: 'phytory:permission-guide-overlay:reveal-in-finder';
-  FOCUS_MAIN: 'phytory:permission-guide-overlay:focus-main';
-  CLOSE: 'phytory:permission-guide-overlay:close';
 }>;
 
 export declare const DESKTOP_CUA_BLOCK_SYSTEM_INPUT: true;

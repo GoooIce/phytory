@@ -781,7 +781,7 @@
       mcBadgeDefault: "默认",
       mcTitle: "接入模型",
       mcTitleManage: "管理模型接入",
-      mcSubtitle: "配置模型网关或登录账号即可在画布发起对话，密钥仅保存在本机凭证库。",
+      mcSubtitle: "配置模型网关或登录账号即可在画布发起对话，密钥仅保存在隔离 dsh-home 的本机私有凭据文件（0o600 仅属主可读）。",
       mcTabMagpie: "Magpie 网关",
       mcTabDeepSeek: "DeepSeek 账号",
       mcClose: "关闭",
@@ -791,8 +791,8 @@
       mcApiKeyLabel: "Magpie 密钥",
       mcApiKeyPlaceholder: "输入 Magpie API Key",
       mcApiKeyStoredPlaceholder: "留空保持当前已保存密钥不变",
-      mcApiKeyStoredBadge: "已保存在本机凭证库",
-      mcApiKeyHint: "密钥经只写通道存入本机加密凭证库，不落浏览器存储、不回读明文。",
+      mcApiKeyStoredBadge: "已保存在本机私有凭据文件",
+      mcApiKeyHint: "密钥经宿主只写通道存入隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读），不落浏览器存储、不回读明文。",
       mcShowSecret: "显示密钥",
       mcHideSecret: "隐藏密钥",
       mcAdvancedTitle: "高级选项",
@@ -828,7 +828,7 @@
       mcErrDiscoverFallback: "可核对地址与密钥，或在「高级选项」中手动填入至少一个模型 ID 后保存。",
       mcErrDiscoverEmpty: "网关未返回任何模型，请在「高级选项」中手动填入至少一个模型 ID 后保存。",
       mcDsLoopbackTitle: "系统浏览器回环授权",
-      mcDsLoopbackBody: "将调用系统默认浏览器前往 DeepSeek 授权页；回调地址限定在本机回环端口，授权令牌加密存入本机凭证库，与 Magpie 网关共存互不覆盖。",
+      mcDsLoopbackBody: "将调用系统默认浏览器前往 DeepSeek 授权页；回调地址限定在本机回环端口，授权令牌经只写通道存入隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读），与 Magpie 网关共存互不覆盖。",
       mcDsUnavailable: "当前宿主未启用 DeepSeek 账号登录服务。",
       mcDsStatusLabel: "账号状态",
       mcDsSignedInAs: "当前已登录：",
@@ -1069,7 +1069,7 @@
       mcBadgeDefault: "Default",
       mcTitle: "Connect Model",
       mcTitleManage: "Manage Model Connection",
-      mcSubtitle: "Connect a model gateway or sign in to start canvas conversations. Secrets stay in the local vault.",
+      mcSubtitle: "Connect a model gateway or sign in to start canvas conversations. Credentials are stored in the isolated dsh-home private file (0o600 owner-only).",
       mcTabMagpie: "Magpie Gateway",
       mcTabDeepSeek: "DeepSeek Account",
       mcClose: "Close",
@@ -1079,8 +1079,8 @@
       mcApiKeyLabel: "Magpie API Key",
       mcApiKeyPlaceholder: "Enter Magpie API Key",
       mcApiKeyStoredPlaceholder: "Leave blank to keep stored key",
-      mcApiKeyStoredBadge: "Saved in local vault",
-      mcApiKeyHint: "Stored write-only in the local encrypted vault; never saved to browser storage or read back.",
+      mcApiKeyStoredBadge: "Saved in private credentials file",
+      mcApiKeyHint: "Stored write-only in the isolated dsh-home private credentials file (0o600 owner-only); never saved to browser storage or read back.",
       mcShowSecret: "Show secret",
       mcHideSecret: "Hide secret",
       mcAdvancedTitle: "Advanced options",
@@ -1116,7 +1116,7 @@
       mcErrDiscoverFallback: "Check the URL/key or enter at least one manual model ID under Advanced options.",
       mcErrDiscoverEmpty: "No models returned by endpoint. Enter at least one manual model ID under Advanced options.",
       mcDsLoopbackTitle: "System browser loopback OAuth",
-      mcDsLoopbackBody: "Opens your system browser to sign in with DeepSeek. Callback is restricted to loopback and the grant is stored in the local vault alongside Magpie.",
+      mcDsLoopbackBody: "Opens your system browser to sign in with DeepSeek. Callback is restricted to loopback and the grant is stored in the isolated dsh-home private credentials file (0o600 owner-only) alongside Magpie.",
       mcDsUnavailable: "DeepSeek account service is not enabled on this host.",
       mcDsStatusLabel: "Account status",
       mcDsSignedInAs: "Signed in as: ",
@@ -2422,7 +2422,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
     const cuaSessionWatchers = /* @__PURE__ */ new Map();
     const cuaStreamedAppsBySession = /* @__PURE__ */ new Map();
     const cuaApprovalSeenAt = /* @__PURE__ */ new Map();
-    let cuaHostActiveApps = [];
     let cuaAllowedApps = [];
     let cuaBlockedApps = [];
     let cuaPersistentAvailable = false;
@@ -2497,10 +2496,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
     };
     const mergeActiveCuaApps = () => {
       const byKey = /* @__PURE__ */ new Map();
-      for (const app of cuaHostActiveApps) {
-        if (!app || typeof app.sessionId !== "string" || typeof app.appId !== "string") continue;
-        byKey.set(`${app.sessionId}:${app.appId}`, { ...app });
-      }
       for (const [sessionId, apps] of cuaStreamedAppsBySession.entries()) {
         for (const app of apps ?? []) {
           if (!app || typeof app.appId !== "string") continue;
@@ -2681,31 +2676,12 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             if (sysRes.status === "fulfilled" && sysRes.value !== null) {
               cuaSystemStatus = unwrapRemoteValue(sysRes.value) ?? null;
             }
-          }
-          if (typeof fetchImpl === "function") {
-            try {
-              const res = await fetchImpl("/thoughtdag/api/cua/status", { method: "GET" });
-              if (res?.ok) {
-                const data = await res.json();
-                if (data && typeof data === "object") {
-                  if (typeof data.available === "boolean" && !remoteCua) {
-                    cuaAvailable = data.available;
-                  }
-                  if (Array.isArray(data.activeApps)) {
-                    cuaHostActiveApps = data.activeApps;
-                  }
-                  if (!remoteCua && data.applications) {
-                    cuaAllowedApps = normalizeGrantList(data.applications.allowedApps);
-                    cuaBlockedApps = normalizeGrantList(data.applications.blockedApps);
-                    cuaPersistentAvailable = Boolean(data.applications.persistentAvailable);
-                  }
-                  if (!remoteCua && data.systemStatus !== void 0) {
-                    cuaSystemStatus = data.systemStatus ?? null;
-                  }
-                }
-              }
-            } catch {
-            }
+          } else {
+            cuaAvailable = false;
+            cuaAllowedApps = [];
+            cuaBlockedApps = [];
+            cuaPersistentAvailable = false;
+            cuaSystemStatus = null;
           }
         } catch (error) {
           cuaError = error instanceof Error ? error.message : String(error);
@@ -2719,18 +2695,11 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         const id = typeof appId === "string" ? appId.trim() : "";
         if (!id) return { ok: false, revokedIds: [] };
         const remoteCua = getRemoteCuaAccess();
-        if (remoteCua && typeof remoteCua.revoke === "function") {
-          unwrapRemoteValue(await remoteCua.revoke(id));
-        } else if (typeof fetchImpl === "function") {
-          const res = await fetchImpl("/thoughtdag/api/cua/revoke", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ appId: id })
-          });
-          if (!res?.ok) throw new Error(`revoke failed (${res?.status ?? "error"})`);
+        if (!remoteCua || typeof remoteCua.revoke !== "function") {
+          return { ok: false, revokedIds: [] };
         }
+        unwrapRemoteValue(await remoteCua.revoke(id));
         cuaAllowedApps = cuaAllowedApps.filter((item) => item.id !== id);
-        cuaHostActiveApps = cuaHostActiveApps.map((item) => item.appId === id ? { ...item, status: "inactive" } : item);
         for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
           cuaStreamedAppsBySession.set(
             sid,
@@ -2768,24 +2737,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             }
           }
         }
-        if (typeof fetchImpl === "function") {
-          try {
-            const res = await fetchImpl("/thoughtdag/api/cua/revoke", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ all: true })
-            });
-            if (res?.ok) {
-              const body = await res.json();
-              for (const id of Array.isArray(body?.revokedIds) ? body.revokedIds : []) {
-                if (!revokedIds.includes(id)) revokedIds.push(id);
-              }
-            }
-          } catch {
-          }
-        }
         cuaAllowedApps = [];
-        cuaHostActiveApps = cuaHostActiveApps.map((item) => ({ ...item, status: "inactive" }));
         for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
           cuaStreamedAppsBySession.set(sid, list.map((item) => ({ ...item, status: "inactive" })));
         }
@@ -2800,14 +2752,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
           unwrapRemoteValue(await remoteCua.openSettings(permission, normalizedLocale));
           return true;
         }
-        if (typeof fetchImpl === "function") {
-          const res = await fetchImpl("/thoughtdag/api/cua/open-settings", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ permission, locale: normalizedLocale })
-          });
-          return Boolean(res?.ok);
-        }
         return false;
       },
       requestPermission: async (permission, localeCode = "zh") => {
@@ -2819,19 +2763,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
           cuaSystemStatus = nextStatus ?? null;
           emitCuaSnapshot();
           return cuaSystemStatus;
-        }
-        if (typeof fetchImpl === "function") {
-          const res = await fetchImpl("/thoughtdag/api/cua/request-permission", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ permission, locale: normalizedLocale })
-          });
-          if (res?.ok) {
-            const data = await res.json();
-            cuaSystemStatus = data?.systemStatus ?? null;
-            emitCuaSnapshot();
-            return cuaSystemStatus;
-          }
         }
         return null;
       }

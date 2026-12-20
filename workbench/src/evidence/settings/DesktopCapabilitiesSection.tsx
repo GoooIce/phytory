@@ -123,7 +123,11 @@ export function DesktopCapabilitiesSection({
   }, [env, cuaStore, effective.cuaEnabled]);
 
   const controlsLocked = !hasCapabilitiesBridge || saving || pausingAll;
-  const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
+  const subSwitchesLocked = controlsLocked;
+  const anyCapabilityEnabled =
+    effective.voiceListeningEnabled
+    || effective.timelineMemoryEnabled
+    || effective.cuaEnabled;
 
   const runningByAppId = new Set(
     cuaSnap.activeApps.filter((app) => app.status === 'running').map((app) => app.appId),
@@ -186,7 +190,7 @@ export function DesktopCapabilitiesSection({
   const screenBadge = formatPermissionBadge(darwinScreenRecording, isEn);
   const permissionTargetAppName = sysStatus?.platform === 'darwin'
     ? (sysStatus.launchApplication?.name || 'Phytory Computer Use.app')
-    : (cuaSnap.available ? 'Phytory Computer Use.app' : 'Phytory.app');
+    : 'Phytory Computer Use.app';
 
   useEffect(() => {
     const watched = permPollTargetRef.current;
@@ -278,7 +282,7 @@ export function DesktopCapabilitiesSection({
   };
 
   const handleStartScreenInk = async () => {
-    if (!prefs.experimentalDesktopCapabilitiesEnabled) return;
+    if (!anyCapabilityEnabled) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'settings', locale });
@@ -312,40 +316,6 @@ export function DesktopCapabilitiesSection({
             : '仅在 Phytory 桌面端应用内可交互开启；当前环境保持默认关闭只读预览。'}
         </div>
       ) : null}
-
-      <label className="wb-settings-toggle-row" data-desktop-cap-master-row="">
-        <span className="wb-settings-toggle-copy">
-          <strong>
-            {isEn
-              ? 'Enable desktop perception & controlled CUA (Experimental)'
-              : '启用桌面感知与受控操控（实验总开关）'}
-          </strong>
-          <span className="wb-settings-note">
-            {isEn
-              ? 'Master opt-in gate; turning this off immediately suspends all three desktop capabilities below.'
-              : '实验能力总闸门（默认关闭）；关闭后立即收口下方全部三项桌面能力。'}
-          </span>
-        </span>
-        <span className="wb-settings-switch-wrap">
-          <input
-            type="checkbox"
-            role="switch"
-            className="wb-settings-switch-input"
-            checked={prefs.experimentalDesktopCapabilitiesEnabled}
-            disabled={controlsLocked}
-            onChange={(event) => {
-              void controller.update({
-                experimentalDesktopCapabilitiesEnabled: event.currentTarget.checked,
-              });
-            }}
-            aria-label={isEn ? 'Enable experimental desktop capabilities' : '启用桌面感知与受控操控实验总开关'}
-            data-desktop-cap-master-toggle=""
-          />
-          <span className="wb-settings-switch-track" aria-hidden="true">
-            <span className="wb-settings-switch-thumb" />
-          </span>
-        </span>
-      </label>
 
       <label className="wb-settings-toggle-row" data-desktop-cap-voice-row="">
         <span className="wb-settings-toggle-copy">
@@ -432,37 +402,19 @@ export function DesktopCapabilitiesSection({
       </label>
 
       <div
-        className="wb-settings-toggle-row"
+        className="wb-auto-title-notice"
         data-desktop-cap-block-system-input-locked="true"
       >
-        <span className="wb-settings-toggle-copy">
-          <strong>
-            {isEn
-              ? 'Block physical mouse & keyboard takeover'
-              : '禁止接管物理鼠标和键盘'}
-          </strong>
-          <span className="wb-settings-note">
-            {isEn
-              ? 'Permanently locked read-only at the native runtime layer. Controlled CUA can never request physical cursor or keyboard takeover.'
-              : '已在底层原生运行时永久只读锁定，不可解锁；受控桌面操控绝不会抢占您的物理鼠标与键盘。'}
-          </span>
-        </span>
-        <span className="wb-settings-switch-wrap" title={isEn ? 'Permanently locked' : '永久只读锁定'}>
-          <input
-            type="checkbox"
-            role="switch"
-            className="wb-settings-switch-input"
-            checked
-            disabled
-            readOnly
-            aria-disabled="true"
-            aria-label={isEn ? 'Physical mouse and keyboard takeover permanently blocked' : '禁止物理鼠键接管（永久锁定）'}
-            data-desktop-cap-block-system-input-toggle=""
-          />
-          <span className="wb-settings-switch-track" aria-hidden="true">
-            <span className="wb-settings-switch-thumb" />
-          </span>
-        </span>
+        <strong>
+          {isEn
+            ? 'Block physical mouse & keyboard takeover'
+            : '禁止接管物理鼠标和键盘'}
+        </strong>
+        <p className="wb-settings-note">
+          {isEn
+            ? 'Permanently disabled at the native runtime layer. Controlled CUA operates through accessibility actions and can never request physical cursor or keyboard takeover.'
+            : '已在底层原生运行时永久锁定禁用，不可解锁；受控桌面操控仅走语义交互路径，绝不会抢占您的物理鼠标与键盘。'}
+        </p>
       </div>
 
       <div className="wb-cua-mgmt-panel" data-desktop-cap-cua-panel="">
@@ -541,9 +493,13 @@ export function DesktopCapabilitiesSection({
         </div>
         {!isWindowsCua ? (
           <p className="wb-settings-note" data-cua-drag-guide-hint="">
-            {isEn
-              ? `On macOS, opening an unauthorized pane also shows a floating ${permissionTargetAppName} icon card beside System Settings so you can drag it directly into the list.`
-              : `在 macOS 上打开未授权项时，系统设置面板旁会同步浮现可拖拽的 ${permissionTargetAppName} 图标卡片，直接拖入列表即可授权。`}
+            {cuaSnap.available
+              ? (isEn
+                ? `On macOS, opening an unauthorized pane launches the native ${permissionTargetAppName} drag guide via dsh-cua-macos so you can drag it directly into System Settings.`
+                : `在 macOS 上打开未授权项时，将由 dsh-cua-macos 原生弹出 ${permissionTargetAppName} 拖拽权限引导，直接拖入系统设置列表即可授权。`)
+              : (isEn
+                ? `Enable Controlled Desktop CUA first to activate the native macOS ${permissionTargetAppName} drag guide.`
+                : `启用受控桌面操控后，可在请求权限时触发 dsh-cua-macos 原生的 ${permissionTargetAppName} 拖拽权限引导。`)}
           </p>
         ) : null}
 
@@ -614,7 +570,7 @@ export function DesktopCapabilitiesSection({
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={subSwitchesLocked}
+            disabled={subSwitchesLocked || !anyCapabilityEnabled}
             onClick={() => { void handleStartScreenInk(); }}
             data-desktop-cap-start-screen-ink=""
           >
@@ -674,8 +630,8 @@ export function DesktopCapabilitiesSection({
         </strong>
         <p className="wb-settings-note">
           {isEn
-            ? 'Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/). Model API keys and OAuth tokens remain encrypted fail-closed inside CredentialVault.'
-            : '除模型密钥与账号令牌继续由 CredentialVault（系统 safeStorage）fail-closed 加密保存外，桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
+            ? 'Model API keys and OAuth tokens are stored write-only inside the isolated dsh-home private credentials file (0o600 owner-only, never read back in plaintext and never injected into Agent environment variables). Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/).'
+            : '模型密钥与账号令牌经宿主只写通道保存在桌面端隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读，不回读明文、不注入 Agent 环境变量）；桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
         </p>
         <p className="wb-settings-note">
           {isEn
@@ -687,8 +643,8 @@ export function DesktopCapabilitiesSection({
       {restartRequired ? (
         <div className="wb-index-warning" role="status" data-desktop-cap-restart-notice="">
           {isEn
-            ? 'Preference saved. Restart the backend engine to mount or unmount voice/CUA runtime plugins.'
-            : '设置已持久化保存；重启后台引擎后将按新开关装配或卸载语音与受控桌面操控插件。'}
+            ? 'Preference saved. Restart the backend engine to mount or unmount the Live Voice runtime plugin.'
+            : '设置已持久化保存；重启后台引擎后将按新开关装配或卸载实时语音插件。'}
         </div>
       ) : null}
 

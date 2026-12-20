@@ -148,28 +148,36 @@ test('createDesktopCapabilitiesController defaults all switches off, blocks bloc
     await controller.load();
     const initial = controller.getSnapshot();
     assert.equal(initial.hasCapabilitiesBridge, true);
-    assert.equal(initial.capabilities.prefs.experimentalDesktopCapabilitiesEnabled, false);
+    assert.equal('experimentalDesktopCapabilitiesEnabled' in initial.capabilities.prefs, false);
     assert.equal(initial.capabilities.prefs.voiceListeningEnabled, false);
     assert.equal(initial.capabilities.prefs.timelineMemoryEnabled, false);
     assert.equal(initial.capabilities.prefs.cuaEnabled, false);
     assert.equal(initial.capabilities.blockSystemInput, true);
     assert.equal(initial.capabilities.effective.blockSystemInput, true);
 
-    // Enable experimental master switch + CUA + Voice while attempting adversarial blockSystemInput: false
+    // Enable CUA alone: hot-toggles live without restartRequired and ignores adversarial blockSystemInput: false
     await controller.update({
-      experimentalDesktopCapabilitiesEnabled: true,
       cuaEnabled: true,
-      voiceListeningEnabled: true,
       ...({ blockSystemInput: false } as Record<string, unknown>),
     });
+    const cuaOnly = controller.getSnapshot();
+    assert.equal(cuaOnly.capabilities.effective.cuaEnabled, true);
+    assert.equal(cuaOnly.capabilities.effective.voiceListeningEnabled, false);
+    assert.equal(cuaOnly.capabilities.effective.timelineMemoryEnabled, false);
+    assert.equal(cuaOnly.capabilities.blockSystemInput, true);
+    assert.equal(cuaOnly.capabilities.restartRequired, false);
+    assert.equal('blockSystemInput' in cuaOnly.capabilities.prefs, false);
+
+    // Enable Voice: still triggers restartRequired (owned by #336)
+    await controller.update({
+      voiceListeningEnabled: true,
+    });
     const enabled = controller.getSnapshot();
-    assert.equal(enabled.capabilities.effective.experimentalDesktopCapabilitiesEnabled, true);
     assert.equal(enabled.capabilities.effective.cuaEnabled, true);
     assert.equal(enabled.capabilities.effective.voiceListeningEnabled, true);
     assert.equal(enabled.capabilities.effective.timelineMemoryEnabled, false);
     assert.equal(enabled.capabilities.blockSystemInput, true);
     assert.equal(enabled.capabilities.restartRequired, true);
-    assert.equal('blockSystemInput' in enabled.capabilities.prefs, false);
 
     // Emergency pauseAll turns off all three capabilities immediately
     await controller.pauseAll();
@@ -183,7 +191,7 @@ test('createDesktopCapabilitiesController defaults all switches off, blocks bloc
   }
 });
 
-test('DesktopCapabilitiesSection renders default-off experimental master switch, 3 independent switches, ADR-0041 disclosure, and permanent read-only blockSystemInput lock in zh and en', async () => {
+test('DesktopCapabilitiesSection renders 3 independent default-off switches, static blockSystemInput security disclosure (no fake switch), and ADR-0041 disclosure in zh and en', async () => {
   assert.equal(resolveSettingsSectionCategory('desktop-capabilities'), 'advanced');
   const harness = await uiHarnessPromise;
 
@@ -196,9 +204,10 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
 
   const zhHtml = harness.renderSection({ locale: 'zh' });
   assert.match(zhHtml, /data-settings-section="desktop-capabilities"/);
-  // Default-off: none of the four writable toggles are checked
+  assert.doesNotMatch(zhHtml, /data-desktop-cap-master-toggle/);
+  assert.doesNotMatch(zhHtml, /data-desktop-cap-block-system-input-toggle/);
+  // Default-off: none of the three independent toggles are checked
   for (const attr of [
-    'data-desktop-cap-master-toggle=""',
     'data-desktop-cap-voice-toggle=""',
     'data-desktop-cap-timeline-toggle=""',
     'data-desktop-cap-cua-toggle=""',
@@ -206,21 +215,20 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
     const tag = getInputTag(zhHtml, attr);
     assert.doesNotMatch(tag, /\bchecked\b/i, `Expected ${attr} to be unchecked by default`);
   }
-  // Permanent read-only physical input lock indicator (natural language, no raw blockSystemInput identifier)
+  // Static physical input security disclosure (no fake disabled switch, no raw blockSystemInput identifier)
   assert.match(zhHtml, /data-desktop-cap-block-system-input-locked="true"/);
   assert.match(zhHtml, /禁止接管物理鼠标和键盘/);
   assert.doesNotMatch(zhHtml, /blockSystemInput/);
-  const lockedInputTag = getInputTag(zhHtml, 'data-desktop-cap-block-system-input-toggle=""');
-  assert.match(lockedInputTag, /\bdisabled\b/i);
-  assert.match(lockedInputTag, /aria-disabled="true"/i);
-  assert.match(lockedInputTag, /\bchecked\b/i);
-  // ADR-0041 disclosure: plaintext private dir + execution channel context flow + CredentialVault preserved
+  // ADR-0041 / ADR-0042 disclosure: plaintext private dir + execution channel context flow + isolated dsh-home 0o600 credentials file (no OS Keychain / DPAPI / safeStorage / CredentialVault)
   assert.match(zhHtml, /data-desktop-cap-adr0041-disclosure=""/);
   assert.match(zhHtml, /明文/);
   assert.match(zhHtml, /执行通道/);
   assert.match(zhHtml, /实读回执/);
   assert.match(zhHtml, /\.phytory\//);
-  assert.match(zhHtml, /CredentialVault/);
+  assert.match(zhHtml, /dsh-home/);
+  assert.match(zhHtml, /0o600/);
+  assert.match(zhHtml, /私有凭据文件/);
+  assert.doesNotMatch(zhHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS 加密/);
 
   const enHtml = harness.renderSection({ locale: 'en' });
   assert.match(enHtml, /Desktop Perception &amp; Controlled CUA/);
@@ -228,6 +236,9 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
   assert.match(enHtml, /Block physical mouse &amp; keyboard takeover/);
   assert.doesNotMatch(enHtml, /blockSystemInput/);
   assert.match(enHtml, /plaintext/i);
+  assert.match(enHtml, /dsh-home/);
+  assert.match(enHtml, /0o600/);
+  assert.doesNotMatch(enHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS-encrypted/i);
   assert.match(enHtml, /Tool-Read Receipt/i);
 
   // Appears inside SettingsRoute under the Advanced tab
@@ -241,7 +252,6 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   const htmlZh = harness.renderSection({
     locale: 'zh',
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       cuaEnabled: true,
     },
     cuaSeed: {
@@ -290,7 +300,6 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   const htmlEn = harness.renderSection({
     locale: 'en',
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       cuaEnabled: true,
     },
     cuaSeed: {

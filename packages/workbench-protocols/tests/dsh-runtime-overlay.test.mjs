@@ -77,8 +77,8 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, and python
   assert.equal('domainPackBindings' in thoughtdag.config, false);
   assert.equal('disabledDomainPackIds' in thoughtdag.config, false);
   assert.equal(overlay.some((entry) => entry.id === 'extra-plugin'), false);
-  assert.ok(disabledIds.includes('credentials'));
-  assert.ok(findInserted(overlay, 'phytory-credentials'));
+  assert.equal(disabledIds.includes('credentials'), false, 'Desktop overlay must keep native credentials plugin enabled');
+  assert.equal(findInserted(overlay, 'phytory-credentials'), null, 'Desktop overlay must not inject phytory-credentials');
   assert.equal(thoughtdag.config.sharedCanvases, true);
   assert.equal(thoughtdag.config.desktopPersistence, true);
 });
@@ -259,13 +259,14 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
   });
   assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-macos'), {
     id: 'cua-macos',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
   assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-windows'), {
     id: 'cua-windows',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
   const defaultTd = findInserted(defaultOut.overlay, 'thoughtdag');
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in defaultTd.config, false);
   assert.deepEqual(defaultTd.config.desktopCapabilities, {
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,

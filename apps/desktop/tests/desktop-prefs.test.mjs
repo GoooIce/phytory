@@ -73,18 +73,18 @@ test('saveDesktopPrefs merges partial updates without clobbering locale or capab
   t.after(() => rm(root, { recursive: true, force: true }));
   const dirs = resolveDesktopPaths({ platform: 'linux', env: { PHYTORY_DATA_DIR: root }, home: root });
 
-  // 1. Default load has all three high-sensitivity capabilities OFF
+  // 1. Default load has all three high-sensitivity capabilities OFF and no 4th master switch
   const initial = await loadDesktopPrefs(dirs.desktopPrefsFile);
-  assert.equal(initial.experimentalDesktopCapabilitiesEnabled, false);
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in initial, false);
   assert.equal(initial.voiceListeningEnabled, false);
   assert.equal(initial.timelineMemoryEnabled, false);
   assert.equal(initial.cuaEnabled, false);
   assert.equal('blockSystemInput' in initial, false);
 
-  // 2. Save capability prefs + adversarial blockSystemInput: false
+  // 2. Save capability prefs + legacy master flag + adversarial blockSystemInput: false
   assert.equal(
     await saveDesktopPrefs(dirs.desktopPrefsFile, {
-      experimentalDesktopCapabilitiesEnabled: true,
+      experimentalDesktopCapabilitiesEnabled: false,
       voiceListeningEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: true,
@@ -105,7 +105,7 @@ test('saveDesktopPrefs merges partial updates without clobbering locale or capab
   assert.equal(await saveDesktopPrefs(dirs.desktopPrefsFile, { locale: 'en' }), true);
   const afterLocaleUpdate = await loadDesktopPrefs(dirs.desktopPrefsFile);
   assert.equal(afterLocaleUpdate.locale, 'en');
-  assert.equal(afterLocaleUpdate.experimentalDesktopCapabilitiesEnabled, true);
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in afterLocaleUpdate, false);
   assert.equal(afterLocaleUpdate.voiceListeningEnabled, true);
   assert.equal(afterLocaleUpdate.timelineMemoryEnabled, true);
   assert.equal(afterLocaleUpdate.cuaEnabled, true);
@@ -157,7 +157,6 @@ test('saveDesktopPrefs serializes concurrent updates per filePath without clobbe
 
   await Promise.all([
     saveDesktopPrefs(dirs.desktopPrefsFile, { locale: 'en' }),
-    saveDesktopPrefs(dirs.desktopPrefsFile, { experimentalDesktopCapabilitiesEnabled: true }),
     saveDesktopPrefs(dirs.desktopPrefsFile, { voiceListeningEnabled: true }),
     saveDesktopPrefs(dirs.desktopPrefsFile, { timelineMemoryEnabled: true }),
     saveDesktopPrefs(dirs.desktopPrefsFile, { cuaEnabled: true }),
@@ -166,7 +165,7 @@ test('saveDesktopPrefs serializes concurrent updates per filePath without clobbe
 
   const finalPrefs = await loadDesktopPrefs(dirs.desktopPrefsFile);
   assert.equal(finalPrefs.locale, 'en');
-  assert.equal(finalPrefs.experimentalDesktopCapabilitiesEnabled, true);
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in finalPrefs, false);
   assert.equal(finalPrefs.voiceListeningEnabled, true);
   assert.equal(finalPrefs.timelineMemoryEnabled, true);
   assert.equal(finalPrefs.cuaEnabled, true);

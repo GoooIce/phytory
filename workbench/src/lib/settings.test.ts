@@ -5,10 +5,6 @@ import {
   AGENT_REASONING_EFFORT_KEY,
   AUTO_TITLE_ENABLED_KEY,
   AUTO_TITLE_MODEL_KEY,
-  CARD_VIEW_CUSTOM_ENDPOINT_KEY,
-  CARD_VIEW_DECISION_MODEL_KEY,
-  CARD_VIEW_FALLBACK_MODEL_KEY,
-  CARD_VIEW_STRATEGY_KEY,
   LOCALE_KEY,
   PAPER_KEY,
   THEME_KEY,
@@ -18,28 +14,15 @@ import {
   DEFAULT_AGENT_REASONING_EFFORT,
   DEFAULT_AUTO_TITLE_ENABLED,
   DEFAULT_AUTO_TITLE_MODEL,
-  DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT,
-  DEFAULT_CARD_VIEW_DECISION_MODEL,
-  DEFAULT_CARD_VIEW_FALLBACK_MODEL,
-  DEFAULT_CARD_VIEW_STRATEGY,
   DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
-  normalizeCardViewCustomEndpoint,
-  normalizeCardViewDecisionModel,
-  normalizeCardViewDecisionStrategy,
-  normalizeCardViewFallbackModel,
   parseAutoTitleModelOverride,
-  resolveCardViewFallbackModelOverride,
   saveAgentModel,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
-  saveCardViewCustomEndpoint,
-  saveCardViewDecisionModel,
-  saveCardViewDecisionStrategy,
-  saveCardViewFallbackModel,
   saveLocale,
   savePaper,
   saveTheme,
@@ -61,10 +44,13 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the narrowed (model, reasoningEffort) channel, plain paper, auto-titling, and fast decision engine defaults', () => {
+test('settings default to the narrowed (model, reasoningEffort) channel, plain paper, and auto-titling defaults without retired fast decision fields', () => {
   reset();
   assert.equal('CARD_VIEW_ENABLED_KEY' in settingsModule, false);
   assert.equal('saveCardInteractiveViewEnabled' in settingsModule, false);
+  assert.equal('CARD_VIEW_STRATEGY_KEY' in settingsModule, false);
+  assert.equal('saveCardViewDecisionStrategy' in settingsModule, false);
+  assert.equal('saveCardViewCustomEndpoint' in settingsModule, false);
   assert.equal(DEFAULT_AGENT_PRESET, 'standard');
   assert.deepEqual(DEFAULT_EXECUTION_BUDGET, { maxCalls: 8, deadlineMs: 120_000 });
   assert.deepEqual(loadSettings(), {
@@ -75,14 +61,10 @@ test('settings default to the narrowed (model, reasoningEffort) channel, plain p
     locale: 'zh',
     autoTitleEnabled: DEFAULT_AUTO_TITLE_ENABLED,
     autoTitleModel: DEFAULT_AUTO_TITLE_MODEL,
-    cardViewDecisionStrategy: DEFAULT_CARD_VIEW_STRATEGY,
-    cardViewDecisionModel: DEFAULT_CARD_VIEW_DECISION_MODEL,
-    cardViewFallbackModel: DEFAULT_CARD_VIEW_FALLBACK_MODEL,
-    cardViewCustomEndpoint: DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT,
   });
 });
 
-test('model, reasoning effort, paper, auto-titling, and fast decision engine settings round-trip', () => {
+test('model, reasoning effort, paper, and auto-titling settings round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentReasoningEffort('high');
@@ -91,10 +73,6 @@ test('model, reasoning effort, paper, auto-titling, and fast decision engine set
   saveLocale('en');
   saveAutoTitleEnabled(false);
   saveAutoTitleModel('deepseek-account::deepseek-chat');
-  saveCardViewDecisionStrategy('custom_systemone');
-  saveCardViewDecisionModel('clef-flash');
-  saveCardViewFallbackModel('magpie::auto/fast');
-  saveCardViewCustomEndpoint('http://127.0.0.1:8094/v1/systemone/');
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
     agentReasoningEffort: 'high',
@@ -103,86 +81,34 @@ test('model, reasoning effort, paper, auto-titling, and fast decision engine set
     locale: 'en',
     autoTitleEnabled: false,
     autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
-    cardViewDecisionStrategy: 'custom_systemone',
-    cardViewDecisionModel: 'clef-flash',
-    cardViewFallbackModel: 'harness/agent/magpie/auto/fast',
-    cardViewCustomEndpoint: 'http://127.0.0.1:8094/v1/systemone',
   });
   saveAgentReasoningEffort('');
   saveAutoTitleEnabled(true);
   saveAutoTitleModel('');
-  saveCardViewDecisionStrategy('auto');
-  saveCardViewDecisionModel('');
-  saveCardViewFallbackModel('');
-  saveCardViewCustomEndpoint('');
   assert.equal(loadSettings().agentReasoningEffort, '');
   assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
   assert.equal(loadSettings().autoTitleEnabled, true);
   assert.equal(loadSettings().autoTitleModel, '');
   assert.equal(values.has(AUTO_TITLE_MODEL_KEY), false);
-  assert.equal(loadSettings().cardViewDecisionStrategy, 'auto');
-  assert.equal(loadSettings().cardViewDecisionModel, '');
-  assert.equal(values.has(CARD_VIEW_DECISION_MODEL_KEY), false);
-  assert.equal(loadSettings().cardViewFallbackModel, '');
-  assert.equal(values.has(CARD_VIEW_FALLBACK_MODEL_KEY), false);
-  assert.equal(loadSettings().cardViewCustomEndpoint, '');
-  assert.equal(values.has(CARD_VIEW_CUSTOM_ENDPOINT_KEY), false);
 });
 
-test('card view settings reject invalid strategy, credentials in custom endpoint URL, and non-http(s) protocols', () => {
+test('legacy fast decision localStorage keys are safely ignored without throwing or affecting other settings', () => {
   reset();
-  assert.equal(normalizeCardViewDecisionStrategy('auto'), 'auto');
-  assert.equal(normalizeCardViewDecisionStrategy('magpie_only'), 'magpie_only');
-  assert.equal(normalizeCardViewDecisionStrategy('custom_systemone'), 'custom_systemone');
-  assert.equal(normalizeCardViewDecisionStrategy('bogus_mode'), 'auto');
-  assert.equal(normalizeCardViewDecisionStrategy(null), 'auto');
-
-  values.set(CARD_VIEW_STRATEGY_KEY, 'not-a-strategy');
-  assert.equal(loadSettings().cardViewDecisionStrategy, 'auto');
-
-  assert.equal(normalizeCardViewDecisionModel('  clef-flash  '), 'clef-flash');
-  assert.equal(normalizeCardViewDecisionModel('bad\nmodel'), '');
-  assert.equal(normalizeCardViewFallbackModel('deepseek-account::deepseek-chat'), 'harness/agent/deepseek-account/deepseek-chat');
-
-  // Safe http(s) URLs normalize trailing slashes cleanly
-  assert.equal(normalizeCardViewCustomEndpoint('http://127.0.0.1:8094/'), 'http://127.0.0.1:8094');
-  assert.equal(normalizeCardViewCustomEndpoint('https://clef.example.org/v1/systemone/'), 'https://clef.example.org/v1/systemone');
-
-  // Embedded credentials, non-http(s) protocols, and query/hash secrets are rejected completely
-  for (const unsafeUrl of [
-    'http://user:secret@127.0.0.1:8094',
-    'https://token-only@clef.example.org/v1/systemone',
-    'javascript:alert(1)',
-    'file:///etc/passwd',
-    'ftp://127.0.0.1:8094',
-    'http://127.0.0.1:8094?api_key=leak',
-    'http://127.0.0.1:8094#frag',
-    'not a url',
-  ]) {
-    assert.equal(normalizeCardViewCustomEndpoint(unsafeUrl), '', `must reject unsafe URL: ${unsafeUrl}`);
-    saveCardViewCustomEndpoint(unsafeUrl);
-    assert.equal(values.has(CARD_VIEW_CUSTOM_ENDPOINT_KEY), false, `must never store unsafe URL: ${unsafeUrl}`);
-  }
-
-  // Corrupt persisted endpoint with embedded credentials also sanitizes on read
-  values.set(CARD_VIEW_CUSTOM_ENDPOINT_KEY, 'http://admin:pass@127.0.0.1:8094');
-  assert.equal(loadSettings().cardViewCustomEndpoint, '');
-});
-
-test('resolveCardViewFallbackModelOverride prefers explicit cardViewFallbackModel, falls back to autoTitleModel, then null', () => {
-  assert.deepEqual(
-    resolveCardViewFallbackModelOverride(
-      'harness/agent/magpie/fast-fallback',
-      'harness/agent/deepseek-account/deepseek-chat',
-    ),
-    { provider: 'magpie', model: 'fast-fallback' },
-  );
-  assert.deepEqual(
-    resolveCardViewFallbackModelOverride('', 'harness/agent/deepseek-account/deepseek-chat'),
-    { provider: 'deepseek-account', model: 'deepseek-chat' },
-  );
-  assert.equal(resolveCardViewFallbackModelOverride('', ''), null);
-  assert.equal(resolveCardViewFallbackModelOverride('harness/agent', 'harness/agent'), null);
+  saveAgentModel('harness/agent/deepseek/chat');
+  saveTheme('command-dark');
+  saveAutoTitleEnabled(false);
+  values.set('thoughtdag.workbench.cardViewDecisionStrategy', 'custom_systemone');
+  values.set('thoughtdag.workbench.cardViewDecisionModel', 'legacy-decider\nmalformed');
+  values.set('thoughtdag.workbench.cardViewFallbackModel', 'magpie::auto/fast');
+  values.set('thoughtdag.workbench.cardViewCustomEndpoint', 'http://admin:pass@127.0.0.1:8094?token=leak');
+  const loaded = loadSettings() as unknown as Record<string, unknown>;
+  assert.equal('cardViewDecisionStrategy' in loaded, false);
+  assert.equal('cardViewDecisionModel' in loaded, false);
+  assert.equal('cardViewFallbackModel' in loaded, false);
+  assert.equal('cardViewCustomEndpoint' in loaded, false);
+  assert.equal(loaded.agentModel, 'harness/agent/deepseek/chat');
+  assert.equal(loaded.theme, 'command-dark');
+  assert.equal(loaded.autoTitleEnabled, false);
 });
 
 test('auto-titling model normalization and override parsing handle catalog, harness, and provider/model formats', () => {
@@ -254,10 +180,6 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     LOCALE_KEY,
     AUTO_TITLE_ENABLED_KEY,
     AUTO_TITLE_MODEL_KEY,
-    CARD_VIEW_STRATEGY_KEY,
-    CARD_VIEW_DECISION_MODEL_KEY,
-    CARD_VIEW_FALLBACK_MODEL_KEY,
-    CARD_VIEW_CUSTOM_ENDPOINT_KEY,
   ]) {
     assert.match(key, /^thoughtdag\.workbench\./);
   }

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { CredentialVault } from '../../apps/desktop/src/credential-vault.mjs';
 import { initPhytoryWorkspace } from './phytory-store.mjs';
 import { createPhytoryWizardHandler } from './phytory-wizard.mjs';
 import {
@@ -13,11 +13,26 @@ import {
   createInMemoryHost,
   createWorkspaceCtx,
   initCleanGitRepo,
-  makeTestCrypto,
 } from './test-host.mjs';
 
-function makeAesCryptoAdapter() {
-  return makeTestCrypto('wizard-test-passphrase', 'phytory-wizard-salt');
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const DSH_NODE_MODULES = join(REPO_ROOT, '.build', 'dsh-runtime', 'node_modules');
+
+async function createRealLocalCredentials(dshHome) {
+  const { Context } = await import(pathToFileURL(join(DSH_NODE_MODULES, '@deepseek-ai', 'cordis', 'lib', 'index.js')).href);
+  const { LocalCredentialProvider } = await import(pathToFileURL(join(DSH_NODE_MODULES, '@deepseek-ai', 'dsh-credentials-local', 'lib', 'index.js')).href);
+  const { createLaunchEnvironmentSnapshot } = await import(pathToFileURL(join(DSH_NODE_MODULES, '@deepseek-ai', 'dsh-launch-environment', 'lib', 'index.js')).href);
+
+  const rootCtx = new Context();
+  rootCtx.provide('launchEnvironment', createLaunchEnvironmentSnapshot([]));
+  const credentials = new LocalCredentialProvider(rootCtx, { dshHome, watch: false });
+  await credentials.loadInitial();
+  return {
+    credentials,
+    async dispose() {
+      await rootCtx.fiber?.dispose?.();
+    },
+  };
 }
 
 function initGitWorkspace(dir) {
@@ -38,16 +53,15 @@ async function collectAllFilesText(dirPath, out = []) {
   return out;
 }
 
-async function startWizardServer(wsDir, { vault, ghExec, sessionLog = [] } = {}) {
+async function startWizardServer(wsDir, { credentials, ghExec, sessionLog = [] } = {}) {
   const workspaceId = 'ws-wiz-test';
   const ctx = createWorkspaceCtx(
     [workspaceId, wsDir, 'Wizard Test WS'],
-    vault ? { credentials: vault } : {},
+    credentials ? { credentials } : {},
   );
 
   const { handler, buildWizardTool } = createPhytoryWizardHandler(ctx, {
     mountPrefix: '/thoughtdag',
-    credentialVault: vault,
     ghSecretWriter: ghExec,
     onAgentReceipt: (receipt) => {
       sessionLog.push(JSON.stringify(receipt));
@@ -75,7 +89,10 @@ async function startWizardServer(wsDir, { vault, ghExec, sessionLog = [] } = {})
 
 test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero plaintext in runtime/logs/responses, bash -n script export, archive, boundary confirm, and live key-probe skip', async () => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-wiz-git-'));
-  const vaultDir = await mkdtemp(join(tmpdir(), 'phytory-wiz-vault-'));
+  const dshHomeDir = await mkdtemp(join(tmpdir(), 'phytory-wiz-dsh-home-'));
+  const userDshCredsPath = join(homedir(), '.dsh', '.credentials.yaml');
+  const userDshExistedBefore = existsSync(userDshCredsPath);
+  const userDshMtimeBefore = userDshExistedBefore ? (await stat(userDshCredsPath)).mtimeMs : null;
   initGitWorkspace(wsDir);
   await writeFile(join(wsDir, 'README.md'), '# git repo\n', 'utf8');
   const gitEnv = buildCleanGitEnv();
@@ -83,10 +100,7 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
   execFileSync('git', ['commit', '-m', 'init'], { cwd: wsDir, stdio: 'ignore', env: gitEnv });
   await initPhytoryWorkspace(wsDir);
 
-  const vault = new CredentialVault({
-    filePath: join(vaultDir, 'secrets.enc'),
-    cryptoAdapter: makeAesCryptoAdapter(),
-  });
+  const credHost = await createRealLocalCredentials(dshHomeDir);
   const ghCalls = [];
   const sessionLog = [];
   const ghExec = async ({ key, value, repo }) => {
@@ -98,7 +112,7 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
   const VAULT_SECRET = 'sk-vault-ultra-secret-665544';
   const GH_SECRET = 'ghp_ultra_secret_token_332211';
 
-  const srv = await startWizardServer(wsDir, { vault, ghExec, sessionLog });
+  const srv = await startWizardServer(wsDir, { credentials: credHost.credentials, ghExec, sessionLog });
   try {
     // 1. Create wizard -> ephemeral staging in .phytory/runtime/wizards/<slug>/ + bash -n validated template.sh
     const created = await srv.request('', {
@@ -197,7 +211,7 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
       assert.equal(envStat.mode & 0o777, 0o600);
     }
 
-    // 4. Write directly to desktop CredentialVault
+    // 4. Write directly through native dsh ctx.credentials (@deepseek-ai/dsh-credentials-local)
     const vaultWrite = await srv.request('/external-lab-creds/secret', {
       method: 'POST',
       body: JSON.stringify({
@@ -208,8 +222,22 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
     });
     assert.equal(vaultWrite.status, 200);
     assert.equal(vaultWrite.json.receipt.configured, true);
+    assert.equal(vaultWrite.json.receipt.redactedPreview, '••••••••');
     assert.ok(!vaultWrite.text.includes(VAULT_SECRET));
-    assert.equal((await vault.resolve('LAB_BACKUP_TOKEN'))?.value, VAULT_SECRET);
+    assert.ok(!vaultWrite.text.includes('5544'), 'wizard response must not leak masked suffix from dsh-credentials-local');
+    assert.deepEqual(await credHost.credentials.resolve('LAB_BACKUP_TOKEN'), {
+      value: VAULT_SECRET,
+      source: 'file',
+    });
+    const credsYamlPath = join(dshHomeDir, '.credentials.yaml');
+    assert.equal(existsSync(credsYamlPath), true);
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(credsYamlPath)).mode & 0o777, 0o600);
+    }
+    assert.equal(existsSync(userDshCredsPath), userDshExistedBefore);
+    if (userDshExistedBefore) {
+      assert.equal((await stat(userDshCredsPath)).mtimeMs, userDshMtimeBefore);
+    }
 
     // 5. Write directly to gh secret via stdin
     const ghWrite = await srv.request('/external-lab-creds/secret', {
@@ -284,6 +312,8 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
     assert.equal(probesByStep['step-env'].autoSkipped, true);
     assert.equal(probesByStep['step-vault'].configured, true);
     assert.equal(probesByStep['step-vault'].autoSkipped, true);
+    assert.equal(probesByStep['step-vault'].source, 'file');
+    assert.equal('masked' in probesByStep['step-vault'], false);
     assert.ok(!resumed.text.includes(ENV_SECRET));
     assert.ok(!resumed.text.includes(VAULT_SECRET));
     assert.ok(!resumed.text.includes(GH_SECRET));
@@ -310,8 +340,9 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
     }
   } finally {
     await srv.close();
+    await credHost.dispose();
     await rm(wsDir, { recursive: true, force: true });
-    await rm(vaultDir, { recursive: true, force: true });
+    await rm(dshHomeDir, { recursive: true, force: true });
   }
 });
 

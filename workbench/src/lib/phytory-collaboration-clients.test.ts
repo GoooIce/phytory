@@ -109,6 +109,69 @@ test('wizard client HTTP routes surface HostApiError gate errors via injected tr
   );
 });
 
+test('wizard client routes credential-vault secrets strictly through host HTTP route (native ctx.credentials), never legacy desktop IPC', async () => {
+  const seenRequests: Array<{ method: string; url: string }> = [];
+  let legacyIpcCalled = false;
+  const transport = createMemoryHostJsonTransport({
+    'POST /thoughtdag/api/phytory/wizards/setup/secret': (req) => {
+      seenRequests.push({ method: req.method, url: req.url });
+      return {
+        status: 200,
+        body: {
+          receipt: {
+            ok: true,
+            stepId: 's-cred',
+            key: 'LAB_API_TOKEN',
+            target: 'credential-vault',
+            configured: true,
+            redactedPreview: '••••••••',
+            configuredAt: '2026-12-20T00:00:00.000Z',
+          },
+          state: {
+            schemaVersion: 'phytory-wizard/1',
+            slug: 'setup',
+            completedStepIds: ['s-cred'],
+            nonSensitiveParams: {},
+            secretKeyNames: ['LAB_API_TOKEN'],
+            reusable: false,
+            archivedScriptPath: null,
+            updatedAt: '2026-12-20T00:00:00.000Z',
+          },
+          keyProbes: [
+            { stepId: 's-cred', key: 'LAB_API_TOKEN', target: 'credential-vault', configured: true, autoSkipped: true, source: 'file' },
+          ],
+        },
+      };
+    },
+  });
+
+  const legacyEnv = {
+    getDesktopBridge: () => ({
+      wizard: {
+        writeSecret: async () => {
+          legacyIpcCalled = true;
+          throw new Error('legacy desktop wizard.writeSecret IPC must never be invoked');
+        },
+      },
+    }),
+  } as unknown as Parameters<typeof submitPhytoryWizardSecret>[3] extends infer O
+    ? O extends { env?: infer E } ? E : never
+    : never;
+
+  const res = await submitPhytoryWizardSecret(
+    'ws-1',
+    'setup',
+    { stepId: 's-cred', key: 'LAB_API_TOKEN', target: 'credential-vault', value: 'sk-never-echo-999' },
+    { transport, env: legacyEnv },
+  );
+  assert.equal(legacyIpcCalled, false);
+  assert.equal(seenRequests.length, 1);
+  assert.equal(res.receipt.configured, true);
+  assert.equal(res.receipt.redactedPreview, '••••••••');
+  assert.equal(JSON.stringify(res).includes('sk-never-echo-999'), false);
+  assert.equal(res.keyProbes?.[0]?.source, 'file');
+});
+
 function makeWizardBundle(slug: string, title: string, workItemId: string | null = null): WizardBundleResponse {
   return {
     definition: {

@@ -169,6 +169,8 @@ async function createDesktopConvergenceHarness(t, { safeMode = false, preseedPre
     });
   };
 
+  const cuaEnabledCalls = [];
+  let cuaRevokeAllCalls = 0;
   const engine = startDesktopApp({
     electron,
     argv: safeMode ? ['electron', '.', '--safe-mode'] : ['electron', '.'],
@@ -185,6 +187,14 @@ async function createDesktopConvergenceHarness(t, { safeMode = false, preseedPre
       },
       async stop() {},
       async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+      async setCuaEnabled(enabled) {
+        cuaEnabledCalls.push(enabled);
+        return { ok: true, enabled, blockSystemInput: true };
+      },
+      async revokeAllCua() {
+        cuaRevokeAllCalls += 1;
+        return { ok: true, revokedIds: ['app-zotero'], failedIds: [] };
+      },
     }),
   });
 
@@ -220,6 +230,12 @@ async function createDesktopConvergenceHarness(t, { safeMode = false, preseedPre
     getMainWin: () => mainWin,
     appSenderEvent,
     checkMicPermission,
+    cuaEnabledCalls,
+    getCuaRevokeAllCalls: () => cuaRevokeAllCalls,
+    resetCuaCounters: () => {
+      cuaEnabledCalls.length = 0;
+      cuaRevokeAllCalls = 0;
+    },
   };
 }
 
@@ -230,10 +246,9 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
   assert.equal(await h.checkMicPermission(['audio']), false);
   assert.equal(h.createdWindows.length, 1);
 
-  // Enable experimental master + all three desktop capabilities
+  // Enable all three desktop capabilities independently (no 4th master switch)
   const update = h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE);
   const enabledSnap = await update(h.appSenderEvent(), {
-    experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: true,
     cuaEnabled: true,
@@ -243,6 +258,7 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
   assert.equal(enabledSnap.effective.timelineMemoryEnabled, true);
   assert.equal(enabledSnap.effective.cuaEnabled, true);
   assert.equal(enabledSnap.blockSystemInput, true);
+  assert.deepEqual(h.cuaEnabledCalls, [true]);
   assert.equal(await h.checkMicPermission(['audio']), true);
   assert.equal(await h.checkMicPermission(['audio', 'video']), false, 'video must always remain rejected');
 
@@ -268,11 +284,14 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
 
   // Trigger IPC Emergency Stop -> must halt ALL 4 subsystems + floating subtitle bar
   h.hostRequests.length = 0;
+  h.resetCuaCounters();
   const pausedSnap = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL)(h.appSenderEvent());
   assert.equal(pausedSnap.effective.voiceListeningEnabled, false);
   assert.equal(pausedSnap.effective.timelineMemoryEnabled, false);
   assert.equal(pausedSnap.effective.cuaEnabled, false);
   assert.equal(pausedSnap.blockSystemInput, true);
+  assert.equal(h.getCuaRevokeAllCalls(), 1);
+  assert.deepEqual(h.cuaEnabledCalls, [false]);
 
   assert.equal(await h.checkMicPermission(['audio']), false, 'mic permission must immediately revoke after emergency stop');
   assert.equal(subtitleWin.isVisible(), false, 'floating subtitle bar must hide on emergency stop');
@@ -280,14 +299,12 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
 
   const hitPaths = h.hostRequests.map((r) => r.pathname);
   assert.ok(hitPaths.includes('/thoughtdag/api/voice/stop-all'), `expected /thoughtdag/api/voice/stop-all, got ${hitPaths.join(', ')}`);
-  assert.ok(hitPaths.includes('/thoughtdag/api/cua/revoke'), `expected /thoughtdag/api/cua/revoke, got ${hitPaths.join(', ')}`);
+  assert.equal(hitPaths.includes('/thoughtdag/api/cua/revoke'), false, 'retired /thoughtdag/api/cua/revoke must never be called');
   assert.ok(hitPaths.includes('/thoughtdag/api/screen-ink/clear'), `expected /thoughtdag/api/screen-ink/clear, got ${hitPaths.join(', ')}`);
   const tlPauseReq = h.hostRequests.find((r) => r.pathname === '/thoughtdag/api/timeline-memory/config');
   assert.ok(tlPauseReq, 'expected timeline-memory config sync on emergency stop');
   assert.equal(tlPauseReq.body.enabled, false);
   assert.equal(tlPauseReq.body.paused, true);
-  const cuaRevokeReq = h.hostRequests.find((r) => r.pathname === '/thoughtdag/api/cua/revoke');
-  assert.equal(cuaRevokeReq.body.all, true);
 
   // Re-enable briefly and verify Tray menu emergency stop ALSO executes all 4 subsystem stops
   await update(h.appSenderEvent(), {
@@ -296,6 +313,7 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
     cuaEnabled: true,
   });
   h.hostRequests.length = 0;
+  h.resetCuaCounters();
   const latestTray = h.trayMenus.at(-1);
   const pauseTrayItem = latestTray.find((item) => item.id === 'pause-all-perception');
   assert.ok(pauseTrayItem, 'tray must expose pause-all-perception item');
@@ -303,14 +321,13 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
   // Wait for async save/fetch chain to settle under parallel test load
   const expectedTrayPaths = [
     '/thoughtdag/api/voice/stop-all',
-    '/thoughtdag/api/cua/revoke',
     '/thoughtdag/api/screen-ink/clear',
     '/thoughtdag/api/timeline-memory/config',
   ];
   const settleDeadline = Date.now() + 1000;
   while (Date.now() < settleDeadline) {
     const seen = new Set(h.hostRequests.map((r) => r.pathname));
-    if (expectedTrayPaths.every((p) => seen.has(p))) break;
+    if (expectedTrayPaths.every((p) => seen.has(p)) && h.getCuaRevokeAllCalls() === 1 && h.cuaEnabledCalls.length === 1) break;
     await new Promise((r) => setTimeout(r, 15));
   }
   const trayHitPaths = h.hostRequests.map((r) => r.pathname);
@@ -321,13 +338,15 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
       `expected ${expectedPath} called exactly once from tray pause-all-perception, got ${trayHitPaths.join(', ')}`,
     );
   }
+  assert.equal(trayHitPaths.includes('/thoughtdag/api/cua/revoke'), false);
+  assert.equal(h.getCuaRevokeAllCalls(), 1);
+  assert.deepEqual(h.cuaEnabledCalls, [false]);
 });
 
 test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no longer suppress desktop capabilities while keeping CredentialVault encrypted', async (t) => {
   const h = await createDesktopConvergenceHarness(t, {
     safeMode: true,
     preseedPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: true,
@@ -358,12 +377,14 @@ test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no l
   assert.equal(snap.effective.cuaEnabled, true);
   assert.equal(await h.checkMicPermission(['audio']), true);
 
-  // 3. CredentialVault zero regression: secret persists encrypted in secrets.enc (never plaintext)
-  const secretValue = 'sk-adr0041-vault-regression-check-9999';
-  await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET)(h.appSenderEvent(), 'magpie_api_key', secretValue);
-  const desc = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE)(h.appSenderEvent(), 'magpie_api_key');
-  assert.equal(desc.configured, true);
-  assert.equal(desc.source, 'vault');
-  const rawVaultBytes = await readFile(h.dirs.secretsFile, 'utf8');
-  assert.equal(rawVaultBytes.includes(secretValue), false, 'secrets.enc must never contain plaintext API key');
+  // 3. ADR-0042 native credentials: overlay enables native credentials, omits phytory-credentials, and leaves desktop credential IPCs removed
+  assert.equal(overlay.some((p) => p.id === 'credentials' && p.disabled === true), false);
+  assert.equal(
+    overlay.flatMap((p) => (Array.isArray(p.insert) ? p.insert : [])).some((entry) => entry.id === 'phytory-credentials'),
+    false,
+  );
+  assert.equal(h.handlers.has('phytory:credentials:set'), false);
+  assert.equal(h.handlers.has('phytory:credentials:describe'), false);
+  assert.equal(h.handlers.has('phytory:wizard:write-secret'), false);
+  assert.equal(h.handlers.has('phytory:wizard:probe-keys'), false);
 });

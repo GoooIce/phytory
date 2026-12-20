@@ -18,11 +18,12 @@ interface ConvergenceHarness {
     canOpenDshSettings?: boolean;
   }) => { html: string; requestedUrls: string[] };
   testLegacyDeepLink: (opts: {
-    section: 'models' | 'keys';
+    section: 'models' | 'keys' | 'fast-decision-engine';
     openModelConnectionResult: boolean;
   }) => {
     route: string;
     settingsCategory: string;
+    settingsActiveSection: string | null;
     settingsFocusSection: string | null;
     openCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined>;
   };
@@ -38,6 +39,7 @@ interface ConvergenceHarness {
     settingsAdvancedHtml: string;
     requestedUrls: string[];
   };
+  resolveSettingsSectionCategory: (section: string) => string;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -166,7 +168,7 @@ const harnessPromise = (async () => {
       }
 
       export function testLegacyDeepLink(opts: {
-        section: 'models' | 'keys';
+        section: 'models' | 'keys' | 'fast-decision-engine';
         openModelConnectionResult: boolean;
       }) {
         const env = createInMemoryHostEnvironmentPort({
@@ -191,6 +193,7 @@ const harnessPromise = (async () => {
           return {
             route: snap.route,
             settingsCategory: snap.settingsCategory,
+            settingsActiveSection: snap.settingsActiveSection,
             settingsFocusSection: snap.settingsFocusSection,
             openCalls: env.openModelConnectionCalls,
           };
@@ -336,8 +339,28 @@ test('#332 SettingsRoute removes duplicate models/keys cards & model refresh but
   assert.match(zh.html, /data-settings-section="diagnostics"/);
   assert.match(zh.html, /data-settings-section="brand"/);
 
-  // FastDecisionEngineSection stays untouched in #332 (owned by #337)
-  assert.match(zh.html, /data-settings-section="fast-decision-engine"/);
+  // #337: FastDecisionEngineSection is removed from every Settings category tab with zero model discovery probes
+  assert.doesNotMatch(zh.html, /data-settings-section="fast-decision-engine"/);
+  assert.deepEqual(
+    zh.requestedUrls.filter((u) => /domain-skills\/models/i.test(u)),
+    [],
+    'SettingsRoute mount must send 0 fast-decision model discovery HTTP requests',
+  );
+  for (const cat of ['all', 'models-workspace', 'appearance', 'advanced'] as const) {
+    const rendered = h.renderSettings({ locale: 'zh', category: cat, withDesktop: true });
+    assert.doesNotMatch(rendered.html, /data-settings-section="fast-decision-engine"/);
+    assert.deepEqual(
+      rendered.requestedUrls.filter((u) => /domain-skills\/models/i.test(u)),
+      [],
+      `SettingsRoute category "${cat}" must send 0 fast-decision model discovery HTTP requests`,
+    );
+  }
+  const fastDecisionDl = h.testLegacyDeepLink({ section: 'fast-decision-engine', openModelConnectionResult: false });
+  assert.equal(fastDecisionDl.route, 'aux');
+  assert.equal(fastDecisionDl.settingsCategory, 'all');
+  assert.equal(fastDecisionDl.settingsActiveSection, null);
+  assert.equal(fastDecisionDl.settingsFocusSection, null);
+  assert.equal(h.resolveSettingsSectionCategory('fast-decision-engine'), 'all');
 
   const en = h.renderSettings({ locale: 'en', category: 'models-workspace', withDesktop: false });
   assert.match(en.html, /<h1>Appearance, Workspace &amp; Diagnostics<\/h1>/);

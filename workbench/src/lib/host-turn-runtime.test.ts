@@ -99,7 +99,6 @@ test('runDynamicSkillMountForTurn performs explicit-slash optimistic mount then 
 
     assert.equal(out.didCallHost, true);
     assert.deepEqual(transitions, [
-      { stage: 'immediate', phase: 'mounted', skillCount: 1 },
       { stage: 'resolved', phase: hostPhase, skillCount: hostPhase === 'mounted' ? 1 : 0 },
     ]);
     assert.equal(host.mountSkillCalls.length, 1);
@@ -136,7 +135,6 @@ test('runDynamicSkillMountForTurn handles free-form two-stage mounting under bui
       onStateChange: (state, meta) => { stages.push(`${meta.stage}:${state.phase}:${state.routeKind}`); },
     });
     assert.deepEqual(stages, [
-      'deciding:deciding:two_stage',
       'resolved:mounted:two_stage',
     ]);
     assert.equal(host.mountSkillCalls[0]?.agentPreset, 'standard');
@@ -208,7 +206,7 @@ test('runDynamicSkillMountForTurn handles free-form two-stage mounting under bui
       }),
       /target unwritable/,
     );
-    assert.deepEqual(emittedStages, ['deciding']);
+    assert.deepEqual(emittedStages, []);
   }
 });
 

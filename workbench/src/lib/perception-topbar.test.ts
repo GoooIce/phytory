@@ -73,7 +73,6 @@ const harnessPromise = (async () => {
 
             const capAllActive = createInMemoryDesktopCapabilitiesBridge({
               initialPrefs: {
-                experimentalDesktopCapabilitiesEnabled: true,
                 voiceListeningEnabled: true,
                 timelineMemoryEnabled: true,
                 cuaEnabled: true,
@@ -142,7 +141,6 @@ const harnessPromise = (async () => {
 
             const capTimelineOnly = createInMemoryDesktopCapabilitiesBridge({
               initialPrefs: {
-                experimentalDesktopCapabilitiesEnabled: true,
                 voiceListeningEnabled: false,
                 timelineMemoryEnabled: true,
                 cuaEnabled: false,

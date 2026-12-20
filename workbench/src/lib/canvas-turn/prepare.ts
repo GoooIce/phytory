@@ -10,7 +10,6 @@ import {
   formatCanvasCitedEntitiesContext,
 } from '../execution-context.ts';
 import {
-  resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
   toDynamicSkillMountRecord,
   type DynamicSkillMountRecord,
@@ -830,8 +829,6 @@ export async function mountPreparedTurnDynamicSkills(
     ],
     workspaceId: prepared.workspaceId,
   });
-  const fastDecisionConfig = resolveFastDecisionEngineConfig(deps.store.store.getState());
-
   await runDynamicSkillMountForTurn({
     agentPreset: prepared.preset,
     displayPrompt: prepared.displayQuestion,
@@ -842,7 +839,6 @@ export async function mountPreparedTurnDynamicSkills(
     activeStageViews: stageSummary.activeStageViews,
     focusedStageViewId: stageSummary.focusedStageViewId,
     citedStageViewId: stageSummary.citedStageViewId,
-    ...fastDecisionConfig,
     preserveOnFailOpen: params.preserveOnFailOpen,
     host: deps.host,
     checkAbort: async () => {
@@ -854,12 +850,8 @@ export async function mountPreparedTurnDynamicSkills(
         await params.onUnwritableAbort();
       }
     },
-    onStateChange: async (mountState, { stage }) => {
+    onStateChange: async (mountState) => {
       const record = toDynamicSkillMountRecord(mountState);
-      if (stage === 'deciding') {
-        patchTurnNodeLive(deps.store, prepared.projectId, prepared.nodeId, { dynamicSkillMount: record });
-        return;
-      }
       const patched = await commitPreparedTurnGraphPatch(deps, {
         projectId: prepared.projectId,
         nodeId: prepared.nodeId,

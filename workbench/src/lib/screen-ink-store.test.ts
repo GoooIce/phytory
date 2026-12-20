@@ -38,7 +38,7 @@ function makeSampleSnapshot(id = 'ink-snap-1') {
 
 test('createScreenInkStore receives desktop snapshot events, handles ReadPolicyHook denial, supports remove/consume/restore, and dispatches capture/clear', async () => {
   const cap = createInMemoryDesktopCapabilitiesBridge({
-    initialPrefs: { experimentalDesktopCapabilitiesEnabled: true },
+    initialPrefs: { cuaEnabled: true },
   });
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
@@ -341,7 +341,7 @@ test('ScreenInkAttachmentChips and DesktopCapabilitiesSection render bilingual r
 
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
+      cuaEnabled: true,
       screenInkShortcut: 'CommandOrControl+Shift+I',
     },
   });

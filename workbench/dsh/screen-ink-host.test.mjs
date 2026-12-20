@@ -121,7 +121,7 @@ test('screen_ink_annotate renders all 5 primitives and auto-clears on turn end, 
   const dispatched = []
   const fake = createFakeDshHostCtx()
   registerScreenInkHost(fake.ctx, {
-    experimentalDesktopCapabilitiesEnabled: true,
+    desktopCapabilities: { cuaEnabled: true },
     dispatchOverlay: (cmd) => dispatched.push(cmd),
   })
 
@@ -201,7 +201,7 @@ test('screen_ink_annotate renders all 5 primitives and auto-clears on turn end, 
   fake.dispose()
 })
 
-test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on experimentalDesktopCapabilitiesEnabled and withdraws them when disabled', async () => {
+test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on active desktop capabilities and withdraws them when disabled', async () => {
   const dispatched = []
   const fake = createFakeDshHostCtx()
   registerScreenInkHost(fake.ctx, {
@@ -214,7 +214,7 @@ test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on expe
 
   // Hot-enable via POST /config -> tools mount immediately
   const onRes = await fake.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/config`, {
-    experimentalDesktopCapabilitiesEnabled: true,
+    enabled: true,
   })
   assert.equal(onRes.status, 200)
   assert.equal(onRes.json.enabled, true)
@@ -230,7 +230,7 @@ test('registerScreenInkHost gates screen_ink_annotate & screen_ink_clear on expe
 
   // Hot-disable -> tools immediately withdrawn and active overlay cleared
   const offRes = await fake.callRoute('POST', `${SCREEN_INK_API_BASE_PATH}/config`, {
-    experimentalDesktopCapabilitiesEnabled: false,
+    enabled: false,
   })
   assert.equal(offRes.status, 200)
   assert.equal(offRes.json.enabled, false)

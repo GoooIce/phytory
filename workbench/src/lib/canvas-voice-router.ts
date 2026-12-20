@@ -65,7 +65,6 @@ import {
   type WorkbenchNode,
 } from './model.ts';
 import { buildPromotionDraftFromNode } from './phytory-writeback.ts';
-import { resolveFastDecisionEngineConfig } from './pre-turn-routing.ts';
 import { screenInkStore, type PendingScreenInkSnapshot, type ScreenInkStore } from './screen-ink-store.ts';
 import { sessionTurnRegistry } from './session-turn-registry.ts';
 import type { HostEnvironmentPort } from './host-environment-port.ts';
@@ -424,7 +423,7 @@ function makeTimeoutSignal(
 }
 
 /**
- * Route a confirmed final Canvas Mode voice utterance through the host 3-tier fallback endpoint
+ * Route a confirmed final Canvas Mode voice utterance through the host 2-tier endpoint
  * (`POST /thoughtdag/api/voice/route-canvas`) with strict zero-hallucination validation and
  * client-side deterministic safe default fallback.
  */
@@ -449,7 +448,6 @@ export async function routeCanvasVoiceUtterance(
     bindingEpoch: state.bindingEpoch,
   };
 
-  const fastDecisionConfig = resolveFastDecisionEngineConfig(state);
   const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   const apiBase = deps.apiBase ?? DEFAULT_API_BASE;
   const endpoint = `${apiBase}${CANVAS_VOICE_ROUTE_PATH.replace(/^\/api/, '')}`;
@@ -472,12 +470,6 @@ export async function routeCanvasVoiceUtterance(
           catalog,
           selectedNodeIds: selectedIds,
           focusedNodeId,
-          strategy: fastDecisionConfig.strategy,
-          ...(fastDecisionConfig.decisionModel ? { decisionModel: fastDecisionConfig.decisionModel } : {}),
-          ...(fastDecisionConfig.customEndpoint ? { customEndpoint: fastDecisionConfig.customEndpoint } : {}),
-          ...(fastDecisionConfig.fallbackModelOverride
-            ? { fallbackModelOverride: fastDecisionConfig.fallbackModelOverride }
-            : {}),
         }),
         ...(signal ? { signal } : {}),
       });

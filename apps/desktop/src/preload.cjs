@@ -11,17 +11,12 @@ const CHANNELS = {
   RELEASE_INFO: 'phytory:release:info',
   RELEASE_OPEN_PAGE: 'phytory:release:open-page',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
-  CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
-  CREDENTIALS_SET: 'phytory:credentials:set',
-  CREDENTIALS_UNSET: 'phytory:credentials:unset',
   RECOVERY_STATUS: 'phytory:recovery:status',
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
   RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
-  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
-  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
   MENU_COMMAND: 'phytory:menu:command',
   MENU_SYNC_STATE: 'phytory:menu:sync-state',
@@ -73,11 +68,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   runtime: Object.freeze({
     pythonInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_PYTHON_INFO),
   }),
-  credentials: Object.freeze({
-    describe: (ref) => ipcRenderer.invoke(CHANNELS.CREDENTIALS_DESCRIBE, ref),
-    set: (ref, value) => ipcRenderer.invoke(CHANNELS.CREDENTIALS_SET, ref, value),
-    unset: (ref) => ipcRenderer.invoke(CHANNELS.CREDENTIALS_UNSET, ref),
-  }),
   recovery: Object.freeze({
     status: () => ipcRenderer.invoke(CHANNELS.RECOVERY_STATUS),
     retryBoot: () => ipcRenderer.invoke(CHANNELS.RECOVERY_RETRY_BOOT),
@@ -116,8 +106,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     },
   }),
   wizard: Object.freeze({
-    writeSecret: (payload) => ipcRenderer.invoke(CHANNELS.WIZARD_WRITE_SECRET, payload),
-    probeKeys: (keys) => ipcRenderer.invoke(CHANNELS.WIZARD_PROBE_KEYS, keys),
     openExternalUrl: (url) => ipcRenderer.invoke(CHANNELS.WIZARD_OPEN_EXTERNAL_URL, url),
   }),
   menu: Object.freeze({

@@ -7,7 +7,6 @@ import {
   createLocalDataPolicySeams,
 } from '../../packages/workbench-protocols/src/local-data-policy-seams.mjs'
 import { registerCanvasVoiceRouting } from './canvas-voice-routing.mjs'
-import { registerCuaStatusBridge } from './cua-status-bridge.mjs'
 import { registerScreenInkHost } from './screen-ink-host.mjs'
 import { registerTimelineMemory } from './timeline-memory-host.mjs'
 import { registerVoiceRuntime } from './voice-runtime.mjs'
@@ -152,7 +151,6 @@ test('ADR-0040/0041 convergence: legacy safeMode config flag no longer disables 
 
   const baseConfig = {
     safeMode: true,
-    experimentalDesktopCapabilitiesEnabled: true,
     stateDir: join(root, 'state'),
     timelineMemoryDir: join(root, 'timeline'),
     desktopCapabilities: {
@@ -176,7 +174,6 @@ test('ADR-0040/0041 convergence: legacy safeMode config flag no longer disables 
   registerVoiceRuntime(ctx, baseConfig)
   registerCanvasVoiceRouting(ctx, baseConfig)
   registerTimelineMemory(ctx, baseConfig)
-  registerCuaStatusBridge(ctx, baseConfig)
   const screenInk = registerScreenInkHost(ctx, baseConfig)
 
   // 1. Voice runtime omits safeMode field and honors enabled capability
@@ -201,28 +198,17 @@ test('ADR-0040/0041 convergence: legacy safeMode config flag no longer disables 
   assert.equal(ctx.registeredTools.has('timeline_memory_search'), true)
   assert.equal(ctx.registeredTools.has('timeline_memory_get_frame'), true)
 
-  // 4. CUA status bridge omits safeMode field, tracks active apps, and keeps blockSystemInput hard-locked
-  ctx.emit('cua/operation-submit', {
-    sessionId: 'sess-1',
-    method: 'launchApp',
-    target: { appId: 'app-zotero', appName: 'Zotero' },
-  })
+  // 4. Parallel /thoughtdag/api/cua/* HTTP bridge is retired (CUA goes straight through native remote.cuaAccess)
   const cuaStatus = await ctx.dispatchFetch('/thoughtdag/api/cua/status')
-  assert.equal(cuaStatus.status, 200)
-  assert.equal('safeMode' in (cuaStatus.json ?? {}), false)
-  assert.equal(cuaStatus.json?.available, true)
-  assert.equal(cuaStatus.json?.blockSystemInput, true)
-  assert.equal(cuaStatus.json?.systemInputWritable, false)
-  assert.equal(cuaStatus.json?.activeApps?.length, 1)
-
+  assert.equal(cuaStatus.status, 404)
   const cuaRevoke = await ctx.dispatchFetch('/thoughtdag/api/cua/revoke', {
     method: 'POST',
     body: { all: true },
   })
-  assert.equal(cuaRevoke.status, 200)
-  assert.deepEqual(revokedIds, ['app-zotero'])
+  assert.equal(cuaRevoke.status, 404)
+  assert.deepEqual(revokedIds, [])
 
-  // 5. Screen Ink host is not blocked by legacy safeMode
+  // 5. Screen Ink host derives enabled from desktopCapabilities and is not blocked by legacy safeMode
   assert.equal(ctx.registeredTools.has('screen_ink_annotate'), true)
   assert.equal(ctx.registeredTools.has('screen_ink_clear'), true)
   assert.equal(screenInk.controller.getState().enabled, true)
