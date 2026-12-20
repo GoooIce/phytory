@@ -9,7 +9,6 @@ import {
   countEvidenceNodes,
   exportCanvasWithSensitivePathGuard,
   resolveCanvasBackupLabel,
-  type CanvasExportConfirmOptions,
 } from '../../lib/settings-slices/canvas-backup-slice.ts';
 
 export function CanvasBackupSettingsSection({
@@ -21,7 +20,6 @@ export function CanvasBackupSettingsSection({
   locale = 'zh',
   focused,
   onNotify,
-  onRequestConfirm,
   env,
 }: {
   source: string | null;
@@ -32,19 +30,17 @@ export function CanvasBackupSettingsSection({
   locale?: WorkbenchLocale;
   focused: boolean;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
-  onRequestConfirm?: (options: CanvasExportConfirmOptions) => Promise<boolean>;
   env?: HostEnvironmentPort;
 }) {
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const evidence = countEvidenceNodes(nodes);
   const backupContext = { source, projectId, projectName, nodes, edges };
-  const handleGuardedExport = (format: 'json' | 'html') => {
+  const handleExport = (format: 'json' | 'html') => {
     void exportCanvasWithSensitivePathGuard({
       format,
       context: backupContext,
       locale,
       env,
-      requestConfirm: onRequestConfirm,
     }).then((res) => {
       setShareStatus(res.statusMessage);
       onNotify(res.toast.kind, res.toast.message);
@@ -65,7 +61,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => handleGuardedExport('json')}
+          onClick={() => handleExport('json')}
           data-export-snapshot=""
         >
           <Icon name="file" />导出画布 JSON
@@ -73,7 +69,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => handleGuardedExport('html')}
+          onClick={() => handleExport('html')}
           data-export-html=""
         >
           <Icon name="book" />导出画布 HTML

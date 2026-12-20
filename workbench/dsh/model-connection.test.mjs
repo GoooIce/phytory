@@ -366,6 +366,101 @@ test('ADR-0014 Model Connection: Layout A launcher, Magpie discovery/fallback/tu
   assert.equal(h3.credentialUnsets.length, 0)
 })
 
+test('DeepSeek sign-out signs out directly when idle and keeps inline boundary confirmation when account tasks are running (ADR-0043 #324)', async t => {
+  const flush = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  const setupAccountHarness = (hasRunningTasks) => {
+    let accountView = {
+      status: 'credential-stored',
+      attempt: null,
+    }
+    const calls = []
+    const { React, mount } = createTestReact()
+    const controller = createModelConnectionController({
+      getRemoteSettings: () => ({
+        getState: async () => ({ ok: true, value: { writable: true, value: {} } }),
+        mutate: async () => ({ ok: true, value: { writable: true, value: {} } }),
+      }),
+      getRemoteCredentials: () => ({}),
+      getRemoteLlm: () => ({}),
+      getRemoteAccount: () => ({
+        getState: async () => ({ ok: true, value: structuredClone(accountView) }),
+        getProfile: async () => ({ ok: true, value: { status: 'ready', value: { id: 'u1', name: 'Dr. Lin' } } }),
+        hasRunningAccountTasks: async () => {
+          calls.push({ op: 'hasRunningAccountTasks' })
+          return { ok: true, value: hasRunningTasks() }
+        },
+        signOut: async () => {
+          calls.push({ op: 'signOut' })
+          accountView = { status: 'signed-out', attempt: null }
+          return { ok: true, value: structuredClone(accountView) }
+        },
+      }),
+      getRemoteSession: () => null,
+      getModelCatalog: async () => ({ models: [] }),
+      getActiveLocale: () => 'zh-CN',
+      getColorScheme: () => 'light',
+      isDesktop: () => true,
+      openExternalWindow: () => null,
+      emitChanged: () => {},
+    })
+    void controller.refresh()
+    t.after(() => controller.dispose())
+    const components = createModelConnectionComponents({
+      React,
+      controller,
+      BrandMark: () => React.createElement('span', { 'data-phytory-mark': '' }),
+      tWorkbench: k => k,
+      env: { doc: { addEventListener() {}, removeEventListener() {} }, getColorScheme: () => 'light', openExternalWindow: () => null },
+    })
+    return { React, mount, controller, components, calls }
+  }
+
+  // 1. Idle state: clicking Sign out signs out immediately without confirmation prompt and closes modal
+  const idle = setupAccountHarness(() => false)
+  const idleView = idle.mount(() => idle.React.createElement(idle.components.PhytoryModelConnectionLauncher, { wide: true, t: k => k }))
+  await flush()
+  idle.controller.openModal({ tab: 'deepseek' })
+  await flush()
+  findOne(idleView.tree(), n => 'data-phytory-mc-ds-signout' in n.props).props.onClick()
+  await flush()
+  assert.equal(idle.calls.filter(c => c.op === 'hasRunningAccountTasks').length, 1)
+  assert.equal(idle.calls.filter(c => c.op === 'signOut').length, 1, 'idle sign-out must execute immediately')
+  assert.equal(findOne(idleView.tree(), n => 'data-phytory-mc-ds-signout-confirm' in n.props), null)
+  assert.equal(findOne(idleView.tree(), n => 'data-phytory-model-connection-dialog' in n.props), null, 'modal closes after idle sign-out')
+
+  // 2. Active running task: clicking Sign out shows inline boundary confirmation; cancel keeps signed in; proceed signs out
+  const running = setupAccountHarness(() => true)
+  const runningView = running.mount(() => running.React.createElement(running.components.PhytoryModelConnectionLauncher, { wide: true, t: k => k }))
+  await flush()
+  running.controller.openModal({ tab: 'deepseek' })
+  await flush()
+  findOne(runningView.tree(), n => 'data-phytory-mc-ds-signout' in n.props).props.onClick()
+  await flush()
+  assert.equal(running.calls.filter(c => c.op === 'signOut').length, 0, 'running sign-out must wait for boundary confirmation')
+  const prompt = findOne(runningView.tree(), n => 'data-phytory-mc-ds-signout-confirm' in n.props)
+  assert.ok(prompt, 'running sign-out must show inline boundary confirmation')
+  assert.match(textOf(prompt), /mcDsSignOutRunning/)
+
+  // Cancel keeps user signed in and dismisses confirmation
+  const cancelBtn = findOne(prompt, n => n.tag === 'button' && !('data-phytory-mc-ds-signout-proceed' in n.props))
+  cancelBtn.props.onClick()
+  await flush()
+  assert.equal(findOne(runningView.tree(), n => 'data-phytory-mc-ds-signout-confirm' in n.props), null)
+  assert.equal(running.calls.filter(c => c.op === 'signOut').length, 0)
+
+  // Retry and proceed signs out and closes modal
+  findOne(runningView.tree(), n => 'data-phytory-mc-ds-signout' in n.props).props.onClick()
+  await flush()
+  findOne(runningView.tree(), n => 'data-phytory-mc-ds-signout-proceed' in n.props).props.onClick()
+  await flush()
+  assert.equal(running.calls.filter(c => c.op === 'signOut').length, 1)
+  assert.equal(findOne(runningView.tree(), n => 'data-phytory-model-connection-dialog' in n.props), null)
+})
+
 test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56px rail, top-start when wide), crisp key icon, and 宿主高级设置 copy', async t => {
   const flush = async (rounds = 6) => {
     for (let i = 0; i < rounds; i += 1) {
@@ -458,22 +553,32 @@ test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56p
     doc: mockDoc,
     win: mockWin,
   })
+  const boundOpenSettingsCalls = []
+  let boundHostSettingsFn = null
   const { PhytoryModelConnectionLauncher } = createModelConnectionComponents({
     React,
     controller,
     BrandMark: () => React.createElement('span', { 'data-phytory-mark': '' }),
     FloatingPopover,
     tWorkbench: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
-    env: { doc: mockDoc, win: mockWin, getColorScheme: () => 'dark' },
+    env: {
+      doc: mockDoc,
+      win: mockWin,
+      getColorScheme: () => 'dark',
+      bindHostSettings: (fn) => { boundHostSettingsFn = fn },
+    },
   })
 
   // Collapsed 56px rail mode (wide=false)
   const view = mount(() => React.createElement(PhytoryModelConnectionLauncher, {
     wide: wideFlag,
-    openSettings() {},
+    openSettings(sectionId) { boundOpenSettingsCalls.push(sectionId) },
     t: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
   }))
   await flush()
+  assert.equal(typeof boundHostSettingsFn, 'function', 'launcher must bind dsh openSettings to host bridge')
+  boundHostSettingsFn('mcp')
+  assert.deepEqual(boundOpenSettingsCalls, ['mcp'])
 
   const railTrigger = findOne(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'connected')
   assert.ok(railTrigger)

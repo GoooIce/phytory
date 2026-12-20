@@ -687,13 +687,13 @@ test('WorkspaceConventionDialog renders cross-canvas shared scope header and edi
   assert.match(html, /data-workspace-convention-save=""/);
 });
 
-test('SettingsRoute renders reasoning effort controls and workspace-conventions card', async () => {
+test('SettingsRoute renders host settings handoff and workspace-conventions card', async () => {
   const harness = await harnessPromise;
   const { emptyWorkspacesHtml, populatedWorkspacesHtml } = harness.renderSettingsStates();
 
-  assert.match(emptyWorkspacesHtml, /data-settings-section="models"/);
-  assert.match(emptyWorkspacesHtml, /默认推理强度/);
-  assert.match(emptyWorkspacesHtml, /data-reasoning-effort-unsupported=""/);
+  assert.match(emptyWorkspacesHtml, /data-settings-section="host-settings"/);
+  assert.doesNotMatch(emptyWorkspacesHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(emptyWorkspacesHtml, /data-settings-section="keys"/);
   assert.match(emptyWorkspacesHtml, /data-settings-section="workspace-conventions"/);
   assert.match(emptyWorkspacesHtml, /data-settings-convention-empty=""/);
 

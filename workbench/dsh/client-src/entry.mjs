@@ -85,9 +85,6 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     const isDesktop = typeof runtime.isDesktop === 'function'
       ? runtime.isDesktop
       : () => Boolean(globalThis.phytoryDesktop || (loc && loc.protocol === 'phytory-app:'))
-    const hasDshDesktop = typeof runtime.hasDshDesktop === 'boolean'
-      ? runtime.hasDshDesktop
-      : ('dshDesktop' in globalThis)
 
     const setTimer = (fn, ms) => (typeof win?.setTimeout === 'function' ? win.setTimeout(fn, ms) : setTimeout(fn, ms))
     const clearTimer = (id) => (typeof win?.clearTimeout === 'function' ? win.clearTimeout(id) : clearTimeout(id))
@@ -418,7 +415,6 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       NativeWorkbenchPage,
       CanvasSidebar,
       WorkbenchWorkspaces,
-      PhytoryWelcomeNotice,
     } = shellComponents
 
     const {
@@ -437,6 +433,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
         requestAnimationFrameFn,
         getColorScheme,
         openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null,
+        bindHostSettings: (fn) => hostBridge.bindHostSettings(fn),
       },
     })
 
@@ -574,16 +571,6 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       const timer = setTimer(() => { try { rebrandUpstreamLocaleDicts(ctx.locale) } catch { /* ignore */ } }, 600)
       return () => { clearTimer(timer) }
     }, 'dsh-thoughtdag: rebrand upstream locale copy')
-
-    if (!hasDshDesktop) {
-      ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
-        name: 'settings.onboarding',
-        id: 'welcome-notice',
-        order: -100,
-        priority: -100,
-        locale: WB_NS,
-      }, PhytoryWelcomeNotice))
-    }
 
     ctx.effect(() => {
       if (remoteAccountSvc) modelConnection.startAccountStream()

@@ -157,11 +157,12 @@ export function createVoiceModelController(
   };
 
   const load = async (): Promise<void> => {
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (!capBridge) return;
     patchSnapshot({ loading: true, error: null });
     try {
-      const capBridge = env.getDesktopBridge()?.capabilities;
       const [capSnap, statusSnap] = await Promise.all([
-        capBridge ? capBridge.get().catch(() => null) : Promise.resolve(null),
+        capBridge.get().catch(() => null),
         hostClient.fetchStatus().catch(() => null),
         refreshPermissionStatus(),
       ]);
@@ -379,7 +380,7 @@ export function createVoiceModelController(
             });
           })
         : null;
-      if (loadOnStart) {
+      if (loadOnStart && capBridge) {
         void load();
       }
       return () => {

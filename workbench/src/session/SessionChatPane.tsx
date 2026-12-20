@@ -421,7 +421,6 @@ export function SessionChatPane({
     turnMountsByIndex,
     streamingMount,
     stageContextPreviewOpen: stageCtxPreviewOpen,
-    confirmNewWhileStreaming,
     titleSyncStatus,
     titleSyncError,
   } = turnSnap;
@@ -431,6 +430,7 @@ export function SessionChatPane({
   const [titleDraft, setTitleDraft] = useState('');
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
   const [hostAvailableSessions, setHostAvailableSessions] = useState<readonly VoiceBoundSessionOption[]>([]);
+  const hasDesktopCapabilities = Boolean(getDefaultHostEnvironmentPort().getDesktopBridge()?.capabilities);
   const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
   const screenInkSnap = useScreenInkSnapshot(screenInkStore);
@@ -708,36 +708,13 @@ export function SessionChatPane({
     }
   };
 
-  useEffect(() => {
-    if (!confirmNewWhileStreaming) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmNewWhileStreaming, sessionId]);
-
-  const executeResetNewSession = async () => {
-    sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false);
-    if (sending) {
-      await sessionTurnRegistry.cancelTurn(sessionId);
-    }
+  const handleNewSession = () => {
     if (!sessionId) {
       sessionTurnRegistry.resetNewSessionEntry();
     }
     setLocalValidationError(null);
     composer.resetTransientAfterSubmit();
     onSelectSession(null);
-  };
-
-  const handleNewSession = () => {
-    if (sending && !confirmNewWhileStreaming) {
-      sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, true);
-      return;
-    }
-    void executeResetNewSession();
   };
 
   const handleForkSession = async () => {
@@ -1113,15 +1090,12 @@ export function SessionChatPane({
         <div className="wb-session-chat-head-actions">
           <button
             type="button"
-            className={`wb-report-foot-btn${sending && confirmNewWhileStreaming ? ' is-danger' : ''}`}
+            className="wb-report-foot-btn"
             data-session-chat-new=""
-            data-session-chat-new-confirming={sending && confirmNewWhileStreaming ? 'true' : undefined}
             disabled={writeBlocked}
             onClick={handleNewSession}
           >
-            {sending && confirmNewWhileStreaming
-              ? (isEn ? 'Confirm stop & new' : '确认中断并新建')
-              : (isEn ? '+ New' : '+ 新会话')}
+            {isEn ? '+ New' : '+ 新会话'}
           </button>
           <button
             type="button"
@@ -1145,38 +1119,6 @@ export function SessionChatPane({
             <span>{isEn ? 'Reload session log' : '刷新会话记录'}</span>
           </button>
         </div>
-        {sending && confirmNewWhileStreaming ? (
-          <div
-            className="wb-session-stream-guard"
-            role="alertdialog"
-            aria-label={isEn ? 'Confirm interrupting active reply' : '边界确认：中断正在生成的回复'}
-            data-session-new-streaming-guard=""
-          >
-            <span className="wb-session-stream-guard-copy">
-              {isEn
-                ? 'A reply is still streaming. Interrupt it and start a new session?'
-                : '当前回复仍在流式生成，确认中断并开启新会话？'}
-            </span>
-            <div className="wb-session-stream-guard-actions">
-              <button
-                type="button"
-                className="wb-report-foot-btn is-danger"
-                data-session-new-streaming-confirm=""
-                onClick={() => { void executeResetNewSession(); }}
-              >
-                {isEn ? 'Confirm stop & new' : '确认中断并新建'}
-              </button>
-              <button
-                type="button"
-                className="wb-report-foot-btn"
-                data-session-new-streaming-cancel=""
-                onClick={() => sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false)}
-              >
-                {isEn ? 'Keep streaming' : '继续生成'}
-              </button>
-            </div>
-          </div>
-        ) : null}
       </header>
 
       {/* Linear message feed */}
@@ -1770,40 +1712,44 @@ export function SessionChatPane({
               >
                 @
               </button>
-              <button
-                type="button"
-                className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
-                data-session-trigger-voice=""
-                aria-pressed={voiceSnap.listening}
-                aria-label={voiceSnap.listening
-                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
-                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
-                title={voiceSnap.listening
-                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
-                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
-                disabled={writeBlocked}
-                onClick={() => { void handleToggleLiveVoice(); }}
-              >
-                <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
-              </button>
-              <button
-                type="button"
-                className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
-                data-session-trigger-screen-ink=""
-                aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
-                title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
-                disabled={writeBlocked}
-                onClick={() => {
-                  void screenInkStore.startCapture({
-                    source: 'session-composer',
-                    theme: workbenchTheme,
-                    locale,
-                    sessionId: effectiveSessionId,
-                  });
-                }}
-              >
-                <Icon name="pen" size={13} />
-              </button>
+              {hasDesktopCapabilities ? (
+                <>
+                  <button
+                    type="button"
+                    className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
+                    data-session-trigger-voice=""
+                    aria-pressed={voiceSnap.listening}
+                    aria-label={voiceSnap.listening
+                      ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                      : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                    title={voiceSnap.listening
+                      ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                      : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                    disabled={writeBlocked}
+                    onClick={() => { void handleToggleLiveVoice(); }}
+                  >
+                    <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
+                    data-session-trigger-screen-ink=""
+                    aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                    title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                    disabled={writeBlocked}
+                    onClick={() => {
+                      void screenInkStore.startCapture({
+                        source: 'session-composer',
+                        theme: workbenchTheme,
+                        locale,
+                        sessionId: effectiveSessionId,
+                      });
+                    }}
+                  >
+                    <Icon name="pen" size={13} />
+                  </button>
+                </>
+              ) : null}
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">
