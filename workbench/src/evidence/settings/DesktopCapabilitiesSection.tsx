@@ -103,7 +103,9 @@ export function DesktopCapabilitiesSection({
     effective.voiceListeningEnabled
     || effective.timelineMemoryEnabled
     || effective.cuaEnabled
-    || runningByAppId.size > 0;
+    || runningByAppId.size > 0
+    || cuaSnap.allowedApps.length > 0
+    || cuaSnap.pendingApprovals.length > 0;
 
   const handleRefreshCuaPermissions = async () => {
     const tasks: Array<Promise<unknown>> = [cuaStore.refresh()];
@@ -259,7 +261,7 @@ export function DesktopCapabilitiesSection({
           <span className="wb-settings-note">
             {isEn
               ? 'Local streaming captions with cancellable countdown; raw audio stays transient in memory and can never verbally approve Runtime Host Approvals.'
-              : '本地常开流式字幕与 1.2 s 可取消倒计时；原始音频仅内存瞬态不落盘，严禁语音口头放行运行时宿主审批。'}
+              : '本地常开流式字幕与 1.2 s 可取消倒计时；原始音频仅内存瞬态不落盘，严禁语音口头批准运行时宿主审批。'}
           </span>
         </span>
         <span className="wb-settings-switch-wrap">
@@ -287,7 +289,7 @@ export function DesktopCapabilitiesSection({
           <span className="wb-settings-note">
             {isEn
               ? 'Captures only your explicit application whitelist into an isolated private local directory (never written to workspace .phytory/), with 7-day / 2 GB FIFO quota.'
-              : '仅按显式应用白名单采集并存入独立于全部工作区的本机私有目录（零写入 .phytory/），默认 7 天 / 2 GB 滚动淘汰。'}
+              : '仅按显式应用白名单采集并存入独立于任何工作区的本机私有目录（零写入 .phytory/），默认 7 天 / 2 GB 滚动淘汰。'}
           </span>
         </span>
         <span className="wb-settings-switch-wrap">

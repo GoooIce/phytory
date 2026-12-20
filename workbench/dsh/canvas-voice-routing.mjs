@@ -212,6 +212,7 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
 }
 
 function buildCanvasVoiceTransportOptions(service, config = {}) {
+  const safeMode = Boolean(config?.safeMode);
   return {
     webServerKind: 'exact',
     webServerLabel: 'workbench canvas voice routing',
@@ -223,6 +224,11 @@ function buildCanvasVoiceTransportOptions(service, config = {}) {
         label: 'voice: canvas intent routing',
         webServerLabel: 'workbench canvas voice routing',
         async handle({ readBody, signal }) {
+          if (safeMode) {
+            failHostRoute(403, 'Canvas voice routing is disabled in Safe Mode', {
+              code: 'SAFE_MODE_DISABLED',
+            });
+          }
           const rawBody = await readBody();
           const payload = validateRouteRequestBody(rawBody);
           return service.routeUtterance(payload, { signal });

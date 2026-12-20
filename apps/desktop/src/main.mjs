@@ -358,6 +358,34 @@ export function startDesktopApp({
     floatingSubtitle.setSurface(classifyDesktopSurface(loadedUrl));
   }
 
+  async function pauseAllPerceptionAndControl(reason = 'pause-all-perception') {
+    screenInkOverlay.clear({ reason });
+    const [, , , , snapshot] = await Promise.all([
+      floatingSubtitle.emergencyHide(reason),
+      engine.fetchHost('/thoughtdag/api/voice/stop-all', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      }).catch(() => {}),
+      engine.fetchHost('/thoughtdag/api/cua/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      }).catch(() => {}),
+      engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      }).catch(() => {}),
+      applyCapabilitiesPatch({
+        voiceListeningEnabled: false,
+        timelineMemoryEnabled: false,
+        cuaEnabled: false,
+      }),
+    ]);
+    return snapshot;
+  }
+
   const menuShell = createDesktopMenuShellController({
     app,
     BrowserWindow,
@@ -381,20 +409,7 @@ export function startDesktopApp({
       skipQuitConfirmation = true;
     },
     getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
-    onPauseAllPerception: () => {
-      screenInkOverlay.clear({ reason: 'pause-all-perception' });
-      void floatingSubtitle.emergencyHide('pause-all-perception');
-      void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ reason: 'pause-all-perception' }),
-      }).catch(() => {});
-      return applyCapabilitiesPatch({
-        voiceListeningEnabled: false,
-        timelineMemoryEnabled: false,
-        cuaEnabled: false,
-      });
-    },
+    onPauseAllPerception: () => pauseAllPerceptionAndControl('pause-all-perception'),
   });
 
   app.on('second-instance', () => {
@@ -439,18 +454,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, async (event) => {
       assertTrustedAppSender(event);
-      screenInkOverlay.clear({ reason: 'pause-all-perception' });
-      await floatingSubtitle.emergencyHide('pause-all-perception');
-      void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ reason: 'pause-all-perception' }),
-      }).catch(() => {});
-      return applyCapabilitiesPatch({
-        voiceListeningEnabled: false,
-        timelineMemoryEnabled: false,
-        cuaEnabled: false,
-      });
+      return pauseAllPerceptionAndControl('pause-all-perception');
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS, (event) => {

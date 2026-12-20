@@ -145,4 +145,16 @@ test('ADR-0040 macOS entitlements declare audio-input and electron-builder exten
     WINDOWS_CORE_PE_CANDIDATES.length >= 1 && WINDOWS_CORE_PE_CANDIDATES.length < 10,
     'Windows SignPath core PE candidate list must stay strictly < 10',
   );
+  // Headroom check: even after Windows CUA native helper is added (projected 6/9), core PEs stay strictly < 10
+  assert.ok(
+    WINDOWS_CORE_PE_CANDIDATES.length + 1 < 10,
+    'Windows SignPath core PE budget must retain headroom for dsh-cua-windows helper (< 10)',
+  );
+
+  // Verify THIRD_PARTY_NOTICES.md covers sherpa-onnx (Apache-2.0), dsh-cua (MIT), and on-demand SenseVoice-Small int8 / Silero VAD
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.match(notices, /sherpa-onnx-node[\s\S]*Apache-2\.0/);
+  assert.match(notices, /@deepseek-ai\/dsh-cua[\s\S]*MIT/);
+  assert.match(notices, /SenseVoice-Small int8/);
+  assert.match(notices, /Silero VAD[\s\S]*MIT/);
 });
