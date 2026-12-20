@@ -666,12 +666,12 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
       return renderTsxToStaticMarkup(React.createElement(SettingsRoute, { env }));
     });
 
-    assert.match(html, /data-settings-section="models"/);
-    assert.match(html, /data-model-option="magpie::gpt-5"/);
-    assert.match(html, /data-reasoning-effort-select=""/);
+    assert.doesNotMatch(html, /data-settings-section="models"/);
+    assert.doesNotMatch(html, /data-settings-section="keys"/);
+    assert.doesNotMatch(html, /data-settings-refresh-models=""/);
+    assert.doesNotMatch(html, /data-credential-vault-status=""/);
+    assert.match(html, /data-settings-section="host-settings"/);
     assert.match(html, /data-settings-open-model-connection=""/);
-    assert.match(html, /http:\/\/127\.0\.0\.1:3425（1 个模型）/);
-    assert.match(html, /已登录 · researcher@example\.org/);
     assert.match(html, /Demo Lab Workspace/);
     assert.doesNotMatch(html, /data-settings-section="roles"/);
     assert.doesNotMatch(html, /data-settings-section="tutorial"/);

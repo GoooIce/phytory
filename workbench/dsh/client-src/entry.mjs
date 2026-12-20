@@ -437,6 +437,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
         requestAnimationFrameFn,
         getColorScheme,
         openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null,
+        bindHostSettings: (fn) => hostBridge.bindHostSettings(fn),
       },
     })
 

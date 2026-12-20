@@ -164,13 +164,14 @@ export function createTimelineMemoryController(
   };
 
   const refresh = async (): Promise<void> => {
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (!capBridge) return;
     patchSnapshot({ loading: true, error: null });
     try {
-      const capBridge = env.getDesktopBridge()?.capabilities;
       const [statusRes, appsRes, capRes] = await Promise.allSettled([
         fetchJson<TimelineMemoryStatusSnapshot>('/status', { method: 'GET' }),
         fetchJson<{ apps?: TimelineSelectableApp[] }>('/apps', { method: 'GET' }),
-        capBridge ? capBridge.get() : Promise.resolve(null),
+        capBridge.get(),
       ]);
       if (!mounted) return;
 
@@ -347,7 +348,7 @@ export function createTimelineMemoryController(
           });
         })
       : null;
-    if (loadOnStart) {
+    if (loadOnStart && capBridge) {
       void refresh();
     }
     return () => {

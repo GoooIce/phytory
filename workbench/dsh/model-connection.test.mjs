@@ -458,22 +458,32 @@ test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56p
     doc: mockDoc,
     win: mockWin,
   })
+  const boundOpenSettingsCalls = []
+  let boundHostSettingsFn = null
   const { PhytoryModelConnectionLauncher } = createModelConnectionComponents({
     React,
     controller,
     BrandMark: () => React.createElement('span', { 'data-phytory-mark': '' }),
     FloatingPopover,
     tWorkbench: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
-    env: { doc: mockDoc, win: mockWin, getColorScheme: () => 'dark' },
+    env: {
+      doc: mockDoc,
+      win: mockWin,
+      getColorScheme: () => 'dark',
+      bindHostSettings: (fn) => { boundHostSettingsFn = fn },
+    },
   })
 
   // Collapsed 56px rail mode (wide=false)
   const view = mount(() => React.createElement(PhytoryModelConnectionLauncher, {
     wide: wideFlag,
-    openSettings() {},
+    openSettings(sectionId) { boundOpenSettingsCalls.push(sectionId) },
     t: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
   }))
   await flush()
+  assert.equal(typeof boundHostSettingsFn, 'function', 'launcher must bind dsh openSettings to host bridge')
+  boundHostSettingsFn('mcp')
+  assert.deepEqual(boundOpenSettingsCalls, ['mcp'])
 
   const railTrigger = findOne(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'connected')
   assert.ok(railTrigger)
