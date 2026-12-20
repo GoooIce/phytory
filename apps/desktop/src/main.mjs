@@ -9,17 +9,29 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_APP_DISPLAY_NAME_ZH,
   DESKTOP_APP_NAME,
   DESKTOP_APP_ORIGIN,
   DESKTOP_BUNDLE_ID,
+  DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_SHELL_ORIGIN,
+  isValidDesktopPermissionSettingsTarget,
+  normalizeDesktopCapabilitiesPrefs,
+  resolveEffectiveDesktopCapabilities,
+  sanitizeDesktopCapabilitiesPatch,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  isPermissionGuideTarget,
+  normalizePermissionSettingsOpenRequest,
+} from '../../../packages/workbench-protocols/src/permission-guide-contract.mjs';
 import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
+import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
+import { createFloatingSubtitleController } from './floating-subtitle-controller.mjs';
 import { DESKTOP_RELEASES_URL } from './menu.mjs';
 import {
   classifyDesktopSurface,
@@ -27,7 +39,9 @@ import {
   extractCanonicalOrigin,
   isRecoveryShellUrl,
 } from './menu-shell-controller.mjs';
+import { createPermissionGuideController } from './permission-guide-controller.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
+import { createScreenInkOverlayController } from './screen-ink-overlay-controller.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
 import { registerWorkspaceOpenIpcHandler } from './workspace-open-ipc.mjs';
@@ -80,11 +94,57 @@ export function isAllowedAppOriginSender(event, mainWindow) {
   return getMainWindowSenderOrigin(event, mainWindow) === DESKTOP_APP_ORIGIN;
 }
 
+/**
+ * 4-factor fail-closed Electron media permission whitelist (ADR-0040 §1):
+ *   1. Request comes from `mainWindow.webContents` main frame (`isMainFrame !== false`)
+ *   2. Canonical origin of both mainFrame and requestingUrl/securityOrigin === `phytory-app://app`
+ *   3. Permission === `'media'` and `details.mediaTypes` is non-empty and strictly `['audio']` only (video always denied)
+ *   4. Live Voice Listening is explicitly enabled and `safeMode` is inactive
+ */
+export function isAllowedDesktopMediaPermissionRequest({
+  webContents,
+  permission,
+  details = {},
+  mainWindow,
+  voiceListeningEnabled = false,
+  safeMode = false,
+} = {}) {
+  if (safeMode || voiceListeningEnabled !== true) return false;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!webContents || webContents !== mainWindow.webContents) return false;
+  if (details?.isMainFrame === false) return false;
+  if (extractCanonicalOrigin(mainWindow.webContents.mainFrame?.url) !== DESKTOP_APP_ORIGIN) return false;
+  if (typeof details?.requestingUrl === 'string' && details.requestingUrl.length > 0) {
+    if (extractCanonicalOrigin(details.requestingUrl) !== DESKTOP_APP_ORIGIN) return false;
+  }
+  if (typeof details?.securityOrigin === 'string' && details.securityOrigin.length > 0) {
+    if (extractCanonicalOrigin(details.securityOrigin) !== DESKTOP_APP_ORIGIN) return false;
+  }
+  if (permission !== 'media') return false;
+  const mediaTypes = details?.mediaTypes;
+  if (!Array.isArray(mediaTypes) || mediaTypes.length === 0) return false;
+  return mediaTypes.every((mediaType) => mediaType === 'audio');
+}
+
+const SYSTEM_PERMISSION_SETTINGS_URLS = Object.freeze({
+  darwin: Object.freeze({
+    microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+    screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+    accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  }),
+  win32: Object.freeze({
+    microphone: 'ms-settings:privacy-microphone',
+    screen: 'ms-settings:privacy-graphicscaptureprogrammatic',
+    accessibility: 'ms-settings:easeofaccess',
+  }),
+});
+
 export function startDesktopApp({
   electron = require('electron'),
   argv = process.argv,
   env = process.env,
   platform = process.platform,
+  execPath = process.execPath,
   resourcesPath = process.resourcesPath,
   isPackaged,
   repoRoot = REPO_ROOT,
@@ -92,6 +152,7 @@ export function startDesktopApp({
   createHostSupervisor,
   hostSupervisorFactory,
   createCredentialVault,
+  findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
   const {
@@ -106,6 +167,7 @@ export function startDesktopApp({
     screen,
     session,
     shell,
+    systemPreferences,
     Tray,
     nativeImage,
   } = electron;
@@ -130,6 +192,8 @@ export function startDesktopApp({
   let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
+  let currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
+  let capabilitiesSaveChain = Promise.resolve();
 
   const engine = createDesktopEngineSession({
     argv,
@@ -152,13 +216,260 @@ export function startDesktopApp({
 
   const { dirs } = engine;
 
+  function buildCapabilitiesSnapshot() {
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+      safeMode: engine.safeMode,
+    });
+    const booted = engine.getBootedCapabilities();
+    const restartRequired =
+      effective.cuaEnabled !== booted.cuaEnabled
+      || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
+    return Object.freeze({
+      prefs: currentCapabilitiesPrefs,
+      effective,
+      safeMode: Boolean(engine.safeMode),
+      blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
+      restartRequired,
+    });
+  }
+
+  function broadcastCapabilitiesSnapshot(snapshot) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_ON_CHANGE, snapshot);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
+  let floatingSubtitle = null;
+  let liveVoiceListeningActive = false;
+
+  function syncMenuCapabilitiesWithLiveVoice(snapshot = buildCapabilitiesSnapshot()) {
+    const activeVoice = Boolean(
+      !snapshot.safeMode
+      && snapshot.effective?.voiceListeningEnabled
+      && liveVoiceListeningActive,
+    );
+    menuShell?.syncCapabilitiesState({
+      ...snapshot,
+      voiceListeningActive: activeVoice,
+    });
+  }
+
+  function broadcastSubtitleBarEvent(eventPayload) {
+    if (eventPayload?.type === 'action' && eventPayload?.action?.kind === 'mute-voice') {
+      liveVoiceListeningActive = false;
+      syncMenuCapabilitiesWithLiveVoice();
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT, eventPayload);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
+  function broadcastScreenInkEvent(eventPayload) {
+    if (eventPayload?.type === 'state-changed') {
+      void floatingSubtitle?.setScreenInkCapturing?.(eventPayload.mode === 'capture');
+    } else if (
+      eventPayload?.type === 'snapshot-captured'
+      || eventPayload?.type === 'cancelled'
+      || eventPayload?.type === 'snapshot-blocked'
+    ) {
+      void floatingSubtitle?.setScreenInkCapturing?.(false);
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_ON_EVENT, eventPayload);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
+  const permissionGuide = createPermissionGuideController({
+    electron,
+    platform,
+    execPath,
+    resolveIconPath: () => resolveDesktopIconPath({ preferIco: false, resourcesPath }),
+    readPermissionStatus: (target) => (
+      target === 'accessibility' ? readAccessibilityStatus() : readMediaAccessStatus(target)
+    ),
+    ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
+    onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
+  });
+
+  const screenInkOverlay = createScreenInkOverlayController({
+    electron,
+    platform,
+    onMainEvent: broadcastScreenInkEvent,
+  });
+
+  floatingSubtitle = createFloatingSubtitleController({
+    electron,
+    platform,
+    onMainEvent: broadcastSubtitleBarEvent,
+    onStartScreenInk: (opts) => {
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+      return engine.safeMode || !effective.experimentalDesktopCapabilitiesEnabled
+        ? false
+        : screenInkOverlay.startCapture(opts);
+    },
+    onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
+  });
+
+  engine.onScreenInkCommand((command) => {
+    if (engine.safeMode && command?.action !== 'clear') return;
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+    if (!effective.experimentalDesktopCapabilitiesEnabled && command?.action !== 'clear') return;
+    void screenInkOverlay.dispatch(command).catch(() => {});
+  });
+
+  async function refreshCapabilitiesPrefsFromDisk() {
+    const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+    currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+    const snapshot = buildCapabilitiesSnapshot();
+    screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
+      safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+    });
+    floatingSubtitle.syncCapabilities(snapshot);
+    return snapshot;
+  }
+
+  async function syncScreenInkHostConfig(snapshot) {
+    if (!engine.getHostSession()) return;
+    try {
+      await engine.fetchHost('/thoughtdag/api/screen-ink/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          experimentalDesktopCapabilitiesEnabled: snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+        }),
+      });
+    } catch {
+      /* best-effort hot sync; persisted prefs also apply on next host boot */
+    }
+  }
+
+  async function syncTimelineMemoryHostConfig(snapshot) {
+    if (!engine.getHostSession()) return;
+    try {
+      await engine.fetchHost('/thoughtdag/api/timeline-memory/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          enabled: snapshot.effective.timelineMemoryEnabled,
+          paused: !snapshot.effective.timelineMemoryEnabled,
+          timelineAppWhitelist: [...snapshot.prefs.timelineAppWhitelist],
+          timelineRetentionDays: snapshot.prefs.timelineRetentionDays,
+          timelineMaxBytes: snapshot.prefs.timelineMaxBytes,
+        }),
+      });
+    } catch {
+      /* best-effort hot sync; persisted prefs also apply on next host boot */
+    }
+  }
+
+  async function applyCapabilitiesPatch(rawPatch) {
+    const sanitized = sanitizeDesktopCapabilitiesPatch(rawPatch);
+    const task = capabilitiesSaveChain.then(async () => {
+      if (Object.keys(sanitized).length > 0) {
+        await saveDesktopPrefs(dirs.desktopPrefsFile, sanitized);
+        const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+        currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+      }
+      const snapshot = buildCapabilitiesSnapshot();
+      screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
+        safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+      });
+      if (!snapshot.effective.experimentalDesktopCapabilitiesEnabled) {
+        screenInkOverlay.clear({ reason: 'experimental-disabled' });
+      }
+      if (!snapshot.effective.voiceListeningEnabled || snapshot.safeMode) {
+        liveVoiceListeningActive = false;
+      }
+      floatingSubtitle.syncCapabilities(snapshot);
+      await Promise.all([
+        syncTimelineMemoryHostConfig(snapshot),
+        syncScreenInkHostConfig(snapshot),
+      ]);
+      syncMenuCapabilitiesWithLiveVoice(snapshot);
+      broadcastCapabilitiesSnapshot(snapshot);
+      return snapshot;
+    });
+    capabilitiesSaveChain = task.then(() => {}, () => {});
+    return task;
+  }
+
+  function readMediaAccessStatus(mediaType) {
+    if (typeof systemPreferences?.getMediaAccessStatus !== 'function') {
+      return 'unsupported';
+    }
+    try {
+      const status = systemPreferences.getMediaAccessStatus(mediaType);
+      return typeof status === 'string' && status ? status : 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  function readAccessibilityStatus() {
+    if (platform !== 'darwin') {
+      return 'unsupported';
+    }
+    if (typeof systemPreferences?.isTrustedAccessibilityClient !== 'function') {
+      return 'unsupported';
+    }
+    try {
+      return systemPreferences.isTrustedAccessibilityClient(false) ? 'granted' : 'denied';
+    } catch {
+      return 'unknown';
+    }
+  }
+
   async function loadMainWindowUrl(url) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (classifyDesktopSurface(url) === 'shell') {
       menuShell.updateSurfaceFromUrl(url);
+      floatingSubtitle.setSurface('shell');
     }
     await mainWindow.loadURL(url);
-    menuShell.updateSurfaceFromUrl(mainWindow.webContents.mainFrame?.url || url);
+    const loadedUrl = mainWindow.webContents.mainFrame?.url || url;
+    menuShell.updateSurfaceFromUrl(loadedUrl);
+    floatingSubtitle.setSurface(classifyDesktopSurface(loadedUrl));
+  }
+
+  async function pauseAllPerceptionAndControl(reason = 'pause-all-perception') {
+    liveVoiceListeningActive = false;
+    screenInkOverlay.clear({ reason });
+    const [, , , , snapshot] = await Promise.all([
+      floatingSubtitle.emergencyHide(reason),
+      engine.fetchHost('/thoughtdag/api/voice/stop-all', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      }).catch(() => {}),
+      engine.fetchHost('/thoughtdag/api/cua/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ all: true }),
+      }).catch(() => {}),
+      engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      }).catch(() => {}),
+      applyCapabilitiesPatch({
+        voiceListeningEnabled: false,
+        timelineMemoryEnabled: false,
+        cuaEnabled: false,
+      }),
+    ]);
+    return snapshot;
   }
 
   const menuShell = createDesktopMenuShellController({
@@ -183,6 +494,8 @@ export function startDesktopApp({
     onSkipQuitConfirmation: () => {
       skipQuitConfirmation = true;
     },
+    getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
+    onPauseAllPerception: () => pauseAllPerceptionAndControl('pause-all-perception'),
   });
 
   app.on('second-instance', () => {
@@ -203,6 +516,11 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, async (event, rawState) => {
       assertTrustedAppSender(event);
+      if (rawState?.locale === 'zh' || rawState?.locale === 'en') {
+        screenInkOverlay.syncPresentation({ locale: rawState.locale });
+        floatingSubtitle.syncPresentation({ locale: rawState.locale });
+        permissionGuide.syncPresentation({ locale: rawState.locale });
+      }
       return menuShell.syncMenuState(rawState);
     });
 
@@ -210,6 +528,83 @@ export function startDesktopApp({
       assertTrustedAppSender(event);
       return menuShell.runFallbackEditAction(action);
     });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, async (event) => {
+      assertTrustedAppSender(event);
+      return refreshCapabilitiesPrefsFromDisk();
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, async (event, rawPatch) => {
+      assertTrustedAppSender(event);
+      return applyCapabilitiesPatch(rawPatch);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, async (event) => {
+      assertTrustedAppSender(event);
+      return pauseAllPerceptionAndControl('pause-all-perception');
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS, (event) => {
+      assertTrustedAppSender(event);
+      return Object.freeze({
+        microphone: readMediaAccessStatus('microphone'),
+        screen: readMediaAccessStatus('screen'),
+        accessibility: readAccessibilityStatus(),
+      });
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, rawTarget, rawOptions) => {
+      assertTrustedAppSender(event);
+      const request = normalizePermissionSettingsOpenRequest(rawTarget, rawOptions);
+      if (!request || !isValidDesktopPermissionSettingsTarget(request.target)) return false;
+      const platformUrls = SYSTEM_PERMISSION_SETTINGS_URLS[platform];
+      const settingsUrl = platformUrls?.[request.target];
+      if (!settingsUrl) return false;
+      await shell.openExternal(settingsUrl);
+      if (
+        platform === 'darwin'
+        && request.showDragGuide
+        && isPermissionGuideTarget(request.target)
+      ) {
+        void permissionGuide.showForTarget(request.target, {
+          ...(request.locale ? { locale: request.locale } : {}),
+          ...(request.theme ? { theme: request.theme } : {}),
+        }).catch(() => {});
+      }
+      return true;
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, async (event, payload) => {
+      assertTrustedAppSender(event);
+      const visible = await floatingSubtitle.syncState(payload);
+      const nextLive = Boolean(floatingSubtitle.getState()?.listening);
+      if (nextLive !== liveVoiceListeningActive) {
+        liveVoiceListeningActive = nextLive;
+        syncMenuCapabilitiesWithLiveVoice();
+      }
+      return visible;
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, async (event, payload) => {
+      assertTrustedAppSender(event);
+      const isAlwaysAllowedAction = payload?.action === 'clear' || payload?.action === 'sync-presentation';
+      if (engine.safeMode && !isAlwaysAllowedAction) {
+        return false;
+      }
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+      if (!effective.experimentalDesktopCapabilitiesEnabled && !isAlwaysAllowedAction) {
+        return false;
+      }
+      if (payload?.action === 'sync-presentation') {
+        floatingSubtitle.syncPresentation(payload);
+        permissionGuide.syncPresentation(payload);
+      }
+      return screenInkOverlay.dispatch(payload);
+    });
+
+    screenInkOverlay.registerIpcHandlers();
+    floatingSubtitle.registerIpcHandlers();
+    permissionGuide.registerIpcHandlers();
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -354,6 +749,7 @@ export function startDesktopApp({
     });
 
     menuShell.attachWebContentsListeners(win);
+    floatingSubtitle.attachMainWindow(win);
 
     mainWindow = win;
     await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
@@ -382,6 +778,9 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    permissionGuide.dispose();
+    floatingSubtitle.dispose();
+    screenInkOverlay.dispose();
     await engine.stop();
     skipQuitConfirmation = true;
     app.quit();
@@ -395,10 +794,41 @@ export function startDesktopApp({
   });
 
   void app.whenReady().then(async () => {
-    session.defaultSession.setPermissionRequestHandler((_wc, _perm, callback) => {
-      // Deny microphone, camera, notifications, etc. inside desktop shell
-      callback(false);
+    await refreshCapabilitiesPrefsFromDisk().catch(() => {});
+
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+        safeMode: engine.safeMode,
+      });
+      const allowed = isAllowedDesktopMediaPermissionRequest({
+        webContents,
+        permission,
+        details,
+        mainWindow,
+        voiceListeningEnabled: effective.voiceListeningEnabled,
+        safeMode: engine.safeMode,
+      });
+      callback(allowed);
     });
+    if (typeof session.defaultSession.setPermissionCheckHandler === 'function') {
+      session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
+          safeMode: engine.safeMode,
+        });
+        return isAllowedDesktopMediaPermissionRequest({
+          webContents,
+          permission,
+          details: {
+            ...(details && typeof details === 'object' ? details : {}),
+            ...(requestingOrigin ? { securityOrigin: requestingOrigin } : {}),
+            ...(details?.mediaType ? { mediaTypes: [details.mediaType] } : {}),
+          },
+          mainWindow,
+          voiceListeningEnabled: effective.voiceListeningEnabled,
+          safeMode: engine.safeMode,
+        });
+      });
+    }
 
     // Inject main-owned host authentication cookie on loopback WebSocket connections
     session.defaultSession.webRequest.onBeforeSendHeaders(
@@ -445,6 +875,7 @@ export function startDesktopApp({
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
     await menuShell.initializeShellControls();
+    menuShell.syncCapabilitiesState(buildCapabilitiesSnapshot());
 
     if (
       platform === 'darwin' &&

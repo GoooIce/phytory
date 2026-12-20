@@ -4,6 +4,7 @@ import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { PhytoryInitConfirmDialog } from './canvas/PhytoryInitConfirmDialog.tsx';
 import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
+import { PerceptionControlPopover } from './components/PerceptionControlPopover.tsx';
 import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
 import { SessionModeRoute } from './session/SessionModeRoute.tsx';
@@ -17,6 +18,11 @@ import {
   navigateToUnifiedActivity,
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
+import { cuaActivityStore, useCuaWorkbenchSync } from './lib/cua-activity-slice.ts';
+import { floatingSubtitleBridge } from './lib/floating-subtitle-bridge.ts';
+import { liveVoiceController } from './lib/live-voice-controller.ts';
+import { screenInkStore } from './lib/screen-ink-store.ts';
+import { sessionLabel } from './lib/session-label.ts';
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {
@@ -104,7 +110,11 @@ const LABELS = {
   },
 } as const;
 
-export function WorkbenchApp() {
+export function WorkbenchApp({
+  initialActivityMenuOpen = false,
+}: {
+  initialActivityMenuOpen?: boolean;
+} = {}) {
   const ready = useWorkbench((state) => state.ready);
   const error = useWorkbench((state) => state.error);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
@@ -135,6 +145,7 @@ export function WorkbenchApp() {
   const mainRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
   const fullscreenState = useStageFullscreen();
   const isStageFullscreen = isStageFullscreenActiveForContext(fullscreenState, {
     route,
@@ -168,12 +179,22 @@ export function WorkbenchApp() {
   );
 
   const agentActivity = useUnifiedAgentActivity(locale);
-  const [activityMenuOpen, setActivityMenuOpen] = useState(false);
+  const watchedCuaSessionIds = useMemo(() => {
+    const ids: string[] = [];
+    if (sessionModeSessionId) ids.push(sessionModeSessionId);
+    for (const item of agentActivity.items) {
+      if (item.sessionId) ids.push(item.sessionId);
+    }
+    return ids;
+  }, [sessionModeSessionId, agentActivity.items]);
+  useCuaWorkbenchSync(watchedCuaSessionIds);
+  const hasExpandableActivityMenu = agentActivity.totalCount > 1 || agentActivity.cuaItems.length > 0;
+  const [activityMenuOpen, setActivityMenuOpen] = useState(initialActivityMenuOpen);
   useEffect(() => {
-    if (agentActivity.totalCount <= 1 && activityMenuOpen) {
+    if (!hasExpandableActivityMenu && activityMenuOpen) {
       setActivityMenuOpen(false);
     }
-  }, [agentActivity.totalCount, activityMenuOpen]);
+  }, [hasExpandableActivityMenu, activityMenuOpen]);
 
   const recoverCanvas = async (create: boolean) => {
     const recovered = create ? await createCanvas() !== null : await retryWorkbenchProject();
@@ -258,6 +279,14 @@ export function WorkbenchApp() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  useEffect(() => screenInkStore.startDesktopBridgeSubscription(), []);
+  useEffect(() => floatingSubtitleBridge.start(), []);
+  useEffect(() => liveVoiceController.start(), []);
+
+  useEffect(() => {
+    void screenInkStore.syncPresentation({ theme, locale });
+  }, [theme, locale]);
 
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
   const currentTitle = source === 'project'
@@ -403,7 +432,7 @@ export function WorkbenchApp() {
                     <span className="wb-agent-activity-dot" aria-hidden="true" />
                     <span className="wb-agent-activity-label">{activityLabel}</span>
                   </button>
-                  {agentActivity.totalCount > 1 ? (
+                  {hasExpandableActivityMenu ? (
                     <button
                       type="button"
                       className="wb-toolbar-btn"
@@ -416,13 +445,63 @@ export function WorkbenchApp() {
                       ▾
                     </button>
                   ) : null}
-                  {activityMenuOpen && agentActivity.totalCount > 1 ? (
+                  {activityMenuOpen && hasExpandableActivityMenu ? (
                     <div
                       className="wb-session-chat-menu"
                       role="menu"
                       data-agent-activity-menu=""
                       aria-label={locale === 'zh' ? '进行中的 Agent 活动' : 'Active agent turns'}
                     >
+                      {agentActivity.cuaItems.length > 0 ? (
+                        <>
+                          <div className="wb-session-chat-kicker" role="presentation">
+                            {locale === 'zh' ? '受控桌面操控' : 'Controlled CUA'}
+                          </div>
+                          {agentActivity.cuaItems.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="menuitem"
+                              className="wb-session-chat-menu-item"
+                              data-agent-activity-item={item.id}
+                              data-agent-activity-kind="cua"
+                              data-agent-activity-status={item.status}
+                              onClick={() => {
+                                setActivityMenuOpen(false);
+                                void navigateToUnifiedActivity(item);
+                              }}
+                            >
+                              <span>
+                                {item.status === 'attention'
+                                  ? (locale === 'zh' ? '待审批 · ' : 'Approval · ')
+                                  : (locale === 'zh' ? '操控中 · ' : 'Active · ')}
+                                {item.appName}
+                              </span>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="wb-session-chat-menu-item wb-agent-activity-revoke-btn"
+                            data-agent-activity-revoke-all-cua=""
+                            onClick={() => {
+                              setActivityMenuOpen(false);
+                              void cuaActivityStore.revokeAllApps().then((res) => {
+                                useWorkbench.getState().notify(
+                                  res.ok ? 'info' : 'error',
+                                  locale === 'en'
+                                    ? (res.ok ? 'Revoked all Controlled CUA application grants.' : 'Failed to revoke some CUA grants.')
+                                    : (res.ok ? '已撤销全部受控桌面操控应用授权。' : '部分受控桌面操控应用授权撤销失败。'),
+                                );
+                              });
+                            }}
+                          >
+                            <span>
+                              {locale === 'zh' ? '一键撤销全部应用授权' : 'Revoke all app grants'}
+                            </span>
+                          </button>
+                        </>
+                      ) : null}
                       {agentActivity.sessionItems.length > 0 ? (
                         <>
                           <div className="wb-session-chat-kicker" role="presentation">
@@ -488,6 +567,18 @@ export function WorkbenchApp() {
                 </div>
               );
             })() : null}
+            <PerceptionControlPopover
+              locale={locale}
+              route={route}
+              readOnly={readOnly}
+              bindingTargetLabel={
+                route === 'session'
+                  ? (sessionModeSessionId
+                    ? sessionLabel({ id: sessionModeSessionId })
+                    : (locale === 'zh' ? '当前会话' : 'Active session'))
+                  : currentTitle
+              }
+            />
             <ThemeSwitcherPopover
               theme={theme}
               locale={locale}

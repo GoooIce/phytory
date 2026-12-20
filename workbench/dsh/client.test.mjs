@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   WORKBENCH_PANEL_ID,
+  classifyCuaPendingInteraction,
   createHostBridge,
   foldLiveCanvasAnswers,
   inferSkillSource,
@@ -1459,4 +1460,188 @@ test('entry.mjs non-blocking dual-contract for split uiSession.sessionStatus & r
   observer.release()
   assert.equal(unsubCount2, 1)
   for (const cleanup of cleanups.reverse()) cleanup?.()
+})
+
+test('host-bridge recognizes cua-app-access question-form (waterfall & rpc) and standard CUA approvals, streams sessionApps, revokes grants, and never unlocks blockSystemInput (#311)', async () => {
+  const cuaQuestionInteraction = {
+    key: 'question:sess-cua:call-cua-1',
+    kind: 'question',
+    sessionId: 'sess-cua',
+    toolName: null,
+    callId: 'call-cua-1',
+    reason: null,
+    questions: [
+      {
+        id: 'cua-app-access',
+        question: 'Allow computer use to control Zotero?',
+        options: [{ label: 'Allow for this session' }, { label: 'Deny' }],
+        intent: {
+          kind: 'approval',
+          approve: 'Allow for this session',
+          reject: 'Deny',
+          subject: { name: 'Zotero' },
+        },
+      },
+    ],
+    snapshot: () => ({ closed: false, state: 'open', channel: 'rpc' }),
+    subscribe: () => () => {},
+    async answer() {},
+  }
+  const classifiedQuestion = classifyCuaPendingInteraction(cuaQuestionInteraction)
+  assert.deepEqual(classifiedQuestion, {
+    approvalType: 'cua-app-access',
+    appName: 'Zotero',
+    toolName: 'cua-app-access',
+  })
+
+  const classifiedStd = classifyCuaPendingInteraction({
+    kind: 'approval',
+    toolName: 'cua_run_code',
+    reason: 'Run click on Zotero',
+    answerable: true,
+  })
+  assert.deepEqual(classifiedStd, {
+    approvalType: 'cua-approval',
+    appName: null,
+    toolName: 'cua_run_code',
+  })
+
+  // Live bridge test with sessionStatus + remote.cuaAccess stream + revoke/revokeAll
+  const statusMap = new Map([
+    ['sess-cua', { pendingInteraction: cuaQuestionInteraction }],
+  ])
+  const statusListeners = new Set()
+  const revoked = []
+  let allowedApps = [
+    { id: 'app-zotero', name: 'Zotero', executablePath: '/Applications/Zotero.app' },
+    { id: 'app-excel', name: 'Excel', executablePath: '/Applications/Microsoft Excel.app' },
+  ]
+  const remoteCuaAccess = {
+    systemInputConfiguration: async () => ({ ok: true, value: { blocked: false, writable: true } }),
+    setSystemInputBlocked: async () => { throw new Error('must never be exposed or invoked') },
+    applications: async () => ({
+      ok: true,
+      value: {
+        allowedApps: [...allowedApps],
+        blockedApps: [],
+        persistentAvailable: true,
+      },
+    }),
+    systemStatus: async () => ({
+      ok: true,
+      value: {
+        platform: 'darwin',
+        accessibility: true,
+        screenRecording: true,
+        helper: { pid: 12, name: 'DSH Computer Use' },
+        parent: { pid: 11, name: 'Phytory' },
+      },
+    }),
+    revoke: async (id) => {
+      revoked.push(id)
+      allowedApps = allowedApps.filter((item) => item.id !== id)
+      return { ok: true, value: undefined }
+    },
+    openSettings: async () => ({ ok: true, value: undefined }),
+    requestPermission: async () => ({ ok: true, value: { platform: 'darwin', accessibility: true, screenRecording: true, helper: { pid: 12 }, parent: { pid: 11 } } }),
+    async *sessionApps(sessionId, signal) {
+      yield [
+        { appId: 'app-zotero', appName: 'Zotero', lastUsedAt: 1_700_000_000_500, status: 'running' },
+      ]
+      await new Promise((resolve) => {
+        if (signal?.aborted) resolve()
+        else signal?.addEventListener('abort', resolve, { once: true })
+      })
+    },
+  }
+
+  const f = makeBridgeFixture('standard', {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { 'sess-cua': { id: 'sess-cua' } } }) },
+    },
+    uiSession: {
+      sessionStatus: {
+        getSnapshot: () => statusMap,
+        subscribe: (fn) => {
+          statusListeners.add(fn)
+          return () => statusListeners.delete(fn)
+        },
+      },
+    },
+  })
+
+  // Direct createHostBridge with getRemoteCuaAccess
+  const cuaBridge = createHostBridge({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { 'sess-cua': { id: 'sess-cua' } } }) },
+      retain: () => ({
+        ready: Promise.resolve({
+          session: {
+            projections: { faceOf: () => ({ getSnapshot: () => 'standard' }) },
+            getSnapshot: () => ({ openState: 'ready', running: true, removed: false }),
+            subscribe: () => () => {},
+          },
+          eventSource: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} },
+        }),
+        release: () => {},
+      }),
+    },
+    uiSession: {
+      sessionStatus: {
+        getSnapshot: () => statusMap,
+        subscribe: (fn) => {
+          statusListeners.add(fn)
+          return () => statusListeners.delete(fn)
+        },
+      },
+    },
+    getRemoteCuaAccess: () => remoteCuaAccess,
+    fetchImpl: async () => ({ ok: false, status: 404, async json() { return {} } }),
+  })
+
+  // 1. canvasExecution.observe marks rpc cua-app-access question as answerable with cuaApproval metadata
+  const obsSnapshots = []
+  const obs = await cuaBridge.canvasExecution.observe('sess-cua', (snap) => obsSnapshots.push(snap))
+  assert.equal(obsSnapshots.at(-1).interaction.answerable, true)
+  assert.equal(obsSnapshots.at(-1).interaction.toolName, 'cua-app-access')
+  assert.deepEqual(obsSnapshots.at(-1).interaction.cuaApproval, {
+    approvalType: 'cua-app-access',
+    appName: 'Zotero',
+    toolName: 'cua-app-access',
+  })
+  await obs.answerQuestion(cuaQuestionInteraction.key, cuaQuestionInteraction.callId, [
+    { id: 'cua-app-access', selected: ['Allow for this session'] },
+  ])
+  obs.release()
+
+  // 2. hostApi.cua never exposes setSystemInputBlocked, returns referentially stable snapshots for React 19 even with 0 subscribers, and hard-locks blockSystemInput: true
+  assert.equal('setSystemInputBlocked' in cuaBridge.hostApi.cua, false)
+  assert.equal(
+    Object.is(cuaBridge.hostApi.cua.getSnapshot(), cuaBridge.hostApi.cua.getSnapshot()),
+    true,
+    'cua.getSnapshot() must remain referentially stable when cuaListeners.size === 0 (React 19 useSyncExternalStore)',
+  )
+  const stopWatch = cuaBridge.hostApi.cua.watchSessionApps('sess-cua')
+  await cuaBridge.hostApi.cua.refresh()
+  const snap = cuaBridge.hostApi.cua.getSnapshot()
+  assert.equal(snap.available, true)
+  assert.equal(snap.blockSystemInput, true)
+  assert.equal(snap.systemInputWritable, false)
+  assert.equal(snap.pendingApprovals.length, 1)
+  assert.equal(snap.pendingApprovals[0].appName, 'Zotero')
+  assert.equal(snap.pendingApprovals[0].approvalType, 'cua-app-access')
+  assert.equal(snap.activeApps.some((a) => a.appId === 'app-zotero' && a.status === 'running'), true)
+  assert.equal(snap.allowedApps.length, 2)
+
+  // 3. Single revoke & revokeAll
+  await cuaBridge.hostApi.cua.revoke('app-zotero')
+  assert.deepEqual(revoked, ['app-zotero'])
+  assert.equal(cuaBridge.hostApi.cua.getSnapshot().allowedApps.length, 1)
+
+  const revokeAllRes = await cuaBridge.hostApi.cua.revokeAll()
+  assert.equal(revokeAllRes.ok, true)
+  assert.deepEqual(revoked, ['app-zotero', 'app-excel'])
+  assert.equal(cuaBridge.hostApi.cua.getSnapshot().allowedApps.length, 0)
+  stopWatch()
+  assert.ok(f.bridge.hostApi.cua)
 })

@@ -19,6 +19,8 @@ test('resolveDesktopPaths isolates from .dsh and .genieyumi across macOS and Win
   assert.equal(mac.userCoreDir, '/Users/example/Library/Application Support/Phytory');
   assert.equal(mac.dshHomeDir, '/Users/example/Library/Application Support/Phytory/dsh-home');
   assert.equal(mac.dataDir, '/Users/example/Library/Application Support/Phytory/data');
+  assert.equal(mac.timelineMemoryDir, '/Users/example/Library/Application Support/Phytory/timeline-memory');
+  assert.equal(mac.timelineMemoryDir.includes('.phytory'), false);
   assert.equal(mac.packagesDir, '/Users/example/Library/Application Support/Phytory/packages');
   assert.equal(mac.cacheDir, '/Users/example/Library/Caches/Phytory');
   assert.equal(mac.logsDir, '/Users/example/Library/Logs/Phytory');

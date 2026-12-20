@@ -14,6 +14,12 @@
  */
 import { useMemo } from 'react';
 import { useCanvasExecutions, type CanvasExecutionView } from './canvas-turn/index.ts';
+import {
+  cuaActivityStore,
+  useCuaActivitySnapshot,
+  type CuaActivitySnapshot,
+  type CuaActivityStore,
+} from './cua-activity-slice.ts';
 import { emitOpenDrawer } from './host-environment-port.ts';
 import { sessionLabel } from './session-label.ts';
 import {
@@ -25,8 +31,10 @@ import {
 import type { WorkbenchLocale } from './settings.ts';
 import { useWorkbench } from '../store.ts';
 
-export type UnifiedActivityKind = 'canvas' | 'session';
+export type UnifiedActivityKind = 'canvas' | 'session' | 'cua';
 export type UnifiedActivityStatus = 'attention' | 'running';
+
+const CUA_TOOL_NAME_RE = /^(?:cua|cua_run_code|computer_use|cua-app-access|cua-system-input)$/i;
 
 export interface UnifiedCanvasActivityItem {
   readonly kind: 'canvas';
@@ -53,17 +61,42 @@ export interface UnifiedSessionActivityItem {
   readonly label: string;
 }
 
-export type UnifiedActivityItem = UnifiedCanvasActivityItem | UnifiedSessionActivityItem;
+export interface UnifiedCuaActivityItem {
+  readonly kind: 'cua';
+  readonly id: string;
+  readonly status: UnifiedActivityStatus;
+  readonly createdAt: number;
+  readonly sessionId: string;
+  readonly originWorkspaceId: string | null;
+  readonly appId: string | null;
+  readonly appName: string;
+  readonly approvalType: 'cua-app-access' | 'cua-system-input' | 'cua-approval' | null;
+  readonly toolName: string | null;
+  readonly label: string;
+}
+
+export type UnifiedActivityItem =
+  | UnifiedCanvasActivityItem
+  | UnifiedSessionActivityItem
+  | UnifiedCuaActivityItem;
+
+export type UnifiedCuaActivityInput = Pick<
+  CuaActivitySnapshot,
+  'activeApps' | 'pendingApprovals'
+>;
 
 export interface UnifiedAgentActivitySnapshot {
   readonly attentionCount: number;
   readonly runningCount: number;
   readonly totalCount: number;
+  readonly cuaActiveAppCount: number;
+  readonly cuaPendingApprovalCount: number;
   readonly items: readonly UnifiedActivityItem[];
   readonly attentionItems: readonly UnifiedActivityItem[];
   readonly runningItems: readonly UnifiedActivityItem[];
   readonly canvasItems: readonly UnifiedCanvasActivityItem[];
   readonly sessionItems: readonly UnifiedSessionActivityItem[];
+  readonly cuaItems: readonly UnifiedCuaActivityItem[];
   readonly firstTarget: UnifiedActivityItem | null;
 }
 
@@ -89,8 +122,22 @@ export function projectUnifiedAgentActivity(
   executionViews: Readonly<Record<string, CanvasExecutionView>>,
   sessionActivities: readonly SessionTurnActivityEntry[],
   locale: WorkbenchLocale = 'zh',
+  cuaInput?: UnifiedCuaActivityInput | null,
 ): UnifiedAgentActivitySnapshot {
   const items: UnifiedActivityItem[] = [];
+  const cuaPendingBySession = new Map<string, UnifiedCuaActivityInput['pendingApprovals'][number]>();
+  for (const pending of cuaInput?.pendingApprovals ?? []) {
+    if (pending && typeof pending.sessionId === 'string' && pending.sessionId.trim()) {
+      cuaPendingBySession.set(pending.sessionId.trim(), pending);
+    }
+  }
+
+  const sessionMetaById = new Map<string, SessionTurnActivityEntry>();
+  for (const entry of sessionActivities) {
+    if (entry.sessionId) {
+      sessionMetaById.set(entry.sessionId, entry);
+    }
+  }
 
   for (const view of Object.values(executionViews)) {
     if (!view || view.orphaned) continue;
@@ -121,7 +168,16 @@ export function projectUnifiedAgentActivity(
     });
   }
 
+  const promotedCuaSessionIds = new Set<string>();
   for (const entry of sessionActivities) {
+    const sid = entry.sessionId?.trim() ?? '';
+    const isCuaTool = typeof entry.toolName === 'string' && CUA_TOOL_NAME_RE.test(entry.toolName.trim());
+    if (entry.status === 'attention' && sid && cuaPendingBySession.has(sid) && isCuaTool) {
+      // Deduplicate: represented by the dedicated CUA approval item below with full app metadata.
+      promotedCuaSessionIds.add(sid);
+      continue;
+    }
+
     const fallbackLabel = entry.sessionId
       ? sessionLabel({ id: entry.sessionId })
       : (locale === 'zh' ? '新对话' : 'New session');
@@ -141,6 +197,58 @@ export function projectUnifiedAgentActivity(
     });
   }
 
+  for (const pending of cuaInput?.pendingApprovals ?? []) {
+    if (!pending || typeof pending.sessionId !== 'string' || !pending.sessionId.trim()) continue;
+    const sid = pending.sessionId.trim();
+    const sessionMeta = sessionMetaById.get(sid);
+    const appName = pending.appName?.trim()
+      || (locale === 'zh' ? '外部桌面应用' : 'Desktop app');
+    const label = locale === 'zh'
+      ? `受控操控授权 · ${appName}`
+      : `CUA approval · ${appName}`;
+    items.push({
+      kind: 'cua',
+      id: `cua:approval:${pending.key}`,
+      status: 'attention',
+      createdAt: Number.isFinite(pending.createdAt) && pending.createdAt > 0
+        ? pending.createdAt
+        : (sessionMeta?.createdAt ?? 0),
+      sessionId: sid,
+      originWorkspaceId: pending.originWorkspaceId !== undefined
+        ? pending.originWorkspaceId
+        : (sessionMeta?.originWorkspaceId ?? null),
+      appId: null,
+      appName,
+      approvalType: pending.approvalType,
+      toolName: pending.toolName,
+      label,
+    });
+  }
+
+  for (const app of cuaInput?.activeApps ?? []) {
+    if (!app || app.status !== 'running') continue;
+    const sid = typeof app.sessionId === 'string' ? app.sessionId.trim() : '';
+    const appId = typeof app.appId === 'string' ? app.appId.trim() : '';
+    const appName = typeof app.appName === 'string' ? app.appName.trim() : '';
+    if (!sid || !appId || !appName) continue;
+    const sessionMeta = sessionMetaById.get(sid);
+    items.push({
+      kind: 'cua',
+      id: `cua:app:${sid}:${appId}`,
+      status: 'running',
+      createdAt: Number.isFinite(app.lastUsedAt) ? app.lastUsedAt : 0,
+      sessionId: sid,
+      originWorkspaceId: app.originWorkspaceId !== undefined
+        ? app.originWorkspaceId
+        : (sessionMeta?.originWorkspaceId ?? null),
+      appId,
+      appName,
+      approvalType: null,
+      toolName: app.method ?? 'cua',
+      label: locale === 'zh' ? `受控操控 · ${appName}` : `Controlling · ${appName}`,
+    });
+  }
+
   items.sort((a, b) => {
     if (a.status !== b.status) {
       return a.status === 'attention' ? -1 : 1;
@@ -155,16 +263,23 @@ export function projectUnifiedAgentActivity(
   const runningItems = items.filter((item) => item.status === 'running');
   const canvasItems = items.filter((item): item is UnifiedCanvasActivityItem => item.kind === 'canvas');
   const sessionItems = items.filter((item): item is UnifiedSessionActivityItem => item.kind === 'session');
+  const cuaItems = items.filter((item): item is UnifiedCuaActivityItem => item.kind === 'cua');
+  const cuaActiveAppCount = cuaItems.filter((item) => item.status === 'running').length;
+  const cuaPendingApprovalCount = cuaItems.filter((item) => item.status === 'attention').length;
+  void promotedCuaSessionIds;
 
   return {
     attentionCount: attentionItems.length,
     runningCount: runningItems.length,
     totalCount: items.length,
+    cuaActiveAppCount,
+    cuaPendingApprovalCount,
     items,
     attentionItems,
     runningItems,
     canvasItems,
     sessionItems,
+    cuaItems,
     firstTarget: items[0] ?? null,
   };
 }
@@ -208,7 +323,7 @@ export async function navigateToUnifiedActivity(
     return true;
   }
 
-  // Session target: switch route to 'session', select the target session, and sync
+  // Session or CUA target: switch route to 'session', select the target session, and sync
   // Workspace Scope to originWorkspaceId WITHOUT altering any canvas's binding (ADR-0025).
   wb.enterSessionMode({
     sessionId: target.sessionId,
@@ -222,11 +337,13 @@ export async function navigateToUnifiedActivity(
 export function useUnifiedAgentActivity(
   locale: WorkbenchLocale,
   registry: SessionTurnRegistry = sessionTurnRegistry,
+  cuaStore: CuaActivityStore = cuaActivityStore,
 ): UnifiedAgentActivitySnapshot {
   const executionViews = useCanvasExecutions((state) => state.views);
   const sessionActivities = useSessionTurnActivities(registry);
+  const cuaSnapshot = useCuaActivitySnapshot(cuaStore);
   return useMemo(
-    () => projectUnifiedAgentActivity(executionViews, sessionActivities, locale),
-    [executionViews, sessionActivities, locale],
+    () => projectUnifiedAgentActivity(executionViews, sessionActivities, locale, cuaSnapshot),
+    [executionViews, sessionActivities, locale, cuaSnapshot],
   );
 }

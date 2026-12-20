@@ -95,7 +95,7 @@ function buildCodesignArgs({ targetPath, identity, identifier, entitlementsPath 
   const args = ['--force', '--sign', identity, '--options', 'runtime'];
   if (identity !== '-') {
     args.push('--timestamp');
-  } else {
+  } else if (identifier) {
     args.push('--identifier', identifier);
   }
   if (entitlementsPath) {
@@ -103,6 +103,56 @@ function buildCodesignArgs({ targetPath, identity, identifier, entitlementsPath 
   }
   args.push(targetPath);
   return args;
+}
+
+/**
+ * Parse `CFBundleIdentifier` and `CFBundleExecutable` from a macOS `.app` bundle's
+ * `Contents/Info.plist` XML so ad-hoc codesigning preserves the exact bundle identifier
+ * required by macOS TCC (`AXIsProcessTrusted` / Screen Recording).
+ */
+export function readBundleInfoPlistMetadata(bundleDir) {
+  const plistPath = join(bundleDir, 'Contents', 'Info.plist');
+  if (!existsSync(plistPath)) {
+    return { bundleId: null, executableName: null };
+  }
+  try {
+    const xml = readFileSync(plistPath, 'utf8');
+    const extract = (key) => {
+      const match = new RegExp(`<key>${key}<\\/key>\\s*<string>([^<]+)<\\/string>`, 'i').exec(xml);
+      return match ? match[1].trim() || null : null;
+    };
+    return {
+      bundleId: extract('CFBundleIdentifier'),
+      executableName: extract('CFBundleExecutable'),
+    };
+  } catch {
+    return { bundleId: null, executableName: null };
+  }
+}
+
+export function parseCodesignIdentifier(rawOutput) {
+  if (typeof rawOutput !== 'string' || !rawOutput) return null;
+  const match = /^Identifier=(.+)$/m.exec(rawOutput);
+  return match ? match[1].trim() || null : null;
+}
+
+export async function verifyMacBundleCodesignIdentifier(
+  bundlePath,
+  { expectedBundleId = null, execFileFn = execFileAsync } = {},
+) {
+  const expected = expectedBundleId ?? readBundleInfoPlistMetadata(bundlePath).bundleId;
+  if (!expected) {
+    return { checked: false, expected: null, actual: null };
+  }
+  const out = await execFileFn('codesign', ['-dv', '--verbose=1', bundlePath]);
+  const combined = `${out?.stdout ?? ''}\n${out?.stderr ?? ''}`;
+  const actual = parseCodesignIdentifier(combined);
+  if (actual !== expected) {
+    throw new Error(
+      `Bundle codesign Identifier mismatch for ${bundlePath}: expected CFBundleIdentifier="${expected}", got "${actual ?? 'missing'}"`,
+    );
+  }
+  return { checked: true, expected, actual };
 }
 
 export async function signMacOSRuntimeTrees({
@@ -235,23 +285,33 @@ export async function signMacOSRuntimeTrees({
         }
 
         try {
-          // Skip single-file cache copying for binaries inside .app bundles so bundle signing stays deterministic
+          const { bundleId: plistBundleId, executableName } = readBundleInfoPlistMetadata(bundle.full);
+          const bundleHash = createHash('sha256').update(bundle.rel).digest('hex').slice(0, 16);
+          const effectiveBundleId = plistBundleId || `org.phytory.runtime.bundle.${bundleHash}`;
+          const mainExecRel = executableName ? `${bundle.rel}/Contents/MacOS/${executableName}` : null;
+
+          // Skip single-file cache copying for binaries inside .app bundles so bundle signing stays deterministic.
+          // Preserve CFBundleIdentifier on the main executable and outer .app so macOS TCC matches AX/Screen grants.
           for (const entry of innerMachO) {
             const contentHash = createHash('sha256').update(readFileSync(entry.full)).digest('hex');
+            const isMainExecutable = mainExecRel
+              ? entry.rel === mainExecRel
+              : entry.rel.startsWith(`${bundle.rel}/Contents/MacOS/`);
             const args = buildCodesignArgs({
               targetPath: entry.full,
               identity,
-              identifier: `org.phytory.runtime.${contentHash.slice(0, 16)}`,
+              identifier: isMainExecutable
+                ? effectiveBundleId
+                : `org.phytory.runtime.${contentHash.slice(0, 16)}`,
             });
             await execFileFn('codesign', args);
             signed += 1;
           }
 
-          const bundleHash = createHash('sha256').update(bundle.rel).digest('hex').slice(0, 16);
           const bundleArgs = buildCodesignArgs({
             targetPath: bundle.full,
             identity,
-            identifier: `org.phytory.runtime.bundle.${bundleHash}`,
+            identifier: effectiveBundleId,
           });
           await execFileFn('codesign', bundleArgs);
           signedBundles += 1;
@@ -278,6 +338,10 @@ export async function signMacOSRuntimeTrees({
       });
       for (const bundle of nestedBundles) {
         await execFileFn('codesign', ['--verify', '--deep', '--strict', bundle.full]);
+        const { bundleId: expectedBundleId } = readBundleInfoPlistMetadata(bundle.full);
+        if (expectedBundleId) {
+          await verifyMacBundleCodesignIdentifier(bundle.full, { expectedBundleId, execFileFn });
+        }
       }
 
       rehashSingleRuntimeManifest(tree, { manageReadOnly: false });

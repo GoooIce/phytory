@@ -10,9 +10,11 @@ import {
   DESKTOP_PROFILE_BUNDLES,
   DSH_RUNTIME_MODES,
   HMR_PLUGIN_IDS,
+  PHYTORY_CUA_MACOS_APP_NAME,
   PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS,
   buildDshRuntimeOverlay,
   parseDefaultModelSpec,
+  resolvePhytoryMacosCuaHelperPath,
   writeDesktopRuntimeConfig,
 } from '../src/dsh-runtime-overlay.mjs';
 
@@ -236,4 +238,198 @@ test('parseDefaultModelSpec parses "<provider>:<model>" strings and objects clea
   assert.throws(() => parseDefaultModelSpec('missing-colon'), /Invalid defaultModel spec/);
   assert.throws(() => parseDefaultModelSpec(':group/qwen4un'), /Invalid defaultModel spec/);
   assert.throws(() => parseDefaultModelSpec('magpie:'), /Invalid defaultModel spec/);
+});
+
+function lastPatchForId(overlay, id) {
+  let matched = null;
+  for (const entry of overlay) {
+    if (entry && entry.id === id) matched = entry;
+  }
+  return matched;
+}
+
+test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInput: true while preserving agentPreset: ptc, and gates voice/timeline/cua in safeMode', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-overlay-adr0040-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 1. Default state: ui-cua disabled, offerSkill false, blockSystemInput hard-locked true, voice bundle omitted
+  const defaultOut = await writeDesktopRuntimeConfig({
+    dshHomeDir: join(root, 'default-home'),
+    repoRoot: REPO_ROOT,
+    dataDir: join(root, 'data'),
+    timelineMemoryDir: join(root, 'timeline-memory'),
+    pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+  });
+  const defaultPkg = JSON.parse(await readFile(join(defaultOut.profileDir, 'package.json'), 'utf8'));
+  assert.deepEqual(defaultPkg.dsh.profile.bundles, [...DESKTOP_PROFILE_BUNDLES]);
+  assert.deepEqual(lastPatchForId(defaultOut.overlay, 'ui-cua'), {
+    id: 'ui-cua',
+    config: { enabled: false, blockSystemInput: true },
+  });
+  assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-macos'), {
+    id: 'cua-macos',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+  });
+  assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-windows'), {
+    id: 'cua-windows',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+  });
+  const defaultTd = findInserted(defaultOut.overlay, 'thoughtdag');
+  assert.deepEqual(defaultTd.config.desktopCapabilities, {
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    blockSystemInput: true,
+  });
+  assert.equal(defaultTd.config.timelineMemoryDir, join(root, 'timeline-memory'));
+
+  // 2. Opt-in CUA + Voice + Timeline: preserves agentPreset: 'ptc', mounts voice bundle, and STILL refuses any attempt to unlock blockSystemInput
+  const enabledOut = await writeDesktopRuntimeConfig({
+    dshHomeDir: join(root, 'enabled-home'),
+    repoRoot: REPO_ROOT,
+    dataDir: join(root, 'data'),
+    timelineMemoryDir: join(root, 'timeline-memory'),
+    cuaEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
+    voiceAsrProvider: 'sensevoice-local',
+    voiceModelDirectory: join(root, 'offline-models', 'sensevoice'),
+    voiceVadModelPath: join(root, 'offline-models', 'silero_vad.onnx'),
+    // Adversarial callers trying to unlock blockSystemInput via top-level option or extraPatches
+    blockSystemInput: false,
+    extraPatches: [
+      { id: 'ui-cua', config: { enabled: true, blockSystemInput: false } },
+      { id: 'cua-macos', config: { agentPreset: 'standard', blockSystemInput: false } },
+      { id: 'cua-windows', config: { blockSystemInput: false } },
+    ],
+    pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+  });
+  const enabledPkg = JSON.parse(await readFile(join(enabledOut.profileDir, 'package.json'), 'utf8'));
+  assert.deepEqual(enabledPkg.dsh.profile.bundles, [
+    ...DESKTOP_PROFILE_BUNDLES,
+    '@deepseek-ai/dsh-experimental-voice-input-bundle',
+  ]);
+  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'ui-cua'), {
+    id: 'ui-cua',
+    config: { enabled: true, blockSystemInput: true },
+  });
+  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'cua-macos'), {
+    id: 'cua-macos',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
+  });
+  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'cua-windows'), {
+    id: 'cua-windows',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
+  });
+  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'speech-to-text'), {
+    id: 'speech-to-text',
+    config: {
+      defaultProvider: 'sensevoice-local',
+      autoOrder: ['deepseek-asr', 'sensevoice-local'],
+    },
+  });
+  assert.deepEqual(lastPatchForId(enabledOut.overlay, 'speech-to-text-sensevoice'), {
+    id: 'speech-to-text-sensevoice',
+    config: {
+      dataRoot: join(root, 'enabled-home', 'speech-to-text', 'sensevoice'),
+      modelDirectory: join(root, 'offline-models', 'sensevoice'),
+      vadModelPath: join(root, 'offline-models', 'silero_vad.onnx'),
+    },
+  });
+  const enabledTd = findInserted(enabledOut.overlay, 'thoughtdag');
+  assert.deepEqual(enabledTd.config.desktopCapabilities, {
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    cuaEnabled: true,
+    blockSystemInput: true,
+  });
+  assert.deepEqual(enabledTd.config.timelineMemory, {
+    enabled: true,
+    whitelist: ['Zotero', 'Preview'],
+    retentionDays: 5,
+    maxBytes: 512 * 1024 * 1024,
+  });
+  assert.equal(enabledTd.config.voiceAsrProvider, 'sensevoice-local');
+  assert.equal(enabledTd.config.voiceModelDirectory, join(root, 'offline-models', 'sensevoice'));
+  assert.equal(enabledTd.config.voiceVadModelPath, join(root, 'offline-models', 'silero_vad.onnx'));
+
+  // 3. safeMode: true forcefully disables all three capabilities and omits voice bundle
+  const safeOut = await writeDesktopRuntimeConfig({
+    dshHomeDir: join(root, 'safe-home'),
+    repoRoot: REPO_ROOT,
+    dataDir: join(root, 'data'),
+    safeMode: true,
+    cuaEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+  });
+  const safePkg = JSON.parse(await readFile(join(safeOut.profileDir, 'package.json'), 'utf8'));
+  assert.deepEqual(safePkg.dsh.profile.bundles, [...DESKTOP_PROFILE_BUNDLES]);
+  assert.deepEqual(lastPatchForId(safeOut.overlay, 'ui-cua'), {
+    id: 'ui-cua',
+    config: { enabled: false, blockSystemInput: true },
+  });
+  assert.deepEqual(lastPatchForId(safeOut.overlay, 'cua-macos'), {
+    id: 'cua-macos',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+  });
+  assert.deepEqual(lastPatchForId(safeOut.overlay, 'cua-windows'), {
+    id: 'cua-windows',
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+  });
+  assert.equal(lastPatchForId(safeOut.overlay, 'speech-to-text'), null);
+  assert.equal(lastPatchForId(safeOut.overlay, 'speech-to-text-sensevoice'), null);
+  const safeTd = findInserted(safeOut.overlay, 'thoughtdag');
+  assert.deepEqual(safeTd.config.desktopCapabilities, {
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    blockSystemInput: true,
+  });
+  assert.deepEqual(safeTd.config.timelineMemory, {
+    enabled: false,
+    whitelist: [],
+    retentionDays: 7,
+    maxBytes: 2 * 1024 * 1024 * 1024,
+  });
+});
+
+test('resolvePhytoryMacosCuaHelperPath and buildDshRuntimeOverlay wire rebranded Phytory Computer Use.app helperPath on macOS', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-overlay-cua-helper-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const bundleKey = 'b'.repeat(64);
+  const archDir = process.arch === 'x64' ? 'darwin-x64' : 'darwin-arm64';
+  const binDir = join(root, '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', archDir);
+  const helperBin = join(binDir, bundleKey, PHYTORY_CUA_MACOS_APP_NAME, 'Contents', 'MacOS', 'dsh-cua-native');
+  await mkdir(dirname(helperBin), { recursive: true });
+  await writeFile(join(binDir, 'current.json'), JSON.stringify({ bundle: bundleKey }), 'utf8');
+  await writeFile(helperBin, 'bin', 'utf8');
+
+  assert.equal(resolvePhytoryMacosCuaHelperPath(root, { platform: 'darwin' }), helperBin);
+  assert.equal(resolvePhytoryMacosCuaHelperPath(root, { platform: 'win32' }), null);
+
+  if (process.platform === 'darwin') {
+    const overlay = buildDshRuntimeOverlay({
+      mode: DSH_RUNTIME_MODES.DESKTOP,
+      repoRoot: REPO_ROOT,
+      dataDir: join(root, 'data'),
+      dshNodeModulesDir: root,
+      cuaEnabled: true,
+    });
+    const cuaMacos = overlay.filter((entry) => entry.id === 'cua-macos').at(-1);
+    assert.deepEqual(cuaMacos, {
+      id: 'cua-macos',
+      config: {
+        agentPreset: 'ptc',
+        blockSystemInput: true,
+        offerSkill: true,
+        helperPath: helperBin,
+      },
+    });
+  }
 });

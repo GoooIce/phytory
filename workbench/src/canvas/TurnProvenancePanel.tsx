@@ -257,6 +257,8 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
     const writes: ToolReadReceiptEntry[] = [];
     const evidences: ToolReadReceiptEntry[] = [];
     const mcpReads: ToolReadReceiptEntry[] = [];
+    const memoryReads: ToolReadReceiptEntry[] = [];
+    const screenInkSnapshots: ToolReadReceiptEntry[] = [];
     let okFileReads = 0;
     let errorCount = 0;
     for (const entry of receiptEntries) {
@@ -272,9 +274,13 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
         evidences.push(entry);
       } else if (entry.kind === 'mcp-read') {
         mcpReads.push(entry);
+      } else if (entry.kind === 'memory-read') {
+        memoryReads.push(entry);
+      } else if (entry.kind === 'screen-ink-snapshot') {
+        screenInkSnapshots.push(entry);
       }
     }
-    return { fileReads, commands, writes, evidences, mcpReads, okFileReads, errorCount };
+    return { fileReads, commands, writes, evidences, mcpReads, memoryReads, screenInkSnapshots, okFileReads, errorCount };
   }, [receiptEntries]);
 
   const isRunning = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
@@ -620,6 +626,8 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                 receiptGroups.writes.length > 0 ? (locale === 'en' ? `Write ${receiptGroups.writes.length}` : `写入 ${receiptGroups.writes.length}`) : '',
                 receiptGroups.evidences.length > 0 ? (locale === 'en' ? `Evidence ${receiptGroups.evidences.length}` : `证据 ${receiptGroups.evidences.length}`) : '',
                 receiptGroups.mcpReads.length > 0 ? (locale === 'en' ? `Lookup ${receiptGroups.mcpReads.length}` : `外部查库 ${receiptGroups.mcpReads.length}`) : '',
+                receiptGroups.memoryReads.length > 0 ? (locale === 'en' ? `Memory ${receiptGroups.memoryReads.length}` : `时间轴记忆 ${receiptGroups.memoryReads.length}`) : '',
+                receiptGroups.screenInkSnapshots.length > 0 ? (locale === 'en' ? `Ink ${receiptGroups.screenInkSnapshots.length}` : `屏幕标注 ${receiptGroups.screenInkSnapshots.length}`) : '',
                 receiptGroups.errorCount > 0 ? (locale === 'en' ? `Err ${receiptGroups.errorCount}` : `失败 ${receiptGroups.errorCount}`) : '',
               ].filter(Boolean).join(' · ')}
             </span>
@@ -784,6 +792,64 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                           {entry.status === 'ok' ? p.statusLookedUp : p.statusError}
                         </span>
                         <code className="wb-provenance-range">external / not_evidence</code>
+                      </div>
+                      {entry.summary ? (
+                        <div className="wb-provenance-meta-text">{entry.summary}</div>
+                      ) : null}
+                      {entry.status === 'error' && entry.errorDetail ? (
+                        <div className="wb-provenance-error-note">{entry.errorDetail}</div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {receiptGroups.memoryReads.length > 0 ? (
+              <div className="wb-provenance-group" data-receipt-group="memory-read">
+                <div className="wb-provenance-group-label">{p.memoryReadsGroup(receiptGroups.memoryReads.length)}</div>
+                <ul className="wb-provenance-list">
+                  {receiptGroups.memoryReads.map(entry => (
+                    <li
+                      key={entry.id}
+                      className="wb-provenance-receipt-row"
+                      data-receipt-status={entry.status}
+                      data-receipt-provenance={entry.provenance ?? 'desktop-timeline-memory'}
+                    >
+                      <div className="wb-provenance-receipt-head">
+                        <code className="wb-provenance-tool-tag">{entry.tool}</code>
+                        <span className={`wb-provenance-status-pill is-${entry.status}`}>
+                          {entry.status === 'ok' ? p.statusRead : p.statusError}
+                        </span>
+                      </div>
+                      {entry.summary ? (
+                        <div className="wb-provenance-meta-text">{entry.summary}</div>
+                      ) : null}
+                      {entry.status === 'error' && entry.errorDetail ? (
+                        <div className="wb-provenance-error-note">{entry.errorDetail}</div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {receiptGroups.screenInkSnapshots.length > 0 ? (
+              <div className="wb-provenance-group" data-receipt-group="screen-ink-snapshot">
+                <div className="wb-provenance-group-label">{p.screenInkSnapshotsGroup(receiptGroups.screenInkSnapshots.length)}</div>
+                <ul className="wb-provenance-list">
+                  {receiptGroups.screenInkSnapshots.map(entry => (
+                    <li
+                      key={entry.id}
+                      className="wb-provenance-receipt-row"
+                      data-receipt-status={entry.status}
+                      data-receipt-provenance={entry.provenance ?? 'screen-ink'}
+                    >
+                      <div className="wb-provenance-receipt-head">
+                        <code className="wb-provenance-tool-tag">{entry.tool}</code>
+                        <span className={`wb-provenance-status-pill is-${entry.status}`}>
+                          {entry.status === 'ok' ? p.statusCaptured : p.statusError}
+                        </span>
                       </div>
                       {entry.summary ? (
                         <div className="wb-provenance-meta-text">{entry.summary}</div>

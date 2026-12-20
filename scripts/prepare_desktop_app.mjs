@@ -4,9 +4,26 @@
  * (.build/dsh-runtime), and verifies read-only CPython 3.13.x & Forma CLI runtimes (.build/runtime).
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  PHYTORY_CUA_MACOS_APP_NAME,
+  PHYTORY_CUA_MACOS_BUNDLE_ID,
+  PHYTORY_CUA_MACOS_DISPLAY_NAME,
+} from '../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
 import { assembleFormaRuntime } from './build_forma_runtime.mjs';
 import { assemblePythonRuntime, REPO_ROOT, scanMachOBinaries } from './build_python_runtime.mjs';
@@ -164,6 +181,140 @@ function thinMachOInTree(rootDir) {
   return post.machOCount;
 }
 
+const UPSTREAM_CUA_MACOS_APP_NAME = 'DSH Computer Use.app';
+const PHYTORY_CUA_ICON_FILENAME = 'PhytoryComputerUse.icns';
+
+function replacePlistStringValue(xml, key, value) {
+  const pattern = new RegExp(`(<key>${key}<\\/key>\\s*<string>)([^<]*)(<\\/string>)`, 'i');
+  if (pattern.test(xml)) {
+    return xml.replace(pattern, `$1${value}$3`);
+  }
+  return xml.replace(/<\/dict>/i, `    <key>${key}</key>\n    <string>${value}</string>\n</dict>`);
+}
+
+function generatePhytoryIcnsFromPng(pngPath, outIcnsPath, { execFileSyncFn = execFileSync } = {}) {
+  if (process.platform !== 'darwin' || !existsSync(pngPath)) return false;
+  const workDir = mkdtempSync(join(tmpdir(), 'phytory-cua-icns-'));
+  const iconsetDir = join(workDir, 'PhytoryComputerUse.iconset');
+  try {
+    mkdirSync(iconsetDir, { recursive: true });
+    const sizes = [
+      [16, 'icon_16x16.png'],
+      [32, 'icon_16x16@2x.png'],
+      [32, 'icon_32x32.png'],
+      [64, 'icon_32x32@2x.png'],
+      [128, 'icon_128x128.png'],
+      [256, 'icon_128x128@2x.png'],
+      [256, 'icon_256x256.png'],
+      [512, 'icon_256x256@2x.png'],
+      [512, 'icon_512x512.png'],
+      [1024, 'icon_512x512@2x.png'],
+    ];
+    for (const [px, filename] of sizes) {
+      execFileSyncFn('/usr/bin/sips', ['-z', String(px), String(px), pngPath, '--out', join(iconsetDir, filename)], {
+        stdio: 'pipe',
+      });
+    }
+    execFileSyncFn('/usr/bin/iconutil', ['-c', 'icns', iconsetDir, '-o', outIcnsPath], { stdio: 'pipe' });
+    return existsSync(outIcnsPath);
+  } catch {
+    return false;
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Rebrand the staged macOS CUA helper bundle from `DSH Computer Use.app` to
+ * `Phytory Computer Use.app` (`org.phytory.computer-use`), stripping stale upstream
+ * signature / notarization ticket files before `sign_macos_runtime.mjs` signs it.
+ * Keeps `Contents/MacOS/dsh-cua-native` intact so `StandaloneApplication.validate()` passes.
+ */
+export function rebrandMacosCuaHelperBundle(
+  dshStageDir,
+  {
+    target = `${process.platform}-${process.arch}`,
+    iconPngPath = join(REPO_ROOT, 'packaging', 'icons', 'icon.png'),
+    execFileSyncFn = execFileSync,
+  } = {},
+) {
+  if (!String(target).startsWith('darwin-')) {
+    return { rebranded: false, reason: 'non-darwin-target', appDir: null };
+  }
+  const binDir = join(
+    resolve(dshStageDir),
+    'node_modules',
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    target,
+  );
+  const receiptPath = join(binDir, 'current.json');
+  if (!existsSync(receiptPath)) {
+    return { rebranded: false, reason: 'missing-receipt', appDir: null };
+  }
+
+  let bundleKey = '';
+  try {
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (typeof parsed?.bundle === 'string' && /^[a-f0-9]{64}$/.test(parsed.bundle)) {
+      bundleKey = parsed.bundle;
+    }
+  } catch {
+    return { rebranded: false, reason: 'invalid-receipt', appDir: null };
+  }
+  if (!bundleKey) {
+    return { rebranded: false, reason: 'invalid-receipt', appDir: null };
+  }
+
+  const generationDir = join(binDir, bundleKey);
+  const upstreamAppDir = join(generationDir, UPSTREAM_CUA_MACOS_APP_NAME);
+  const phytoryAppDir = join(generationDir, PHYTORY_CUA_MACOS_APP_NAME);
+
+  if (existsSync(upstreamAppDir)) {
+    if (existsSync(phytoryAppDir)) {
+      rmSync(phytoryAppDir, { recursive: true, force: true });
+    }
+    renameSync(upstreamAppDir, phytoryAppDir);
+  }
+  if (!existsSync(phytoryAppDir)) {
+    return { rebranded: false, reason: 'missing-app-bundle', appDir: null };
+  }
+
+  // Strip stale upstream signature & notarization ticket before Phytory re-signing
+  rmSync(join(phytoryAppDir, 'Contents', '_CodeSignature'), { recursive: true, force: true });
+  rmSync(join(phytoryAppDir, 'Contents', 'CodeResources'), { force: true });
+
+  const resourcesDir = join(phytoryAppDir, 'Contents', 'Resources');
+  mkdirSync(resourcesDir, { recursive: true });
+  const iconTarget = join(resourcesDir, PHYTORY_CUA_ICON_FILENAME);
+  const generatedIcon = generatePhytoryIcnsFromPng(iconPngPath, iconTarget, { execFileSyncFn });
+  if (generatedIcon) {
+    rmSync(join(resourcesDir, 'DSHComputerUse.icns'), { force: true });
+  }
+
+  const infoPlistPath = join(phytoryAppDir, 'Contents', 'Info.plist');
+  if (existsSync(infoPlistPath)) {
+    let plistXml = readFileSync(infoPlistPath, 'utf8');
+    plistXml = replacePlistStringValue(plistXml, 'CFBundleIdentifier', PHYTORY_CUA_MACOS_BUNDLE_ID);
+    plistXml = replacePlistStringValue(plistXml, 'CFBundleName', PHYTORY_CUA_MACOS_DISPLAY_NAME);
+    plistXml = replacePlistStringValue(plistXml, 'CFBundleDisplayName', PHYTORY_CUA_MACOS_DISPLAY_NAME);
+    if (generatedIcon) {
+      plistXml = replacePlistStringValue(plistXml, 'CFBundleIconFile', PHYTORY_CUA_ICON_FILENAME);
+    }
+    writeFileSync(infoPlistPath, plistXml, 'utf8');
+  }
+
+  return {
+    rebranded: true,
+    appDir: phytoryAppDir,
+    bundleId: PHYTORY_CUA_MACOS_BUNDLE_ID,
+    displayName: PHYTORY_CUA_MACOS_DISPLAY_NAME,
+    iconReplaced: generatedIcon,
+  };
+}
+
 /** Copy runtime sources without depending on removed distribution configuration. */
 export function stageDesktopSources({ repoRoot = REPO_ROOT, appStageDir = APP_STAGE_DIR } = {}) {
   const copyDir = (rel, filterFn = undefined) => {
@@ -266,12 +417,36 @@ export async function ensureManagedRuntimes({
   };
 }
 
+const DSH_STAGE_STAMP_FILENAME = '.phytory-dsh-stage.json';
+
+export function computeDshLockfileHash(lockfilePath) {
+  return createHash('sha256').update(readFileSync(lockfilePath)).digest('hex');
+}
+
+export function canReuseStagedDshRuntime(
+  dshStageDir,
+  { lockfilePath = join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json'), target = `${process.platform}-${process.arch}` } = {},
+) {
+  const stampPath = join(resolve(dshStageDir), DSH_STAGE_STAMP_FILENAME);
+  const dshMarker = join(resolve(dshStageDir), 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+  if (!existsSync(stampPath) || !existsSync(dshMarker) || !existsSync(lockfilePath)) {
+    return false;
+  }
+  try {
+    const stamp = JSON.parse(readFileSync(stampPath, 'utf8'));
+    return stamp?.target === target && stamp?.lockfileSha256 === computeDshLockfileHash(lockfilePath);
+  } catch {
+    return false;
+  }
+}
+
 export async function prepareDesktopStaging({
   target = `${process.platform}-${process.arch}`,
   version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
   unsigned = process.env.PHYTORY_UNSIGNED === '1',
   signpathEnabled = process.env.SIGNPATH_ENABLED === 'true',
   skipRuntimeAssembly = false,
+  reuseDsh = false,
 } = {}) {
   const isWin = target.startsWith('win32');
   const signingMode = isWin
@@ -310,21 +485,34 @@ export async function prepareDesktopStaging({
   };
   writeFileSync(join(APP_STAGE_DIR, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`, 'utf8');
 
-  // Stage locked @deepseek-ai/dsh runtime into .build/dsh-runtime
-  rmSync(DSH_STAGE_DIR, { recursive: true, force: true });
-  mkdirSync(DSH_STAGE_DIR, { recursive: true });
-  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package.json'), join(DSH_STAGE_DIR, 'package.json'));
-  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json'), join(DSH_STAGE_DIR, 'package-lock.json'));
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  execFileSync(npmCmd, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
-    cwd: DSH_STAGE_DIR,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  // Stage locked @deepseek-ai/dsh runtime into .build/dsh-runtime (or reuse when --reuse-dsh matches lockfile & target)
+  const dshLockfileSrc = join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json');
+  const dshReused = Boolean(reuseDsh) && canReuseStagedDshRuntime(DSH_STAGE_DIR, { lockfilePath: dshLockfileSrc, target });
+  if (!dshReused) {
+    rmSync(DSH_STAGE_DIR, { recursive: true, force: true });
+    mkdirSync(DSH_STAGE_DIR, { recursive: true });
+    cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package.json'), join(DSH_STAGE_DIR, 'package.json'));
+    cpSync(dshLockfileSrc, join(DSH_STAGE_DIR, 'package-lock.json'));
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    execFileSync(npmCmd, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
+      cwd: DSH_STAGE_DIR,
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+    });
 
-  if (target === 'darwin-arm64') {
-    pruneNonTargetNativeDirs(DSH_STAGE_DIR, target);
-    thinMachOInTree(DSH_STAGE_DIR);
+    if (target === 'darwin-arm64') {
+      pruneNonTargetNativeDirs(DSH_STAGE_DIR, target);
+      rebrandMacosCuaHelperBundle(DSH_STAGE_DIR, { target });
+      thinMachOInTree(DSH_STAGE_DIR);
+    }
+
+    writeFileSync(
+      join(DSH_STAGE_DIR, DSH_STAGE_STAMP_FILENAME),
+      `${JSON.stringify({ target, lockfileSha256: computeDshLockfileHash(dshLockfileSrc) }, null, 2)}\n`,
+      'utf8',
+    );
+  } else if (target === 'darwin-arm64') {
+    rebrandMacosCuaHelperBundle(DSH_STAGE_DIR, { target });
   }
 
   // Ensure read-only CPython 3.13 & Forma CLI runtimes exist and pass integrity checks
@@ -338,6 +526,7 @@ export async function prepareDesktopStaging({
     target,
     version,
     signingMode,
+    dshReused,
     appStageDir: APP_STAGE_DIR,
     dshStageDir: DSH_STAGE_DIR,
     pyRuntimeDir: PY_RUNTIME_DIR,
@@ -352,10 +541,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (args[i] === '--target') opts.target = args[++i];
     else if (args[i] === '--version') opts.version = normalizeBuildVersion(args[++i]);
     else if (args[i] === '--skip-runtime-assembly') opts.skipRuntimeAssembly = true;
+    else if (args[i] === '--reuse-dsh') opts.reuseDsh = true;
   }
   prepareDesktopStaging(opts)
     .then((res) => {
-      console.log(`[prepare-desktop] staged version=${res.version} target=${res.target} signingMode=${res.signingMode}`);
+      console.log(
+        `[prepare-desktop] staged version=${res.version} target=${res.target} signingMode=${res.signingMode} dshReused=${res.dshReused}`,
+      );
     })
     .catch((err) => {
       console.error(`[prepare-desktop] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);

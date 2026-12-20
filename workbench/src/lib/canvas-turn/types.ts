@@ -18,7 +18,7 @@ import type {
   ResearchSubmissionAttachment,
   ResearchSubmissionSnapshot,
 } from '../structured-research/index.ts';
-import type { CanvasHostSnapshot } from '../host-bridge.ts';
+import type { CanvasHostSnapshot, HostPromptImageAttachment } from '../host-bridge.ts';
 import type { StorageLike } from '../host-environment-port.ts';
 import type { HostTurnRuntimePort } from '../host-turn-runtime.ts';
 import type { MaterialsHost } from '../materials/host.ts';
@@ -135,6 +135,7 @@ export interface TurnDispatchOptions {
   preserveQuestion?: boolean;
   cwd?: string;
   sourceNodeIds?: readonly string[];
+  screenInkAttachments?: readonly HostPromptImageAttachment[];
 }
 
 export type TurnExecutionOptions = TurnDispatchOptions & Partial<CanvasTurnDeps>;
@@ -153,6 +154,9 @@ export function extractTurnDispatchOptions(options?: TurnDispatchOptions): TurnD
     ...(options.preserveQuestion !== undefined ? { preserveQuestion: options.preserveQuestion } : {}),
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options.sourceNodeIds !== undefined ? { sourceNodeIds: [...options.sourceNodeIds] } : {}),
+    ...(Array.isArray(options.screenInkAttachments) && options.screenInkAttachments.length > 0
+      ? { screenInkAttachments: [...options.screenInkAttachments] }
+      : {}),
   };
 }
 

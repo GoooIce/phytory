@@ -613,3 +613,31 @@ test('duplicate-adr-prefix: flags colliding 4-digit ADR prefixes deterministical
     },
   );
 });
+
+test('upstream-brand-leak: blocks upstream product names on user-facing surfaces while honoring explicit brand-rewrite / attribution exemptions', () => {
+  withFixture(
+    {
+      'workbench/src/components/Banner.tsx': 'export const title = "DSH Computer Use";\n',
+      'apps/desktop/shell/guide.html': '<title>DeepSeek Harness Guide</title>\n',
+      'apps/desktop/src/menu.mjs': 'export const label = "MiniSkydive Mode";\n',
+      'apps/desktop/src/protocol-proxy.mjs':
+        'const x = html.replace("DeepSeek Harness", "Phytory"); // compliance-ignore: brand-rewrite\n',
+      'apps/desktop/src/about-dialog.mjs':
+        'const notice = "Powered by DeepSeek Harness"; // compliance-ignore: upstream-attribution\n',
+      'workbench/src/components/Clean.tsx': 'export const title = "Phytory Computer Use";\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const leaks = res.violations.filter((v) => v.rule === 'upstream-brand-leak');
+      assert.deepEqual(
+        leaks.map((v) => v.file).sort(),
+        [
+          'apps/desktop/shell/guide.html',
+          'apps/desktop/src/menu.mjs',
+          'workbench/src/components/Banner.tsx',
+        ],
+      );
+    },
+  );
+});

@@ -8,6 +8,11 @@ import {
   DOMAIN_DOC_TOOL_NAME,
   type DomainDocReceipt,
 } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import {
+  extractScreenInkMetadataMarkers,
+  parseScreenInkAttachmentFilename,
+  stripScreenInkMetadataMarkers,
+} from '../../../packages/workbench-protocols/src/screen-ink-contract.mjs';
 import { evidenceFromTools } from './evidence/record.ts';
 import type { EvidenceRecord, EvidenceValidation } from './evidence/types.ts';
 
@@ -139,6 +144,14 @@ export interface TraceRow {
   turn: number | null;
 }
 
+export interface SessionScreenInkSnapshot {
+  snapshotId: string;
+  source?: string;
+  apps?: string[];
+  capturedAt?: string;
+  keyframeId?: string;
+}
+
 export interface SessionTurn {
   index: number;
   turn: number | null;
@@ -146,6 +159,8 @@ export interface SessionTurn {
   response: string;
   itemIds: string[];
   tools: SessionTool[];
+  /** Structured Screen Ink composite snapshot metadata attached to the user message (ADR-0040 / ADR-0041). */
+  screenInkSnapshots?: SessionScreenInkSnapshot[];
   /** Durable admission identity; never inferred from the question text. */
   requestId?: string;
   userMessageId?: string;
@@ -252,15 +267,198 @@ export function extractToolResultCallId(
   return null;
 }
 
+function extractScreenInkSnapshotsFromUserData(data: Record<string, any>): SessionScreenInkSnapshot[] {
+  const seen = new Set<string>();
+  const out: SessionScreenInkSnapshot[] = [];
+
+  const pushCandidate = (raw: unknown) => {
+    const rec = asRecord(raw);
+    if (!rec) return;
+    const snapshotId = typeof rec.snapshotId === 'string' && rec.snapshotId.trim()
+      ? rec.snapshotId.trim()
+      : (typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '');
+    if (!snapshotId || seen.has(snapshotId)) return;
+    seen.add(snapshotId);
+    const source = typeof rec.source === 'string' && rec.source.trim()
+      ? rec.source.trim()
+      : (typeof rec.snapshotSource === 'string' && rec.snapshotSource.trim() ? rec.snapshotSource.trim() : undefined);
+    const rawApps = Array.isArray(rec.apps) ? rec.apps : [];
+    const appsSet = new Set<string>();
+    for (const item of rawApps) {
+      if (typeof item === 'string' && item.trim()) appsSet.add(item.trim());
+    }
+    if (typeof rec.appName === 'string' && rec.appName.trim()) appsSet.add(rec.appName.trim());
+    if (typeof rec.app === 'string' && rec.app.trim()) appsSet.add(rec.app.trim());
+    const apps = appsSet.size > 0 ? [...appsSet] : undefined;
+    const capturedAt = typeof rec.capturedAt === 'string' && rec.capturedAt.trim()
+      ? rec.capturedAt.trim()
+      : (typeof rec.timestamp === 'string' && rec.timestamp.trim() ? rec.timestamp.trim() : undefined);
+    const keyframeId = typeof rec.keyframeId === 'string' && rec.keyframeId.trim()
+      ? rec.keyframeId.trim()
+      : undefined;
+    out.push({
+      snapshotId,
+      ...(source ? { source } : {}),
+      ...(apps ? { apps } : {}),
+      ...(capturedAt ? { capturedAt } : {}),
+      ...(keyframeId ? { keyframeId } : {}),
+    });
+  };
+
+  const structuredCandidates: unknown[] = [];
+  const filenameFallbackCandidates: Array<{ snapshotId: string; source: string }> = [];
+  const textMarkers: Array<Record<string, unknown>> = [];
+  const namedAttachmentSnapshotIds = new Set<string>();
+  let realAttachmentCount = 0;
+  let unnamedRealAttachmentCount = 0;
+
+  const recordNamedId = (raw: unknown): boolean => {
+    const rec = asRecord(raw);
+    if (!rec) return false;
+    const id = typeof rec.snapshotId === 'string' && rec.snapshotId.trim()
+      ? rec.snapshotId.trim()
+      : (typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '');
+    if (!id) return false;
+    namedAttachmentSnapshotIds.add(id);
+    return true;
+  };
+
+  if (Array.isArray(data.screenInkSnapshots)) {
+    for (const item of data.screenInkSnapshots) {
+      structuredCandidates.push(item);
+      if (recordNamedId(item)) realAttachmentCount += 1;
+    }
+  }
+  const meta = asRecord(data.metadata);
+  if (Array.isArray(meta?.screenInkSnapshots)) {
+    for (const item of meta.screenInkSnapshots) {
+      structuredCandidates.push(item);
+      if (recordNamedId(item)) realAttachmentCount += 1;
+    }
+  }
+  if (Array.isArray(data.attachments)) {
+    for (const item of data.attachments) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      realAttachmentCount += 1;
+      let matchedNamed = false;
+      if (rec.kind === 'screen-ink-snapshot') {
+        structuredCandidates.push(rec);
+        matchedNamed = recordNamedId(rec);
+      } else if (asRecord(rec.screenInk)) {
+        structuredCandidates.push(rec.screenInk);
+        matchedNamed = recordNamedId(rec.screenInk);
+      } else if (typeof rec.name === 'string') {
+        const parsedName = parseScreenInkAttachmentFilename(rec.name);
+        if (parsedName) {
+          namedAttachmentSnapshotIds.add(parsedName.snapshotId);
+          filenameFallbackCandidates.push({
+            snapshotId: parsedName.snapshotId,
+            source: 'screen-ink-attachment',
+          });
+          matchedNamed = true;
+        }
+      }
+      if (!matchedNamed) unnamedRealAttachmentCount += 1;
+    }
+  }
+  if (typeof data.content === 'string') {
+    for (const marker of extractScreenInkMetadataMarkers(data.content)) {
+      textMarkers.push(marker as unknown as Record<string, unknown>);
+    }
+  }
+  if (Array.isArray(data.content)) {
+    for (const block of data.content) {
+      const rec = asRecord(block);
+      if (!rec) continue;
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        for (const marker of extractScreenInkMetadataMarkers(rec.text)) {
+          textMarkers.push(marker as unknown as Record<string, unknown>);
+        }
+      } else if (rec.type === 'screen_ink_snapshot') {
+        realAttachmentCount += 1;
+        structuredCandidates.push(rec);
+        if (!recordNamedId(rec)) unnamedRealAttachmentCount += 1;
+      } else if (asRecord(rec.screenInk)) {
+        realAttachmentCount += 1;
+        structuredCandidates.push(rec.screenInk);
+        if (!recordNamedId(rec.screenInk)) unnamedRealAttachmentCount += 1;
+      } else {
+        const attachment = asRecord(rec.attachment);
+        const blockMeta = asRecord(rec.metadata);
+        const isAttachmentBlock = Boolean(
+          attachment
+          || rec.type === 'image'
+          || rec.type === 'file'
+          || blockMeta?.kind === 'screen-ink-snapshot',
+        );
+        if (!isAttachmentBlock) continue;
+        realAttachmentCount += 1;
+        let matchedNamed = false;
+        if (attachment) {
+          if (attachment.kind === 'screen-ink-snapshot') {
+            structuredCandidates.push(attachment);
+            matchedNamed = recordNamedId(attachment) || matchedNamed;
+          } else if (asRecord(attachment.screenInk)) {
+            structuredCandidates.push(attachment.screenInk);
+            matchedNamed = recordNamedId(attachment.screenInk) || matchedNamed;
+          } else if (typeof attachment.name === 'string') {
+            const parsedName = parseScreenInkAttachmentFilename(attachment.name);
+            if (parsedName) {
+              namedAttachmentSnapshotIds.add(parsedName.snapshotId);
+              filenameFallbackCandidates.push({
+                snapshotId: parsedName.snapshotId,
+                source: 'screen-ink-attachment',
+              });
+              matchedNamed = true;
+            }
+          }
+        }
+        if (blockMeta?.kind === 'screen-ink-snapshot') {
+          structuredCandidates.push(blockMeta);
+          matchedNamed = recordNamedId(blockMeta) || matchedNamed;
+        }
+        if (!matchedNamed) unnamedRealAttachmentCount += 1;
+      }
+    }
+  }
+
+  for (const item of structuredCandidates) pushCandidate(item);
+
+  // Anti-forgery: HTML comment metadata markers are ONLY honored when backed by
+  // a real uploaded image/file attachment on this user message.
+  if (realAttachmentCount > 0 && textMarkers.length > 0) {
+    let remainingUnnamedBudget = unnamedRealAttachmentCount;
+    for (const marker of textMarkers) {
+      const markerId = typeof marker.snapshotId === 'string' && marker.snapshotId.trim()
+        ? marker.snapshotId.trim()
+        : '';
+      if (!markerId) continue;
+      if (namedAttachmentSnapshotIds.has(markerId)) {
+        pushCandidate(marker);
+      } else if (remainingUnnamedBudget > 0) {
+        remainingUnnamedBudget -= 1;
+        pushCandidate(marker);
+      }
+    }
+  }
+
+  for (const fallback of filenameFallbackCandidates) pushCandidate(fallback);
+
+  return out;
+}
+
 function partsText(content: unknown, depth = 0): string {
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') return stripScreenInkMetadataMarkers(content);
   if (!Array.isArray(content) || depth > 3) return '';
   return content
     .map((part) => {
-      if (typeof part === 'string') return part;
+      if (typeof part === 'string') return stripScreenInkMetadataMarkers(part);
       const record = asRecord(part);
       if (record === null) return '';
-      if (record.type === 'text' && typeof record.text === 'string') return record.text;
+      if (record.type === 'text' && typeof record.text === 'string') {
+        return stripScreenInkMetadataMarkers(record.text);
+      }
       if (record.type === 'image') return '[image omitted]';
       if (record.type === 'reasoning') return '';
       if (record.content !== undefined) return partsText(record.content, depth + 1);
@@ -467,6 +665,14 @@ function cloneTurn(turn: SessionTurn): SessionTurn {
       ...(tool.resultMeta !== undefined ? { resultMeta: tool.resultMeta ? deepCloneValue(tool.resultMeta) : null } : {}),
       ...(tool.resultError !== undefined ? { resultError: deepCloneValue(tool.resultError) } : {}),
     })),
+    ...(turn.screenInkSnapshots !== undefined
+      ? {
+          screenInkSnapshots: turn.screenInkSnapshots.map((snap) => ({
+            ...snap,
+            ...(snap.apps ? { apps: [...snap.apps] } : {}),
+          })),
+        }
+      : {}),
     ...(turn.inFlightTools !== undefined ? { inFlightTools: turn.inFlightTools.map((t) => ({ ...t })) } : {}),
     ...(turn.toolTimeline !== undefined ? { toolTimeline: cloneTimeline(turn.toolTimeline) } : {}),
     ...(turn.activeRetry !== undefined ? { activeRetry: turn.activeRetry ? { ...turn.activeRetry } : null } : {}),
@@ -650,10 +856,14 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       const kind = typeof source?.kind === 'string' ? source.kind : 'user';
       if (kind !== 'user') return;
       const question = partsText(data.content).trim();
-      if (question === '') return;
+      const screenInkSnapshots = extractScreenInkSnapshotsFromUserData(data);
+      if (question === '' && screenInkSnapshots.length === 0) return;
       flush();
       const turn = ensure();
       turn.question = question;
+      if (screenInkSnapshots.length > 0) {
+        turn.screenInkSnapshots = screenInkSnapshots;
+      }
       turn.at = timeOf(event);
       if (typeof source?.rpcId === 'string') turn.requestId = source.rpcId;
       if (typeof data.id === 'string') turn.userMessageId = data.id;

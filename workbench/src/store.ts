@@ -26,6 +26,7 @@ import {
 import {
   FRAME_DEFAULT_HEIGHT,
   FRAME_DEFAULT_WIDTH,
+  NODE_WIDTH,
   canConnect,
   computeEnclosingFrameBounds,
   frameMembers,
@@ -33,6 +34,7 @@ import {
   nodeHeight,
   reconnectedEdge,
 } from './lib/graph.ts';
+import { getCanvasCopy } from './lib/canvas-i18n.ts';
 import { autoLayout, placeNewNodes, placeNodeCopies, type CardSize } from './lib/layout.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from './lib/session-turns.ts';
 import {
@@ -520,7 +522,22 @@ export interface WorkbenchState {
   setNodeTitleLocked: (id: string, locked: boolean) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
   setNodeKind: (id: string, kind: WorkbenchNodeData['kind']) => void;
+  createNoteNode: (
+    text?: string,
+    options?: {
+      position?: { x: number; y: number };
+      nearNodeId?: string | null;
+      expect?: GraphWriteExpectation;
+    },
+  ) => string | null;
   deleteNodes: (ids: string[]) => void;
+  deleteNodesFromVoice: (
+    ids: string[],
+    options?: {
+      expect?: GraphWriteExpectation;
+      stopTurn?: typeof stopCanvasTurnForDeletion;
+    },
+  ) => Promise<{ ok: boolean; deletedIds: string[]; stoppedIds: string[]; error?: string }>;
   deleteEdges: (ids: string[]) => void;
   deleteSelection: () => void;
   confirmDeleteBoundary: () => Promise<void>;
@@ -1728,6 +1745,64 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       };
     });
   },
+  createNoteNode: (text, options) => {
+    const initial = get();
+    const guard = canWriteGraph(initial, 'graph-edit', {
+      requireProject: true,
+      expect: options?.expect,
+    });
+    if (!guard.ok) return null;
+
+    const noteId = `note-${crypto.randomUUID()}`;
+    const tx = get().transactGraph(
+      'graph-edit',
+      { requireProject: true, ...options?.expect },
+      (state) => {
+        let pos = options?.position;
+        if (!pos && options?.nearNodeId) {
+          const anchor = state.nodes.find((node) => node.id === options.nearNodeId && !node.data.archived);
+          if (anchor) {
+            const baseX = Math.round(anchor.position.x + (anchor.width ?? NODE_WIDTH) + 48);
+            let baseY = Math.round(anchor.position.y);
+            const occupied = state.nodes
+              .filter((node) => node.id !== anchor.id && !node.data.archived && node.data.kind !== 'frame')
+              .filter((node) => Math.abs(node.position.x - baseX) < NODE_WIDTH)
+              .sort((a, b) => a.position.y - b.position.y);
+            for (const other of occupied) {
+              if (Math.abs(other.position.y - baseY) < 120) {
+                baseY = Math.round(other.position.y + nodeHeight(other) + 28);
+              }
+            }
+            pos = { x: baseX, y: baseY };
+          }
+        }
+        if (!pos) {
+          pos = { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
+        }
+        const trimmed = typeof text === 'string' ? text.trim() : '';
+        const question = trimmed || getCanvasCopy(state.locale).hud.defaultNoteTemplate;
+        const created = decodeGraph({
+          nodes: [{
+            id: noteId,
+            position: pos,
+            width: NODE_WIDTH,
+            data: { kind: 'note', question },
+          }],
+        })?.nodes[0];
+        if (!created) return null;
+        return {
+          nodes: [...state.nodes, created],
+          selectedId: noteId,
+          selectedIds: [noteId],
+          recordHistory: true,
+          markDirty: true,
+          bumpRevision: true,
+          result: noteId,
+        };
+      },
+    );
+    return tx.ok && tx.changed ? (tx.value ?? noteId) : null;
+  },
   deleteNodes: (ids) => {
     const state = get();
     if (!canWriteGraph(state, 'graph-edit').ok) return;
@@ -1873,6 +1948,141 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       set({ deleteBoundaryConfirm: null });
       get().notify('error', `删除前未能停止运行中任务：${error instanceof Error ? error.message : String(error)}`);
     }
+  },
+  deleteNodesFromVoice: async (ids, options) => {
+    const initial = get();
+    const expect: GraphWriteExpectation = {
+      projectId: options?.expect?.projectId !== undefined ? options.expect.projectId : initial.projectId,
+      workspaceId: options?.expect?.workspaceId !== undefined ? options.expect.workspaceId : initial.phytoryWorkspaceId,
+      bindingEpoch: options?.expect?.bindingEpoch !== undefined ? options.expect.bindingEpoch : initial.bindingEpoch,
+      ...options?.expect,
+    };
+    const guard = canWriteGraph(initial, 'graph-edit', { expect });
+    if (!guard.ok) {
+      return { ok: false, deletedIds: [], stoppedIds: [], error: guard.message };
+    }
+    const targets = new Set(uniqueIds(initial.nodes, ids));
+    if (targets.size === 0) {
+      return { ok: false, deletedIds: [], stoppedIds: [], error: '未找到可删除的目标节点' };
+    }
+
+    // Protect disk-backed Work-Item Projection Nodes from destructive physical disk delete via voice:
+    // hide them non-destructively in view instead (keeping .md truth safe).
+    // Defer hiding until sibling Thought Node stops & graph transaction succeed to avoid partial-failure dirty state.
+    const workItemPlan = planWorkItemDeleteBoundary({
+      nodes: initial.nodes,
+      targetIds: [...targets],
+      snapshot: initial.phytorySnapshot,
+    });
+    const deferredWorkItemNodeIds: string[] = [];
+    const deferredWorkItemIds: string[] = [];
+    if (workItemPlan !== null) {
+      const workItemNodeIds = new Set(workItemPlan.items.map((item) => item.nodeId));
+      const workItemIds = workItemPlan.items.map((item) => item.workItemId);
+      const nonWorkTargets = [...targets].filter((id) => !workItemNodeIds.has(id));
+      if (nonWorkTargets.length === 0) {
+        workItemWriteback.hideWorkItemsInView(workItemIds);
+        return { ok: true, deletedIds: [...workItemNodeIds], stoppedIds: [] };
+      }
+      deferredWorkItemNodeIds.push(...workItemNodeIds);
+      deferredWorkItemIds.push(...workItemIds);
+      targets.clear();
+      for (const id of nonWorkTargets) targets.add(id);
+    }
+
+    const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
+    const deletionPlan = planCanvasNodeDeletion({
+      projectId: initial.projectId,
+      nodes: initial.nodes,
+      targetIds: [...targets],
+      receipts,
+    });
+    if (deletionPlan === null) {
+      return { ok: false, deletedIds: [], stoppedIds: [], error: '未找到可删除的目标节点' };
+    }
+
+    const stopTurnFn = options?.stopTurn ?? stopCanvasTurnForDeletion;
+    const stoppedIds: string[] = [];
+    const runningIds = deletionPlan.kind === 'boundary' ? deletionPlan.confirm.runningIds : [];
+    const runningSet = new Set(runningIds);
+
+    if (deletionPlan.kind === 'boundary') {
+      const ownerProjectId = deletionPlan.confirm.projectId;
+      const dshSessions = new Map(
+        initial.nodes
+          .filter((node) => deletionPlan.confirm.dshRunningIds.includes(node.id))
+          .map((node) => [node.id, node.data.dshSessionId]),
+      );
+      const otherExecByNode = new Map(
+        initial.nodes
+          .filter((node) => deletionPlan.confirm.otherExecutionRunningIds.includes(node.id))
+          .map((node) => [node.id, node.data.canvasExecution]),
+      );
+      for (const nodeId of deletionPlan.confirm.dshRunningIds) {
+        const res = await stopTurnFn({
+          projectId: ownerProjectId,
+          nodeId,
+          track: 'dsh',
+          fallbackSessionId: dshSessions.get(nodeId),
+        });
+        if (!res.ok) {
+          const message = res.error ?? '停止运行中任务失败';
+          get().notify('error', `删除前未能停止运行中任务：${message}`);
+          return { ok: false, deletedIds: [], stoppedIds, error: message };
+        }
+        stoppedIds.push(nodeId);
+      }
+      for (const nodeId of deletionPlan.confirm.otherExecutionRunningIds) {
+        const res = await stopTurnFn({
+          projectId: ownerProjectId,
+          nodeId,
+          track: 'structured',
+          execution: otherExecByNode.get(nodeId),
+        });
+        if (!res.ok) {
+          const message = res.error ?? '停止运行中任务失败';
+          get().notify('error', `删除前未能停止运行中任务：${message}`);
+          return { ok: false, deletedIds: [], stoppedIds, error: message };
+        }
+        if (!stoppedIds.includes(nodeId)) stoppedIds.push(nodeId);
+      }
+    }
+
+    const liveState = get();
+    const postGuard = canWriteGraph(liveState, 'graph-edit', { expect });
+    if (!postGuard.ok) {
+      return { ok: false, deletedIds: [], stoppedIds, error: postGuard.message };
+    }
+    const targetList = deletionPlan.kind === 'boundary' ? deletionPlan.confirm.nodeIds : deletionPlan.nodeIds;
+    const finalTargets = new Set(targetList);
+    const safeSnapshot = runningSet.size > 0
+      ? buildSafeStoppedSnapshot(liveState.nodes, liveState.edges, runningSet)
+      : undefined;
+
+    const tx = get().transactGraph(
+      'graph-edit',
+      { ...expect, allowArchivedMutation: true },
+      (live) => removeNodes(live, finalTargets, safeSnapshot),
+    );
+    if (!tx.ok || !tx.changed) {
+      return {
+        ok: false,
+        deletedIds: [],
+        stoppedIds,
+        error: tx.ok ? '目标节点已不存在' : tx.message,
+      };
+    }
+    if (deferredWorkItemIds.length > 0) {
+      workItemWriteback.hideWorkItemsInView(deferredWorkItemIds);
+    }
+    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: finalTargets.size, edgeCount: 0 }), {
+      undoable: true,
+    });
+    return {
+      ok: true,
+      deletedIds: [...deferredWorkItemNodeIds, ...finalTargets],
+      stoppedIds,
+    };
   },
   deleteEdges: (ids) => {
     const state = get();

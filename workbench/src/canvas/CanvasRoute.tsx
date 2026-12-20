@@ -27,7 +27,7 @@ import {
   computeFocusNodeViewport,
   isInspectorOverlayWidth,
 } from '../lib/canvas-viewport-inset.ts';
-import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { buildCanvasContextTopology, type CanvasContextTopology } from '../lib/canvas-context-topology.ts';
 import {
   draftContextHighlightToSemanticLineage,
@@ -130,6 +130,27 @@ import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
+import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
+import {
+  bindCanvasVoiceToOrchestrator,
+  buildCanvasVoiceCatalog,
+  overrideCanvasVoiceCountdownTarget,
+  overrideCanvasVoiceCountdownToNote,
+  overrideCanvasVoiceCountdownToThought,
+} from '../lib/canvas-voice-router.ts';
+import {
+  floatingSubtitleBridge,
+  useFloatingSubtitleVisible,
+} from '../lib/floating-subtitle-bridge.ts';
+import {
+  liveVoiceController,
+  useLiveVoiceControllerSnapshot,
+} from '../lib/live-voice-controller.ts';
+import { defaultWorkbench } from '../store.ts';
+import {
+  useVoiceOrchestratorSnapshot,
+  voiceOrchestrator,
+} from '../lib/voice-orchestrator-store.ts';
 
 interface FoldChainData {
   count: number;
@@ -367,6 +388,7 @@ function CanvasSurface() {
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const projectName = useWorkbench((state) => state.projectName);
   const ungroupedReadOnly = useWorkbench((state) => state.ungroupedReadOnly);
   const [hostWorkspacesState, setHostWorkspacesState] = useState<HostWorkspacesState | null>(() => (
     typeof window !== 'undefined' ? readHostWorkspacesState(defaultMaterialsHost) : null
@@ -1253,33 +1275,8 @@ function CanvasSurface() {
   const createNoteAt = useCallback((position?: { x: number; y: number }) => {
     if (!canvasWritable) return;
     const addNote = () => {
-      const noteId = `note-${crypto.randomUUID()}`;
-      useWorkbench.getState().transactGraph(
-        'graph-edit',
-        { requireProject: true },
-        (state) => {
-          const pos = position
-            ?? resolveViewportCenterPosition(-NODE_WIDTH / 2, -110)
-            ?? { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
-          const created = decodeGraph({
-            nodes: [{
-              id: noteId,
-              position: pos,
-              width: NODE_WIDTH,
-              data: { kind: 'note', question: getCanvasCopy(state.locale).hud.defaultNoteTemplate },
-            }],
-          })?.nodes[0];
-          if (!created) return null;
-          return {
-            nodes: [...state.nodes, created],
-            selectedId: noteId,
-            selectedIds: [noteId],
-            recordHistory: true,
-            markDirty: true,
-            bumpRevision: true,
-          };
-        },
-      );
+      const pos = position ?? resolveViewportCenterPosition(-NODE_WIDTH / 2, -110);
+      useWorkbench.getState().createNoteNode(undefined, pos ? { position: pos } : undefined);
     };
     const state = useWorkbench.getState();
     if (state.source !== 'project' || !state.projectId) {
@@ -1290,6 +1287,54 @@ function CanvasSurface() {
     }
     addNote();
   }, [canvasWritable, resolveViewportCenterPosition]);
+
+  const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
+  const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
+
+  const canvasVoiceTargets = useMemo(
+    () => buildCanvasVoiceCatalog({ nodes, edges, selectedIds, selectedId, focusRequest }).map((item) => ({
+      nodeId: item.nodeId,
+      title: item.title,
+    })),
+    [nodes, edges, selectedIds, selectedId, focusRequest],
+  );
+
+  useEffect(() => {
+    const unbind = bindCanvasVoiceToOrchestrator(voiceOrchestrator, {
+      resolveViewportAnchor: () => resolveViewportCenterPosition(-NODE_WIDTH / 2, -110),
+    });
+    return () => {
+      unbind();
+    };
+  }, [resolveViewportCenterPosition]);
+
+  const handleToggleCanvasLiveVoice = useCallback(async () => {
+    await liveVoiceController.toggleCapture({
+      mode: 'canvas',
+      sessionId: null,
+      workspaceId: phytoryWorkspaceId,
+    });
+  }, [phytoryWorkspaceId]);
+
+  const handleOpenCanvasVoiceMicSettings = useCallback(() => {
+    const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
+    if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+      void permBridge.openSystemSettings('microphone');
+    }
+  }, []);
+
+  const handleOverrideCanvasVoiceTarget = useCallback((nextNodeId: string) => {
+    overrideCanvasVoiceCountdownTarget(voiceOrchestrator, defaultWorkbench, nextNodeId);
+  }, []);
+
+  const handleOverrideCanvasVoiceToThought = useCallback(() => {
+    overrideCanvasVoiceCountdownToThought(voiceOrchestrator, defaultWorkbench);
+  }, []);
+
+  const handleOverrideCanvasVoiceToNote = useCallback(() => {
+    overrideCanvasVoiceCountdownToNote(voiceOrchestrator, defaultWorkbench);
+  }, []);
 
   const createFrameAt = useCallback((position?: { x: number; y: number }) => {
     if (!canvasWritable) return;
@@ -1544,6 +1589,8 @@ function CanvasSurface() {
           onImportMaterials={canvasWritable ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
           onFanIn={canvasWritable ? () => launchFanInInlineNode(selectedIds) : undefined}
+          voiceListening={voiceSnap.listening && voiceSnap.mode === 'canvas'}
+          onToggleLiveVoice={() => { void handleToggleCanvasLiveVoice(); }}
         />
       ) : null}
       <CanvasSemanticContextsProvider
@@ -1869,6 +1916,33 @@ function CanvasSurface() {
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>
+        {(voiceSnap.mode === 'canvas' || liveVoiceSnap.micPermissionDenied) ? (
+          <div className="wb-canvas-voice-dock nodrag nopan" data-canvas-voice-dock="">
+            <InlineVoiceBar
+              snapshot={voiceSnap}
+              locale={locale}
+              boundSessionTitle={projectName || (locale === 'en' ? 'Active Canvas' : '当前画布')}
+              canvasTargets={canvasVoiceTargets}
+              micPermissionDenied={liveVoiceSnap.micPermissionDenied}
+              suppressedByFloatingBar={floatingSubtitleVisible}
+              onToggleListening={() => { void handleToggleCanvasLiveVoice(); }}
+              onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
+              onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
+              onToggleSubmitMode={() => {
+                const nextMode = voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
+                void liveVoiceController.setSubmitMode(nextMode);
+              }}
+              onOverrideTargetNode={handleOverrideCanvasVoiceTarget}
+              onOverrideToCreateThought={handleOverrideCanvasVoiceToThought}
+              onOverrideToCreateNote={handleOverrideCanvasVoiceToNote}
+              onOpenMicSettings={handleOpenCanvasVoiceMicSettings}
+              onDismissNotices={() => {
+                liveVoiceController.clearMicPermissionDenied();
+                voiceOrchestrator.dismissNotices();
+              }}
+            />
+          </div>
+        ) : null}
         <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
           <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label={copy.hud.zoomGroupAria}>
             <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip={copy.hud.zoomOut} aria-label={copy.hud.zoomOut} onClick={() => adjustZoom(1 / 1.2)}>−</button>

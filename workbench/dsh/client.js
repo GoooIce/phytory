@@ -394,6 +394,139 @@
     return { FloatingPopover };
   }
 
+  // ../packages/workbench-protocols/src/screen-ink-contract.mjs
+  var SCREEN_INK_API_BASE_PATH = "/thoughtdag/api/screen-ink";
+  var SCREEN_INK_ATTACHMENT_KIND = "screen-ink-snapshot";
+  var SCREEN_INK_PRIMITIVE_KINDS = Object.freeze([
+    "highlight_box",
+    "circle",
+    "arrow",
+    "spotlight_dim",
+    "short_label"
+  ]);
+  var SCREEN_INK_DRAW_TOOLS = Object.freeze(["pen", "rect", "arrow"]);
+  var SCREEN_INK_SEMANTIC_COLORS = Object.freeze(["accent", "warn", "danger", "info", "ok"]);
+  var SCREEN_INK_THEMES = Object.freeze(["archival-light", "precision-dark", "command-dark"]);
+  var SCREEN_INK_MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+  var SCREEN_INK_OVERLAY_CHANNELS = Object.freeze({
+    STATE_PUSH: "phytory:screen-ink-overlay:state",
+    READY: "phytory:screen-ink-overlay:ready",
+    CANCEL: "phytory:screen-ink-overlay:cancel",
+    SUBMIT: "phytory:screen-ink-overlay:submit"
+  });
+  var SCREEN_INK_THEME_PALETTES = Object.freeze({
+    "archival-light": Object.freeze({
+      accent: "#1f6f54",
+      warn: "#b4691e",
+      danger: "#c23a3a",
+      info: "#0369a1",
+      ok: "#1f7a56",
+      toolbarBg: "rgba(252, 251, 248, 0.96)",
+      toolbarInk: "#18181b",
+      toolbarMuted: "#52525b",
+      toolbarBorder: "#d6d3cb",
+      toolbarActiveBg: "#e4f2ec",
+      toolbarActiveInk: "#15543e",
+      badgeBg: "rgba(24, 24, 27, 0.90)",
+      badgeInk: "#fafaf9",
+      scrim: "rgba(24, 24, 27, 0.42)"
+    }),
+    "precision-dark": Object.freeze({
+      accent: "#22c58b",
+      warn: "#e5a93c",
+      danger: "#ef6b6b",
+      info: "#38bdf8",
+      ok: "#22c58b",
+      toolbarBg: "rgba(16, 23, 32, 0.95)",
+      toolbarInk: "#eef4f8",
+      toolbarMuted: "#9fb0c3",
+      toolbarBorder: "#2d3f54",
+      toolbarActiveBg: "#122a24",
+      toolbarActiveInk: "#38d69d",
+      badgeBg: "rgba(10, 15, 20, 0.92)",
+      badgeInk: "#eef4f8",
+      scrim: "rgba(5, 12, 23, 0.54)"
+    }),
+    "command-dark": Object.freeze({
+      accent: "#2dd4bf",
+      warn: "#f0b44c",
+      danger: "#f27474",
+      info: "#60a5fa",
+      ok: "#34d399",
+      toolbarBg: "rgba(17, 24, 22, 0.95)",
+      toolbarInk: "#edf5f1",
+      toolbarMuted: "#9cb2a9",
+      toolbarBorder: "#2a3d36",
+      toolbarActiveBg: "#12312a",
+      toolbarActiveInk: "#5eead4",
+      badgeBg: "rgba(11, 17, 15, 0.92)",
+      badgeInk: "#edf5f1",
+      scrim: "rgba(8, 14, 12, 0.56)"
+    })
+  });
+  var PRIMITIVE_KIND_SET = new Set(SCREEN_INK_PRIMITIVE_KINDS);
+  var DRAW_TOOL_SET = new Set(SCREEN_INK_DRAW_TOOLS);
+  var SEMANTIC_COLOR_SET = new Set(SCREEN_INK_SEMANTIC_COLORS);
+  var THEME_SET = new Set(SCREEN_INK_THEMES);
+  var MAX_LABEL_CHARS = 120;
+  function isPlainObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+  function sanitizeShortText(value, maxChars = MAX_LABEL_CHARS) {
+    if (typeof value !== "string") return "";
+    return value.replace(/[\0\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxChars);
+  }
+  var MODIFIER_ALIASES = Object.freeze({
+    commandorcontrol: "CommandOrControl",
+    cmdorctrl: "CommandOrControl",
+    command: "Command",
+    cmd: "Command",
+    meta: "Command",
+    super: "Super",
+    control: "Control",
+    ctrl: "Control",
+    alt: "Alt",
+    option: "Alt",
+    opt: "Alt",
+    shift: "Shift"
+  });
+  var MODIFIER_ORDER = Object.freeze(["CommandOrControl", "Command", "Control", "Super", "Alt", "Shift"]);
+  var SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]{1,96}$/;
+  var METADATA_MARKER_PREFIX = "<!-- phytory:screen-ink-snapshot ";
+  function extensionForMediaType(mediaType) {
+    switch (String(mediaType || "").toLowerCase()) {
+      case "image/jpeg":
+      case "image/jpg":
+        return "jpg";
+      case "image/webp":
+        return "webp";
+      case "image/gif":
+        return "gif";
+      default:
+        return "png";
+    }
+  }
+  function buildScreenInkAttachmentFilename(snapshotId, mediaType = "image/png") {
+    const safeId = typeof snapshotId === "string" && SAFE_SNAPSHOT_ID_RE.test(snapshotId.trim()) ? snapshotId.trim() : "snapshot";
+    return `screen-ink-snapshot__${safeId}.${extensionForMediaType(mediaType)}`;
+  }
+  function buildScreenInkMetadataMarker(meta) {
+    if (!isPlainObject(meta)) return "";
+    const snapshotId = typeof meta.snapshotId === "string" && SAFE_SNAPSHOT_ID_RE.test(meta.snapshotId.trim()) ? meta.snapshotId.trim() : "";
+    if (!snapshotId) return "";
+    const apps = Array.isArray(meta.apps) ? [...new Set(meta.apps.filter((a) => typeof a === "string" && a.trim()).map((a) => sanitizeShortText(a, 64)))] : void 0;
+    const payload = {
+      snapshotId,
+      ...typeof meta.source === "string" && meta.source.trim() ? { source: sanitizeShortText(meta.source, 64) } : {},
+      ...apps && apps.length > 0 ? { apps } : {},
+      ...typeof meta.capturedAt === "string" && meta.capturedAt.trim() ? { capturedAt: sanitizeShortText(meta.capturedAt, 48) } : {},
+      ...typeof meta.strokeCount === "number" && Number.isFinite(meta.strokeCount) && meta.strokeCount >= 0 ? { strokeCount: Math.trunc(meta.strokeCount) } : {},
+      ...typeof meta.keyframeId === "string" && SAFE_SNAPSHOT_ID_RE.test(meta.keyframeId.trim()) ? { keyframeId: meta.keyframeId.trim() } : {}
+    };
+    const encodedPayload = JSON.stringify(payload).replaceAll("-->", "--\\u003e");
+    return `${METADATA_MARKER_PREFIX}${encodedPayload} -->`;
+  }
+
   // dsh/client-src/sidebar-locale.mjs
   var WB_NS = "dsh-thoughtdag-workbench";
   var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
@@ -1128,8 +1261,86 @@
   }
 
   // dsh/client-src/host-bridge.mjs
+  var ALLOWED_IMAGE_MEDIA_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+  var DSH_FILE_UPLOAD_PATH = "/api/session/uploadFileBinary";
+  function decodeBase64ToBytes(rawBase64) {
+    const clean = typeof rawBase64 === "string" ? rawBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
+    if (!clean) return new Uint8Array(0);
+    if (typeof globalThis.atob === "function") {
+      const bin = globalThis.atob(clean);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+    if (typeof Buffer !== "undefined") {
+      return Uint8Array.from(Buffer.from(clean, "base64"));
+    }
+    return new Uint8Array(0);
+  }
+  function encodeBytesToBase64(bytes) {
+    if (typeof Buffer !== "undefined") {
+      return Buffer.from(bytes).toString("base64");
+    }
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return globalThis.btoa(bin);
+  }
   var WORKBENCH_PANEL_ID = "native-workbench";
   var DEFAULT_WORKSPACE_DIRECTORY2 = "default-workspace";
+  var CUA_TOOL_NAME_RE = /^(?:cua|cua_run_code|computer_use|cua-app-access|cua-system-input)$/i;
+  var ALLOWED_CUA_PERMISSION_TARGETS = /* @__PURE__ */ new Set(["accessibility", "screenRecording"]);
+  function readQuestionSnapshot(interaction) {
+    if (!interaction || interaction.kind !== "question") return void 0;
+    if (typeof interaction.getSnapshot === "function") {
+      try {
+        return interaction.getSnapshot();
+      } catch {
+      }
+    }
+    if (typeof interaction.snapshot === "function") {
+      try {
+        return interaction.snapshot();
+      } catch {
+      }
+    }
+    return void 0;
+  }
+  function isQuestionChannelAnswerable(questionState) {
+    if (!questionState || questionState.closed) return false;
+    if (questionState.state !== void 0 && questionState.state !== "open") return false;
+    return questionState.channel === "waterfall" || questionState.channel === "rpc";
+  }
+  function classifyCuaPendingInteraction(interaction) {
+    if (!interaction || typeof interaction !== "object") return null;
+    if (interaction.kind === "question" && Array.isArray(interaction.questions)) {
+      const cuaQuestion = interaction.questions.find((q) => q && typeof q === "object" && (q.id === "cua-app-access" || q.id === "cua-system-input" || q.intent?.kind === "approval"));
+      if (cuaQuestion) {
+        const approvalType = cuaQuestion.id === "cua-system-input" ? "cua-system-input" : cuaQuestion.id === "cua-app-access" ? "cua-app-access" : "cua-approval";
+        const subjectName = typeof cuaQuestion.intent?.subject?.name === "string" && cuaQuestion.intent.subject.name.trim() ? cuaQuestion.intent.subject.name.trim() : null;
+        const toolName = typeof interaction.toolName === "string" && interaction.toolName.trim() ? interaction.toolName.trim() : approvalType;
+        return {
+          approvalType,
+          appName: subjectName,
+          toolName
+        };
+      }
+    }
+    if (interaction.kind === "approval") {
+      const toolName = typeof interaction.toolName === "string" ? interaction.toolName.trim() : "";
+      if (toolName && CUA_TOOL_NAME_RE.test(toolName)) {
+        return {
+          approvalType: "cua-approval",
+          appName: null,
+          toolName
+        };
+      }
+    }
+    return null;
+  }
   function isDefaultWorkspaceEntry(item) {
     if (!item || typeof item !== "object") return false;
     if (item.title === DEFAULT_WORKSPACE_DIRECTORY2) return true;
@@ -1403,6 +1614,8 @@
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
       getRemoteWorkspace = () => null,
+      getRemoteCuaAccess = () => null,
+      getFileUpload = () => null,
       fetchImpl = typeof fetch === "function" ? fetch : null,
       tWorkbench: tWorkbench2 = null,
       workbenchPanelId = WORKBENCH_PANEL_ID
@@ -1646,7 +1859,8 @@
               watchedInteraction = interaction;
               offInteraction = interaction?.kind === "question" ? interaction.subscribe?.(publish) : void 0;
             }
-            const question = interaction?.kind === "question" ? interaction.getSnapshot?.() : void 0;
+            const question = readQuestionSnapshot(interaction);
+            const cuaApproval = classifyCuaPendingInteraction(interaction);
             const eventEntries = binding.eventSource?.getSnapshot().entries ?? [];
             const { lastSeq, tokenCount } = extractSessionEventProgress(eventEntries);
             listener({
@@ -1661,11 +1875,12 @@
                 key: interaction.key,
                 kind: interaction.kind,
                 sessionId: interaction.sessionId,
-                toolName: interaction.toolName ?? null,
+                toolName: interaction.toolName ?? cuaApproval?.toolName ?? null,
                 callId: interaction.callId ?? null,
                 reason: interaction.reason ?? null,
-                answerable: question ? !question.closed && question.state === "open" && question.channel === "waterfall" && !answeredQuestions.has(interaction.callId) : interaction.answerable === true,
-                ...question ? { questions: interaction.questions, questionState: question.state } : {}
+                answerable: question ? isQuestionChannelAnswerable(question) && !answeredQuestions.has(interaction.callId) : interaction.answerable === true,
+                ...question ? { questions: interaction.questions, questionState: question.state } : {},
+                ...cuaApproval ? { cuaApproval } : {}
               } : null
             });
           };
@@ -1770,7 +1985,103 @@
               if (Array.isArray(materials) && materials.length > 0) {
                 throw new Error(translate("hbErrNoAttachments"));
               }
-              const submission = session.beginSubmission({ text, mode: "queue", attachments: [] });
+              const rawAttachments = Array.isArray(options?.attachments) ? options.attachments : [];
+              const uploadedRefs = [];
+              const promptAttachmentParts = [];
+              const metadataMarkers = [];
+              for (const att of rawAttachments) {
+                if (!att || typeof att !== "object") continue;
+                const mediaType = typeof att.mediaType === "string" && ALLOWED_IMAGE_MEDIA_TYPES.has(att.mediaType.toLowerCase()) ? att.mediaType.toLowerCase() : "image/png";
+                const isScreenInk = att.kind === SCREEN_INK_ATTACHMENT_KIND;
+                const snapshotId = typeof att.snapshotId === "string" && att.snapshotId.trim() ? att.snapshotId.trim() : "";
+                const fileName = isScreenInk && snapshotId ? buildScreenInkAttachmentFilename(snapshotId, mediaType) : typeof att.name === "string" && att.name.trim() ? att.name.trim() : "attachment.png";
+                if (isScreenInk && snapshotId && typeof fetchImpl === "function" && options?.skipSnapshotPolicyCheck !== true) {
+                  const authRes = await fetchImpl(`${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({
+                      snapshotId,
+                      sessionId,
+                      ...typeof att.source === "string" ? { source: att.source } : {},
+                      ...Array.isArray(att.apps) ? { apps: att.apps } : {},
+                      ...typeof att.displayId === "string" ? { displayId: att.displayId } : {},
+                      ...typeof att.capturedAt === "string" ? { capturedAt: att.capturedAt } : {},
+                      ...typeof att.strokeCount === "number" ? { strokeCount: att.strokeCount } : {}
+                    })
+                  });
+                  if (!authRes) {
+                    throw new Error("Screen Ink snapshot blocked by ReadPolicyHook (no_response)");
+                  }
+                  if (authRes.status !== 404) {
+                    let authJson = null;
+                    try {
+                      authJson = await authRes.json();
+                    } catch {
+                      authJson = null;
+                    }
+                    if (!authRes.ok || authJson?.allowed !== true) {
+                      const reason = authJson?.reason || (typeof authJson?.decision === "string" && authJson.decision !== "allow" ? authJson.decision : null) || `http_${authRes.status || 0}`;
+                      throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`);
+                    }
+                  }
+                }
+                const bytes = att.bytes instanceof Uint8Array ? att.bytes : decodeBase64ToBytes(att.dataBase64 ?? att.data);
+                if (bytes.byteLength === 0) continue;
+                let staged = null;
+                const fileUploadSvc = getFileUpload();
+                if (fileUploadSvc && typeof fileUploadSvc.uploadImage === "function") {
+                  const body = typeof Blob === "function" ? new Blob([bytes], { type: mediaType }) : bytes;
+                  const uploadRes = await fileUploadSvc.uploadImage(sessionId, body, mediaType, fileName);
+                  if (uploadRes?.ok && uploadRes.value?.receiptId) {
+                    staged = uploadRes.value;
+                  } else if (uploadRes && uploadRes.ok === false) {
+                    throw new Error(uploadRes.error?.message ?? "Image attachment upload failed");
+                  }
+                } else if (typeof fetchImpl === "function") {
+                  const query = new URLSearchParams({ sessionId, mediaType, name: fileName });
+                  const uploadHttp = await fetchImpl(`${DSH_FILE_UPLOAD_PATH}?${query.toString()}`, {
+                    method: "POST",
+                    headers: { "content-type": "application/octet-stream" },
+                    body: bytes
+                  });
+                  if (uploadHttp?.ok) {
+                    let parsed = null;
+                    try {
+                      parsed = await uploadHttp.json();
+                    } catch {
+                      parsed = null;
+                    }
+                    if (parsed?.ok && parsed.value?.receiptId) {
+                      staged = parsed.value;
+                    } else if (parsed && parsed.ok === false) {
+                      throw new Error(parsed.error?.message ?? "Image attachment upload failed");
+                    }
+                  }
+                }
+                if (staged?.receiptId) {
+                  if (staged.image) uploadedRefs.push(staged.image);
+                  promptAttachmentParts.push({ type: "file", receiptId: staged.receiptId });
+                } else {
+                  const data = typeof att.dataBase64 === "string" && att.dataBase64.trim() ? att.dataBase64.replace(/^data:[^;]+;base64,/i, "").trim() : encodeBytesToBase64(bytes);
+                  promptAttachmentParts.push({ type: "image", mediaType, data, name: fileName });
+                }
+                if (isScreenInk && snapshotId) {
+                  const marker = buildScreenInkMetadataMarker({
+                    snapshotId,
+                    source: att.source,
+                    apps: att.apps,
+                    capturedAt: att.capturedAt,
+                    strokeCount: att.strokeCount,
+                    keyframeId: att.keyframeId
+                  });
+                  if (marker && !String(text).includes(snapshotId)) {
+                    metadataMarkers.push(marker);
+                  }
+                }
+              }
+              const outgoingText = metadataMarkers.length > 0 ? String(text).trim() ? `${String(text).trim()}
+${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
+              const submission = session.beginSubmission({ text: outgoingText, mode: "queue", attachments: uploadedRefs });
               try {
                 await beforePrompt(submission.requestId);
               } catch (error) {
@@ -1779,7 +2090,7 @@
               }
               if (task) {
                 try {
-                  const admission = { ...task, ...task.protocol === "investigation.v1" ? { promptText: text } : {} };
+                  const admission = { ...task, ...task.protocol === "investigation.v1" ? { promptText: outgoingText } : {} };
                   const response = await fetchImpl("/thoughtdag/api/research-tasks/admit", {
                     method: "POST",
                     headers: { "content-type": "application/json" },
@@ -1791,7 +2102,8 @@
                   throw error;
                 }
               }
-              const result = await session.prompt([{ type: "text", text }], "queue", void 0, submission.requestId);
+              const promptParts = [{ type: "text", text: outgoingText }, ...promptAttachmentParts];
+              const result = await session.prompt(promptParts, "queue", void 0, submission.requestId);
               if (result.ok) {
                 selectedPresetBySession.delete(sessionId);
                 return { accepted: true };
@@ -1811,8 +2123,8 @@
             answerQuestion: async (key, callId, answers) => {
               if (released) throw new Error(translate("hbErrQuestionObserverReleased"));
               const interaction = pending();
-              const state = interaction?.getSnapshot?.();
-              if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || state?.closed || state?.state !== "open" || state?.channel !== "waterfall") {
+              const state = readQuestionSnapshot(interaction);
+              if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || !isQuestionChannelAnswerable(state)) {
                 throw new Error(translate("hbErrQuestionAnswerExpired"));
               }
               answeredQuestions.add(callId);
@@ -1828,8 +2140,8 @@
             cancelQuestion: async (key, callId) => {
               if (released) throw new Error(translate("hbErrQuestionObserverReleased"));
               const interaction = pending();
-              const state = interaction?.getSnapshot?.();
-              if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || state?.closed || state?.state !== "open" || state?.channel !== "waterfall") {
+              const state = readQuestionSnapshot(interaction);
+              if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || !isQuestionChannelAnswerable(state)) {
                 throw new Error(translate("hbErrQuestionCancelExpired"));
               }
               answeredQuestions.add(callId);
@@ -2139,12 +2451,435 @@
         }
       };
     };
+    const cuaListeners = /* @__PURE__ */ new Set();
+    const cuaSessionWatchers = /* @__PURE__ */ new Map();
+    const cuaStreamedAppsBySession = /* @__PURE__ */ new Map();
+    const cuaApprovalSeenAt = /* @__PURE__ */ new Map();
+    let cuaHostActiveApps = [];
+    let cuaAllowedApps = [];
+    let cuaBlockedApps = [];
+    let cuaPersistentAvailable = false;
+    let cuaSystemStatus = null;
+    let cuaAvailable = false;
+    let cuaLoading = false;
+    let cuaError = null;
+    let cuaStatusSub = null;
+    let cuaStatusBoundSource = null;
+    let cuaPendingInteractionsSub = null;
+    const unwrapRemoteValue = (res) => {
+      if (res && typeof res === "object" && "ok" in res) {
+        if (!res.ok) {
+          const msg = res.error?.message ?? "CUA remote call failed";
+          throw new Error(msg);
+        }
+        return res.value;
+      }
+      return res;
+    };
+    const collectCuaPendingApprovals = () => {
+      const byKey = /* @__PURE__ */ new Map();
+      const ingestInteraction = (sessionId, interaction) => {
+        if (!interaction || typeof interaction !== "object") return;
+        const cuaApproval = classifyCuaPendingInteraction(interaction);
+        if (!cuaApproval) return;
+        const question = readQuestionSnapshot(interaction);
+        const answerable = question ? isQuestionChannelAnswerable(question) : interaction.answerable === true;
+        if (!answerable) return;
+        const sid = typeof interaction.sessionId === "string" && interaction.sessionId.trim() ? interaction.sessionId.trim() : sessionId;
+        const key = typeof interaction.key === "string" && interaction.key.trim() ? interaction.key.trim() : `${cuaApproval.approvalType}:${sid}:${interaction.callId ?? ""}`;
+        if (!cuaApprovalSeenAt.has(key)) {
+          cuaApprovalSeenAt.set(key, Date.now());
+        }
+        byKey.set(key, {
+          key,
+          kind: interaction.kind === "question" ? "question" : "approval",
+          approvalType: cuaApproval.approvalType,
+          sessionId: sid,
+          appName: cuaApproval.appName,
+          toolName: cuaApproval.toolName,
+          callId: typeof interaction.callId === "string" ? interaction.callId : null,
+          reason: typeof interaction.reason === "string" && interaction.reason.trim() ? interaction.reason.trim() : interaction.questions?.[0]?.question ?? null,
+          createdAt: cuaApprovalSeenAt.get(key) ?? Date.now()
+        });
+      };
+      const statusSrc = resolveSessionStatusSource();
+      if (statusSrc) {
+        try {
+          const map = statusSrc.getSnapshot?.();
+          if (map && typeof map.entries === "function") {
+            for (const [sid, entry] of map.entries()) {
+              ingestInteraction(sid, entry?.pendingInteraction);
+            }
+          }
+        } catch {
+        }
+      }
+      try {
+        const pendingMap = uiSession?.pendingInteractions?.getSnapshot?.();
+        if (pendingMap && typeof pendingMap.entries === "function") {
+          for (const [sid, interaction] of pendingMap.entries()) {
+            ingestInteraction(sid, interaction);
+          }
+        }
+      } catch {
+      }
+      for (const key of [...cuaApprovalSeenAt.keys()]) {
+        if (!byKey.has(key)) cuaApprovalSeenAt.delete(key);
+      }
+      return [...byKey.values()].sort((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key));
+    };
+    const mergeActiveCuaApps = () => {
+      const byKey = /* @__PURE__ */ new Map();
+      for (const app of cuaHostActiveApps) {
+        if (!app || typeof app.sessionId !== "string" || typeof app.appId !== "string") continue;
+        byKey.set(`${app.sessionId}:${app.appId}`, { ...app });
+      }
+      for (const [sessionId, apps] of cuaStreamedAppsBySession.entries()) {
+        for (const app of apps ?? []) {
+          if (!app || typeof app.appId !== "string") continue;
+          byKey.set(`${sessionId}:${app.appId}`, {
+            sessionId,
+            appId: app.appId,
+            appName: typeof app.appName === "string" && app.appName.trim() ? app.appName.trim() : app.appId,
+            lastUsedAt: Number.isFinite(app.lastUsedAt) ? app.lastUsedAt : 0,
+            status: app.status === "running" || app.status === "done" ? app.status : "inactive"
+          });
+        }
+      }
+      return [...byKey.values()].sort((a, b) => b.lastUsedAt - a.lastUsedAt || a.appName.localeCompare(b.appName));
+    };
+    const buildCuaSnapshot = () => {
+      const remoteCua = getRemoteCuaAccess();
+      return Object.freeze({
+        available: Boolean(remoteCua) || cuaAvailable,
+        // Permanently hard-locked read-only policy (ADR-0040 §1)
+        blockSystemInput: true,
+        systemInputWritable: false,
+        activeApps: Object.freeze(mergeActiveCuaApps()),
+        pendingApprovals: Object.freeze(collectCuaPendingApprovals()),
+        allowedApps: Object.freeze([...cuaAllowedApps]),
+        blockedApps: Object.freeze([...cuaBlockedApps]),
+        persistentAvailable: cuaPersistentAvailable,
+        systemStatus: cuaSystemStatus,
+        loading: cuaLoading,
+        error: cuaError
+      });
+    };
+    let cuaCachedSnapshot = buildCuaSnapshot();
+    const emitCuaSnapshot = () => {
+      cuaCachedSnapshot = buildCuaSnapshot();
+      for (const listener of [...cuaListeners]) {
+        try {
+          listener();
+        } catch {
+        }
+      }
+    };
+    const rebindCuaStatusWatchers = () => {
+      if (cuaListeners.size === 0) {
+        if (cuaStatusSub) {
+          try {
+            cuaStatusSub();
+          } catch {
+          }
+          cuaStatusSub = null;
+          cuaStatusBoundSource = null;
+        }
+        if (cuaPendingInteractionsSub) {
+          try {
+            cuaPendingInteractionsSub();
+          } catch {
+          }
+          cuaPendingInteractionsSub = null;
+        }
+        return;
+      }
+      const nextSrc = resolveSessionStatusSource();
+      if (nextSrc !== cuaStatusBoundSource) {
+        try {
+          cuaStatusSub?.();
+        } catch {
+        }
+        cuaStatusSub = null;
+        cuaStatusBoundSource = nextSrc;
+        if (cuaStatusBoundSource && typeof cuaStatusBoundSource.subscribe === "function") {
+          cuaStatusSub = cuaStatusBoundSource.subscribe(() => {
+            emitCuaSnapshot();
+          });
+        }
+      }
+      if (!cuaPendingInteractionsSub && typeof uiSession?.pendingInteractions?.subscribe === "function") {
+        try {
+          cuaPendingInteractionsSub = uiSession.pendingInteractions.subscribe(() => {
+            emitCuaSnapshot();
+          });
+        } catch {
+        }
+      }
+      emitCuaSnapshot();
+    };
+    activeStatusObservers.add(rebindCuaStatusWatchers);
+    const normalizeGrantList = (raw) => Array.isArray(raw) ? raw.filter((item) => item && typeof item.id === "string" && typeof item.name === "string").map((item) => ({
+      id: item.id,
+      name: item.name,
+      ...typeof item.executablePath === "string" ? { executablePath: item.executablePath } : {},
+      ...typeof item.iconPath === "string" ? { iconPath: item.iconPath } : {}
+    })) : [];
+    const cua = {
+      getSnapshot: () => cuaCachedSnapshot,
+      subscribe: (listener) => {
+        if (typeof listener !== "function") return () => {
+        };
+        const wasEmpty = cuaListeners.size === 0;
+        cuaListeners.add(listener);
+        if (wasEmpty) {
+          rebindCuaStatusWatchers();
+        }
+        return () => {
+          cuaListeners.delete(listener);
+          if (cuaListeners.size === 0) {
+            rebindCuaStatusWatchers();
+          }
+        };
+      },
+      watchSessionApps: (sessionId) => {
+        const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+        if (!sid) return () => {
+        };
+        const existing = cuaSessionWatchers.get(sid);
+        if (existing) {
+          existing.refs += 1;
+          return () => {
+            existing.refs -= 1;
+            if (existing.refs <= 0) {
+              existing.stop();
+              cuaSessionWatchers.delete(sid);
+              cuaStreamedAppsBySession.delete(sid);
+              emitCuaSnapshot();
+            }
+          };
+        }
+        const ac = typeof AbortController === "function" ? new AbortController() : null;
+        let stopped = false;
+        const entry = {
+          refs: 1,
+          stop: () => {
+            stopped = true;
+            ac?.abort();
+          }
+        };
+        cuaSessionWatchers.set(sid, entry);
+        const remoteCua = getRemoteCuaAccess();
+        if (remoteCua && typeof remoteCua.sessionApps === "function") {
+          void (async () => {
+            try {
+              const iterable = remoteCua.sessionApps(sid, ac?.signal);
+              for await (const apps of iterable) {
+                if (stopped || ac?.signal?.aborted) break;
+                cuaStreamedAppsBySession.set(sid, Array.isArray(apps) ? apps : []);
+                emitCuaSnapshot();
+              }
+            } catch {
+            }
+          })();
+        }
+        return () => {
+          entry.refs -= 1;
+          if (entry.refs <= 0) {
+            entry.stop();
+            cuaSessionWatchers.delete(sid);
+            cuaStreamedAppsBySession.delete(sid);
+            emitCuaSnapshot();
+          }
+        };
+      },
+      refresh: async () => {
+        cuaLoading = true;
+        cuaError = null;
+        emitCuaSnapshot();
+        try {
+          const remoteCua = getRemoteCuaAccess();
+          if (remoteCua) {
+            cuaAvailable = true;
+            const [appsRes, sysRes] = await Promise.allSettled([
+              typeof remoteCua.applications === "function" ? remoteCua.applications() : Promise.resolve(null),
+              typeof remoteCua.systemStatus === "function" ? remoteCua.systemStatus() : Promise.resolve(null)
+            ]);
+            if (appsRes.status === "fulfilled" && appsRes.value !== null) {
+              const appsState = unwrapRemoteValue(appsRes.value);
+              cuaAllowedApps = normalizeGrantList(appsState?.allowedApps);
+              cuaBlockedApps = normalizeGrantList(appsState?.blockedApps);
+              cuaPersistentAvailable = Boolean(appsState?.persistentAvailable);
+            }
+            if (sysRes.status === "fulfilled" && sysRes.value !== null) {
+              cuaSystemStatus = unwrapRemoteValue(sysRes.value) ?? null;
+            }
+          }
+          if (typeof fetchImpl === "function") {
+            try {
+              const res = await fetchImpl("/thoughtdag/api/cua/status", { method: "GET" });
+              if (res?.ok) {
+                const data = await res.json();
+                if (data && typeof data === "object") {
+                  if (typeof data.available === "boolean" && !remoteCua) {
+                    cuaAvailable = data.available;
+                  }
+                  if (Array.isArray(data.activeApps)) {
+                    cuaHostActiveApps = data.activeApps;
+                  }
+                  if (!remoteCua && data.applications) {
+                    cuaAllowedApps = normalizeGrantList(data.applications.allowedApps);
+                    cuaBlockedApps = normalizeGrantList(data.applications.blockedApps);
+                    cuaPersistentAvailable = Boolean(data.applications.persistentAvailable);
+                  }
+                  if (!remoteCua && data.systemStatus !== void 0) {
+                    cuaSystemStatus = data.systemStatus ?? null;
+                  }
+                }
+              }
+            } catch {
+            }
+          }
+        } catch (error) {
+          cuaError = error instanceof Error ? error.message : String(error);
+        } finally {
+          cuaLoading = false;
+          emitCuaSnapshot();
+        }
+        return cuaCachedSnapshot;
+      },
+      revoke: async (appId) => {
+        const id = typeof appId === "string" ? appId.trim() : "";
+        if (!id) return { ok: false, revokedIds: [] };
+        const remoteCua = getRemoteCuaAccess();
+        if (remoteCua && typeof remoteCua.revoke === "function") {
+          unwrapRemoteValue(await remoteCua.revoke(id));
+        } else if (typeof fetchImpl === "function") {
+          const res = await fetchImpl("/thoughtdag/api/cua/revoke", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ appId: id })
+          });
+          if (!res?.ok) throw new Error(`revoke failed (${res?.status ?? "error"})`);
+        }
+        cuaAllowedApps = cuaAllowedApps.filter((item) => item.id !== id);
+        cuaHostActiveApps = cuaHostActiveApps.map((item) => item.appId === id ? { ...item, status: "inactive" } : item);
+        for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
+          cuaStreamedAppsBySession.set(
+            sid,
+            list.map((item) => item.appId === id ? { ...item, status: "inactive" } : item)
+          );
+        }
+        emitCuaSnapshot();
+        return { ok: true, revokedIds: [id] };
+      },
+      revokeAll: async () => {
+        const targetIds = /* @__PURE__ */ new Set();
+        for (const app of cuaAllowedApps) targetIds.add(app.id);
+        for (const app of mergeActiveCuaApps()) {
+          if (app.status !== "inactive") targetIds.add(app.appId);
+        }
+        const remoteCua = getRemoteCuaAccess();
+        if (remoteCua && typeof remoteCua.applications === "function") {
+          try {
+            const appsState = unwrapRemoteValue(await remoteCua.applications());
+            for (const app of normalizeGrantList(appsState?.allowedApps)) {
+              targetIds.add(app.id);
+            }
+          } catch {
+          }
+        }
+        const revokedIds = [];
+        const failedIds = [];
+        if (remoteCua && typeof remoteCua.revoke === "function") {
+          for (const id of targetIds) {
+            try {
+              unwrapRemoteValue(await remoteCua.revoke(id));
+              revokedIds.push(id);
+            } catch {
+              failedIds.push(id);
+            }
+          }
+        }
+        if (typeof fetchImpl === "function") {
+          try {
+            const res = await fetchImpl("/thoughtdag/api/cua/revoke", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ all: true })
+            });
+            if (res?.ok) {
+              const body = await res.json();
+              for (const id of Array.isArray(body?.revokedIds) ? body.revokedIds : []) {
+                if (!revokedIds.includes(id)) revokedIds.push(id);
+              }
+            }
+          } catch {
+          }
+        }
+        cuaAllowedApps = [];
+        cuaHostActiveApps = cuaHostActiveApps.map((item) => ({ ...item, status: "inactive" }));
+        for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
+          cuaStreamedAppsBySession.set(sid, list.map((item) => ({ ...item, status: "inactive" })));
+        }
+        emitCuaSnapshot();
+        return { ok: failedIds.length === 0, revokedIds, failedIds };
+      },
+      openSettings: async (permission, localeCode = "zh") => {
+        if (!ALLOWED_CUA_PERMISSION_TARGETS.has(permission)) return false;
+        const normalizedLocale = localeCode === "en" ? "en" : "zh";
+        const remoteCua = getRemoteCuaAccess();
+        if (remoteCua && typeof remoteCua.openSettings === "function") {
+          unwrapRemoteValue(await remoteCua.openSettings(permission, normalizedLocale));
+          return true;
+        }
+        if (typeof fetchImpl === "function") {
+          const res = await fetchImpl("/thoughtdag/api/cua/open-settings", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ permission, locale: normalizedLocale })
+          });
+          return Boolean(res?.ok);
+        }
+        return false;
+      },
+      requestPermission: async (permission, localeCode = "zh") => {
+        if (!ALLOWED_CUA_PERMISSION_TARGETS.has(permission)) return null;
+        const normalizedLocale = localeCode === "en" ? "en" : "zh";
+        const remoteCua = getRemoteCuaAccess();
+        if (remoteCua && typeof remoteCua.requestPermission === "function") {
+          const nextStatus = unwrapRemoteValue(await remoteCua.requestPermission(permission, normalizedLocale));
+          cuaSystemStatus = nextStatus ?? null;
+          emitCuaSnapshot();
+          return cuaSystemStatus;
+        }
+        if (typeof fetchImpl === "function") {
+          const res = await fetchImpl("/thoughtdag/api/cua/request-permission", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ permission, locale: normalizedLocale })
+          });
+          if (res?.ok) {
+            const data = await res.json();
+            cuaSystemStatus = data?.systemStatus ?? null;
+            emitCuaSnapshot();
+            return cuaSystemStatus;
+          }
+        }
+        return null;
+      }
+    };
+    const syncCuaAccess = () => {
+      cuaAvailable = Boolean(getRemoteCuaAccess());
+      emitCuaSnapshot();
+    };
     const hostApi = {
       openSession,
       currentSession,
       renameSession,
       canvasExecution,
       researchMaterials,
+      cua,
       getLocale,
       setLocale,
       subscribeLocale,
@@ -2164,9 +2899,11 @@
       resolveWorkspaceSessionId,
       canvasExecution,
       researchMaterials,
+      cua,
       hostApi,
       bindModelConnection,
-      syncSessionStatus
+      syncSessionStatus,
+      syncCuaAccess
     };
   }
 
@@ -7283,9 +8020,12 @@
       let remoteCredentialsSvc = hasCordisInject ? null : ctx.remote?.credentials ?? null;
       let remoteLlmSvc = hasCordisInject ? null : ctx.remote?.llm ?? null;
       let remoteAccountSvc = hasCordisInject ? null : ctx.remote?.account ?? null;
+      let remoteCuaAccessSvc = hasCordisInject ? null : ctx.remote?.cuaAccess ?? null;
+      let fileUploadSvc = hasCordisInject ? null : ctx.fileUpload ?? null;
       let onRemoteConnectionServicesChanged = null;
       let onRemoteAccountServiceReady = null;
       let onSessionStatusChanged = null;
+      let onCuaAccessChanged = null;
       if (hasCordisInject) {
         try {
           ctx.inject(["remote", "remote.models"], (rCtx) => {
@@ -7395,6 +8135,58 @@
           });
         } catch {
         }
+        try {
+          ctx.inject(["remote", "remote.cuaAccess"], (rCtx) => {
+            let svc = null;
+            try {
+              svc = rCtx.remote?.cuaAccess ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof rCtx.get === "function") {
+              try {
+                svc = rCtx.get("remote.cuaAccess") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            remoteCuaAccessSvc = svc;
+            onCuaAccessChanged?.();
+            if (typeof rCtx.effect === "function") {
+              rCtx.effect(() => () => {
+                if (remoteCuaAccessSvc === svc) {
+                  remoteCuaAccessSvc = null;
+                  onCuaAccessChanged?.();
+                }
+              }, "dsh-thoughtdag: remote.cuaAccess");
+            }
+          });
+        } catch {
+        }
+        try {
+          ctx.inject(["fileUpload"], (fCtx) => {
+            let svc = null;
+            try {
+              svc = fCtx.fileUpload ?? null;
+            } catch {
+              svc = null;
+            }
+            if (!svc && typeof fCtx.get === "function") {
+              try {
+                svc = fCtx.get("fileUpload") ?? null;
+              } catch {
+                svc = null;
+              }
+            }
+            fileUploadSvc = svc;
+            if (typeof fCtx.effect === "function") {
+              fCtx.effect(() => () => {
+                if (fileUploadSvc === svc) fileUploadSvc = null;
+              }, "dsh-thoughtdag: fileUpload");
+            }
+          });
+        } catch {
+        }
       }
       ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), "dsh-thoughtdag: workbench dictionaries");
       const tWorkbench2 = ctx.locale.bind(WB_NS);
@@ -7413,12 +8205,17 @@
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
         getRemoteWorkspace: () => remoteWorkspaceSvc,
+        getRemoteCuaAccess: () => remoteCuaAccessSvc,
+        getFileUpload: () => fileUploadSvc,
         fetchImpl,
         tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID
       });
       onSessionStatusChanged = () => {
         hostBridge.syncSessionStatus();
+      };
+      onCuaAccessChanged = () => {
+        hostBridge.syncCuaAccess?.();
       };
       ctx.effect(() => {
         let storedLocale = null;

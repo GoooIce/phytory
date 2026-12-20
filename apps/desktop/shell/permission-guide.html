@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="archival-light" data-placement="right" data-granted="false">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Phytory 系统权限拖拽引导</title>
+    <link rel="stylesheet" href="permission-guide.css" />
+  </head>
+  <body>
+    <main id="pg-card" class="pg-card" data-permission-guide-card="">
+      <header class="pg-head">
+        <span id="pg-status-pill" class="pg-status-pill">
+          <span class="pg-status-dot" aria-hidden="true"></span>
+          <span id="pg-status-label">等待授权</span>
+        </span>
+        <button
+          id="pg-close-btn"
+          type="button"
+          class="pg-icon-btn"
+          aria-label="关闭引导卡片"
+          title="关闭（Esc）"
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </header>
+
+      <h1 id="pg-title" class="pg-title">拖拽图标以授权辅助功能</h1>
+
+      <div class="pg-stage">
+        <button
+          id="pg-drag-tile"
+          type="button"
+          class="pg-drag-tile"
+          draggable="true"
+          aria-describedby="pg-instruction"
+          data-permission-guide-drag-tile=""
+        >
+          <span class="pg-app-icon-frame" aria-hidden="true">
+            <img
+              id="pg-app-icon"
+              class="pg-app-icon"
+              src="icon.png"
+              alt=""
+              width="56"
+              height="56"
+              draggable="false"
+            />
+          </span>
+          <span class="pg-app-meta">
+            <span id="pg-app-name" class="pg-app-name">Phytory.app</span>
+            <span id="pg-drag-cue" class="pg-drag-cue">
+              <span id="pg-direction-arrow" class="pg-direction-arrow" aria-hidden="true">←</span>
+              <span id="pg-drag-hint">按住并拖入左侧列表</span>
+            </span>
+          </span>
+        </button>
+      </div>
+
+      <p id="pg-instruction" class="pg-instruction">
+        将上方 Phytory.app 图标拖入系统设置「辅助功能」列表并开启开关，授权后此引导将自动关闭。
+      </p>
+
+      <p id="pg-feedback" class="pg-feedback" hidden></p>
+
+      <footer class="pg-actions">
+        <button
+          id="pg-finder-btn"
+          type="button"
+          class="pg-btn"
+          data-permission-guide-finder=""
+        >
+          在访达中显示
+        </button>
+        <button
+          id="pg-back-btn"
+          type="button"
+          class="pg-btn pg-btn--primary"
+          data-permission-guide-back=""
+        >
+          返回 Phytory
+        </button>
+      </footer>
+
+      <div id="pg-live" class="pg-sr-only" aria-live="polite"></div>
+    </main>
+
+    <script type="module" src="permission-guide.mjs"></script>
+  </body>
+</html>

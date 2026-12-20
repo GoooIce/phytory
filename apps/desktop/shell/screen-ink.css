@@ -1,0 +1,229 @@
+:root,
+html[data-theme="archival-light"] {
+  --ink-surface: rgba(252, 251, 248, 0.96);
+  --ink-text: #18181b;
+  --ink-muted: #52525b;
+  --ink-border: #d6d3cb;
+  --ink-hover: #f0eee9;
+  --ink-active-bg: #e4f2ec;
+  --ink-active-ink: #15543e;
+  --ink-accent: #1f6f54;
+  --ink-on-accent: #fafaf9;
+  --ink-danger: #c23a3a;
+  --ink-shadow: 0 8px 28px rgba(24, 24, 27, 0.16);
+}
+
+html[data-theme="precision-dark"] {
+  --ink-surface: rgba(16, 23, 32, 0.96);
+  --ink-text: #eef4f8;
+  --ink-muted: #9fb0c3;
+  --ink-border: #2d3f54;
+  --ink-hover: #1a2634;
+  --ink-active-bg: #122a24;
+  --ink-active-ink: #38d69d;
+  --ink-accent: #22c58b;
+  --ink-on-accent: #04150f;
+  --ink-danger: #ef6b6b;
+  --ink-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme="command-dark"] {
+  --ink-surface: rgba(17, 24, 22, 0.96);
+  --ink-text: #edf5f1;
+  --ink-muted: #9cb2a9;
+  --ink-border: #2a3d36;
+  --ink-hover: #1b2824;
+  --ink-active-bg: #12312a;
+  --ink-active-ink: #5eead4;
+  --ink-accent: #2dd4bf;
+  --ink-on-accent: #051613;
+  --ink-danger: #f27474;
+  --ink-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  font-size: 13px;
+  color: var(--ink-text);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ink-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+html[data-mode="capture"] .ink-canvas {
+  cursor: crosshair;
+}
+
+.ink-chrome {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.ink-chrome[hidden] {
+  display: none;
+}
+
+.ink-toolbar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--ink-border);
+  background: var(--ink-surface);
+  box-shadow: var(--ink-shadow);
+}
+
+.ink-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ink-sep {
+  display: inline-block;
+  inline-size: 1px;
+  block-size: 20px;
+  border-inline-start: 1px solid var(--ink-border);
+  margin-inline: 2px;
+}
+
+.ink-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-inline-size: 30px;
+  min-block-size: 30px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.ink-btn:focus-visible {
+  outline: 2px solid var(--ink-accent);
+  outline-offset: 2px;
+}
+
+.ink-btn[aria-pressed="true"] {
+  background: var(--ink-active-bg);
+  color: var(--ink-active-ink);
+  border-color: var(--ink-accent);
+}
+
+.ink-btn--primary {
+  background: var(--ink-accent);
+  color: var(--ink-on-accent);
+  border-color: var(--ink-accent);
+  font-weight: 600;
+}
+
+.ink-btn--cancel {
+  color: var(--ink-danger);
+}
+
+.ink-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .ink-btn:not([aria-disabled="true"]):not([aria-pressed="true"]):not(.ink-btn--primary):hover {
+    background: var(--ink-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ink-btn {
+    transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease, opacity 120ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-btn,
+  .ink-chrome {
+    animation: none;
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .ink-btn {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
+}
+
+.ink-hint {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ink-border);
+  background: var(--ink-surface);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.ink-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (forced-colors: active) {
+  .ink-toolbar,
+  .ink-btn,
+  .ink-hint {
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+
+  .ink-btn[aria-pressed="true"],
+  .ink-btn--primary {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+}

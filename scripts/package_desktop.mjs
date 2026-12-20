@@ -3,6 +3,8 @@
  * Desktop packager for Phytory (#335 D8 / ADR-0007).
  *
  * Modes:
+ *   - mac-dir: builds macOS arm64 .app (`electron-builder --dir`) + codesign verification only,
+ *              skipping ULMO .dmg compression & notarization for fast local verification.
  *   - mac-all: builds macOS arm64 .app (`electron-builder --dir`), runs codesign verification,
  *              notarizes & staples .app + ULMO .dmg, emits .zip/.dmg.
  *              With PHYTORY_UNSIGNED=1, skips notarization/.zip and emits `-unsigned.dmg` only.
@@ -122,6 +124,10 @@ export function createElectronBuilderConfig({
       notarize: false,
       extendInfo: {
         CFBundleLocalizations: ['en', 'zh_CN'],
+        NSMicrophoneUsageDescription:
+          'Phytory (禾络) uses the microphone only when you explicitly enable Live Voice Listening for local streaming captions and voice commands. 仅在您主动开启「实时语音监听」时使用麦克风以提供本地流式字幕与语音指令。',
+        NSScreenCaptureUsageDescription:
+          'Phytory (禾络) captures whitelisted window context or screen ink snapshots only when you explicitly enable Desktop Timeline Memory or Screen Ink. 仅在您主动开启「桌面时间轴记忆」或「屏幕标注层」时采集白名单窗口或圈图快照。',
       },
     },
     win: {
@@ -252,7 +258,7 @@ export async function packageDesktop({
   const paths = getBuildPaths({ unsigned });
   mkdirSync(paths.outputDir, { recursive: true });
 
-  const isMac = mode === 'mac-all';
+  const isMac = mode === 'mac-all' || mode === 'mac-dir';
   const signingMode = isMac
     ? unsigned
       ? 'mac-adhoc'
@@ -319,12 +325,13 @@ export async function packageDesktop({
     return { mode, outputDir: paths.outputDir, exePath };
   }
 
-  if (mode === 'mac-all') {
+  if (mode === 'mac-all' || mode === 'mac-dir') {
+    const isMacDirOnly = mode === 'mac-dir';
     if (!unsigned) {
       if (!identity || identity === '-') {
         throw new Error('MACOS_SIGN_IDENTITY is required for signed macOS build');
       }
-      if (!notaryKeyPath || !notaryKeyId || !notaryIssuerId) {
+      if (!isMacDirOnly && (!notaryKeyPath || !notaryKeyId || !notaryIssuerId)) {
         throw new Error('APPLE_API_KEY_PATH, APPLE_API_KEY_ID, and APPLE_API_ISSUER_ID are required for notarization');
       }
     }
@@ -344,6 +351,10 @@ export async function packageDesktop({
     const appPath = join(paths.outputDir, 'mac-arm64', 'Phytory.app');
     if (!existsSync(appPath)) {
       throw new Error(`Expected Phytory.app not found at ${appPath}`);
+    }
+
+    if (isMacDirOnly) {
+      return { mode, unsigned: Boolean(unsigned), outputDir: paths.outputDir, appPath };
     }
 
     const names = getArtifactNames(version, { unsigned });
@@ -391,7 +402,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     else if (args[i] === '--version') version = normalizeBuildVersion(args[++i]);
   }
   if (!mode) {
-    console.error('Usage: package_desktop.mjs --mode <mac-all|win-dir|win-nsis-prepackaged> [--version <ver>]');
+    console.error('Usage: package_desktop.mjs --mode <mac-dir|mac-all|win-dir|win-nsis-prepackaged> [--version <ver>]');
     process.exit(1);
   }
   packageDesktop({ mode, ...(version ? { version } : {}) })

@@ -70,7 +70,7 @@ export function buildTransportStubScript(hostBaseUrl, { workbenchDevOrigin = nul
 }
 
 function injectHeadSnippet(html, snippet) {
-  let next = html.replace(/<title>\s*DeepSeek Harness\s*<\/title>/i, '<title>Phytory 禾络</title>');
+  let next = html.replace(/<title>\s*DeepSeek Harness\s*<\/title>/i, '<title>Phytory 禾络</title>'); // compliance-ignore: brand-rewrite
   if (!snippet) return next;
   const headMatch = /<head(?:\s[^>]*)?>/i.exec(next);
   if (headMatch) {

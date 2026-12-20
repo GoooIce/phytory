@@ -5,6 +5,7 @@ import {
   buildDesktopContextMenuTemplate,
   buildDesktopMenuTemplate,
   buildDesktopTrayMenuTemplate,
+  formatDesktopTrayPresentation,
   getDesktopMenuCopy,
   resolveDesktopMenuEnablement,
 } from '../src/menu.mjs';
@@ -309,6 +310,9 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
   ]) {
     const item = findItemById(template, wbId);
     assert.ok(item, `expected menu item ${wbId}`);
@@ -400,6 +404,9 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
     'about',
     'open-releases',
     'open-data-dir',
@@ -430,6 +437,9 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'switch-canvas-mode'],
     ['command', 'switch-session-mode'],
     ['command', 'fit-canvas-view'],
+    ['command', 'toggle-voice-listening'],
+    ['command', 'start-screen-ink'],
+    ['command', 'pause-all-perception'],
     ['about'],
     ['releases'],
     ['data-dir'],
@@ -546,12 +556,18 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I) and export-canvas su
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-html').enabled, false);
 });
 
-test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with shell and readOnly enablement', () => {
+test('buildDesktopTrayMenuTemplate builds localized perception status, commands, and workbench groups with shell and readOnly fail-closed enablement (ADR-0031 / ADR-0040)', () => {
   const calls = [];
   const zhApp = buildDesktopTrayMenuTemplate({
     locale: 'zh',
     surface: 'app',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'zh', route: 'canvas' },
+    capabilitiesState: {
+      voiceListeningEnabled: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+      safeMode: false,
+    },
     onShowWindow: () => calls.push(['show-main-window']),
     onCommand: (id) => calls.push(['command', id]),
     onRestartEngine: () => calls.push(['restart-engine']),
@@ -562,10 +578,16 @@ test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with she
   assert.deepEqual(
     zhApp.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
     [
+      'perception-status:状态：桌面感知与操控已关闭',
+      'toggle-voice-listening:开始实时语音监听',
+      'start-screen-ink:开始屏幕圈图',
+      'pause-all-perception:暂停全部桌面感知与操控',
+      '---',
       'show-main-window:显示主窗口',
       'new-canvas:新建画布',
       'new-session:新建会话',
       'switch-session-mode:切换至会话模式',
+      'open-settings:设置…',
       '---',
       'restart-engine:重启后台引擎',
       'open-logs-dir:打开日志目录',
@@ -573,34 +595,59 @@ test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with she
       'quit:退出',
     ],
   );
-  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+  assert.equal(findItemById(zhApp, 'perception-status').enabled, false);
+  for (const wbId of [
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
+    'new-canvas',
+    'new-session',
+    'switch-session-mode',
+    'open-settings',
+  ]) {
     assert.equal(findItemById(zhApp, wbId).enabled, true);
   }
   for (const item of zhApp) {
-    if (item.type !== 'separator') item.click();
+    if (item.type !== 'separator' && typeof item.click === 'function') item.click();
   }
   assert.deepEqual(calls, [
+    ['command', 'toggle-voice-listening'],
+    ['command', 'start-screen-ink'],
+    ['command', 'pause-all-perception'],
     ['show-main-window'],
     ['command', 'new-canvas'],
     ['command', 'new-session'],
     ['command', 'switch-session-mode'],
+    ['command', 'open-settings'],
     ['restart-engine'],
     ['open-logs-dir'],
     ['quit'],
   ]);
 
-  const enApp = buildDesktopTrayMenuTemplate({
+  const enActive = buildDesktopTrayMenuTemplate({
     locale: 'en',
     surface: 'app',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'en' },
+    capabilitiesState: {
+      voiceListeningEnabled: true,
+      timelineMemoryEnabled: true,
+      cuaEnabled: false,
+      safeMode: false,
+    },
   });
   assert.deepEqual(
-    enApp.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
+    enActive.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
     [
+      'perception-status:Status: Voice listening · Timeline recording',
+      'toggle-voice-listening:Pause Live Voice Listening',
+      'start-screen-ink:Start Screen Ink',
+      'pause-all-perception:Pause All Perception & CUA',
+      '---',
       'show-main-window:Show Main Window',
       'new-canvas:New Canvas',
       'new-session:New Session',
       'switch-session-mode:Switch to Session Mode',
+      'open-settings:Settings…',
       '---',
       'restart-engine:Restart Backend Engine',
       'open-logs-dir:Open Logs Directory',
@@ -609,12 +656,32 @@ test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with she
     ],
   );
 
+  // Native View menu switches voice toggle label dynamically in zh and en
+  const activeViewZh = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'app',
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false, safeMode: false },
+  });
+  assert.equal(findItemById(activeViewZh, 'toggle-voice-listening').label, '暂停实时语音监听');
+  assert.equal(findItemById(activeViewZh, 'start-screen-ink').label, '开始屏幕圈图');
+  assert.equal(findItemById(activeViewZh, 'pause-all-perception').label, '暂停全部桌面感知与操控');
+
   const shellTray = buildDesktopTrayMenuTemplate({
     locale: 'zh',
     surface: 'shell',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas' },
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: false },
   });
-  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+  for (const wbId of [
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
+    'new-canvas',
+    'new-session',
+    'switch-session-mode',
+    'open-settings',
+  ]) {
     assert.equal(findItemById(shellTray, wbId).enabled, false);
   }
   for (const alwaysId of ['show-main-window', 'restart-engine', 'open-logs-dir', 'quit']) {
@@ -626,9 +693,84 @@ test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with she
     surface: 'app',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true },
   });
-  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+  for (const wbId of [
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
+    'new-canvas',
+    'new-session',
+    'switch-session-mode',
+    'open-settings',
+  ]) {
     assert.equal(findItemById(readOnlyTray, wbId).enabled, false);
   }
+
+  // Dual-platform tray presentation helper covers idle, timeline-only, voice, CUA, and safeMode
+  const macIdle = formatDesktopTrayPresentation({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: false, cuaEnabled: false, safeMode: false },
+  });
+  assert.equal(macIdle.title, '');
+  assert.equal(macIdle.tooltip, '禾络（Phytory）');
+  assert.equal(macIdle.hasActivePerception, false);
+
+  const macTimelineOnly = formatDesktopTrayPresentation({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: false, safeMode: false },
+  });
+  assert.equal(macTimelineOnly.hasActivePerception, true);
+  assert.match(macTimelineOnly.title, /记忆|REC/);
+  assert.match(macTimelineOnly.tooltip, /时间轴记忆录制中/);
+  assert.match(macTimelineOnly.statusLabel, /时间轴记忆录制中/);
+
+  const winTimelineEn = formatDesktopTrayPresentation({
+    platform: 'win32',
+    locale: 'en',
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: false },
+  });
+  assert.equal(winTimelineEn.title, '');
+  assert.match(winTimelineEn.tooltip, /Timeline recording/);
+  assert.match(winTimelineEn.tooltip, /CUA active/);
+
+  const safePresentation = formatDesktopTrayPresentation({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: true },
+  });
+  assert.equal(safePresentation.hasActivePerception, false);
+  assert.equal(safePresentation.title, '');
+  assert.match(safePresentation.statusLabel, /安全模式/);
+
+  // Explicit voiceListeningActive=false reflects actual live capture state rather than stale pref alone
+  const prefOnCaptureOff = formatDesktopTrayPresentation({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: {
+      voiceListeningEnabled: true,
+      voiceListeningActive: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+      safeMode: false,
+    },
+  });
+  assert.equal(prefOnCaptureOff.hasActivePerception, false);
+  assert.equal(prefOnCaptureOff.title, '');
+  const menuPrefOnCaptureOff = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    capabilitiesState: {
+      voiceListeningEnabled: true,
+      voiceListeningActive: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+      safeMode: false,
+    },
+  });
+  const viewSub = menuPrefOnCaptureOff.find((m) => m.label === '视图').submenu;
+  const toggleVoiceItem = viewSub.find((i) => i.id === 'toggle-voice-listening');
+  assert.equal(toggleVoiceItem.label, '开始实时语音监听');
 });
 
 test('buildDesktopContextMenuTemplate stays silent on blank canvas/unselected cards and builds bilingual editable/selection menus with dev-only Inspect Element', () => {

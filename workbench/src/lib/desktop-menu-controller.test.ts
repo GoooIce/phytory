@@ -941,3 +941,166 @@ test('unmounted fit-canvas-view preserves unhandled fitRequest across CanvasRout
   useWorkbench.getState().markFitHandled(2);
   assert.equal(useWorkbench.getState().fitHandledNonce, 6);
 });
+
+test('pause-all-perception delegates to desktop capabilities bridge pauseAll and blocks in readOnly/modal states', async () => {
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  let pauseCalls = 0;
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      menu: fakeMenu.bridge,
+      capabilities: {
+        get: async () => { throw new Error('unused'); },
+        update: async () => { throw new Error('unused'); },
+        pauseAll: async () => {
+          pauseCalls += 1;
+          return {
+            prefs: {
+              experimentalDesktopCapabilitiesEnabled: true,
+              voiceListeningEnabled: false,
+              timelineMemoryEnabled: false,
+              cuaEnabled: false,
+              voiceSubmitMode: 'auto-countdown',
+              voiceAsrProvider: 'auto',
+              voiceModelDirectory: null,
+              voiceVadModelPath: null,
+              timelineAppWhitelist: [],
+              timelineRetentionDays: 7,
+              timelineMaxBytes: 2 * 1024 * 1024 * 1024,
+              screenInkShortcut: null,
+            },
+            effective: {
+              experimentalDesktopCapabilitiesEnabled: true,
+              voiceListeningEnabled: false,
+              timelineMemoryEnabled: false,
+              cuaEnabled: false,
+              blockSystemInput: true,
+            },
+            safeMode: false,
+            blockSystemInput: true,
+            restartRequired: false,
+          };
+        },
+        onChange: () => () => {},
+      },
+    },
+  });
+
+  let modalOpen = false;
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    hasOpenModal: () => modalOpen,
+  });
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('pause-all-perception'), true);
+  assert.equal(pauseCalls, 1);
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, source: 'share' });
+  assert.equal(await controller.handleCommand('pause-all-perception'), false);
+  assert.equal(pauseCalls, 1);
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false });
+  modalOpen = true;
+  assert.equal(await controller.handleCommand('pause-all-perception'), false);
+  assert.equal(pauseCalls, 1);
+});
+
+test('#311: desktop menu controller wires pause-all-perception to clear overlays, toggle-voice-listening with opt-in gate, and start-screen-ink', async () => {
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  const overlayInkCalls: Array<Record<string, unknown>> = [];
+  const overlaySubtitleCalls: Array<Record<string, unknown>> = [];
+  let masterOn = false;
+  let voiceOn = false;
+
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      menu: fakeMenu.bridge,
+      capabilities: {
+        get: async () => ({
+          prefs: {
+            experimentalDesktopCapabilitiesEnabled: masterOn,
+            voiceListeningEnabled: voiceOn,
+            timelineMemoryEnabled: false,
+            cuaEnabled: false,
+            voiceSubmitMode: 'auto-countdown',
+            voiceAsrProvider: 'auto',
+            voiceModelDirectory: null,
+            voiceVadModelPath: null,
+            timelineAppWhitelist: [],
+            timelineRetentionDays: 7,
+            timelineMaxBytes: 2 * 1024 * 1024 * 1024,
+            screenInkShortcut: null,
+          },
+          effective: {
+            experimentalDesktopCapabilitiesEnabled: masterOn,
+            voiceListeningEnabled: masterOn && voiceOn,
+            timelineMemoryEnabled: false,
+            cuaEnabled: false,
+            blockSystemInput: true,
+          },
+          safeMode: false,
+          blockSystemInput: true,
+          restartRequired: false,
+        }),
+        update: async (patch) => {
+          if (typeof patch.voiceListeningEnabled === 'boolean') voiceOn = patch.voiceListeningEnabled;
+          return (await env.getDesktopBridge()!.capabilities!.get());
+        },
+        pauseAll: async () => {
+          voiceOn = false;
+          return (await env.getDesktopBridge()!.capabilities!.get());
+        },
+        onChange: () => () => {},
+      },
+      overlays: {
+        syncSubtitleBar: async (payload) => {
+          overlaySubtitleCalls.push(payload);
+          return true;
+        },
+        dispatchScreenInk: async (payload) => {
+          overlayInkCalls.push(payload);
+          return true;
+        },
+      },
+    },
+  });
+
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    hasOpenModal: () => false,
+  });
+
+  // 1. toggle-voice-listening & start-screen-ink when master experimental gate is OFF open Settings desktop-capabilities (never silently enable opt-in!)
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
+  assert.equal(voiceOn, false);
+  assert.equal(useWorkbench.getState().route, 'aux');
+  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
+
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('start-screen-ink'), true);
+  assert.equal(overlayInkCalls.length, 0, 'start-screen-ink must be gated behind experimental master switch');
+  assert.equal(useWorkbench.getState().route, 'aux');
+  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-capabilities');
+
+  // 2. When master gate IS enabled, toggle-voice-listening flips voice on and off
+  masterOn = true;
+  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, locale: 'zh' });
+  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
+  assert.equal(voiceOn, true);
+  assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
+  assert.equal(voiceOn, false);
+
+  // 3. start-screen-ink dispatches start-capture over overlays bridge
+  assert.equal(await controller.handleCommand('start-screen-ink'), true);
+  assert.deepEqual(overlayInkCalls.at(-1), { action: 'start-capture', source: 'desktop-menu' });
+
+  // 4. pause-all-perception clears Screen Ink and hides floating subtitle bar
+  voiceOn = true;
+  assert.equal(await controller.handleCommand('pause-all-perception'), true);
+  assert.equal(voiceOn, false);
+  assert.equal(overlayInkCalls.some((c) => c.action === 'clear'), true);
+  assert.equal(overlaySubtitleCalls.some((c) => c.visible === false), true);
+});

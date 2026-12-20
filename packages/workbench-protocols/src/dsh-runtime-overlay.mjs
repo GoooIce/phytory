@@ -17,9 +17,14 @@
  * IMPORTANT: Node-only module (`node:fs`, `node:path`, `node:url`, `hardened-local-fs.mjs`).
  * Do NOT import from browser-bundled `workbench/src/` UI code.
  */
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  DEFAULT_TIMELINE_MAX_BYTES,
+  DEFAULT_TIMELINE_RETENTION_DAYS,
+  sanitizeDesktopCapabilitiesPatch,
+} from './desktop-ipc-contract.mjs';
 import {
   assertNoSymlinkFileTarget,
   atomicWriteFile,
@@ -37,6 +42,14 @@ export const DESKTOP_PROFILE_BUNDLES = Object.freeze([
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
 ]);
+export const VOICE_INPUT_PROFILE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
+export const CUA_LOCKED_PROVIDER_IDS = Object.freeze(['cua-macos', 'cua-windows']);
+export const CUA_DEFAULT_AGENT_PRESET = 'ptc';
+export const PHYTORY_CUA_MACOS_APP_NAME = 'Phytory Computer Use.app';
+export const PHYTORY_CUA_MACOS_DISPLAY_NAME = 'Phytory Computer Use';
+export const PHYTORY_CUA_MACOS_BUNDLE_ID = 'org.phytory.computer-use';
+export const VOICE_DEFAULT_AUTO_ORDER = Object.freeze(['deepseek-asr', 'sensevoice-local']);
+const ALLOWED_VOICE_ASR_PROVIDERS = new Set(['auto', 'sensevoice-local', 'deepseek-asr']);
 export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'ui-sidebar',
   'desktop-product-telemetry',
@@ -108,6 +121,54 @@ function resolveNonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
+function resolveAbsolutePath(value) {
+  const clean = resolveNonEmptyString(value);
+  if (!clean || clean.includes('\0') || !isAbsolute(clean)) return null;
+  return resolve(clean);
+}
+
+/**
+ * Resolve the rebranded `Phytory Computer Use.app/Contents/MacOS/dsh-cua-native`
+ * executable inside `dshNodeModulesDir` when present on macOS so `@deepseek-ai/dsh-cua-macos`
+ * launches Phytory's branded helper instead of upstream `DSH Computer Use.app`.
+ */
+export function resolvePhytoryMacosCuaHelperPath(
+  dshNodeModulesDir,
+  { platform = process.platform, arch = process.arch } = {},
+) {
+  if (platform !== 'darwin') return null;
+  const resolvedModules = resolveAbsolutePath(dshNodeModulesDir);
+  if (!resolvedModules) return null;
+  const archDir = arch === 'x64' ? 'darwin-x64' : 'darwin-arm64';
+  const binDir = join(
+    resolvedModules,
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    archDir,
+  );
+  const receiptPath = join(binDir, 'current.json');
+  if (!existsSync(receiptPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (typeof parsed?.bundle !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.bundle)) {
+      return null;
+    }
+    const candidate = join(
+      binDir,
+      parsed.bundle,
+      PHYTORY_CUA_MACOS_APP_NAME,
+      'Contents',
+      'MacOS',
+      'dsh-cua-native',
+    );
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure builder for Phytory Desktop `dsh` runtime overlays.
  */
@@ -118,8 +179,10 @@ export function buildDshRuntimeOverlay({
   credentialsPluginPath,
   requireHostEntry = false,
   dshNodeModulesDir = '',
+  dshHomeDir = null,
   dataDir,
   stateDir,
+  timelineMemoryDir = null,
   mountPrefix = DEFAULT_MOUNT_PREFIX,
   trustedHosts = DEFAULT_TRUSTED_HOSTS,
   taskControl = true,
@@ -133,6 +196,17 @@ export function buildDshRuntimeOverlay({
   formaBin,
   safeMode = false,
   devHmr = false,
+  experimentalDesktopCapabilitiesEnabled = false,
+  cuaEnabled = false,
+  voiceListeningEnabled = false,
+  timelineMemoryEnabled = false,
+  timelineAppWhitelist = [],
+  timelineRetentionDays = DEFAULT_TIMELINE_RETENTION_DAYS,
+  timelineMaxBytes = DEFAULT_TIMELINE_MAX_BYTES,
+  voiceAsrProvider = null,
+  voiceModelDirectory = null,
+  voiceVadModelPath = null,
+  cuaMacosHelperPath = null,
   extraPatches = [],
 } = {}) {
   normalizeMode(mode);
@@ -163,7 +237,29 @@ export function buildDshRuntimeOverlay({
 
   const normalizedSafeMode = Boolean(safeMode);
   const normalizedDevHmr = Boolean(devHmr);
+  const effectiveCuaEnabled = !normalizedSafeMode && Boolean(cuaEnabled);
+  const effectiveVoiceListeningEnabled = !normalizedSafeMode && Boolean(voiceListeningEnabled);
+  const effectiveTimelineMemoryEnabled = !normalizedSafeMode && Boolean(timelineMemoryEnabled);
+  const effectiveExperimentalDesktopCapabilitiesEnabled = !normalizedSafeMode && (
+    Boolean(experimentalDesktopCapabilitiesEnabled)
+    || effectiveCuaEnabled
+    || effectiveVoiceListeningEnabled
+    || effectiveTimelineMemoryEnabled
+  );
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
+  const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
+  const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
+  const sanitizedTimelinePrefs = sanitizeDesktopCapabilitiesPatch({
+    timelineAppWhitelist,
+    timelineRetentionDays,
+    timelineMaxBytes,
+  });
+  const resolvedTimelineAppWhitelist = sanitizedTimelinePrefs.timelineAppWhitelist ?? [];
+  const resolvedTimelineRetentionDays = sanitizedTimelinePrefs.timelineRetentionDays ?? DEFAULT_TIMELINE_RETENTION_DAYS;
+  const resolvedTimelineMaxBytes = sanitizedTimelinePrefs.timelineMaxBytes ?? DEFAULT_TIMELINE_MAX_BYTES;
+  const resolvedVoiceAsrProvider = ALLOWED_VOICE_ASR_PROVIDERS.has(voiceAsrProvider) ? voiceAsrProvider : null;
+  const resolvedVoiceModelDir = resolveAbsolutePath(voiceModelDirectory);
+  const resolvedVoiceVadPath = resolveAbsolutePath(voiceVadModelPath);
   const resolvedDshNodeModulesDir = resolveNonEmptyString(dshNodeModulesDir);
   const resolvedPythonBin =
     resolveNonEmptyString(pythonBin)
@@ -190,11 +286,28 @@ export function buildDshRuntimeOverlay({
     ...(resolvedStateDir !== undefined && resolvedStateDir !== null && resolvedStateDir !== ''
       ? { stateDir: resolvedStateDir }
       : {}),
+    ...(resolvedTimelineMemoryDir ? { timelineMemoryDir: resolvedTimelineMemoryDir } : {}),
     dshNodeModulesDir: resolvedDshNodeModulesDir || '',
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
     safeMode: normalizedSafeMode,
+    experimentalDesktopCapabilitiesEnabled: effectiveExperimentalDesktopCapabilitiesEnabled,
+    desktopCapabilities: {
+      voiceListeningEnabled: effectiveVoiceListeningEnabled,
+      timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
+      cuaEnabled: effectiveCuaEnabled,
+      blockSystemInput: true,
+    },
+    timelineMemory: {
+      enabled: effectiveTimelineMemoryEnabled,
+      whitelist: resolvedTimelineAppWhitelist,
+      retentionDays: resolvedTimelineRetentionDays,
+      maxBytes: resolvedTimelineMaxBytes,
+    },
+    ...(resolvedVoiceAsrProvider ? { voiceAsrProvider: resolvedVoiceAsrProvider } : {}),
+    ...(resolvedVoiceModelDir ? { voiceModelDirectory: resolvedVoiceModelDir } : {}),
+    ...(resolvedVoiceVadPath ? { voiceVadModelPath: resolvedVoiceVadPath } : {}),
   };
 
   const overlay = ALWAYS_DISABLED_PLUGIN_IDS.map((id) => ({ id, disabled: true }));
@@ -226,6 +339,57 @@ export function buildDshRuntimeOverlay({
     overlay.push(...extraPatches);
   }
 
+  // ADR-0040 §1: Applied last so neither upstream defaults nor extraPatches can
+  // implicitly enable ui-cua or unlock blockSystemInput on native CUA providers.
+  // Cordis patch `config` performs whole-object replacement, so `agentPreset: 'ptc'`
+  // must be restated explicitly on `cua-macos` and `cua-windows`.
+  overlay.push({
+    id: 'ui-cua',
+    config: {
+      enabled: effectiveCuaEnabled,
+      blockSystemInput: true,
+    },
+  });
+  const resolvedCuaMacosHelperPath =
+    resolveAbsolutePath(cuaMacosHelperPath)
+    ?? resolvePhytoryMacosCuaHelperPath(resolvedDshNodeModulesDir);
+
+  for (const providerId of CUA_LOCKED_PROVIDER_IDS) {
+    overlay.push({
+      id: providerId,
+      config: {
+        agentPreset: CUA_DEFAULT_AGENT_PRESET,
+        blockSystemInput: true,
+        offerSkill: effectiveCuaEnabled,
+        ...(providerId === 'cua-macos' && resolvedCuaMacosHelperPath
+          ? { helperPath: resolvedCuaMacosHelperPath }
+          : {}),
+      },
+    });
+  }
+
+  if (effectiveVoiceListeningEnabled) {
+    if (resolvedVoiceAsrProvider) {
+      overlay.push({
+        id: 'speech-to-text',
+        config: {
+          defaultProvider: resolvedVoiceAsrProvider,
+          autoOrder: [...VOICE_DEFAULT_AUTO_ORDER],
+        },
+      });
+    }
+    if (resolvedDshHomeDir && (resolvedVoiceModelDir || resolvedVoiceVadPath)) {
+      overlay.push({
+        id: 'speech-to-text-sensevoice',
+        config: {
+          dataRoot: join(resolvedDshHomeDir, 'speech-to-text', 'sensevoice'),
+          ...(resolvedVoiceModelDir ? { modelDirectory: resolvedVoiceModelDir } : {}),
+          ...(resolvedVoiceVadPath ? { vadModelPath: resolvedVoiceVadPath } : {}),
+        },
+      });
+    }
+  }
+
   return overlay;
 }
 
@@ -240,6 +404,7 @@ export async function writeDesktopRuntimeConfig({
   credentialsPluginPath,
   dshNodeModulesDir,
   dataDir,
+  timelineMemoryDir = null,
   pythonRuntime,
   python,
   pythonBin,
@@ -248,6 +413,17 @@ export async function writeDesktopRuntimeConfig({
   formaBin,
   safeMode = false,
   devHmr = false,
+  experimentalDesktopCapabilitiesEnabled = false,
+  cuaEnabled = false,
+  voiceListeningEnabled = false,
+  timelineMemoryEnabled = false,
+  timelineAppWhitelist = [],
+  timelineRetentionDays = DEFAULT_TIMELINE_RETENTION_DAYS,
+  timelineMaxBytes = DEFAULT_TIMELINE_MAX_BYTES,
+  voiceAsrProvider = null,
+  voiceModelDirectory = null,
+  voiceVadModelPath = null,
+  cuaMacosHelperPath = null,
   extraPatches = [],
 } = {}) {
   if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
@@ -256,6 +432,10 @@ export async function writeDesktopRuntimeConfig({
   const resolvedHome = resolve(dshHomeDir.trim());
   const profileDir = join(resolvedHome, 'desktop-profile');
   const overlayFile = join(resolvedHome, 'runtime-overlay.json');
+  const effectiveVoiceListeningEnabled = !Boolean(safeMode) && Boolean(voiceListeningEnabled);
+  const profileBundles = effectiveVoiceListeningEnabled
+    ? [...DESKTOP_PROFILE_BUNDLES, VOICE_INPUT_PROFILE_BUNDLE]
+    : [...DESKTOP_PROFILE_BUNDLES];
 
   await atomicWriteJsonFile({
     filePath: join(profileDir, 'package.json'),
@@ -264,7 +444,7 @@ export async function writeDesktopRuntimeConfig({
       private: true,
       dsh: {
         profile: {
-          bundles: [...DESKTOP_PROFILE_BUNDLES],
+          bundles: profileBundles,
         },
       },
     },
@@ -288,7 +468,9 @@ export async function writeDesktopRuntimeConfig({
     dshPluginPath,
     credentialsPluginPath,
     dshNodeModulesDir,
+    dshHomeDir: resolvedHome,
     dataDir,
+    timelineMemoryDir,
     pythonRuntime,
     python,
     pythonBin,
@@ -297,6 +479,17 @@ export async function writeDesktopRuntimeConfig({
     formaBin,
     safeMode,
     devHmr,
+    experimentalDesktopCapabilitiesEnabled,
+    cuaEnabled,
+    voiceListeningEnabled,
+    timelineMemoryEnabled,
+    timelineAppWhitelist,
+    timelineRetentionDays,
+    timelineMaxBytes,
+    voiceAsrProvider,
+    voiceModelDirectory,
+    voiceVadModelPath,
+    cuaMacosHelperPath,
     extraPatches,
   });
 

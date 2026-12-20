@@ -13,6 +13,8 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
+  FLOATING_SUBTITLE_OVERLAY_CHANNELS,
+  SCREEN_INK_OVERLAY_CHANNELS,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { FORMA_DISTRIBUTION_BOUNDARY } from '../src/forma-runtime.mjs';
 import {
@@ -41,6 +43,8 @@ async function electronShellFixture(
     isPackaged = false,
     osLocale = 'zh-CN',
     platform = process.platform,
+    execPath = undefined,
+    findSystemSettingsBounds = undefined,
     resourcesPath = undefined,
     repoRoot = undefined,
     createHostSupervisor,
@@ -85,12 +89,19 @@ async function electronShellFixture(
   const clipboardWrites = [];
   const trayMenus = [];
   const trayTooltips = [];
+  const trayTitles = [];
   const trayInstances = [];
   const contextMenuPopups = [];
   const inspectElementCalls = [];
   const windowEvents = [];
+  const createdBrowserWindows = [];
+  let nextWcId = 1;
   let reloadCalls = 0;
   let hideCalls = 0;
+  let permissionRequestHandler = null;
+  const mediaAccessStatusCalls = [];
+  const askForMediaAccessCalls = [];
+  const accessibilityPromptCalls = [];
   const app = new EventEmitter();
   let boot;
   let window = null;
@@ -120,19 +131,24 @@ async function electronShellFixture(
       trayInstances.push(this);
     }
     setToolTip(tip) { trayTooltips.push(tip); }
+    setTitle(title) { trayTitles.push(title); }
     setContextMenu(menu) { trayMenus.push(menu); }
   }
 
   class BrowserWindow extends EventEmitter {
     constructor(opts) {
       super();
-      window = this;
+      if (!window) window = this;
+      createdBrowserWindows.push(this);
       this._minimized = false;
-      this._visible = true;
+      this._visible = opts.show !== false;
+      this._focused = opts.show !== false && opts.focusable !== false;
+      this._bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width ?? 1280, height: opts.height ?? 800 };
       windowOptions.push(opts);
       const wc = new EventEmitter();
+      const wcId = nextWcId++;
       Object.assign(wc, {
-        id: 1,
+        id: wcId,
         mainFrame: { url: '' },
         setWindowOpenHandler() {},
         send(channel, payload) {
@@ -150,11 +166,22 @@ async function electronShellFixture(
     isDestroyed() { return false; }
     isMinimized() { return this._minimized; }
     isVisible() { return this._visible; }
-    minimize() { this._minimized = true; windowEvents.push('minimize'); }
-    restore() { this._minimized = false; windowEvents.push('restore'); }
-    show() { this._visible = true; windowEvents.push('show'); }
-    focus() { windowEvents.push('focus'); }
-    hide() { this._visible = false; hideCalls += 1; windowEvents.push('hide'); }
+    isFocused() { return this._focused; }
+    setBounds(b) { this._bounds = { ...b }; }
+    getBounds() { return { ...this._bounds }; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setMenuBarVisibility() {}
+    setIgnoreMouseEvents() {}
+    setFocusable() {}
+    minimize() { this._minimized = true; this._focused = false; windowEvents.push('minimize'); this.emit('minimize'); }
+    restore() { this._minimized = false; windowEvents.push('restore'); this.emit('restore'); }
+    show() { this._visible = true; windowEvents.push('show'); this.emit('show'); }
+    showInactive() { this._visible = true; }
+    focus() { this._focused = true; windowEvents.push('focus'); this.emit('focus'); }
+    blur() { this._focused = false; this.emit('blur'); }
+    hide() { this._visible = false; this._focused = false; hideCalls += 1; windowEvents.push('hide'); this.emit('hide'); }
+    destroy() {}
     close() {
       const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
       this.emit('close', ev);
@@ -174,8 +201,32 @@ async function electronShellFixture(
       writeText(text) { clipboardWrites.push(text); },
     },
     nativeImage: {
-      createFromPath: (p) => ({ path: p, isEmpty: () => false }),
-      createEmpty: () => ({ path: '', isEmpty: () => true }),
+      createFromPath: (p) => {
+        const img = {
+          path: p,
+          templateImage: false,
+          resized: null,
+          isEmpty: () => false,
+          resize(size) {
+            img.resized = size;
+            return img;
+          },
+          setTemplateImage(flag) {
+            img.templateImage = Boolean(flag);
+          },
+        };
+        return img;
+      },
+      createEmpty: () => {
+        const img = {
+          path: '',
+          templateImage: false,
+          isEmpty: () => true,
+          resize() { return img; },
+          setTemplateImage(flag) { img.templateImage = Boolean(flag); },
+        };
+        return img;
+      },
     },
     ipcMain: { on() {}, handle(channel, callback) { handlers.set(channel, callback); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
@@ -190,15 +241,35 @@ async function electronShellFixture(
       },
       setApplicationMenu(menu) { appliedMenus.push(menu); },
     },
-    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    screen: {
+      getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }),
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+    },
     session: {
       defaultSession: {
-        setPermissionRequestHandler() {},
+        setPermissionRequestHandler(handler) {
+          permissionRequestHandler = handler;
+        },
         webRequest: {
           onBeforeSendHeaders(_filter, listener) {
             wsHeaderListener = listener;
           },
         },
+      },
+    },
+    systemPreferences: {
+      getMediaAccessStatus(mediaType) {
+        mediaAccessStatusCalls.push(mediaType);
+        return 'not-determined';
+      },
+      isTrustedAccessibilityClient(prompt) {
+        accessibilityPromptCalls.push(prompt);
+        return false;
+      },
+      askForMediaAccess(mediaType) {
+        askForMediaAccessCalls.push(mediaType);
+        return Promise.resolve(false);
       },
     },
     safeStorage: makeAesCryptoAdapter({ passphrase: 'electron-shell-fixture' }),
@@ -266,10 +337,21 @@ async function electronShellFixture(
     clipboardWrites,
     trayMenus,
     trayTooltips,
+    trayTitles,
     trayInstances,
     contextMenuPopups,
     inspectElementCalls,
     windowEvents,
+    createdBrowserWindows,
+    handlers,
+    mediaAccessStatusCalls,
+    askForMediaAccessCalls,
+    accessibilityPromptCalls,
+    requestPermission(webContents, permission, details = {}) {
+      let granted = null;
+      permissionRequestHandler(webContents, permission, (allowed) => { granted = allowed; }, details);
+      return granted;
+    },
     async start() {
       engine = startDesktopApp({
         electron,
@@ -277,6 +359,8 @@ async function electronShellFixture(
         env,
         isPackaged,
         platform,
+        ...(execPath ? { execPath } : {}),
+        ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
         ...(resourcesPath ? { resourcesPath } : {}),
         ...(repoRoot ? { repoRoot } : {}),
         dirs,
@@ -1127,15 +1211,21 @@ test('Windows system tray menu syncs dynamically with locale/surface/readOnly, r
   assert.equal(fixture.trayInstances.length, 1);
   assert.ok(fixture.trayMenus.length >= 2, 'expected cold-start shell tray menu and post-boot app tray menu');
 
-  // 1. Cold-start shell tray menu had 7 items in 3 groups with workbench entries disabled
+  // 1. Cold-start shell tray menu has perception status/actions + workbench entries disabled
   const shellTray = fixture.trayMenus[0];
   assert.deepEqual(
     shellTray.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
     [
+      'perception-status:状态：桌面感知与操控已关闭',
+      'toggle-voice-listening:开始实时语音监听',
+      'start-screen-ink:开始屏幕圈图',
+      'pause-all-perception:暂停全部桌面感知与操控',
+      '---',
       'show-main-window:显示主窗口',
       'new-canvas:新建画布',
       'new-session:新建会话',
       'switch-session-mode:切换至会话模式',
+      'open-settings:设置…',
       '---',
       'restart-engine:重启后台引擎',
       'open-logs-dir:打开日志目录',
@@ -1143,9 +1233,13 @@ test('Windows system tray menu syncs dynamically with locale/surface/readOnly, r
       'quit:退出',
     ],
   );
+  assert.equal(findMenuItemById(shellTray, 'toggle-voice-listening').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'start-screen-ink').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'pause-all-perception').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'new-canvas').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'new-session').enabled, false);
   assert.equal(findMenuItemById(shellTray, 'switch-session-mode').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'open-settings').enabled, false);
   assert.notEqual(findMenuItemById(shellTray, 'show-main-window').enabled, false);
   assert.notEqual(findMenuItemById(shellTray, 'restart-engine').enabled, false);
 
@@ -1320,4 +1414,513 @@ test('Electron 44 navigation events ignore subframe did-navigate-in-page and did
     isMainFrame: true,
   });
   assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, false);
+});
+
+test('Electron media permission security matrix enforces 4-factor audio-only whitelist and zero cold-start OS prompts', async (t) => {
+  const fixture = await electronShellFixture(t, { platform: 'darwin' });
+  await fixture.start();
+
+  // Zero OS permission prompts on cold start
+  assert.deepEqual(fixture.askForMediaAccessCalls, []);
+
+  // Default state: Live Voice Listening is OFF -> even valid mainWindow audio request is DENIED
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // Enable experimental master switch + Live Voice Listening via trusted app IPC
+  const updated = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    blockSystemInput: false, // adversarial attempt must be ignored
+  });
+  assert.equal(updated.effective.voiceListeningEnabled, true);
+  assert.equal(updated.effective.blockSystemInput, true);
+  assert.equal(updated.blockSystemInput, true);
+  assert.equal('blockSystemInput' in updated.prefs, false);
+  assert.equal(updated.restartRequired, true);
+
+  // 1. All 4 conditions satisfied -> ALLOW pure audio
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    true,
+  );
+
+  // 2. Reject video or mixed audio+video or empty mediaTypes
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['video'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio', 'video'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: [],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 3. Reject non-media permissions
+  for (const perm of ['notifications', 'geolocation', 'display-capture', 'clipboard-read', 'openExternal']) {
+    assert.equal(
+      fixture.requestPermission(fixture.window.webContents, perm, {
+        mediaTypes: ['audio'],
+        requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+        isMainFrame: true,
+      }),
+      false,
+      `expected permission ${perm} to be denied`,
+    );
+  }
+
+  // 4. Reject non-mainWindow webContents
+  const foreignWc = { mainFrame: { url: `${DESKTOP_APP_ORIGIN}/` } };
+  assert.equal(
+    fixture.requestPermission(foreignWc, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 5. Reject subframe or untrusted/shell requestingUrl
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: false,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_SHELL_ORIGIN}/loading.html`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'https://evil.example/',
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 6. Pause-all immediately revokes audio permission
+  const paused = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(paused.effective.voiceListeningEnabled, false);
+  assert.equal(paused.effective.timelineMemoryEnabled, false);
+  assert.equal(paused.effective.cuaEnabled, false);
+  assert.equal(
+    fixture.requestPermission(fixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+
+  // 7. Capabilities & permissions IPC channels reject untrusted AND shell senders
+  for (const appOnlyChannel of [
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL,
+    DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS,
+    DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS,
+    DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC,
+    DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+  ]) {
+    await assert.rejects(fixture.invokeUntrusted(appOnlyChannel, {}), /Unauthorized IPC sender/);
+    await assert.rejects(fixture.invokeFromShell(appOnlyChannel, {}), /Unauthorized IPC sender/);
+  }
+
+  // 8. Media status check is strictly read-only (including accessibility with prompt=false) and openSystemSettings enforces target allowlist
+  const mediaStatus = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS);
+  assert.deepEqual(mediaStatus, { microphone: 'not-determined', screen: 'not-determined', accessibility: 'denied' });
+  assert.deepEqual(fixture.accessibilityPromptCalls, [false]);
+  assert.deepEqual(fixture.askForMediaAccessCalls, []);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'microphone'), true);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'evil-target'), false);
+  assert.equal(fixture.externalUrls.length, 1);
+  assert.match(fixture.externalUrls[0], /Privacy_Microphone/);
+  assert.equal(fixture.createdBrowserWindows.length, 1);
+
+  // 8b. Opening macOS Accessibility settings opens Privacy_Accessibility AND spawns the isolated drag-guide card beside System Settings
+  const accFixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    execPath: '/Applications/Phytory.app/Contents/MacOS/Phytory',
+    findSystemSettingsBounds: async () => ({ x: 300, y: 120, width: 715, height: 640 }),
+  });
+  await accFixture.start();
+  assert.equal(
+    await accFixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'accessibility', {
+      locale: 'zh',
+      theme: 'precision-dark',
+    }),
+    true,
+  );
+  assert.equal(accFixture.externalUrls.length, 1);
+  assert.match(accFixture.externalUrls[0], /Privacy_Accessibility/);
+  const waitDeadline = Date.now() + 500;
+  while (Date.now() < waitDeadline && !accFixture.createdBrowserWindows[1]?.isVisible()) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(accFixture.createdBrowserWindows.length, 2);
+  const guideWin = accFixture.createdBrowserWindows[1];
+  assert.equal(guideWin.isVisible(), true);
+  assert.equal(guideWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/permission-guide.html`);
+  assert.equal(guideWin.getBounds().x, 300 + 715 + 10);
+  await accFixture.handlers.get('phytory:permission-guide-overlay:close')({
+    sender: guideWin.webContents,
+    senderFrame: guideWin.webContents.mainFrame,
+  });
+  assert.equal(guideWin.isVisible(), false);
+
+  // 9. SafeMode forces media permission denied even if persisted prefs have voiceListeningEnabled = true
+  const safeFixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    safeMode: true,
+    extraEnv: { PHYTORY_DATA_DIR: fixture.root },
+  });
+  const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
+  await saveDesktopPrefs(safeFixture.dirs.desktopPrefsFile, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+  });
+  await safeFixture.start();
+  assert.equal(
+    safeFixture.requestPermission(safeFixture.window.webContents, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
+      isMainFrame: true,
+    }),
+    false,
+  );
+});
+
+test('timelineMemory capability updates and pauseAll hot-sync /thoughtdag/api/timeline-memory/config without restartRequired', async (t) => {
+  const hostPosts = [];
+  const fixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    fetchFn: async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/thoughtdag/api/timeline-memory/config')) {
+        hostPosts.push({
+          url: urlStr,
+          method: init.method,
+          body: JSON.parse(String(init.body ?? '{}')),
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(null, { status: 303, headers: { 'set-cookie': 'dsh_session=hot-sync-token; HttpOnly' } });
+    },
+  });
+  await fixture.start();
+
+  const enabled = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    timelineMemoryEnabled: true,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
+  });
+  assert.equal(enabled.effective.timelineMemoryEnabled, true);
+  assert.equal(enabled.restartRequired, false);
+  assert.equal(hostPosts.length, 1);
+  assert.deepEqual(hostPosts[0].body, {
+    enabled: true,
+    paused: false,
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 5,
+    timelineMaxBytes: 512 * 1024 * 1024,
+  });
+
+  const paused = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(paused.effective.timelineMemoryEnabled, false);
+  assert.equal(hostPosts.length, 2);
+  assert.equal(hostPosts[1].body.enabled, false);
+  assert.equal(hostPosts[1].body.paused, true);
+});
+
+test('macOS menu bar Tray & Windows Tray mirror perception recording state without floating window and execute pause-all-perception (#311)', async (t) => {
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = await electronShellFixture(t, { platform, osLocale: 'zh-CN' });
+    await fixture.start();
+
+    assert.equal(fixture.trayInstances.length, 1, `expected Tray instance on ${platform}`);
+    if (platform === 'darwin') {
+      assert.equal(fixture.trayInstances[0].icon.templateImage, true, 'macOS menu bar tray icon must be a template image');
+      assert.equal(fixture.trayTitles.at(-1), '');
+    }
+
+    // Enabling ONLY Desktop Timeline Memory updates tray status/tooltip (and macOS menu bar title)
+    // WITHOUT opening any floating window (ADR-0040 §5)
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      timelineMemoryEnabled: true,
+      voiceListeningEnabled: false,
+      cuaEnabled: false,
+    });
+    assert.equal(fixture.windowOptions.length, 1, `${platform}: timeline-only must never spawn a floating window`);
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, { visible: true }),
+      false,
+      `${platform}: subtitle bar sync must stay closed when voice listening is off`,
+    );
+    assert.match(fixture.trayTooltips.at(-1), /时间轴记忆录制中/);
+    assert.match(findMenuItemById(fixture.latestTrayMenu, 'perception-status').label, /时间轴记忆录制中/);
+    if (platform === 'darwin') {
+      assert.match(fixture.trayTitles.at(-1), /记忆|REC/);
+    }
+
+    // Triggering pause-all-perception from tray while main window is hidden stops capabilities in main,
+    // resets tray back to idle, dispatches MENU_COMMAND to renderer, and does NOT force-show hidden window
+    fixture.window.hide();
+    fixture.windowEvents.length = 0;
+    fixture.sentEvents.length = 0;
+    findMenuItemById(fixture.latestTrayMenu, 'pause-all-perception').click();
+    await waitFor(() => !/时间轴记忆录制中/.test(fixture.trayTooltips.at(-1) ?? ''));
+    const afterPause = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET);
+    assert.equal(afterPause.effective.timelineMemoryEnabled, false);
+    assert.equal(afterPause.effective.voiceListeningEnabled, false);
+    assert.equal(afterPause.effective.cuaEnabled, false);
+    assert.equal(
+      fixture.sentEvents.some(
+        (evt) => evt.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND && evt.payload === 'pause-all-perception',
+      ),
+      true,
+    );
+    assert.equal(fixture.windowEvents.includes('show'), false, 'tray pause-all should not steal focus by showing hidden window');
+    if (platform === 'darwin') {
+      assert.equal(fixture.trayTitles.at(-1), '');
+    }
+
+    // Triggering open-settings from tray shows/focuses main window and dispatches open-settings
+    fixture.windowEvents.length = 0;
+    findMenuItemById(fixture.latestTrayMenu, 'open-settings').click();
+    assert.deepEqual(fixture.windowEvents, [
+      'show',
+      'focus',
+      `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:open-settings`,
+    ]);
+  }
+});
+
+test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, credentials, and loopback dsh cookies (#313)', async (t) => {
+  const fixture = await electronShellFixture(t, { platform: 'darwin' });
+  await fixture.start();
+
+  // Screen Ink dispatch is gated behind experimentalDesktopCapabilitiesEnabled
+  const blockedBeforeOptIn = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {
+    action: 'annotate',
+    coordinateSpace: 'normalized',
+    primitives: [
+      { kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.25, height: 0.2, color: 'accent', label: 'Inspect' },
+    ],
+  });
+  assert.equal(blockedBeforeOptIn, false);
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+  });
+
+  // Trigger Model -> User annotation through mainWindow SCREEN_INK_DISPATCH
+  const ok = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {
+    action: 'annotate',
+    coordinateSpace: 'normalized',
+    primitives: [
+      { kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.25, height: 0.2, color: 'accent', label: 'Inspect' },
+    ],
+  });
+  assert.equal(ok, true);
+  assert.equal(fixture.createdBrowserWindows.length, 2);
+
+  const mainWin = fixture.createdBrowserWindows[0];
+  const overlayWin = fixture.createdBrowserWindows[1];
+  assert.notEqual(overlayWin.webContents.id, mainWin.webContents.id);
+  assert.match(fixture.windowOptions[1].webPreferences.preload, /screen-ink-preload\.cjs$/);
+  assert.equal(overlayWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/screen-ink.html`);
+
+  // Overlay window MUST NOT be allowed to call ANY main window IPC (credentials, wizard, capabilities, menu)
+  const overlaySender = {
+    sender: overlayWin.webContents,
+    senderFrame: overlayWin.webContents.mainFrame,
+  };
+  for (const sensitiveChannel of [
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
+    DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+    DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+  ]) {
+    await assert.rejects(
+      () => fixture.handlers.get(sensitiveChannel)(overlaySender, {}),
+      /Unauthorized IPC sender/,
+      `overlay window must be rejected on ${sensitiveChannel}`,
+    );
+  }
+
+  // Loopback dsh WebSocket cookie injection MUST NOT inject auth cookie for overlay window
+  const wsRes = fixture.interceptWsHeaders({
+    webContentsId: overlayWin.webContents.id,
+    url: 'ws://127.0.0.1:43121/socket',
+    requestHeaders: { Origin: DESKTOP_SHELL_ORIGIN },
+  });
+  assert.deepEqual(wsRes, {});
+
+  // Emergency pause-all clears Screen Ink overlay immediately
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(overlayWin.isVisible(), false);
+});
+
+test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 visibility, isolated preload/IPC/WS boundary, Screen Ink coordination, and emergency hide on darwin & win32 (#314)', async (t) => {
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = await electronShellFixture(t, { platform });
+    await fixture.start();
+
+    const mainWin = fixture.createdBrowserWindows[0];
+
+    // 1. Timeline Memory + CUA enabled WITHOUT voice listening -> blur/hide NEVER creates floating subtitle window
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      timelineMemoryEnabled: true,
+      cuaEnabled: true,
+      voiceListeningEnabled: false,
+    });
+    mainWin.blur();
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, { listening: true, partialText: 'blocked' }),
+      false,
+    );
+    assert.equal(fixture.createdBrowserWindows.length, 1, `${platform}: timeline+CUA without voice must never spawn subtitle window`);
+
+    // 2. Enable Live Voice while main window is focused -> stays hidden (InlineVoiceBar handles focused window)
+    mainWin.focus();
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+      experimentalDesktopCapabilitiesEnabled: true,
+      voiceListeningEnabled: true,
+    });
+    assert.equal(
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, {
+        listening: true,
+        mode: 'canvas',
+        phase: 'listening_partial',
+        boundTargetLabel: '灵敏度分析画布',
+        partialText: '对比两组回归残差',
+        theme: 'precision-dark',
+        locale: 'zh',
+      }),
+      false,
+    );
+    assert.equal(fixture.createdBrowserWindows.length, 1, `${platform}: focused main window must not spawn floating subtitle window`);
+
+    // 3. Main window loses focus -> lazily spawns isolated focus-free floating subtitle window
+    fixture.sentEvents.length = 0;
+    mainWin.blur();
+    await waitFor(() => fixture.createdBrowserWindows.length === 2 && fixture.createdBrowserWindows[1].isVisible());
+
+    const subWin = fixture.createdBrowserWindows[1];
+    assert.notEqual(subWin.webContents.id, mainWin.webContents.id);
+    assert.equal(fixture.windowOptions[1].focusable, false);
+    assert.equal(fixture.windowOptions[1].skipTaskbar, true);
+    assert.match(fixture.windowOptions[1].webPreferences.preload, /subtitle-bar-preload\.cjs$/);
+    assert.equal(subWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/subtitle-bar.html`);
+    assert.equal(subWin.isFocused(), false, `${platform}: floating subtitle bar must never steal focus`);
+    assert.equal(
+      fixture.sentEvents.some(
+        (evt) => evt.channel === DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT
+          && evt.payload?.type === 'visibility-changed'
+          && evt.payload?.visible === true,
+      ),
+      true,
+    );
+
+    // 4. Security isolation: subtitle window rejected on ALL sensitive main IPC channels AND gets ZERO loopback WS cookies
+    const subSender = {
+      sender: subWin.webContents,
+      senderFrame: subWin.webContents.mainFrame,
+    };
+    for (const sensitiveChannel of [
+      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
+      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
+      DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+      DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+      DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC,
+      DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+    ]) {
+      await assert.rejects(
+        () => fixture.handlers.get(sensitiveChannel)(subSender, {}),
+        /Unauthorized IPC sender/,
+        `${platform}: subtitle window must be rejected on ${sensitiveChannel}`,
+      );
+    }
+    const wsRes = fixture.interceptWsHeaders({
+      webContentsId: subWin.webContents.id,
+      url: 'ws://127.0.0.1:43121/socket',
+      requestHeaders: { Origin: DESKTOP_SHELL_ORIGIN },
+    });
+    assert.deepEqual(wsRes, {});
+
+    // 5. Clicking Screen Ink brush on floating subtitle bar launches Screen Ink capture, yields subtitle bar, and restores after cancel/submit
+    const inkStartRes = await fixture.handlers.get(FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION)(subSender, {
+      kind: 'start-screen-ink',
+    });
+    assert.equal(inkStartRes.ok, true);
+    await waitFor(() => fixture.createdBrowserWindows.length === 3);
+    const inkWin = fixture.createdBrowserWindows[2];
+    assert.equal(inkWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/screen-ink.html`);
+    assert.equal(subWin.isVisible(), false, `${platform}: subtitle bar yields during Screen Ink capture`);
+
+    await fixture.handlers.get(SCREEN_INK_OVERLAY_CHANNELS.CANCEL)(
+      { sender: inkWin.webContents, senderFrame: inkWin.webContents.mainFrame },
+      'escape',
+    );
+    await waitFor(() => subWin.isVisible());
+    assert.equal(subWin.isFocused(), false);
+
+    // 6. Focus-main-window CTA restores/focuses main window and automatically hides floating subtitle bar
+    await fixture.handlers.get(FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION)(subSender, {
+      kind: 'focus-main-window',
+    });
+    await waitFor(() => !subWin.isVisible());
+    assert.equal(mainWin.isFocused(), true);
+
+    // 7. Re-blur shows subtitle bar again; emergency pause-all immediately hides subtitle bar
+    mainWin.blur();
+    await waitFor(() => subWin.isVisible());
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+    await waitFor(() => !subWin.isVisible());
+    assert.equal(subWin.isVisible(), false);
+  }
 });

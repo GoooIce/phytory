@@ -39,6 +39,7 @@ import {
   type CanvasHostObserver,
   type CanvasHostSnapshot,
   type DshSkillOption,
+  type HostPromptImageAttachment,
   type HostSession,
 } from './host-bridge.ts';
 import {
@@ -133,6 +134,7 @@ export interface SendSessionTurnInput {
   focusedStageViewId?: string | null;
   citedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
+  screenInkAttachments?: readonly HostPromptImageAttachment[];
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
   onSelectSession?: (sessionId: string) => void;
@@ -321,14 +323,21 @@ function mapHostInteractionToApproval(
   interaction: CanvasHostSnapshot['interaction'],
 ): AgentApproval | null {
   if (!interaction || !interaction.answerable) return null;
+  const cuaQuestion = interaction.kind === 'question'
+    ? interaction.questions?.find((q) => q.id === 'cua-app-access' || q.id === 'cua-system-input')
+    : undefined;
+  const resolvedToolName = interaction.toolName
+    ?? interaction.cuaApproval?.toolName
+    ?? cuaQuestion?.id
+    ?? 'tool';
   return {
     id: interaction.key,
     kind: interaction.kind === 'question' ? 'form' : 'confirm',
-    toolName: interaction.toolName ?? 'tool',
+    toolName: resolvedToolName,
     callId: interaction.callId,
     reason: interaction.reason,
-    name: interaction.toolName ?? 'tool',
-    query: interaction.reason ?? interaction.toolName ?? '',
+    name: resolvedToolName,
+    query: interaction.reason ?? cuaQuestion?.question ?? resolvedToolName,
     arguments: null,
     ...(interaction.questions
       ? {
@@ -1467,6 +1476,9 @@ export function createSessionTurnRegistry(
               agentPreset: input.agentPreset,
               model: toCanvasModelId(input.model),
               ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
+              ...(input.screenInkAttachments && input.screenInkAttachments.length > 0
+                ? { attachments: input.screenInkAttachments }
+                : {}),
             },
           );
           if (!submitResult.accepted) {

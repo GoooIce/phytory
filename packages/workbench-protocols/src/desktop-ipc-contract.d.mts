@@ -56,7 +56,82 @@ export type DesktopMenuCommandId =
   | 'toggle-sidebar'
   | 'switch-canvas-mode'
   | 'switch-session-mode'
-  | 'fit-canvas-view';
+  | 'fit-canvas-view'
+  | 'toggle-voice-listening'
+  | 'start-screen-ink'
+  | 'pause-all-perception';
+
+export type DesktopVoiceSubmitMode = 'auto-countdown' | 'draft-only';
+export type DesktopVoiceAsrProvider = 'auto' | 'sensevoice-local' | 'deepseek-asr';
+export type DesktopPermissionSettingsTarget = 'microphone' | 'screen' | 'accessibility';
+export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown' | 'unsupported';
+
+export interface DesktopCapabilitiesPrefs {
+  readonly experimentalDesktopCapabilitiesEnabled: boolean;
+  readonly voiceListeningEnabled: boolean;
+  readonly timelineMemoryEnabled: boolean;
+  readonly cuaEnabled: boolean;
+  readonly voiceSubmitMode: DesktopVoiceSubmitMode;
+  readonly voiceAsrProvider: DesktopVoiceAsrProvider;
+  readonly voiceModelDirectory: string | null;
+  readonly voiceVadModelPath: string | null;
+  readonly timelineAppWhitelist: readonly string[];
+  readonly timelineRetentionDays: number;
+  readonly timelineMaxBytes: number;
+  readonly screenInkShortcut: string | null;
+}
+
+export type DesktopCapabilitiesPrefsPatch = Partial<DesktopCapabilitiesPrefs>;
+
+export interface EffectiveDesktopCapabilities {
+  readonly experimentalDesktopCapabilitiesEnabled: boolean;
+  readonly voiceListeningEnabled: boolean;
+  readonly timelineMemoryEnabled: boolean;
+  readonly cuaEnabled: boolean;
+  readonly blockSystemInput: true;
+}
+
+export interface DesktopCapabilitiesSnapshot {
+  readonly prefs: DesktopCapabilitiesPrefs;
+  readonly effective: EffectiveDesktopCapabilities;
+  readonly safeMode: boolean;
+  readonly blockSystemInput: true;
+  readonly restartRequired: boolean;
+}
+
+export interface DesktopMediaPermissionSnapshot {
+  readonly microphone: DesktopMediaAccessStatus;
+  readonly screen: DesktopMediaAccessStatus;
+  readonly accessibility?: DesktopMediaAccessStatus;
+}
+
+export interface DesktopCapabilitiesBridge {
+  readonly get: () => Promise<DesktopCapabilitiesSnapshot>;
+  readonly update: (patch: DesktopCapabilitiesPrefsPatch) => Promise<DesktopCapabilitiesSnapshot>;
+  readonly pauseAll: () => Promise<DesktopCapabilitiesSnapshot>;
+  readonly onChange: (listener: (snapshot: DesktopCapabilitiesSnapshot) => void) => () => void;
+}
+
+export interface DesktopPermissionSettingsOpenOptions {
+  readonly locale?: DesktopMenuLocale;
+  readonly theme?: 'archival-light' | 'precision-dark' | 'command-dark';
+  readonly showDragGuide?: boolean;
+}
+
+export interface DesktopPermissionsBridge {
+  readonly getMediaStatus: () => Promise<DesktopMediaPermissionSnapshot>;
+  readonly openSystemSettings: (
+    target: DesktopPermissionSettingsTarget,
+    options?: DesktopPermissionSettingsOpenOptions,
+  ) => Promise<boolean>;
+}
+
+export interface DesktopOverlaysBridge {
+  readonly syncSubtitleBar: (payload: Record<string, unknown>) => Promise<boolean>;
+  readonly onSubtitleBarEvent?: (listener: (event: Record<string, unknown>) => void) => () => void;
+  readonly dispatchScreenInk: (payload: Record<string, unknown>) => Promise<boolean>;
+  readonly onScreenInkEvent?: (listener: (event: Record<string, unknown>) => void) => () => void;
+}
 
 export type DesktopMenuLocale = 'zh' | 'en';
 export type DesktopMenuRoute = 'canvas' | 'session' | 'aux';
@@ -118,7 +193,65 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   MENU_COMMAND: 'phytory:menu:command';
   MENU_SYNC_STATE: 'phytory:menu:sync-state';
   MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action';
+  CAPABILITIES_GET: 'phytory:capabilities:get';
+  CAPABILITIES_UPDATE: 'phytory:capabilities:update';
+  CAPABILITIES_PAUSE_ALL: 'phytory:capabilities:pause-all';
+  CAPABILITIES_ON_CHANGE: 'phytory:capabilities:on-change';
+  PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status';
+  PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings';
+  SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync';
+  SUBTITLE_BAR_ON_EVENT: 'phytory:subtitle-bar:on-event';
+  SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch';
+  SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event';
 }>;
+
+export declare const FLOATING_SUBTITLE_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:subtitle-bar-overlay:state';
+  READY: 'phytory:subtitle-bar-overlay:ready';
+  ACTION: 'phytory:subtitle-bar-overlay:action';
+}>;
+
+export declare const FLOATING_SUBTITLE_ACTION_KINDS: readonly (
+  | 'cancel-countdown'
+  | 'send-now'
+  | 'toggle-submit-mode'
+  | 'mute-voice'
+  | 'switch-session'
+  | 'override-target-node'
+  | 'override-create-thought'
+  | 'override-create-note'
+  | 'start-screen-ink'
+  | 'focus-main-window'
+  | 'dismiss-notices'
+)[];
+
+export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:screen-ink-overlay:state';
+  READY: 'phytory:screen-ink-overlay:ready';
+  CANCEL: 'phytory:screen-ink-overlay:cancel';
+  SUBMIT: 'phytory:screen-ink-overlay:submit';
+}>;
+
+export declare const PERMISSION_GUIDE_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:permission-guide-overlay:state';
+  READY: 'phytory:permission-guide-overlay:ready';
+  START_DRAG: 'phytory:permission-guide-overlay:start-drag';
+  REVEAL_IN_FINDER: 'phytory:permission-guide-overlay:reveal-in-finder';
+  FOCUS_MAIN: 'phytory:permission-guide-overlay:focus-main';
+  CLOSE: 'phytory:permission-guide-overlay:close';
+}>;
+
+export declare const DESKTOP_CUA_BLOCK_SYSTEM_INPUT: true;
+export declare const DESKTOP_VOICE_SUBMIT_MODES: readonly DesktopVoiceSubmitMode[];
+export declare const DESKTOP_VOICE_ASR_PROVIDERS: readonly DesktopVoiceAsrProvider[];
+export declare const DESKTOP_PERMISSION_SETTINGS_TARGETS: readonly DesktopPermissionSettingsTarget[];
+export declare const DEFAULT_TIMELINE_RETENTION_DAYS: 7;
+export declare const MIN_TIMELINE_RETENTION_DAYS: 1;
+export declare const MAX_TIMELINE_RETENTION_DAYS: 90;
+export declare const DEFAULT_TIMELINE_MAX_BYTES: number;
+export declare const MIN_TIMELINE_MAX_BYTES: number;
+export declare const MAX_TIMELINE_MAX_BYTES: number;
+export declare const DEFAULT_DESKTOP_CAPABILITIES_PREFS: DesktopCapabilitiesPrefs;
 
 export declare const DESKTOP_MENU_COMMAND_IDS: readonly DesktopMenuCommandId[];
 export declare const DESKTOP_MENU_LOCALES: readonly DesktopMenuLocale[];
@@ -147,3 +280,22 @@ export declare function areDesktopMenuStatesEqual(a: unknown, b: unknown): boole
 export declare function resolveDesktopMenuEnablement(
   options?: ResolveDesktopMenuEnablementOptions,
 ): DesktopMenuEnablement;
+export declare function isValidDesktopPermissionSettingsTarget(
+  value: unknown,
+): value is DesktopPermissionSettingsTarget;
+export declare function isValidScreenInkShortcut(value: unknown): boolean;
+export declare function validateScreenInkShortcut(value: unknown): Readonly<{
+  valid: boolean;
+  normalized: string | null;
+  reason?: string;
+}>;
+export declare function sanitizeDesktopCapabilitiesPatch(
+  rawPatch: unknown,
+): DesktopCapabilitiesPrefsPatch;
+export declare function normalizeDesktopCapabilitiesPrefs(
+  raw: unknown,
+): DesktopCapabilitiesPrefs;
+export declare function resolveEffectiveDesktopCapabilities(
+  rawPrefs: unknown,
+  options?: { safeMode?: boolean },
+): EffectiveDesktopCapabilities;

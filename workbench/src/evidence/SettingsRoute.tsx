@@ -21,7 +21,10 @@ import { useModelChannelSettings } from '../lib/settings-slices/model-channel-sl
 import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui-slice.ts';
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
+import { DesktopCapabilitiesSection } from './settings/DesktopCapabilitiesSection.tsx';
+import { DesktopTimelineMemorySection } from './settings/DesktopTimelineMemorySection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
+import { VoiceModelSettingsSection } from './settings/VoiceModelSettingsSection.tsx';
 import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
@@ -29,8 +32,11 @@ import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConvention
 
 export {
   AutoTitlingSettingsCard,
+  DesktopCapabilitiesSection,
+  DesktopTimelineMemorySection,
   DesktopReleaseSection,
   FastDecisionEngineSettingsCard,
+  VoiceModelSettingsSection,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -192,6 +198,46 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           modelsLoading={modelSnapshot.loading}
           locale={locale}
           focused={focusedSection === 'fast-decision-engine'}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('desktop-capabilities')) {
+    visibleCards.push({
+      id: 'desktop-capabilities',
+      node: (
+        <DesktopCapabilitiesSection
+          key="desktop-capabilities"
+          focused={focusedSection === 'desktop-capabilities'}
+          locale={locale}
+          theme={theme}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('desktop-timeline-memory')) {
+    visibleCards.push({
+      id: 'desktop-timeline-memory',
+      node: (
+        <DesktopTimelineMemorySection
+          key="desktop-timeline-memory"
+          focused={focusedSection === 'desktop-timeline-memory'}
+          locale={locale}
+          env={activeEnv}
+        />
+      ),
+    });
+  }
+  if (showSection('voice-model')) {
+    visibleCards.push({
+      id: 'voice-model',
+      node: (
+        <VoiceModelSettingsSection
+          key="voice-model"
+          focused={focusedSection === 'voice-model'}
+          locale={locale}
           env={activeEnv}
         />
       ),

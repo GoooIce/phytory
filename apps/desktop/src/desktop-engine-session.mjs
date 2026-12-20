@@ -21,15 +21,18 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_APP_DISPLAY_NAME_ZH,
   DESKTOP_APP_NAME,
   DESKTOP_BUNDLE_ID,
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
+  resolveEffectiveDesktopCapabilities,
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
+import { loadDesktopPrefs } from './desktop-prefs.mjs';
 import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
@@ -179,6 +182,7 @@ export function createDesktopEngineSession({
   resolvePythonRuntimeFn = resolveManagedPythonRuntime,
   resolveFormaRuntimeFn = resolveManagedFormaRuntime,
   generateRuntimeConfigFn = generateDesktopRuntimeConfig,
+  loadDesktopPrefsFn = loadDesktopPrefs,
   authenticateHostSessionFn = authenticateHostSession,
   inspectDataCompatibilityFn = inspectDataCompatibility,
   maybeCreatePreMigrationSnapshotFn = maybeCreatePreMigrationSnapshot,
@@ -233,6 +237,7 @@ export function createDesktopEngineSession({
   if (typeof onStateChanged === 'function') {
     stateListeners.add(onStateChanged);
   }
+  const screenInkCommandListeners = new Set();
 
   let state = DESKTOP_ENGINE_STATES.IDLE;
   let currentSafeMode = typeof explicitSafeMode === 'boolean' ? explicitSafeMode : bootstrap.safeModeFlag;
@@ -241,6 +246,7 @@ export function createDesktopEngineSession({
   let credentialVault = null;
   let pythonRuntime = null;
   let formaRuntime = null;
+  let bootedCapabilities = resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS, { safeMode: currentSafeMode });
   let recoveryContext = null;
   const resolvedVerifyFormaChecksums =
     typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : packaged;
@@ -283,12 +289,15 @@ export function createDesktopEngineSession({
     setState(DESKTOP_ENGINE_STATES.BOOTING, { step: currentStep });
 
     try {
-      // 1. Ensure isolated ADR-0039 directory skeleton exists with owner-only permissions
+      // 1. Ensure isolated ADR-0039 & ADR-0040 directory skeleton exists with owner-only permissions
       currentStep = 'dirs';
       await mkdir(dirs.userCoreDir, { recursive: true, mode: 0o700 });
       await mkdir(dirs.dataDir, { recursive: true, mode: 0o700 });
       await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
       await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
+      if (dirs.timelineMemoryDir) {
+        await mkdir(dirs.timelineMemoryDir, { recursive: true, mode: 0o700 });
+      }
 
       // 2. Forward-only schemaVersion downgrade check
       currentStep = 'compatibility';
@@ -340,8 +349,14 @@ export function createDesktopEngineSession({
         throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
       }
 
-      // 7. Dynamic runtime overlay configuration
+      // 7. Dynamic runtime overlay configuration (load persisted prefs first so toggles survive restarts)
       currentStep = 'runtime-overlay';
+      const persistedPrefs = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+      const effectiveCapabilities = resolveEffectiveDesktopCapabilities(persistedPrefs, {
+        safeMode: currentSafeMode,
+      });
+      bootedCapabilities = effectiveCapabilities;
+
       const stagedPluginPath = join(effectiveRepoRootBase, 'workbench', 'dsh', 'index.mjs');
       const useRepoRoot = !packaged || existsSync(stagedPluginPath);
       const effectiveOverlayRepoRoot = useRepoRoot ? effectiveRepoRootBase : resourcesPath;
@@ -358,10 +373,21 @@ export function createDesktopEngineSession({
         credentialsPluginPath: resolvedCredentialsPluginPath,
         dshNodeModulesDir,
         dataDir: dirs.dataDir,
+        timelineMemoryDir: dirs.timelineMemoryDir,
         pythonRuntime,
         formaRuntime,
         safeMode: currentSafeMode,
         devHmr: resolvedDevHmr,
+        experimentalDesktopCapabilitiesEnabled: effectiveCapabilities.experimentalDesktopCapabilitiesEnabled,
+        cuaEnabled: effectiveCapabilities.cuaEnabled,
+        voiceListeningEnabled: effectiveCapabilities.voiceListeningEnabled,
+        timelineMemoryEnabled: effectiveCapabilities.timelineMemoryEnabled,
+        timelineAppWhitelist: persistedPrefs.timelineAppWhitelist,
+        timelineRetentionDays: persistedPrefs.timelineRetentionDays,
+        timelineMaxBytes: persistedPrefs.timelineMaxBytes,
+        voiceAsrProvider: persistedPrefs.voiceAsrProvider,
+        voiceModelDirectory: persistedPrefs.voiceModelDirectory,
+        voiceVadModelPath: persistedPrefs.voiceVadModelPath,
       });
 
       // 8. Host supervisor startup + loopback session authentication
@@ -381,6 +407,17 @@ export function createDesktopEngineSession({
       });
       startedSupervisor = supervisor;
       hostSupervisor = supervisor;
+      if (typeof supervisor.on === 'function') {
+        supervisor.on('screen-ink-command', (command) => {
+          for (const listener of [...screenInkCommandListeners]) {
+            try {
+              listener(command);
+            } catch {
+              /* isolate screen-ink command listener errors */
+            }
+          }
+        });
+      }
 
       const ready = await supervisor.start();
 
@@ -563,6 +600,7 @@ export function createDesktopEngineSession({
       dirs: {
         userCoreDir: dirs.userCoreDir,
         dataDir: dirs.dataDir,
+        timelineMemoryDir: dirs.timelineMemoryDir,
         packagesDir: dirs.packagesDir,
         logsDir: dirs.logsDir,
       },
@@ -598,8 +636,17 @@ export function createDesktopEngineSession({
     };
   }
 
+  function addScreenInkCommandListener(listener) {
+    if (typeof listener !== 'function') return () => {};
+    screenInkCommandListeners.add(listener);
+    return () => {
+      screenInkCommandListeners.delete(listener);
+    };
+  }
+
   function disposeListeners() {
     stateListeners.clear();
+    screenInkCommandListeners.clear();
   }
 
   return {
@@ -621,6 +668,7 @@ export function createDesktopEngineSession({
     getPythonRuntimeInfo,
     getFormaRuntime: () => formaRuntime,
     getFormaRuntimeInfo,
+    getBootedCapabilities: () => bootedCapabilities,
     getAppInfo,
     getRecoveryStatus: () => recoveryContext ?? DEFAULT_RECOVERY_STATUS,
     boot,
@@ -636,6 +684,7 @@ export function createDesktopEngineSession({
     ensureBackupsDir,
     quarantineAndRestore: runQuarantineAndRestore,
     onStateChanged: addStateListener,
+    onScreenInkCommand: addScreenInkCommandListener,
     disposeListeners,
   };
 }

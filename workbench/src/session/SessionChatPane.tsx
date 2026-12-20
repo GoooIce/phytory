@@ -20,8 +20,27 @@ import {
 } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
+import { InlineVoiceBar, type VoiceBoundSessionOption } from '../components/InlineVoiceBar.tsx';
+import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
+import {
+  floatingSubtitleBridge,
+  useFloatingSubtitleVisible,
+} from '../lib/floating-subtitle-bridge.ts';
+import {
+  liveVoiceController,
+  useLiveVoiceControllerSnapshot,
+} from '../lib/live-voice-controller.ts';
+import {
+  screenInkStore,
+  useScreenInkSnapshot,
+  type PendingScreenInkSnapshot,
+} from '../lib/screen-ink-store.ts';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
-import { useHostModelCatalog } from '../lib/host-environment-port.ts';
+import { getDefaultHostEnvironmentPort, useHostModelCatalog } from '../lib/host-environment-port.ts';
+import {
+  useVoiceOrchestratorSnapshot,
+  voiceOrchestrator,
+} from '../lib/voice-orchestrator-store.ts';
 import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
@@ -33,7 +52,8 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { hostRejected } from '../lib/host-bridge.ts';
+import { hostRejected, listSessions } from '../lib/host-bridge.ts';
+import { sessionLabel } from '../lib/session-label.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
@@ -73,6 +93,7 @@ export interface SessionChatPaneProps {
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
+  availableSessions?: readonly VoiceBoundSessionOption[];
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -91,6 +112,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
   let cmds = 0;
   let writes = 0;
   let mcpReads = 0;
+  let memoryReads = 0;
+  let screenInkSnapshots = 0;
   let errors = 0;
   for (const entry of receipt.entries) {
     if (entry.status === 'error') errors += 1;
@@ -98,6 +121,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
     else if (entry.kind === 'command') cmds += 1;
     else if (entry.kind === 'artifact-write') writes += 1;
     else if (entry.kind === 'mcp-read') mcpReads += 1;
+    else if (entry.kind === 'memory-read') memoryReads += 1;
+    else if (entry.kind === 'screen-ink-snapshot') screenInkSnapshots += 1;
   }
   const parts: string[] = [];
   if (reads > 0) parts.push(isEn ? `${reads} read` : `${reads} 文件读取`);
@@ -108,6 +133,8 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
       ? `${mcpReads} external lookup (external / not_evidence)`
       : `${mcpReads} 外部查库（非科研存证）`);
   }
+  if (memoryReads > 0) parts.push(isEn ? `${memoryReads} timeline memory` : `${memoryReads} 时间轴记忆`);
+  if (screenInkSnapshots > 0) parts.push(isEn ? `${screenInkSnapshots} screen ink` : `${screenInkSnapshots} 屏幕标注`);
   if (errors > 0) parts.push(isEn ? `${errors} failed` : `${errors} 失败`);
   if (parts.length === 0) {
     parts.push(isEn ? `${receipt.entries.length} receipts` : `${receipt.entries.length} 条记录`);
@@ -349,6 +376,7 @@ export function SessionChatPane({
   onSelectSession,
   onSendTurnToCanvas,
   onOpenCanvasNode,
+  availableSessions: providedAvailableSessions,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -403,6 +431,12 @@ export function SessionChatPane({
   const [titleDraft, setTitleDraft] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
+  const [hostAvailableSessions, setHostAvailableSessions] = useState<readonly VoiceBoundSessionOption[]>([]);
+  const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
+  const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const screenInkSnap = useScreenInkSnapshot(screenInkStore);
+  const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
+  const workbenchTheme = useWorkbench((state) => state.theme);
 
   // Store-backed draft scoped by (workspaceId, sessionId)
   const draft = useSessionComposerDraft(workspaceId, sessionId);
@@ -772,6 +806,7 @@ export function SessionChatPane({
     focusedStageViewId,
     citedStageViewId,
     restoreDraftOnError,
+    screenInkAttachments,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
@@ -779,6 +814,7 @@ export function SessionChatPane({
     focusedStageViewId?: string | null;
     citedStageViewId?: string | null;
     restoreDraftOnError: string;
+    screenInkAttachments?: readonly PendingScreenInkSnapshot[];
   }) => {
     const sendScope = { workspaceId, sessionId };
     setLocalValidationError(null);
@@ -797,9 +833,13 @@ export function SessionChatPane({
       citedStageViewId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
+      ...(screenInkAttachments && screenInkAttachments.length > 0 ? { screenInkAttachments } : {}),
       restoreDraftOnError,
       onSelectSession: (nextSid) => onSelectSession(nextSid),
       onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
+        if (screenInkAttachments && screenInkAttachments.length > 0) {
+          screenInkStore.restorePendingSnapshots(screenInkAttachments);
+        }
         const liveScope = draftScopeRef.current;
         const stillOnSendScope =
           liveScope.workspaceId === originWorkspaceId
@@ -828,16 +868,24 @@ export function SessionChatPane({
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending || writeBlocked) return;
+    const hasPendingInk = screenInkStore.getSnapshot().pendingSnapshots.length > 0;
+    if ((!trimmed && !hasPendingInk) || sending || writeBlocked) return;
 
-    const skillErr = composer.validateSlashInvocation(trimmed);
+    const effectiveText = trimmed || (
+      isEn
+        ? 'Please inspect the attached Screen Ink snapshot.'
+        : '请结合我圈出的屏幕标注快照进行分析。'
+    );
+
+    const skillErr = composer.validateSlashInvocation(effectiveText);
     if (skillErr) {
       setLocalValidationError(skillErr);
       return;
     }
 
+    const screenInkAttachments = screenInkStore.consumePendingSnapshots();
     const outgoingPrompt = composeSessionTurnPrompt({
-      userText: trimmed,
+      userText: effectiveText,
       workspaceId,
       slice,
     });
@@ -846,12 +894,13 @@ export function SessionChatPane({
     const focusedStageViewId = resolveFocusedStageViewId(slice);
 
     await dispatchSessionTurn({
-      displayPrompt: trimmed,
+      displayPrompt: effectiveText,
       outgoingPrompt,
       cwd,
       focusedStageViewId,
       citedStageViewId,
       restoreDraftOnError: trimmed,
+      screenInkAttachments,
     });
   };
 
@@ -863,6 +912,140 @@ export function SessionChatPane({
     },
     [restoreComposerFocusAndCaret, syncComposerCursor],
   );
+
+  // Sync Session Mode turn context & draft-restore handlers onto the independent voice orchestrator
+  useEffect(() => {
+    voiceOrchestrator.setTurnContextResolver(({ sessionId: targetSid, workspaceId: targetWsId, text }) => {
+      const clean = text.trim();
+      if (!clean || writeBlocked) return null;
+      const pendingInkSnapshots = screenInkStore.consumePendingSnapshots();
+      if (pendingInkSnapshots.length > 0) {
+        void screenInkStore.clearOverlay('voice-submitted');
+      }
+      const outgoingPrompt = composeSessionTurnPrompt({
+        userText: clean,
+        workspaceId: targetWsId ?? workspaceId,
+        slice,
+      });
+      const cwd = composer.resolveWorkspaceCwd(targetWsId ?? workspaceId);
+      return {
+        sessionId: targetSid,
+        workspaceId: targetWsId ?? workspaceId,
+        displayPrompt: clean,
+        outgoingPrompt,
+        agentPreset: DEFAULT_AGENT_PRESET,
+        model: agentModel,
+        reasoningEffort: agentReasoningEffort,
+        cwd,
+        focusedStageViewId: resolveFocusedStageViewId(slice),
+        citedStageViewId: resolvePrimaryCitedStageViewId(slice),
+        workspaceSignals: [...composer.view.workspaceSignals],
+        knownSkills: [...composer.view.skills],
+        ...(pendingInkSnapshots.length > 0 ? { screenInkAttachments: pendingInkSnapshots } : {}),
+        restoreDraftOnError: clean,
+        onErrorRecovery: () => {
+          if (pendingInkSnapshots.length > 0) {
+            screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+          }
+        },
+        onSelectSession: (nextSid) => onSelectSession(nextSid),
+      };
+    });
+    voiceOrchestrator.setDraftAppliedHandler(({ sessionId: targetSid, text }) => {
+      if (targetSid === sessionId || (!targetSid && !sessionId)) {
+        composer.applyVoiceDraft(text);
+      }
+    });
+    return () => {
+      voiceOrchestrator.setTurnContextResolver(null);
+      voiceOrchestrator.setDraftAppliedHandler(null);
+    };
+  }, [
+    writeBlocked,
+    workspaceId,
+    sessionId,
+    slice,
+    composer,
+    agentModel,
+    agentReasoningEffort,
+    onSelectSession,
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const targetCwd = composer.resolveWorkspaceCwd(workspaceId);
+    void listSessions()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res.sessions)) return;
+        const filtered = targetCwd
+          ? res.sessions.filter((item) => !item.cwd || item.cwd === targetCwd)
+          : res.sessions;
+        const source = filtered.length > 0 ? filtered : res.sessions;
+        setHostAvailableSessions(
+          source.slice(0, 24).map((item) => ({
+            id: item.id,
+            title: sessionLabel(item),
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [composer, workspaceId, effectiveSessionId, voiceSnap.listening]);
+
+  const availableVoiceSessions = useMemo<VoiceBoundSessionOption[]>(() => {
+    const out: VoiceBoundSessionOption[] = [];
+    const seen = new Set<string>();
+    const pushOpt = (opt: VoiceBoundSessionOption) => {
+      const key = opt.id ?? '__new__';
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(opt);
+    };
+    if (effectiveSessionId) {
+      pushOpt({ id: effectiveSessionId, title: resolvedTitle });
+    }
+    if (Array.isArray(providedAvailableSessions)) {
+      for (const item of providedAvailableSessions) {
+        if (item.id) pushOpt(item);
+      }
+    }
+    for (const item of hostAvailableSessions) {
+      if (item.id) pushOpt(item);
+    }
+    return out;
+  }, [effectiveSessionId, resolvedTitle, providedAvailableSessions, hostAvailableSessions]);
+
+  useEffect(() => {
+    floatingSubtitleBridge.setBoundSessionTitleResolver((sid) => {
+      const matched = sid ? availableVoiceSessions.find((s) => s.id === sid) : undefined;
+      return matched?.title || resolvedTitle;
+    });
+    floatingSubtitleBridge.setAvailableSessions(
+      availableVoiceSessions
+        .filter((s): s is { id: string; title: string } => typeof s.id === 'string' && s.id.length > 0),
+    );
+    return () => {
+      floatingSubtitleBridge.setBoundSessionTitleResolver(null);
+    };
+  }, [resolvedTitle, availableVoiceSessions]);
+
+  const handleToggleLiveVoice = useCallback(async () => {
+    if (writeBlocked) return;
+    await liveVoiceController.toggleCapture({
+      mode: 'session',
+      sessionId: effectiveSessionId,
+      workspaceId,
+    });
+  }, [writeBlocked, effectiveSessionId, workspaceId]);
+
+  const handleOpenVoiceMicSettings = useCallback(() => {
+    const permBridge = getDefaultHostEnvironmentPort().getDesktopBridge()?.permissions;
+    if (permBridge && typeof permBridge.openSystemSettings === 'function') {
+      void permBridge.openSystemSettings('microphone');
+    }
+  }, []);
   const latestTurn = parsedSession.turns.at(-1) ?? null;
   const latestTurnSentNodeId = latestTurn
     ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
@@ -1502,6 +1685,16 @@ export function SessionChatPane({
           </div>
         ) : null}
 
+        {/* Removable Screen Ink composite snapshot chips */}
+        <ScreenInkAttachmentChips
+          snapshots={screenInkSnap.pendingSnapshots}
+          locale={locale}
+          disabled={writeBlocked}
+          error={screenInkSnap.lastError}
+          onRemove={(snapshotId) => screenInkStore.removePendingSnapshot(snapshotId)}
+          onDismissError={() => screenInkStore.dismissError()}
+        />
+
         {/* Removable cited view chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">
@@ -1577,6 +1770,33 @@ export function SessionChatPane({
           />
         ) : null}
 
+        <InlineVoiceBar
+          snapshot={voiceSnap}
+          locale={locale}
+          boundSessionTitle={
+            (voiceSnap.boundSessionId
+              ? availableVoiceSessions.find((s) => s.id === voiceSnap.boundSessionId)?.title
+              : undefined) || resolvedTitle
+          }
+          availableSessions={availableVoiceSessions}
+          micPermissionDenied={liveVoiceSnap.micPermissionDenied}
+          disabled={writeBlocked}
+          suppressedByFloatingBar={floatingSubtitleVisible}
+          onToggleListening={() => { void handleToggleLiveVoice(); }}
+          onSwitchBoundSession={(nextSid) => voiceOrchestrator.bindSession(nextSid, workspaceId)}
+          onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
+          onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}
+          onToggleSubmitMode={() => {
+            const nextMode = voiceSnap.submitMode === 'draft-only' ? 'auto-countdown' : 'draft-only';
+            void liveVoiceController.setSubmitMode(nextMode);
+          }}
+          onOpenMicSettings={handleOpenVoiceMicSettings}
+          onDismissNotices={() => {
+            liveVoiceController.clearMicPermissionDenied();
+            voiceOrchestrator.dismissNotices();
+          }}
+        />
+
         <div className="wb-session-composer-box">
           <textarea
             ref={textareaRef}
@@ -1620,6 +1840,40 @@ export function SessionChatPane({
               >
                 @
               </button>
+              <button
+                type="button"
+                className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
+                data-session-trigger-voice=""
+                aria-pressed={voiceSnap.listening}
+                aria-label={voiceSnap.listening
+                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                title={voiceSnap.listening
+                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                disabled={writeBlocked}
+                onClick={() => { void handleToggleLiveVoice(); }}
+              >
+                <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
+              </button>
+              <button
+                type="button"
+                className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
+                data-session-trigger-screen-ink=""
+                aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                disabled={writeBlocked}
+                onClick={() => {
+                  void screenInkStore.startCapture({
+                    source: 'session-composer',
+                    theme: workbenchTheme,
+                    locale,
+                    sessionId: effectiveSessionId,
+                  });
+                }}
+              >
+                <Icon name="pen" size={13} />
+              </button>
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">
@@ -1654,7 +1908,7 @@ export function SessionChatPane({
                   type="button"
                   className="wb-session-send-btn wb-session-send-btn--end"
                   data-session-chat-send=""
-                  disabled={writeBlocked || !draft.trim()}
+                  disabled={writeBlocked || (!draft.trim() && screenInkSnap.pendingSnapshots.length === 0)}
                   onClick={() => { void handleSend(); }}
                 >
                   {isEn ? 'Send' : '发送'}

@@ -414,3 +414,111 @@ test('Q8=A: WorkbenchApp header pill renders unified Canvas + Session counts and
   assert.match(out.multiActivityHtml, /1 项待你确认 · 1 运行中/);
   assert.match(out.multiActivityHtml, /data-agent-activity-menu-toggle=""/);
 });
+
+test('#311: projectUnifiedAgentActivity integrates CUA active apps & pending approvals (both cua-app-access form and standard approval), preserves attention > running priority, deduplicates session CUA approval, and jumps directly to owning session', async () => {
+  const runningCanvas: Record<string, CanvasExecutionView> = {
+    'p1:n-early': makeCanvasView({
+      projectId: 'p1',
+      nodeId: 'n-early',
+      startedAt: '2026-01-01T00:00:01.000Z',
+      running: true,
+    }),
+  };
+
+  // Session entry already mirroring the same cua-app-access approval for sess-cua-appr (must not double-count!)
+  const sessionEntries: SessionTurnActivityEntry[] = [
+    {
+      sessionKey: 'sess-cua-appr',
+      sessionId: 'sess-cua-appr',
+      originWorkspaceId: 'ws-cua',
+      status: 'attention',
+      createdAt: Date.parse('2026-01-01T00:00:20.000Z'),
+      title: '操控 Zotero 会话',
+      approvalCount: 1,
+      toolName: 'cua-app-access',
+    },
+  ];
+
+  const cuaInput = {
+    pendingApprovals: [
+      {
+        key: 'question:sess-cua-appr:call-cua-1',
+        kind: 'question' as const,
+        approvalType: 'cua-app-access' as const,
+        sessionId: 'sess-cua-appr',
+        appName: 'Zotero',
+        toolName: 'cua-app-access',
+        callId: 'call-cua-1',
+        reason: 'Allow computer use to control Zotero?',
+        createdAt: Date.parse('2026-01-01T00:00:20.000Z'),
+        originWorkspaceId: 'ws-cua',
+      },
+      {
+        key: 'approval:sess-cua-std:call-cua-2',
+        kind: 'approval' as const,
+        approvalType: 'cua-approval' as const,
+        sessionId: 'sess-cua-std',
+        appName: 'Microsoft Excel',
+        toolName: 'cua_run_code',
+        callId: 'call-cua-2',
+        reason: 'Run CUA action',
+        createdAt: Date.parse('2026-01-01T00:00:25.000Z'),
+        originWorkspaceId: null,
+      },
+    ],
+    activeApps: [
+      {
+        sessionId: 'sess-cua-run',
+        appId: 'app-preview',
+        appName: 'Preview',
+        status: 'running' as const,
+        lastUsedAt: Date.parse('2026-01-01T00:00:02.000Z'),
+        originWorkspaceId: 'ws-cua',
+      },
+      {
+        sessionId: 'sess-cua-done',
+        appId: 'app-finder',
+        appName: 'Finder',
+        status: 'done' as const,
+        lastUsedAt: Date.parse('2026-01-01T00:00:03.000Z'),
+      },
+    ],
+  };
+
+  const snap = projectUnifiedAgentActivity(runningCanvas, sessionEntries, 'zh', cuaInput);
+  // Deduplicated: 2 CUA approvals (not 3!), 2 running (1 canvas + 1 running CUA app; 'done' Finder ignored)
+  assert.equal(snap.attentionCount, 2);
+  assert.equal(snap.runningCount, 2);
+  assert.equal(snap.totalCount, 4);
+  assert.equal(snap.cuaItems.length, 3);
+  assert.equal(snap.cuaPendingApprovalCount, 2);
+  assert.equal(snap.cuaActiveAppCount, 1);
+  // Attention items ALWAYS precede running items even though running items have earlier timestamps!
+  assert.deepEqual(
+    snap.items.map((item) => (
+      `${item.kind}:${item.status}:${item.kind === 'cua' ? item.appName : item.kind === 'canvas' ? item.nodeId : item.sessionKey}`
+    )),
+    [
+      'cua:attention:Zotero',
+      'cua:attention:Microsoft Excel',
+      'canvas:running:n-early',
+      'cua:running:Preview',
+    ],
+  );
+  assert.equal(snap.firstTarget?.kind, 'cua');
+  assert.equal(snap.firstTarget?.status, 'attention');
+
+  // Jumping to CUA target switches to Session Mode with owning sessionId & workspaceId
+  const calls: unknown[] = [];
+  const jumped = await navigateToUnifiedActivity(snap.firstTarget, {
+    getWorkbenchState: () => ({
+      projectId: 'p1',
+      switchProject: async () => true,
+      setRoute: () => {},
+      focusNode: () => {},
+      enterSessionMode: (opts) => { calls.push(opts); },
+    }),
+  });
+  assert.equal(jumped, true);
+  assert.deepEqual(calls, [{ sessionId: 'sess-cua-appr', workspaceId: 'ws-cua' }]);
+});

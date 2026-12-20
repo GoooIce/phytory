@@ -456,6 +456,9 @@ export async function executeDshTurnInternal(
           agentPreset: preset,
           model,
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(options?.screenInkAttachments && options.screenInkAttachments.length > 0
+            ? { attachments: options.screenInkAttachments }
+            : {}),
           skipPresetCheck: true,
         },
       );

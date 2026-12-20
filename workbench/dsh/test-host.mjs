@@ -693,6 +693,41 @@ export function combineMockJsonFetches(...mocks) {
 }
 
 /**
+ * Wrap a mock Cordis `ctx` in a strict Proxy mirroring `@deepseek-ai/cordis`'s runtime
+ * behavior: reading un-injected service properties (including `ctx.root` or missing
+ * plugin services) throws `Error('cannot get property "<name>" without inject')`.
+ * Use this in bridge unit tests so unguarded `ctx?.root?.foo` bugs fail in unit tests
+ * instead of surfacing only in packaged builds.
+ */
+export function wrapStrictCordisCtx(baseCtx, { allowedKeys = [] } = {}) {
+  const allowed = new Set([
+    'on',
+    'off',
+    'once',
+    'emit',
+    'effect',
+    'get',
+    'inject',
+    'provide',
+    'set',
+    'webServer',
+    'connection',
+    'logger',
+    'then',
+    ...Object.keys(baseCtx ?? {}),
+    ...allowedKeys,
+  ])
+  return new Proxy(baseCtx, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'symbol' || allowed.has(prop) || prop in Object.prototype) {
+        return Reflect.get(target, prop, receiver)
+      }
+      throw new Error(`cannot get property "${String(prop)}" without inject`)
+    },
+  })
+}
+
+/**
  * Deterministic AES-256-GCM crypto adapter for `CredentialVault` tests.
  * Caches derived keys per `(passphrase, salt)` so repeated tests skip redundant scrypt work.
  */

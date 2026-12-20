@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DEFAULT_DESKTOP_MENU_STATE,
+  DEFAULT_TIMELINE_MAX_BYTES,
+  DEFAULT_TIMELINE_RETENTION_DAYS,
   DESKTOP_APP_NAME,
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
   DESKTOP_BUNDLE_ID,
+  DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   DESKTOP_DATA_SCHEMA_VERSION,
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_MENU_COMMAND_IDS,
@@ -14,10 +18,13 @@ import {
   DESKTOP_MENU_ROUTES,
   DESKTOP_MENU_STATE_KEYS,
   DESKTOP_MENU_SURFACES,
+  DESKTOP_PERMISSION_SETTINGS_TARGETS,
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
   DESKTOP_TASK_KINDS,
+  DESKTOP_VOICE_ASR_PROVIDERS,
+  DESKTOP_VOICE_SUBMIT_MODES,
   areDesktopMenuStatesEqual,
   isValidActiveTaskSummary,
   isValidDesktopMenuCommandId,
@@ -28,8 +35,12 @@ import {
   isValidDesktopMenuSurface,
   isValidHostToMainMessage,
   isValidMainToHostMessage,
+  isValidScreenInkShortcut,
+  normalizeDesktopCapabilitiesPrefs,
   parseDesktopMenuState,
   resolveDesktopMenuEnablement,
+  resolveEffectiveDesktopCapabilities,
+  sanitizeDesktopCapabilitiesPatch,
   toSafeCredentialInfo,
 } from '../src/desktop-ipc-contract.mjs';
 
@@ -146,6 +157,9 @@ test('locks ADR-0031/0035/0039 desktop menu channels, 13 allowlisted commands, a
     'switch-canvas-mode',
     'switch-session-mode',
     'fit-canvas-view',
+    'toggle-voice-listening',
+    'start-screen-ink',
+    'pause-all-perception',
   ]);
   assert.equal(Object.isFrozen(DESKTOP_MENU_COMMAND_IDS), true);
   assert.deepEqual(DESKTOP_MENU_LOCALES, ['zh', 'en']);
@@ -249,6 +263,9 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(canvasWritable.commands['export-canvas-html'], true);
   assert.equal(canvasWritable.commands['toggle-sidebar'], true);
   assert.equal(canvasWritable.commands['fit-canvas-view'], true);
+  assert.equal(canvasWritable.commands['toggle-voice-listening'], true);
+  assert.equal(canvasWritable.commands['start-screen-ink'], true);
+  assert.equal(canvasWritable.commands['pause-all-perception'], true);
   assert.deepEqual(canvasWritable.checked, {
     canvasMode: true,
     sessionMode: false,
@@ -270,6 +287,9 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(genuineReadOnly.commands['new-session'], false);
   assert.equal(genuineReadOnly.commands['open-settings'], false);
   assert.equal(genuineReadOnly.commands['switch-session-mode'], false);
+  assert.equal(genuineReadOnly.commands['toggle-voice-listening'], false);
+  assert.equal(genuineReadOnly.commands['start-screen-ink'], false);
+  assert.equal(genuineReadOnly.commands['pause-all-perception'], false);
   assert.equal(genuineReadOnly.commands['export-canvas-json'], true);
   assert.equal(genuineReadOnly.commands['switch-canvas-mode'], true);
 
@@ -331,4 +351,118 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   const nullOpts = resolveDesktopMenuEnablement(null);
   assert.equal(nullOpts.isApp, true);
   assert.equal(nullOpts.commands['new-canvas'], true);
+  assert.equal(nullOpts.commands['toggle-voice-listening'], true);
+  assert.equal(nullOpts.commands['start-screen-ink'], true);
+  assert.equal(nullOpts.commands['pause-all-perception'], true);
+});
+
+test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutable blockSystemInput, and ADR-0031 shortcut guard', () => {
+  assert.equal(DESKTOP_CUA_BLOCK_SYSTEM_INPUT, true);
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, 'phytory:capabilities:get');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, 'phytory:capabilities:update');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, 'phytory:capabilities:pause-all');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_ON_CHANGE, 'phytory:capabilities:on-change');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS, 'phytory:permissions:media-status');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'phytory:permissions:open-system-settings');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, 'phytory:subtitle-bar:sync');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT, 'phytory:subtitle-bar:on-event');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, 'phytory:screen-ink:dispatch');
+  assert.deepEqual(DESKTOP_VOICE_SUBMIT_MODES, ['auto-countdown', 'draft-only']);
+  assert.deepEqual(DESKTOP_VOICE_ASR_PROVIDERS, ['auto', 'sensevoice-local', 'deepseek-asr']);
+  assert.deepEqual(DESKTOP_PERMISSION_SETTINGS_TARGETS, ['microphone', 'screen', 'accessibility']);
+
+  // Defaults are strictly opt-in (all false) with 7d / 2GB retention and no writable blockSystemInput
+  assert.deepEqual(DEFAULT_DESKTOP_CAPABILITIES_PREFS, {
+    experimentalDesktopCapabilitiesEnabled: false,
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    voiceSubmitMode: 'auto-countdown',
+    voiceAsrProvider: 'auto',
+    voiceModelDirectory: null,
+    voiceVadModelPath: null,
+    timelineAppWhitelist: [],
+    timelineRetentionDays: DEFAULT_TIMELINE_RETENTION_DAYS,
+    timelineMaxBytes: DEFAULT_TIMELINE_MAX_BYTES,
+    screenInkShortcut: null,
+  });
+  assert.equal(DEFAULT_TIMELINE_RETENTION_DAYS, 7);
+  assert.equal(DEFAULT_TIMELINE_MAX_BYTES, 2 * 1024 * 1024 * 1024);
+  assert.equal('blockSystemInput' in DEFAULT_DESKTOP_CAPABILITIES_PREFS, false);
+
+  // Patch sanitizer strips blockSystemInput, unknown keys, null bytes, and ADR-0031 conflicting shortcuts
+  const patch = sanitizeDesktopCapabilitiesPatch({
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    cuaEnabled: true,
+    blockSystemInput: false,
+    unknownField: 'evil',
+    voiceSubmitMode: 'draft-only',
+    voiceAsrProvider: 'sensevoice-local',
+    voiceModelDirectory: '/opt/models/sensevoice',
+    voiceVadModelPath: '/opt/models/bad\0path',
+    timelineAppWhitelist: [' Zotero ', 'Preview', 'Zotero', ''],
+    timelineRetentionDays: 14,
+    timelineMaxBytes: 1024 * 1024 * 1024,
+    screenInkShortcut: 'CommandOrControl+Shift+I',
+  });
+  assert.equal('blockSystemInput' in patch, false);
+  assert.equal('unknownField' in patch, false);
+  assert.equal('voiceVadModelPath' in patch, false);
+  assert.deepEqual(patch, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    cuaEnabled: true,
+    voiceSubmitMode: 'draft-only',
+    voiceAsrProvider: 'sensevoice-local',
+    voiceModelDirectory: '/opt/models/sensevoice',
+    timelineAppWhitelist: ['Zotero', 'Preview'],
+    timelineRetentionDays: 14,
+    timelineMaxBytes: 1024 * 1024 * 1024,
+    screenInkShortcut: 'CommandOrControl+Shift+I',
+  });
+
+  // ADR-0031 forbidden Screen Ink shortcuts rejected cleanly
+  assert.equal(isValidScreenInkShortcut(null), true);
+  assert.equal(isValidScreenInkShortcut('CommandOrControl+Shift+I'), true);
+  assert.equal(isValidScreenInkShortcut('Escape'), false);
+  assert.equal(isValidScreenInkShortcut('Esc'), false);
+  assert.equal(isValidScreenInkShortcut('Alt+D'), false);
+  assert.equal(isValidScreenInkShortcut('Option+D'), false);
+
+  // Effective capabilities gate behind master experimental switch AND safeMode, and always lock blockSystemInput: true
+  const normalizedOff = normalizeDesktopCapabilitiesPrefs({
+    experimentalDesktopCapabilitiesEnabled: false,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    cuaEnabled: true,
+  });
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOff, { safeMode: false }), {
+    experimentalDesktopCapabilitiesEnabled: false,
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    blockSystemInput: true,
+  });
+
+  const normalizedOn = normalizeDesktopCapabilitiesPrefs({
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: false,
+    cuaEnabled: true,
+  });
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn, { safeMode: false }), {
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: false,
+    cuaEnabled: true,
+    blockSystemInput: true,
+  });
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn, { safeMode: true }), {
+    experimentalDesktopCapabilitiesEnabled: false,
+    voiceListeningEnabled: false,
+    timelineMemoryEnabled: false,
+    cuaEnabled: false,
+    blockSystemInput: true,
+  });
 });

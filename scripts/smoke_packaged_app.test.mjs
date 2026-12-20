@@ -8,6 +8,7 @@ import { REPO_ROOT } from './build_python_runtime.mjs';
 import { GLB_MAGIC, PNG_MAGIC } from './smoke_forma_runtime.mjs';
 import {
   assertPackagedSkillsIncludeForma,
+  verifyPackagedMacAppBrandAndSigning,
   verifyPackagedRunForma,
 } from './smoke_packaged_app.mjs';
 
@@ -101,6 +102,8 @@ test('smoke_packaged_app.mjs wires Forma read-only smoke, DesktopEngineSession c
   assert.match(src, /engine\.getFormaRuntime\(\)/);
   assert.match(src, /assertPackagedSkillsIncludeForma\(/);
   assert.match(src, /verifyPackagedRunForma\(/);
+  assert.match(src, /verifyPackagedMacAppBrandAndSigning\(/);
+  assert.match(src, /\/thoughtdag\/api\/cua\/status/);
 
   const engineSrc = readFileSync(
     join(REPO_ROOT, 'apps', 'desktop', 'src', 'desktop-engine-session.mjs'),
@@ -109,4 +112,72 @@ test('smoke_packaged_app.mjs wires Forma read-only smoke, DesktopEngineSession c
   assert.match(engineSrc, /resolveFormaRuntimeFn\s*=\s*resolveManagedFormaRuntime/);
   assert.match(engineSrc, /generateRuntimeConfigFn\(\{[\s\S]*formaRuntime/);
   assert.match(engineSrc, /makeHostSupervisor\(\{[\s\S]*formaBin:\s*formaRuntime\?\.executable \|\| null/);
+});
+
+test('verifyPackagedMacAppBrandAndSigning enforces Phytory bundle branding and codesign Identifier === CFBundleIdentifier parity', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phytory-smoke-brand-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appPath = join(root, 'Phytory.app');
+  const cuaApp = join(
+    appPath,
+    'Contents',
+    'Resources',
+    'dsh',
+    'node_modules',
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    'darwin-arm64',
+    'a'.repeat(64),
+    'Phytory Computer Use.app',
+  );
+  mkdirSync(join(appPath, 'Contents'), { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents'), { recursive: true });
+
+  writeFileSync(
+    join(appPath, 'Contents', 'Info.plist'),
+    '<plist><dict><key>CFBundleIdentifier</key><string>org.phytory.desktop</string><key>CFBundleName</key><string>Phytory</string></dict></plist>',
+    'utf8',
+  );
+  writeFileSync(
+    join(cuaApp, 'Contents', 'Info.plist'),
+    '<plist><dict><key>CFBundleIdentifier</key><string>org.phytory.computer-use</string><key>CFBundleName</key><string>Phytory Computer Use</string><key>CFBundleDisplayName</key><string>Phytory Computer Use</string></dict></plist>',
+    'utf8',
+  );
+
+  const matchingExec = (_cmd, args) => {
+    const target = args.at(-1);
+    if (target === appPath) return 'Identifier=org.phytory.desktop\n';
+    if (target === cuaApp) return 'Identifier=org.phytory.computer-use\n';
+    return '';
+  };
+
+  const okRes = verifyPackagedMacAppBrandAndSigning(appPath, { execFileSyncFn: matchingExec });
+  assert.equal(okRes.verifiedCuaHelper, true);
+  assert.equal(okRes.checkedBundles.length, 2);
+
+  // Mismatched codesign Identifier fails closed
+  assert.throws(
+    () => verifyPackagedMacAppBrandAndSigning(appPath, {
+      execFileSyncFn: (_cmd, args) => (
+        args.at(-1) === appPath
+          ? 'Identifier=org.phytory.desktop\n'
+          : 'Identifier=org.phytory.runtime.bundle.stale\n'
+      ),
+    }),
+    /Identifier mismatch/i,
+  );
+
+  // Upstream brand leak in nested .app Info.plist fails closed
+  writeFileSync(
+    join(cuaApp, 'Contents', 'Info.plist'),
+    '<plist><dict><key>CFBundleIdentifier</key><string>com.deepseek.harness.computer-use</string><key>CFBundleName</key><string>DSH Computer Use</string></dict></plist>',
+    'utf8',
+  );
+  assert.throws(
+    () => verifyPackagedMacAppBrandAndSigning(appPath, { execFileSyncFn: matchingExec }),
+    /Upstream brand leaked/i,
+  );
 });

@@ -8,6 +8,8 @@ import {
   extractToolReadReceiptFromLog,
   hasVerifiedCommandFileRead,
   hasVerifiedFileRead,
+  hasVerifiedMemoryRead,
+  hasVerifiedScreenInkSnapshot,
   normalizeReceiptWorkspacePath,
   sanitizeToolReadReceipt,
   type TurnToolReadReceipt,
@@ -1007,6 +1009,253 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
     'models/bracket_iso.png',
     'models/bracket.svg',
   ]);
+  const redecoded = decodeGraph(encodeGraph(decoded, decoded))!;
+  assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
+});
+
+test('extractToolReadReceiptFromLog deterministically extracts Desktop Timeline Memory reads and Screen Ink snapshots alongside existing receipts and round-trips through graph persistence', () => {
+  const log = jsonl([
+    { type: 'session', id: 'sess-adr0041-1', cwd: '/work/project' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    {
+      type: 'user/message',
+      seq: 2,
+      data: {
+        id: 'u-ink-1',
+        source: { kind: 'user', rpcId: 'req-ink-1' },
+        content: [
+          { type: 'text', text: '看看我刚才在 Zotero 圈出来的那张曲线异常点' },
+          {
+            type: 'image',
+            screenInk: {
+              snapshotId: 'ink-snap-001',
+              source: 'user-ink-composite',
+              appName: 'Zotero',
+              capturedAt: '2026-12-19T10:12:05Z',
+              keyframeId: 'kf-ink-001',
+            },
+          },
+        ],
+      },
+    },
+    // 1. Existing file read stays unaffected
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: { callId: 'c-file-1', name: 'read', arguments: JSON.stringify({ file_path: '/work/project/data/curve.csv' }) },
+    },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-file-1' },
+          isError: false,
+          content: [{ type: 'text', text: '<path>/work/project/data/curve.csv</path>\n1: x,y' }],
+        },
+      },
+    },
+    // 2. Timeline memory search -> memory-read with apps, timeRange, entryIds, keyframeIds
+    {
+      type: 'tool/call',
+      seq: 5,
+      data: {
+        callId: 'c-mem-search',
+        name: 'timeline_memory_search',
+        arguments: JSON.stringify({
+          query: 'dose response curve',
+          apps: ['Zotero', 'Preview'],
+          startTime: '2026-12-19T10:00:00Z',
+          endTime: '2026-12-19T10:15:00Z',
+        }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 6,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-mem-search' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              apps: ['Zotero', 'Preview'],
+              timeRange: { start: '2026-12-19T10:00:00Z', end: '2026-12-19T10:15:00Z' },
+              entries: [
+                { id: 'mem-101', appName: 'Zotero', keyframeId: 'kf-201' },
+                { id: 'mem-102', appName: 'Preview' },
+              ],
+            }),
+          }],
+        },
+      },
+    },
+    // 3. Timeline memory frame read -> memory-read with single keyframeId
+    {
+      type: 'tool/call',
+      seq: 7,
+      data: {
+        callId: 'c-mem-frame',
+        name: 'timeline_memory_get_frame',
+        arguments: JSON.stringify({ keyframeId: 'kf-201' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-mem-frame' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              appName: 'Zotero',
+              entryId: 'mem-101',
+              keyframeId: 'kf-201',
+              capturedAt: '2026-12-19T10:08:30Z',
+            }),
+          }],
+        },
+      },
+    },
+    // 4. Policy-denied memory read -> status: 'error', never verified
+    {
+      type: 'tool/call',
+      seq: 9,
+      data: {
+        callId: 'c-mem-denied',
+        name: 'timeline_memory_search',
+        arguments: JSON.stringify({ appName: 'RestrictedApp' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 10,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-mem-denied' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({ ok: false, policyDecision: 'deny', error: 'blocked by ReadPolicyHook' }),
+          }],
+        },
+      },
+    },
+    // 5. Screen ink snapshot tool read -> screen-ink-snapshot
+    {
+      type: 'tool/call',
+      seq: 11,
+      data: {
+        callId: 'c-ink-tool',
+        name: 'screen_ink_read_snapshot',
+        arguments: JSON.stringify({ snapshotId: 'ink-snap-002' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 12,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-ink-tool' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              snapshotId: 'ink-snap-002',
+              source: 'display:1',
+              appName: 'GraphPad Prism',
+              capturedAt: '2026-12-19T10:12:40Z',
+              keyframeId: 'kf-ink-002',
+            }),
+          }],
+        },
+      },
+    },
+    { type: 'turn/end', seq: 13, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+
+  const receipt = extractToolReadReceiptFromLog(log, {
+    requestId: 'req-ink-1',
+    extractedAt: '2026-12-19T10:13:00.000Z',
+  });
+
+  // Existing file-read preserved
+  assert.equal(hasVerifiedFileRead(receipt, 'data/curve.csv'), true);
+
+  // User-attached Screen Ink snapshot extracted deterministically
+  const userInk = receipt.entries.find(e => e.kind === 'screen-ink-snapshot' && e.snapshotId === 'ink-snap-001');
+  assert.ok(userInk, 'expected user-attached screen-ink-snapshot receipt');
+  assert.equal(userInk.status, 'ok');
+  assert.equal(userInk.provenance, 'screen-ink');
+  assert.equal(userInk.snapshotSource, 'user-ink-composite');
+  assert.deepEqual(userInk.apps, ['Zotero']);
+  assert.deepEqual(userInk.timeRange, { start: '2026-12-19T10:12:05Z', end: '2026-12-19T10:12:05Z' });
+  assert.deepEqual(userInk.keyframeIds, ['kf-ink-001']);
+  assert.match(userInk.summary ?? '', /Zotero/);
+  assert.match(userInk.summary ?? '', /ink-snap-001/);
+
+  // Tool-read Screen Ink snapshot extracted
+  const toolInk = receipt.entries.find(e => e.kind === 'screen-ink-snapshot' && e.snapshotId === 'ink-snap-002');
+  assert.ok(toolInk, 'expected tool screen-ink-snapshot receipt');
+  assert.equal(toolInk.provenance, 'screen-ink');
+  assert.equal(toolInk.snapshotSource, 'display:1');
+  assert.deepEqual(toolInk.apps, ['GraphPad Prism']);
+
+  // Timeline memory search & frame read extracted
+  const memSearch = receipt.entries.find(e => e.id === 'c-mem-search');
+  assert.ok(memSearch);
+  assert.equal(memSearch.kind, 'memory-read');
+  assert.equal(memSearch.status, 'ok');
+  assert.equal(memSearch.provenance, 'desktop-timeline-memory');
+  assert.deepEqual(memSearch.apps, ['Zotero', 'Preview']);
+  assert.deepEqual(memSearch.timeRange, { start: '2026-12-19T10:00:00Z', end: '2026-12-19T10:15:00Z' });
+  assert.deepEqual(memSearch.memoryEntryIds, ['mem-101', 'mem-102']);
+  assert.deepEqual(memSearch.keyframeIds, ['kf-201']);
+  assert.match(memSearch.summary ?? '', /Zotero/);
+  assert.match(memSearch.summary ?? '', /Preview/);
+
+  const memFrame = receipt.entries.find(e => e.id === 'c-mem-frame');
+  assert.ok(memFrame);
+  assert.equal(memFrame.kind, 'memory-read');
+  assert.equal(memFrame.status, 'ok');
+  assert.deepEqual(memFrame.apps, ['Zotero']);
+  assert.deepEqual(memFrame.memoryEntryIds, ['mem-101']);
+  assert.deepEqual(memFrame.keyframeIds, ['kf-201']);
+
+  const memDenied = receipt.entries.find(e => e.id === 'c-mem-denied');
+  assert.ok(memDenied);
+  assert.equal(memDenied.kind, 'memory-read');
+  assert.equal(memDenied.status, 'error');
+  assert.equal(memDenied.errorDetail, 'blocked by ReadPolicyHook');
+
+  // Verification helpers distinguish verified reads vs denied/unmatched
+  assert.equal(hasVerifiedMemoryRead(receipt, { appName: 'Zotero', entryId: 'mem-101', keyframeId: 'kf-201' }), true);
+  assert.equal(hasVerifiedMemoryRead(receipt, { appName: 'RestrictedApp' }), false);
+  assert.equal(hasVerifiedMemoryRead(receipt, { entryId: 'mem-999' }), false);
+  assert.equal(hasVerifiedScreenInkSnapshot(receipt, 'ink-snap-001'), true);
+  assert.equal(hasVerifiedScreenInkSnapshot(receipt, 'ink-snap-002'), true);
+  assert.equal(hasVerifiedScreenInkSnapshot(receipt, 'ink-snap-missing'), false);
+
+  // Sanitization & graph persistence round-trip preserves all new fields
+  const sanitized = sanitizeToolReadReceipt(receipt);
+  assert.deepEqual(sanitized, receipt);
+  const decoded = decodeGraph({
+    version: 1,
+    state: {
+      nodes: [{
+        id: 'n-mem',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: 'Q', response: 'A', dshTurnState: 'completed', toolReadReceipt: receipt },
+      }],
+      edges: [],
+    },
+  })!;
   const redecoded = decodeGraph(encodeGraph(decoded, decoded))!;
   assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
 });

@@ -112,3 +112,65 @@ test('forma-runtime.yml and release.yml wire dual-platform Forma assembly, SignP
   assert.match(releaseWf, /formaSourceArchive:\s*formaStandalone\.source\.filename/);
   assert.match(releaseWf, /FORMA_SOURCE_ARCHIVE/);
 });
+
+test('ADR-0040 macOS entitlements declare audio-input and electron-builder extendInfo includes bilingual microphone & screen usage descriptions within Windows SignPath PE budget', () => {
+  const entitlementsPath = join(REPO_ROOT, 'packaging', 'macos', 'entitlements.mac.plist');
+  const plist = readFileSync(entitlementsPath, 'utf8');
+  assert.match(
+    plist,
+    /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/,
+    'macOS entitlements.mac.plist must include com.apple.security.device.audio-input',
+  );
+
+  const cfg = createElectronBuilderConfig({
+    mode: 'mac-all',
+    unsigned: false,
+    identity: 'Developer ID Application: Phytory Test',
+    electronVersion: '44.0.0',
+    paths: {
+      appStageDir: '/tmp/app-stage',
+      dshStageDir: '/tmp/dsh-runtime',
+      pyRuntimeDir: '/tmp/runtime',
+      outputDir: '/tmp/dist',
+    },
+  });
+
+  assert.equal(typeof cfg.mac.extendInfo.NSMicrophoneUsageDescription, 'string');
+  assert.match(cfg.mac.extendInfo.NSMicrophoneUsageDescription, /Phytory/);
+  assert.match(cfg.mac.extendInfo.NSMicrophoneUsageDescription, /实时语音监听/);
+  assert.equal(typeof cfg.mac.extendInfo.NSScreenCaptureUsageDescription, 'string');
+  assert.match(cfg.mac.extendInfo.NSScreenCaptureUsageDescription, /桌面时间轴记忆/);
+
+  assert.ok(
+    WINDOWS_CORE_PE_CANDIDATES.length >= 1 && WINDOWS_CORE_PE_CANDIDATES.length < 10,
+    'Windows SignPath core PE candidate list must stay strictly < 10',
+  );
+  // Headroom check: even after Windows CUA native helper is added (projected 6/9), core PEs stay strictly < 10
+  assert.ok(
+    WINDOWS_CORE_PE_CANDIDATES.length + 1 < 10,
+    'Windows SignPath core PE budget must retain headroom for dsh-cua-windows helper (< 10)',
+  );
+
+  // Verify THIRD_PARTY_NOTICES.md covers sherpa-onnx (Apache-2.0), dsh-cua (MIT), and on-demand SenseVoice-Small int8 / Silero VAD
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.match(notices, /sherpa-onnx-node[\s\S]*Apache-2\.0/);
+  assert.match(notices, /@deepseek-ai\/dsh-cua[\s\S]*MIT/);
+  assert.match(notices, /SenseVoice-Small int8/);
+  assert.match(notices, /Silero VAD[\s\S]*MIT/);
+
+  // Fast local mac-dir mode builds valid config with mac dir target
+  const macDirCfg = createElectronBuilderConfig({
+    mode: 'mac-dir',
+    unsigned: true,
+    identity: '-',
+    electronVersion: '44.0.0',
+    paths: {
+      appStageDir: '/tmp/app-stage',
+      dshStageDir: '/tmp/dsh-runtime',
+      pyRuntimeDir: '/tmp/runtime',
+      outputDir: '/tmp/dist-unsigned',
+    },
+  });
+  assert.deepEqual(macDirCfg.mac.target, ['dir']);
+  assert.equal(macDirCfg.mac.identity, '-');
+});
