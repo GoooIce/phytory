@@ -8541,6 +8541,13 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         priority: -100,
         locale: WB_NS
       }, PhytoryModelConnectionOnboarding));
+      if (new URLSearchParams(loc?.search ?? "").get("inspector") !== "1") {
+        ctx.slots.inject("shell.overlay", () => ctx.slots.register({
+          name: "shell.overlay",
+          id: "experimental-inspector.launcher",
+          priority: -100
+        }, () => null));
+      }
       if (new URLSearchParams(loc?.search ?? "").get("tdPanel") !== "off" && typeof ctx.layout.selectPanel === "function") {
         let tries = 0;
         const openDefault = () => {
