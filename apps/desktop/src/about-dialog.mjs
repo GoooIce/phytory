@@ -2,7 +2,7 @@
  * Pure zero-dependency native About dialog & sanitized diagnostics builder (ADR-0031 §7).
  *
  * Strictly formats allowlisted version, contract, Base Managed Runtime (Python 3.13 & Forma CLI),
- * run mode, and MIT + THIRD_PARTY_NOTICES.md license summary without exposing private filesystem
+ * and MIT + THIRD_PARTY_NOTICES.md license summary without exposing private filesystem
  * paths or credentials.
  */
 import {
@@ -20,7 +20,7 @@ export const ABOUT_DIALOG_BUTTONS = Object.freeze({
 });
 
 const SAFE_VERSION_RE = /^[0-9][0-9A-Za-z._+-]{0,31}$/;
-const SAFE_MODE_RE = /^[a-z][a-z0-9-]{0,31}$/;
+const RUNTIME_MODE_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const SAFE_COMMIT_RE = /^[0-9a-f]{7,40}$/i;
 const SAFE_PLATFORM_RE = /^[a-z0-9_-]{1,24}$/i;
 
@@ -72,7 +72,7 @@ function formatPythonStatus(pythonRuntime, fallbackMinor, locale) {
     };
   }
   const version = sanitizeToken(pythonRuntime.pythonVersion, SAFE_VERSION_RE) ?? minor;
-  const mode = sanitizeToken(pythonRuntime.mode, SAFE_MODE_RE, 'unknown');
+  const mode = sanitizeToken(pythonRuntime.mode, RUNTIME_MODE_RE, 'unknown');
   const localizedMode = PYTHON_MODE_LABELS[locale][mode] ?? mode;
   return {
     detail: locale === 'en' ? `Python ${version} (${localizedMode})` : `Python ${version}（${localizedMode}）`,
@@ -88,7 +88,7 @@ function formatFormaStatus(formaRuntime, locale) {
     };
   }
   const available = Boolean(formaRuntime.available);
-  const mode = sanitizeToken(formaRuntime.mode, SAFE_MODE_RE, available ? 'unknown' : 'unavailable');
+  const mode = sanitizeToken(formaRuntime.mode, RUNTIME_MODE_RE, available ? 'unknown' : 'unavailable');
   const version = sanitizeToken(formaRuntime.version, SAFE_VERSION_RE);
   const commit = sanitizeToken(formaRuntime.commit, SAFE_COMMIT_RE);
   const shortCommit = commit ? commit.slice(0, 7) : null;
@@ -124,7 +124,6 @@ export function buildDesktopAboutDialogContent({
   pythonMinor = DESKTOP_PYTHON_MINOR,
   pythonRuntime = null,
   formaRuntime = null,
-  safeMode = false,
   platform = process.platform,
   arch = process.arch,
   electronVersion = process.versions?.electron ?? null,
@@ -136,7 +135,6 @@ export function buildDesktopAboutDialogContent({
   const safePlatform = sanitizeToken(platform, SAFE_PLATFORM_RE, 'unknown');
   const safeArch = sanitizeToken(arch, SAFE_PLATFORM_RE, 'unknown');
   const safeElectron = sanitizeToken(electronVersion, SAFE_VERSION_RE);
-  const isSafeMode = Boolean(safeMode);
 
   const pythonStatus = formatPythonStatus(pythonRuntime, safePythonMinor, effectiveLocale);
   const formaStatus = formatFormaStatus(formaRuntime, effectiveLocale);
@@ -147,23 +145,15 @@ export function buildDesktopAboutDialogContent({
     ? `${DESKTOP_APP_NAME} v${safeAppVersion}`
     : `${DESKTOP_APP_DISPLAY_NAME_ZH} v${safeAppVersion}`;
 
-  const runModeDetail = isSafeMode
-    ? (isEn
-      ? 'Safe Mode (external Domain Packs temporarily disabled)'
-      : '安全模式（外部领域包已临时停用）')
-    : (isEn ? 'Regular Mode' : '常规模式');
-
   const detailLines = isEn
     ? [
         `Host Contract: hostContractVersion ${safeHostContract}`,
-        `Run Mode: ${runModeDetail}`,
         `Base Managed Runtime — Python: ${pythonStatus.detail}`,
         `Base Managed Runtime — Forma CLI: ${formaStatus.detail}`,
         'License: MIT base workbench; standalone aggregated third-party components (including standalone Forma CLI) and full notices are documented in THIRD_PARTY_NOTICES.md.',
       ]
     : [
         `宿主契约版本：hostContractVersion ${safeHostContract}`,
-        `当前运行模式：${runModeDetail}`,
         `底座受管运行时 — Python：${pythonStatus.detail}`,
         `底座受管运行时 — Forma CLI：${formaStatus.detail}`,
         '许可协议：MIT 基础工作台；随包独立聚合第三方组件（含独立命令行工具 Forma CLI）及完整声明见 THIRD_PARTY_NOTICES.md。',
@@ -181,7 +171,6 @@ export function buildDesktopAboutDialogContent({
     `${DESKTOP_APP_NAME} Diagnostic Summary`,
     `App: ${DESKTOP_APP_DISPLAY_NAME_ZH} v${safeAppVersion}`,
     `Host Contract: hostContractVersion ${safeHostContract}`,
-    `Run Mode: ${isSafeMode ? 'safe-mode' : 'regular'}`,
     `Platform: ${platformLine}`,
     `Base Managed Runtime (Python): ${pythonStatus.diagnostic}`,
     `Base Managed Runtime (Forma CLI): ${formaStatus.diagnostic}`,

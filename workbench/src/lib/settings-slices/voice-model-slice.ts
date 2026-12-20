@@ -15,6 +15,7 @@ import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
 } from '../host-environment-port.ts';
+import type { WorkbenchLocale } from '../settings.ts';
 import {
   createVoiceHostClient,
   type VoiceHostClient,
@@ -57,6 +58,7 @@ export interface VoiceModelController {
 export interface VoiceModelControllerOptions {
   loadOnStart?: boolean;
   hostClient?: VoiceHostClient;
+  locale?: WorkbenchLocale;
   initialState?: {
     micStatus?: DesktopMediaAccessStatus;
     runtimeStatus?: VoiceRuntimeStatusSnapshot | null;
@@ -68,6 +70,7 @@ export function createVoiceModelController(
   options: VoiceModelControllerOptions = {},
 ): VoiceModelController {
   const loadOnStart = options.loadOnStart !== false;
+  const isEn = options.locale === 'en';
   const hostClient = options.hostClient ?? createVoiceHostClient({
     fetchImpl: env.runtime.fetch ?? globalThis.fetch,
   });
@@ -157,11 +160,12 @@ export function createVoiceModelController(
   };
 
   const load = async (): Promise<void> => {
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (!capBridge) return;
     patchSnapshot({ loading: true, error: null });
     try {
-      const capBridge = env.getDesktopBridge()?.capabilities;
       const [capSnap, statusSnap] = await Promise.all([
-        capBridge ? capBridge.get().catch(() => null) : Promise.resolve(null),
+        capBridge.get().catch(() => null),
         hostClient.fetchStatus().catch(() => null),
         refreshPermissionStatus(),
       ]);
@@ -198,7 +202,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         loading: false,
-        error: error instanceof Error ? error.message : '读取语音模型状态失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Failed to load voice model status' : '读取语音模型状态失败'),
       });
     }
   };
@@ -224,7 +230,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         busy: false,
-        error: error instanceof Error ? error.message : '启动语音模型准备失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Failed to start voice model preparation' : '启动语音模型准备失败'),
       });
     }
   };
@@ -244,7 +252,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         busy: false,
-        error: error instanceof Error ? error.message : '取消模型准备失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Failed to cancel model preparation' : '取消模型准备失败'),
       });
     }
   };
@@ -288,7 +298,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         busy: false,
-        error: error instanceof Error ? error.message : '离线模型导入校验失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Offline model import validation failed' : '离线模型导入校验失败'),
       });
     }
   };
@@ -315,7 +327,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         busy: false,
-        error: error instanceof Error ? error.message : '切换语音识别引擎失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Failed to switch speech recognition engine' : '切换语音识别引擎失败'),
       });
     }
   };
@@ -337,7 +351,9 @@ export function createVoiceModelController(
       if (!mounted) return;
       patchSnapshot({
         busy: false,
-        error: error instanceof Error ? error.message : '更新提交模式失败',
+        error: error instanceof Error
+          ? error.message
+          : (isEn ? 'Failed to update submission mode' : '更新提交模式失败'),
       });
     }
   };
@@ -379,7 +395,7 @@ export function createVoiceModelController(
             });
           })
         : null;
-      if (loadOnStart) {
+      if (loadOnStart && capBridge) {
         void load();
       }
       return () => {
@@ -414,9 +430,10 @@ export function useVoiceModelController(
   const loadOnStart = options.loadOnStart !== false;
   const initialState = options.initialState;
   const hostClient = options.hostClient;
+  const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createVoiceModelController(env, { loadOnStart, initialState, hostClient }),
-    [env, loadOnStart, initialState, hostClient],
+    () => createVoiceModelController(env, { loadOnStart, initialState, hostClient, locale }),
+    [env, loadOnStart, initialState, hostClient, locale],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,

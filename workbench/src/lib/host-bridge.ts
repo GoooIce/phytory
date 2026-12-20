@@ -433,6 +433,10 @@ export interface ThoughtDagHost {
   subscribeLocale?: (listener: (locale: WorkbenchLocale | string) => void) => () => void;
   /** Open the unified host Model Connection modal (ADR-0014). */
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
+  /** Report whether opening native `dsh` Settings is currently bound. */
+  canOpenDshSettings?: () => boolean;
+  /** Open native `dsh` Settings (models, accounts, plugins, MCP). */
+  openDshSettings?: (sectionId?: string) => boolean;
   /** Read non-secret host Model Connection summary (ADR-0014). */
   getModelConnectionSummary?: () => HostModelConnectionSummary;
 }
@@ -458,6 +462,12 @@ export function openHostModelConnection(options?: { tab?: 'magpie' | 'deepseek' 
   if (typeof window === 'undefined') return false;
   const open = window.__dshThoughtDagHost?.openModelConnection;
   return typeof open === 'function' ? Boolean(open(options)) : false;
+}
+
+export function openHostDshSettings(sectionId?: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const open = window.__dshThoughtDagHost?.openDshSettings;
+  return typeof open === 'function' ? Boolean(open(sectionId)) : false;
 }
 
 export function getHostModelConnectionSummary(): HostModelConnectionSummary | null {

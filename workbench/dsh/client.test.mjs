@@ -1072,6 +1072,7 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.canvasExecution?.observe, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.researchMaterials?.listWorkspaces, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.openModelConnection, 'function')
+  assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.openDshSettings, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.getModelConnectionSummary, 'function')
 
   for (const cleanup of cleanups.reverse()) cleanup?.()

@@ -19,8 +19,10 @@ interface SessionModeUiHarness {
     linkedStaleIndexHtml: string;
     composedViewStructuredBlocksHtml: string;
     stageContextPreviewHtml: string;
-    stageContextDismissedHtml: string;
     stageContextDisabledHtml: string;
+    stageContextPreviewEnHtml: string;
+    stageContextDisabledEnHtml: string;
+    stageContextRawViewIdPreviewHtml: string;
     extendedStageActionsHtml: string;
     focusedIsolatedPanelHtml: string;
     nonOverwritingPrefillHtml: string;
@@ -853,12 +855,9 @@ const harnessPromise = (async () => {
             {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
-          sessionTurnRegistry.reset();
-
-          useSessionStageStore.getState().dismissStageContextForTurn(wsT3);
-          const stageContextDismissedHtml = renderRoute(
+          const stageContextPreviewEnHtml = renderRoute(
             {},
-            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+            { locale: 'en', sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
           useSessionStageStore.getState().setStageContextEnabled(wsT3, false);
@@ -866,7 +865,26 @@ const harnessPromise = (async () => {
             {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
-          useSessionStageStore.getState().restoreStageContextForTurn(wsT3);
+          const stageContextDisabledEnHtml = renderRoute(
+            {},
+            { locale: 'en', sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().setStageContextEnabled(wsT3, true);
+
+          const savedStageViews = useSessionStageStore.getState().getWorkspaceSlice(wsT3).stageViews;
+          useSessionStageStore.getState().seedStageState(wsT3, {
+            stageViews: [],
+            activeStageViewId: 'internal-view-999',
+          });
+          const stageContextRawViewIdPreviewHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().seedStageState(wsT3, {
+            stageViews: savedStageViews,
+            activeStageViewId: 'cohort-overview',
+          });
+          sessionTurnRegistry.reset();
 
           const extendedLog = [
             JSON.stringify({ type: 'session', id: 'sess-t3', cwd: '/tmp/ws-neutral' }),
@@ -993,8 +1011,10 @@ const harnessPromise = (async () => {
             linkedStaleIndexHtml,
             composedViewStructuredBlocksHtml,
             stageContextPreviewHtml,
-            stageContextDismissedHtml,
             stageContextDisabledHtml,
+            stageContextPreviewEnHtml,
+            stageContextDisabledEnHtml,
+            stageContextRawViewIdPreviewHtml,
             extendedStageActionsHtml,
             focusedIsolatedPanelHtml,
             nonOverwritingPrefillHtml,
@@ -1228,8 +1248,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     linkedStaleIndexHtml,
     composedViewStructuredBlocksHtml,
     stageContextPreviewHtml,
-    stageContextDismissedHtml,
     stageContextDisabledHtml,
+    stageContextPreviewEnHtml,
+    stageContextDisabledEnHtml,
+    stageContextRawViewIdPreviewHtml,
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,
@@ -1375,20 +1397,49 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(composedViewStructuredBlocksHtml, /8,420/);
   assert.match(composedViewStructuredBlocksHtml, /SCORE_RAW/);
 
-  // 10. Default-mounted Stage Context chip, preview, turn/workspace dismissal, collapsed user bubble, extended Stage Action badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill (#172)
+  // 10. Default-mounted Stage Context chip, clean human-readable preview, single persistent off/on toggle, collapsed user bubble, extended Stage Action badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill (#172, #328)
   assert.match(linkedNeutral12ColHtml, /data-stage-context-chip=""/);
   assert.match(linkedNeutral12ColHtml, /data-stage-context-state="attached"/);
   assert.match(linkedNeutral12ColHtml, /当前舞台态/);
   assert.match(linkedNeutral12ColHtml, /data-stage-context-dismiss=""/);
+  assert.doesNotMatch(linkedNeutral12ColHtml, /本轮移除|发送后自动恢复|for this turn|restores after send/i);
   assert.match(stageContextPreviewHtml, /data-stage-context-preview=""/);
-  assert.match(stageContextPreviewHtml, /SCORE_RAW/);
-  assert.match(stageContextPreviewHtml, /duckdb-fp-9988aabb/);
-  assert.match(stageContextPreviewHtml, /\/ 1024 B/);
-  assert.match(stageContextPreviewHtml, /data-stage-context-disable=""/);
-  assert.match(stageContextDismissedHtml, /data-stage-context-state="dismissed-turn"/);
-  assert.match(stageContextDismissedHtml, /data-stage-context-restore=""/);
+  const previewBlockMatch = stageContextPreviewHtml.match(/<div class="wb-session-stage-ctx-preview" data-stage-context-preview="">[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
+  assert.ok(previewBlockMatch, 'stage context preview block should render');
+  const previewBlock = previewBlockMatch[0];
+  assert.match(previewBlock, /纵向队列联动总览/);
+  assert.match(previewBlock, /已排除语义缺失码/);
+  assert.match(previewBlock, /中心=S1/);
+  assert.match(previewBlock, /受试者 SUBJ-104/);
+  assert.match(previewBlock, /SCORE_RAW/);
+  assert.match(previewBlock, /仅透传轻量元数据（不含原始数据表）/);
+  assert.doesNotMatch(previewBlock, /\/ 1024 B/);
+  assert.doesNotMatch(previewBlock, /cohort-overview/);
+  assert.doesNotMatch(previewBlock, /duckdb-fp-9988aabb/);
+  assert.doesNotMatch(previewBlock, /mini-net-card/);
+  assert.doesNotMatch(previewBlock, /data-stage-context-disable=""/);
+  assert.doesNotMatch(previewBlock, /索引指纹|活跃\/可见卡片/);
+
+  // Raw stageViewId without human-readable title must not leak into chip summary or preview
+  const rawChipMatch = stageContextRawViewIdPreviewHtml.match(/data-stage-context-chip=""[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
+  assert.ok(rawChipMatch, 'stage context chip should render with active cards');
+  assert.doesNotMatch(rawChipMatch[0], /internal-view-999/);
+
+  // Persistent off state (ZH & EN) with Re-attach button
   assert.match(stageContextDisabledHtml, /data-stage-context-state="disabled"/);
-  assert.match(stageContextDisabledHtml, /data-stage-context-restore=""/);
+  assert.match(stageContextDisabledHtml, /当前舞台态：已关闭（不会随消息附带）/);
+  assert.match(stageContextDisabledHtml, /data-stage-context-restore=""[^>]*>重新附带</);
+  assert.doesNotMatch(stageContextDisabledHtml, /dismissed-turn|本轮已移除|发送后自动恢复/);
+
+  assert.match(stageContextPreviewEnHtml, /Disable automatic stage context/);
+  const previewBlockEnMatch = stageContextPreviewEnHtml.match(/<div class="wb-session-stage-ctx-preview" data-stage-context-preview="">[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/);
+  assert.ok(previewBlockEnMatch, 'EN stage context preview block should render');
+  assert.match(previewBlockEnMatch[0], /Metadata only \(no raw tables\)/);
+  assert.doesNotMatch(previewBlockEnMatch[0], /for this turn|restores after send|\/ 1024 B|cohort-overview|duckdb-fp-9988aabb|mini-net-card|Pause for workspace/i);
+  assert.match(stageContextDisabledEnHtml, /data-stage-context-state="disabled"/);
+  assert.match(stageContextDisabledEnHtml, /Stage context off \(not attached to messages\)/);
+  assert.match(stageContextDisabledEnHtml, /data-stage-context-restore=""[^>]*>Re-attach</);
+  assert.doesNotMatch(stageContextDisabledEnHtml, /dismissed-turn|for this turn/i);
 
   // User turn bubble collapses Stage Context + Cited Reports cleanly without leaking raw tags into body
   assert.match(extendedStageActionsHtml, /data-session-msg-stage-context=""/);
@@ -1480,8 +1531,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     linkedStaleIndexHtml,
     composedViewStructuredBlocksHtml,
     stageContextPreviewHtml,
-    stageContextDismissedHtml,
     stageContextDisabledHtml,
+    stageContextPreviewEnHtml,
+    stageContextDisabledEnHtml,
+    stageContextRawViewIdPreviewHtml,
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,

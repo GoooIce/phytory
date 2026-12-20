@@ -16,6 +16,7 @@ import {
   type HostEnvironmentPort,
   type StorageLike,
 } from '../host-environment-port.ts';
+import type { WorkbenchLocale } from '../settings.ts';
 import {
   clearConventionDraft,
   readConventionDraft,
@@ -51,6 +52,7 @@ export interface WorkspaceConventionsController {
 
 export interface WorkspaceConventionsControllerOptions {
   projectId: string | null;
+  locale?: WorkbenchLocale;
   env?: HostEnvironmentPort;
   readConvention?: (workspaceId: string) => Promise<WorkspaceConvention | null>;
   saveConvention?: (workspaceId: string, text: string) => Promise<WorkspaceConvention>;
@@ -110,6 +112,7 @@ export function createWorkspaceConventionsController(
   options: WorkspaceConventionsControllerOptions,
 ): WorkspaceConventionsController {
   const env = options.env ?? getDefaultHostEnvironmentPort();
+  const isEn = options.locale === 'en';
   const readConvention = options.readConvention ?? readWorkspaceConvention;
   const saveConvention = options.saveConvention ?? saveWorkspaceConvention;
   const listeners = new Set<() => void>();
@@ -262,7 +265,11 @@ export function createWorkspaceConventionsController(
     setSnapshot({
       ...snapshot,
       text: nextText,
-      error: ok ? '' : '草稿无法保存在本浏览器，请先保存约定再离开',
+      error: ok
+        ? ''
+        : (isEn
+            ? 'Draft could not be saved in this browser. Save conventions before leaving.'
+            : '草稿无法保存在本浏览器，请先保存约定再离开'),
     });
   };
 
@@ -346,17 +353,19 @@ export function createWorkspaceConventionsController(
 
 export function useWorkspaceConventionsController(input: {
   projectId: string | null;
+  locale?: WorkbenchLocale;
   env?: HostEnvironmentPort;
 }): {
   snapshot: WorkspaceConventionsSnapshot;
   controller: WorkspaceConventionsController;
 } {
   const env = input.env ?? getDefaultHostEnvironmentPort();
+  const locale = input.locale ?? 'zh';
   const controller = useMemo(
-    () => createWorkspaceConventionsController({ projectId: input.projectId, env }),
-    // Re-create only on env change; projectId updates flow cleanly via setProjectId
+    () => createWorkspaceConventionsController({ projectId: input.projectId, locale, env }),
+    // Re-create only on env/locale change; projectId updates flow cleanly via setProjectId
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [env],
+    [env, locale],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,

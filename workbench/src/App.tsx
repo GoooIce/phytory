@@ -18,6 +18,7 @@ import {
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
 import { cuaActivityStore, useCuaWorkbenchSync } from './lib/cua-activity-slice.ts';
+import { getDefaultHostEnvironmentPort } from './lib/host-environment-port.ts';
 import { floatingSubtitleBridge } from './lib/floating-subtitle-bridge.ts';
 import { liveVoiceController } from './lib/live-voice-controller.ts';
 import { screenInkStore } from './lib/screen-ink-store.ts';
@@ -177,6 +178,7 @@ export function WorkbenchApp({
     [modeTabs, secondaryTabs],
   );
 
+  const hasDesktopCapabilities = Boolean(getDefaultHostEnvironmentPort().getDesktopBridge()?.capabilities);
   const agentActivity = useUnifiedAgentActivity(locale);
   const watchedCuaSessionIds = useMemo(() => {
     const ids: string[] = [];
@@ -566,18 +568,20 @@ export function WorkbenchApp({
                 </div>
               );
             })() : null}
-            <PerceptionControlPopover
-              locale={locale}
-              route={route}
-              readOnly={readOnly}
-              bindingTargetLabel={
-                route === 'session'
-                  ? (sessionModeSessionId
-                    ? sessionLabel({ id: sessionModeSessionId })
-                    : (locale === 'zh' ? '当前会话' : 'Active session'))
-                  : currentTitle
-              }
-            />
+            {hasDesktopCapabilities ? (
+              <PerceptionControlPopover
+                locale={locale}
+                route={route}
+                readOnly={readOnly}
+                bindingTargetLabel={
+                  route === 'session'
+                    ? (sessionModeSessionId
+                      ? sessionLabel({ id: sessionModeSessionId })
+                      : (locale === 'zh' ? '当前会话' : 'Active session'))
+                    : currentTitle
+                }
+              />
+            ) : null}
             <ThemeSwitcherPopover
               theme={theme}
               locale={locale}

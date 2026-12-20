@@ -1289,6 +1289,7 @@ function CanvasSurface() {
     addNote();
   }, [canvasWritable, resolveViewportCenterPosition]);
 
+  const hasDesktopCapabilities = Boolean(getDefaultHostEnvironmentPort().getDesktopBridge()?.capabilities);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
   const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
   const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
@@ -1592,8 +1593,8 @@ function CanvasSurface() {
           onImportMaterials={canvasWritable ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
           onFanIn={canvasWritable ? () => launchFanInInlineNode(selectedIds) : undefined}
-          voiceListening={voiceSnap.listening && voiceSnap.mode === 'canvas'}
-          onToggleLiveVoice={() => { void handleToggleCanvasLiveVoice(); }}
+          voiceListening={hasDesktopCapabilities && voiceSnap.listening && voiceSnap.mode === 'canvas'}
+          onToggleLiveVoice={hasDesktopCapabilities ? () => { void handleToggleCanvasLiveVoice(); } : undefined}
         />
       ) : null}
       <CanvasSemanticContextsProvider

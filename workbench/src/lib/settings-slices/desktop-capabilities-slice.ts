@@ -42,8 +42,7 @@ export interface DesktopCapabilitiesController {
 export function createDefaultDesktopCapabilitiesSnapshot(): DesktopCapabilitiesSnapshot {
   return Object.freeze({
     prefs: DEFAULT_DESKTOP_CAPABILITIES_PREFS,
-    effective: resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS, { safeMode: false }),
-    safeMode: false,
+    effective: resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS),
     blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
     restartRequired: false,
   });
@@ -54,9 +53,11 @@ export function createDesktopCapabilitiesController(
   options: {
     loadOnStart?: boolean;
     initialSnapshot?: DesktopCapabilitiesSnapshot;
+    locale?: WorkbenchLocale;
   } = {},
 ): DesktopCapabilitiesController {
   const loadOnStart = options.loadOnStart !== false;
+  const isEn = options.locale === 'en';
   const listeners = new Set<() => void>();
   let mounted = true;
 
@@ -114,7 +115,9 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         loading: false,
-        error: '无法读取桌面能力偏好，请稍后重试。',
+        error: isEn
+          ? 'Unable to load desktop capability preferences. Please try again.'
+          : '无法读取桌面能力偏好，请稍后重试。',
       });
     }
   };
@@ -134,7 +137,9 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         saving: false,
-        error: '保存桌面能力设置失败，请稍后重试。',
+        error: isEn
+          ? 'Failed to save desktop capability settings. Please try again.'
+          : '保存桌面能力设置失败，请稍后重试。',
       });
     }
   };
@@ -154,7 +159,9 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         saving: false,
-        error: '暂停桌面能力失败，请稍后重试。',
+        error: isEn
+          ? 'Failed to pause desktop capabilities. Please try again.'
+          : '暂停桌面能力失败，请稍后重试。',
       });
     }
   };
@@ -271,6 +278,7 @@ export function useDesktopCapabilitiesController(
   options: {
     loadOnStart?: boolean;
     initialSnapshot?: DesktopCapabilitiesSnapshot;
+    locale?: WorkbenchLocale;
   } = {},
 ): {
   snapshot: DesktopCapabilitiesSliceSnapshot;
@@ -278,9 +286,10 @@ export function useDesktopCapabilitiesController(
 } {
   const loadOnStart = options.loadOnStart !== false;
   const initialSnapshot = options.initialSnapshot;
+  const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createDesktopCapabilitiesController(env, { loadOnStart, initialSnapshot }),
-    [env, loadOnStart, initialSnapshot],
+    () => createDesktopCapabilitiesController(env, { loadOnStart, initialSnapshot, locale }),
+    [env, loadOnStart, initialSnapshot, locale],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,

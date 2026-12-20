@@ -15,9 +15,9 @@ const CHANNELS = {
   CREDENTIALS_SET: 'phytory:credentials:set',
   CREDENTIALS_UNSET: 'phytory:credentials:unset',
   RECOVERY_STATUS: 'phytory:recovery:status',
-  RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
-  RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
-  RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
+  RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
+  RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
+  RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
@@ -80,9 +80,9 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   }),
   recovery: Object.freeze({
     status: () => ipcRenderer.invoke(CHANNELS.RECOVERY_STATUS),
-    quarantineAndRestore: (snapshotId) => ipcRenderer.invoke(CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, snapshotId),
-    openBackupDir: () => ipcRenderer.invoke(CHANNELS.RECOVERY_OPEN_BACKUP_DIR),
-    restartSafeMode: () => ipcRenderer.invoke(CHANNELS.RECOVERY_RESTART_SAFE_MODE),
+    retryBoot: () => ipcRenderer.invoke(CHANNELS.RECOVERY_RETRY_BOOT),
+    sanitizeAndRetry: () => ipcRenderer.invoke(CHANNELS.RECOVERY_SANITIZE_AND_RETRY),
+    openLogsDir: () => ipcRenderer.invoke(CHANNELS.RECOVERY_OPEN_LOGS_DIR),
   }),
   workspace: Object.freeze({
     openPath: (targetOrPayload, options) => {

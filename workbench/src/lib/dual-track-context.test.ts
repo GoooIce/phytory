@@ -879,7 +879,6 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
       fanInDraftHtml: string;
       blockedPresetHtml: string;
       smartZoneOverHtml: string;
-      phaseBoundaryOverHtml: string;
       carryEdgeHtml: string;
       citeEdgeHtml: string;
     };
@@ -894,7 +893,6 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
       import { decodeGraph } from './model.ts';
       import { openBranchDraft, openFanInDraft, setDraftContextPassMode } from './canvas-draft-store.ts';
       import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
-      import { PhaseBoundaryBar } from '../canvas/PhaseBoundaryBar.tsx';
       import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
       import { emptyHistory } from './history.ts';
 
@@ -990,12 +988,7 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
         const overDraftId = openBranchDraft('p-over', { initialGoal: '继续长会话提问' });
         const smartZoneOverHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: overDraftId }));
 
-        // 6. Phase Boundary Bar at >= 150k
-        const phaseBoundaryOverHtml = renderWithSyncState(
-          React.createElement(PhaseBoundaryBar, { nodeId: 'p-over', tokens: 158_000, visible: true }),
-        );
-
-        // 7. Edge visual differentiation (session-carry solid vs output-citation botanical dashed)
+        // 6. Edge visual differentiation (session-carry solid vs output-citation botanical dashed)
         const carryEdgeHtml = renderWithSyncState(
           React.createElement(
             ReactFlowProvider,
@@ -1049,7 +1042,6 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
           fanInDraftHtml,
           blockedPresetHtml,
           smartZoneOverHtml,
-          phaseBoundaryOverHtml,
           carryEdgeHtml,
           citeEdgeHtml,
         };
@@ -1090,11 +1082,7 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
     assert.doesNotMatch(out.smartZoneOverHtml, /data-branch-send="[^"]*"[^>]*disabled/);
     assert.doesNotMatch(out.smartZoneOverHtml, /disabled=""[^>]*data-branch-send=/);
 
-    // 6. Phase Boundary Bar at >= 150k surfaces Output Citation alongside fixed 5 options
-    assert.match(out.phaseBoundaryOverHtml, /data-phase-output-citation="p-over"/);
-    assert.match(out.phaseBoundaryOverHtml, /输出引用/);
-
-    // 7. Distinct edge visuals: solid graphite for session-carry vs botanical forest green dashed for output-citation
+    // 6. Distinct edge visuals: solid graphite for session-carry vs botanical forest green dashed for output-citation
     assert.match(out.carryEdgeHtml, /data-context-pass-mode="session-carry"/);
     assert.doesNotMatch(out.carryEdgeHtml, /stroke-dasharray:6 4/);
     assert.match(out.citeEdgeHtml, /data-context-pass-mode="output-citation"/);

@@ -56,7 +56,7 @@ export function DesktopCapabilitiesSection({
   initialSnapshot?: DesktopCapabilitiesSnapshot;
 }) {
   const env = providedEnv ?? getDefaultHostEnvironmentPort();
-  const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot });
+  const { snapshot, controller } = useDesktopCapabilitiesController(env, { initialSnapshot, locale });
   const cuaSnap = useCuaActivitySnapshot(cuaStore);
   const [mediaPermStatus, setMediaPermStatus] = useState<DesktopMediaPermissionSnapshot | null>(null);
   const [pausingAll, setPausingAll] = useState(false);
@@ -67,7 +67,7 @@ export function DesktopCapabilitiesSection({
 
   const isEn = locale === 'en';
   const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
-  const { prefs, effective, safeMode, restartRequired } = capabilities;
+  const { prefs, effective, restartRequired } = capabilities;
 
   useEffect(() => {
     setShortcutDraft(prefs.screenInkShortcut ?? '');
@@ -122,7 +122,7 @@ export function DesktopCapabilitiesSection({
     };
   }, [env, cuaStore, effective.cuaEnabled]);
 
-  const controlsLocked = !hasCapabilitiesBridge || safeMode || saving || pausingAll;
+  const controlsLocked = !hasCapabilitiesBridge || saving || pausingAll;
   const subSwitchesLocked = controlsLocked || !prefs.experimentalDesktopCapabilitiesEnabled;
 
   const runningByAppId = new Set(
@@ -278,7 +278,7 @@ export function DesktopCapabilitiesSection({
   };
 
   const handleStartScreenInk = async () => {
-    if (!prefs.experimentalDesktopCapabilitiesEnabled || safeMode) return;
+    if (!prefs.experimentalDesktopCapabilitiesEnabled) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'settings', locale });
@@ -304,14 +304,6 @@ export function DesktopCapabilitiesSection({
           ? 'Opt-in desktop capabilities are all disabled on first install with zero system permission prompts. macOS verification leads first while Windows parity completes.'
           : '三项高敏桌面能力在首次安装与启动时全部默认关闭，零系统权限弹窗；实验阶段由 macOS 先行验证，待 Windows 同规格验收后统一转正。'}
       </p>
-
-      {safeMode ? (
-        <div className="wb-index-warning" role="status" data-desktop-cap-safe-mode-notice="">
-          {isEn
-            ? 'Safe Mode is active: Live Voice Listening, Desktop Timeline Memory, and Controlled Desktop CUA are forcefully disabled.'
-            : '当前处于安全模式：实时语音监听、桌面时间轴记忆与受控桌面操控均已强制关闭。'}
-        </div>
-      ) : null}
 
       {!hasCapabilitiesBridge ? (
         <div className="wb-auto-title-notice" role="status" data-desktop-cap-non-desktop-notice="">

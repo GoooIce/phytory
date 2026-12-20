@@ -21,6 +21,7 @@ import {
   exportCanvasHtml,
   exportCanvasSnapshotJson,
   exportCanvasWithSensitivePathGuard,
+  resolveCanvasBackupLabel,
 } from './canvas-backup-slice.ts';
 import {
   createDesktopReleaseController,
@@ -361,6 +362,39 @@ test('CanvasBackupSlice exports IDB JSON snapshot, XSS-escaped HTML, share summa
   const linkErr = await copyCanvasReadOnlyLink({ nodes, edges }, failingEnv);
   assert.equal(linkErr.ok, false);
   assert.equal(linkErr.toast.kind, 'error');
+
+  // English localization for backup label, share summary, and read-only link copy
+  assert.equal(resolveCanvasBackupLabel({ projectName: null, source: 'corpus' }, 'Untitled canvas', 'en'), 'Default canvas');
+  const enSummary = await copyCanvasShareSummary({
+    source: 'corpus',
+    projectId: null,
+    projectName: null,
+    nodes,
+    edges,
+  }, env, 'en');
+  assert.equal(enSummary.ok, true);
+  assert.doesNotMatch(enSummary.statusMessage, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(enSummary.text, /[\u4e00-\u9fff]/);
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'http://127.0.0.1:3082', pathname: '/' },
+  });
+  try {
+    const enLink = await copyCanvasReadOnlyLink({ nodes, edges }, env, 'en');
+    assert.equal(enLink.ok, true);
+    assert.doesNotMatch(enLink.statusMessage, /[\u4e00-\u9fff]/);
+    assert.doesNotMatch(enLink.toast.message, /[\u4e00-\u9fff]/);
+    const enLinkErr = await copyCanvasReadOnlyLink({ nodes, edges }, failingEnv, 'en');
+    assert.equal(enLinkErr.ok, false);
+    assert.doesNotMatch(enLinkErr.toast.message, /[\u4e00-\u9fff]/);
+  } finally {
+    if (prevLocation === undefined) {
+      delete (globalThis as { location?: unknown }).location;
+    } else {
+      Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
+    }
+  }
 });
 
 test('Slice 6 local canvas JSON/HTML export downloads directly without local-path danger confirmation (ADR-0043 #324)', async () => {
@@ -588,12 +622,12 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
       return renderTsxToStaticMarkup(React.createElement(SettingsRoute, { env }));
     });
 
-    assert.match(html, /data-settings-section="models"/);
-    assert.match(html, /data-model-option="magpie::gpt-5"/);
-    assert.match(html, /data-reasoning-effort-select=""/);
+    assert.doesNotMatch(html, /data-settings-section="models"/);
+    assert.doesNotMatch(html, /data-settings-section="keys"/);
+    assert.doesNotMatch(html, /data-settings-refresh-models=""/);
+    assert.doesNotMatch(html, /data-credential-vault-status=""/);
+    assert.match(html, /data-settings-section="host-settings"/);
     assert.match(html, /data-settings-open-model-connection=""/);
-    assert.match(html, /http:\/\/127\.0\.0\.1:3425（1 个模型）/);
-    assert.match(html, /已登录 · researcher@example\.org/);
     assert.match(html, /Demo Lab Workspace/);
     assert.doesNotMatch(html, /data-settings-section="roles"/);
     assert.doesNotMatch(html, /data-settings-section="tutorial"/);

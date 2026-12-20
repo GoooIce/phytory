@@ -59,7 +59,6 @@ function normalizeApplicationsState(raw) {
 }
 
 export function registerCuaStatusBridge(ctx, config = {}) {
-  const safeMode = Boolean(config?.safeMode)
   const nowFn = typeof config?.now === 'function' ? config.now : () => Date.now()
   let injectedCuaAccess = null
   const disposers = []
@@ -116,7 +115,6 @@ export function registerCuaStatusBridge(ctx, config = {}) {
 
   if (typeof ctx?.on === 'function') {
     const offSubmit = ctx.on('cua/operation-submit', (payload) => {
-      if (safeMode) return
       if (!payload || typeof payload !== 'object') return
       const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
       const method = typeof payload.method === 'string' ? payload.method.trim() : ''
@@ -167,17 +165,6 @@ export function registerCuaStatusBridge(ctx, config = {}) {
   }
 
   const readCuaStatus = async () => {
-    if (safeMode) {
-      return {
-        safeMode: true,
-        available: false,
-        blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
-        systemInputWritable: false,
-        applications: { ...EMPTY_APPLICATIONS, allowedApps: [], blockedApps: [] },
-        systemStatus: null,
-        activeApps: [],
-      }
-    }
     const cuaAccess = resolveCuaAccess()
     const available = cuaAccess !== null
     let applications = { ...EMPTY_APPLICATIONS, allowedApps: [], blockedApps: [] }
@@ -197,7 +184,6 @@ export function registerCuaStatusBridge(ctx, config = {}) {
     }
 
     return {
-      safeMode: false,
       available,
       // Permanently hard-locked read-only policy (ADR-0040 §1)
       blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
@@ -282,9 +268,6 @@ export function registerCuaStatusBridge(ctx, config = {}) {
       methods: ['POST'],
       label: 'workbench cua open settings',
       handle: async ({ readBody }) => {
-        if (safeMode) {
-          failHostRoute(403, 'Controlled Computer Use is disabled in Safe Mode')
-        }
         const body = await readBody({ allowedFields: ['permission', 'locale'] })
         if (typeof body.permission !== 'string' || !ALLOWED_CUA_PERMISSIONS.has(body.permission)) {
           failHostRoute(400, 'invalid permission target')
@@ -302,9 +285,6 @@ export function registerCuaStatusBridge(ctx, config = {}) {
       methods: ['POST'],
       label: 'workbench cua request permission',
       handle: async ({ readBody }) => {
-        if (safeMode) {
-          failHostRoute(403, 'Controlled Computer Use is disabled in Safe Mode')
-        }
         const body = await readBody({ allowedFields: ['permission', 'locale'] })
         if (typeof body.permission !== 'string' || !ALLOWED_CUA_PERMISSIONS.has(body.permission)) {
           failHostRoute(400, 'invalid permission target')

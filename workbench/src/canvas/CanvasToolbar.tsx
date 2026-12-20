@@ -269,6 +269,15 @@ export function CanvasToolbar({
         return;
       }
       const cmd = buildDshRestartCommand();
+      if (!cmd) {
+        notify(
+          'info',
+          isEn
+            ? 'The local backend service is still out of sync. Please restart the app and try again.'
+            : '本地后端服务仍未同步，请重启应用后重试。',
+        );
+        return;
+      }
       let copied = false;
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         try {

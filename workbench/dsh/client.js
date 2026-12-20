@@ -1655,6 +1655,7 @@
       return null;
     };
     let openModelConnectionImpl = () => false;
+    let openDshSettingsImpl = null;
     let readModelConnectionSummaryImpl = () => ({
       ...DEFAULT_MODEL_CONNECTION_SUMMARY,
       magpie: { ...DEFAULT_MODEL_CONNECTION_SUMMARY.magpie },
@@ -1670,6 +1671,9 @@
       return () => {
         if (addWorkspaceFlowImpl === handler) addWorkspaceFlowImpl = null;
       };
+    };
+    const bindHostSettings = (openSettingsFn) => {
+      openDshSettingsImpl = typeof openSettingsFn === "function" ? openSettingsFn : null;
     };
     const currentSession = () => {
       const snapshot = sessions?.list?.getSnapshot?.();
@@ -2891,6 +2895,12 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       subscribeLocale,
       openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
       openModelConnection: (options) => openModelConnectionImpl(options),
+      canOpenDshSettings: () => typeof openDshSettingsImpl === "function",
+      openDshSettings: (sectionId) => {
+        if (typeof openDshSettingsImpl !== "function") return false;
+        openDshSettingsImpl(sectionId);
+        return true;
+      },
       getModelConnectionSummary: () => readModelConnectionSummaryImpl()
     };
     return {
@@ -2909,6 +2919,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       hostApi,
       bindModelConnection,
       bindAddWorkspaceFlow,
+      bindHostSettings,
       syncSessionStatus,
       syncCuaAccess
     };
@@ -3668,7 +3679,8 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       ReactDOM = null,
       requestAnimationFrameFn = null,
       getColorScheme = () => "light",
-      openExternalWindow = (url, target, features) => win?.open?.(url, target, features) ?? null
+      openExternalWindow = (url, target, features) => win?.open?.(url, target, features) ?? null,
+      bindHostSettings = null
     } = env;
     const FloatingPopover = ProvidedFloatingPopover ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover;
     const authorizeUrlWithTheme = (rawUrl) => buildAuthorizeUrlWithTheme(rawUrl, getColorScheme());
@@ -4414,6 +4426,13 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       const [menuOpen, setMenuOpen] = React.useState(false);
       const rootRef = React.useRef(null);
       const triggerRef = React.useRef(null);
+      React.useEffect(() => {
+        if (typeof bindHostSettings !== "function") return void 0;
+        bindHostSettings(typeof openSettings === "function" ? openSettings : null);
+        return () => {
+          bindHostSettings(null);
+        };
+      }, [openSettings]);
       const anyConnected = mc.magpie.connected || mc.deepseek.signedIn;
       const primaryLabel = mc.magpie.connected ? translate("mcTriggerMagpie") : mc.deepseek.profileLabel || translate("mcTriggerDeepSeek");
       const secondaryMicro = mc.magpie.connected && mc.deepseek.signedIn ? "+DS" : null;
@@ -8270,7 +8289,8 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
           navigatorObj,
           requestAnimationFrameFn,
           getColorScheme,
-          openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null
+          openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null,
+          bindHostSettings: (fn) => hostBridge.bindHostSettings(fn)
         }
       });
       ctx.effect(() => {

@@ -266,15 +266,12 @@ test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerat
       assert.deepEqual(tsIds, [
         'open-data-dir',
         'open-logs-dir',
-        'open-backups-dir',
         'reload-window',
         'toggle-devtools',
         'restart-engine',
-        'restart-safe-mode',
       ]);
-
-      const safeModeItem = findItemById(template, 'restart-safe-mode');
-      assert.equal(safeModeItem.label, locale === 'zh' ? '以安全模式重启…' : 'Restart in Safe Mode…');
+      assert.equal(findItemById(template, 'open-backups-dir'), null);
+      assert.equal(findItemById(template, 'restart-safe-mode'), null);
 
       const reload = findItemById(template, 'reload-window');
       assert.equal(reload.role, undefined, 'must not use role: reload which forces CmdOrCtrl+R in packaged builds');
@@ -329,10 +326,8 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'open-releases',
     'open-data-dir',
     'open-logs-dir',
-    'open-backups-dir',
     'reload-window',
     'restart-engine',
-    'restart-safe-mode',
   ]) {
     const item = findItemById(template, shellSafeId);
     assert.ok(item, `expected shell-safe item ${shellSafeId}`);
@@ -382,10 +377,8 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     onOpenReleases: () => calls.push(['releases']),
     onOpenDataDir: () => calls.push(['data-dir']),
     onOpenLogsDir: () => calls.push(['logs-dir']),
-    onOpenBackupsDir: () => calls.push(['backups-dir']),
     onReload: () => calls.push(['reload']),
     onRestartEngine: () => calls.push(['restart']),
-    onRestartSafeMode: () => calls.push(['restart-safe-mode']),
     onCloseWindow: () => calls.push(['close-window']),
     onQuit: () => calls.push(['quit']),
   });
@@ -411,10 +404,8 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'open-releases',
     'open-data-dir',
     'open-logs-dir',
-    'open-backups-dir',
     'reload-window',
     'restart-engine',
-    'restart-safe-mode',
     'close-window',
     'quit',
   ]) {
@@ -444,10 +435,8 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['releases'],
     ['data-dir'],
     ['logs-dir'],
-    ['backups-dir'],
     ['reload'],
     ['restart'],
-    ['restart-safe-mode'],
     ['close-window'],
     ['quit'],
   ]);
@@ -566,7 +555,6 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
       voiceListeningEnabled: false,
       timelineMemoryEnabled: false,
       cuaEnabled: false,
-      safeMode: false,
     },
     onShowWindow: () => calls.push(['show-main-window']),
     onCommand: (id) => calls.push(['command', id]),
@@ -632,7 +620,6 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
       voiceListeningEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: false,
-      safeMode: false,
     },
   });
   assert.deepEqual(
@@ -661,7 +648,7 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
     platform: 'darwin',
     locale: 'zh',
     surface: 'app',
-    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false, safeMode: false },
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false },
   });
   assert.equal(findItemById(activeViewZh, 'toggle-voice-listening').label, '暂停实时语音监听');
   assert.equal(findItemById(activeViewZh, 'start-screen-ink').label, '开始屏幕圈图');
@@ -671,7 +658,7 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
     locale: 'zh',
     surface: 'shell',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas' },
-    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: false },
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: true, cuaEnabled: true },
   });
   for (const wbId of [
     'toggle-voice-listening',
@@ -705,11 +692,11 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
     assert.equal(findItemById(readOnlyTray, wbId).enabled, false);
   }
 
-  // Dual-platform tray presentation helper covers idle, timeline-only, voice, CUA, and safeMode
+  // Dual-platform tray presentation helper covers idle, timeline-only, voice, and CUA
   const macIdle = formatDesktopTrayPresentation({
     platform: 'darwin',
     locale: 'zh',
-    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: false, cuaEnabled: false, safeMode: false },
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: false, cuaEnabled: false },
   });
   assert.equal(macIdle.title, '');
   assert.equal(macIdle.tooltip, '禾络（Phytory）');
@@ -718,7 +705,7 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
   const macTimelineOnly = formatDesktopTrayPresentation({
     platform: 'darwin',
     locale: 'zh',
-    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: false, safeMode: false },
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: false },
   });
   assert.equal(macTimelineOnly.hasActivePerception, true);
   assert.match(macTimelineOnly.title, /记忆|REC/);
@@ -728,20 +715,11 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
   const winTimelineEn = formatDesktopTrayPresentation({
     platform: 'win32',
     locale: 'en',
-    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: false },
+    capabilitiesState: { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: true },
   });
   assert.equal(winTimelineEn.title, '');
   assert.match(winTimelineEn.tooltip, /Timeline recording/);
   assert.match(winTimelineEn.tooltip, /CUA active/);
-
-  const safePresentation = formatDesktopTrayPresentation({
-    platform: 'darwin',
-    locale: 'zh',
-    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: true, cuaEnabled: true, safeMode: true },
-  });
-  assert.equal(safePresentation.hasActivePerception, false);
-  assert.equal(safePresentation.title, '');
-  assert.match(safePresentation.statusLabel, /安全模式/);
 
   // Explicit voiceListeningActive=false reflects actual live capture state rather than stale pref alone
   const prefOnCaptureOff = formatDesktopTrayPresentation({
@@ -752,7 +730,6 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
       voiceListeningActive: false,
       timelineMemoryEnabled: false,
       cuaEnabled: false,
-      safeMode: false,
     },
   });
   assert.equal(prefOnCaptureOff.hasActivePerception, false);
@@ -765,7 +742,6 @@ test('buildDesktopTrayMenuTemplate builds localized perception status, commands,
       voiceListeningActive: false,
       timelineMemoryEnabled: false,
       cuaEnabled: false,
-      safeMode: false,
     },
   });
   const viewSub = menuPrefOnCaptureOff.find((m) => m.label === '视图').submenu;

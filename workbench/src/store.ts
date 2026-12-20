@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { hasOpenModalDialog } from './lib/a11y.ts';
+import { getDefaultHostEnvironmentPort } from './lib/host-environment-port.ts';
 import type { SourceHighlightTarget, SourceReaderCardMemory } from './lib/materials/types.ts';
 import type { ResearchLocatorNavigation, VerificationVisit } from './lib/structured-research/index.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
@@ -1109,13 +1110,20 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   }),
   openSettingsSection: (section, category) => {
     const trimmed = section.trim();
-    const targetCategory = category ?? resolveSettingsSectionCategory(trimmed);
+    const isLegacyModelSection = trimmed === 'models' || trimmed === 'keys';
+    if (isLegacyModelSection && getDefaultHostEnvironmentPort().catalog.openModelConnection({ tab: 'magpie' })) {
+      return;
+    }
+    const resolvedSection = isLegacyModelSection ? 'host-settings' : trimmed;
+    const targetCategory = isLegacyModelSection
+      ? resolveSettingsSectionCategory('host-settings')
+      : (category ?? resolveSettingsSectionCategory(resolvedSection));
     const prevRoute = get().route;
     set({
       route: 'aux',
       settingsCategory: targetCategory,
-      settingsActiveSection: trimmed || null,
-      settingsFocusSection: trimmed || null,
+      settingsActiveSection: resolvedSection || null,
+      settingsFocusSection: resolvedSection || null,
     });
     if (prevRoute !== 'aux') {
       get().dismissTransientToasts();

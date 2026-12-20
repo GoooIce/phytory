@@ -687,11 +687,11 @@ export function createScreenInkOverlayController({
 
   /**
    * Sync user-configured custom Screen Ink shortcut with `globalShortcut` under ADR-0031.
-   * Default is `null` (unbound); safeMode always unregisters; forbidden shortcuts rejected.
+   * Default is `null` (unbound); `disabled: true` always unregisters; forbidden shortcuts rejected.
    */
-  function syncShortcut(rawShortcut, { safeMode = false } = {}) {
+  function syncShortcut(rawShortcut, { disabled = false } = {}) {
     unregisterCurrentShortcut();
-    if (safeMode || rawShortcut === null || rawShortcut === undefined || rawShortcut === '') {
+    if (disabled || rawShortcut === null || rawShortcut === undefined || rawShortcut === '') {
       return Object.freeze({ registered: false, shortcut: null });
     }
     const check = validateScreenInkShortcut(rawShortcut);

@@ -4,7 +4,7 @@
  *
  * Security & UX guarantees (`darwin-arm64` & `win32-x64`):
  * - Strictly lazy creation: NEVER constructs a `BrowserWindow` unless Live Voice
- *   Listening is enabled & active (not `safeMode`, on `'app'` surface) AND the main
+ *   Listening is enabled & active (on `'app'` surface) AND the main
  *   window is unfocused or hidden. Timeline Memory alone (with or without CUA) NEVER
  *   creates or displays any floating window.
  * - Zero focus stealing: `focusable: false`, `skipTaskbar: true`, macOS `type: 'panel'`
@@ -84,7 +84,6 @@ export function createFloatingSubtitleController({
   let attachedMainWindow = null;
   let mainWindowCleanup = null;
 
-  let safeMode = false;
   let surface = 'shell';
   let voiceCapabilityEnabled = false;
   let timelineMemoryEnabled = false;
@@ -111,7 +110,7 @@ export function createFloatingSubtitleController({
     const setThrottle = attachedMainWindow.webContents?.setBackgroundThrottling;
     if (typeof setThrottle !== 'function') return;
     // Keep Web Audio + 1.2 s countdown timers unthrottled while Live Voice Listening is active
-    const shouldThrottle = !(voiceCapabilityEnabled && !safeMode && currentState.listening);
+    const shouldThrottle = !(voiceCapabilityEnabled && currentState.listening);
     if (lastBgThrottling === shouldThrottle) return;
     lastBgThrottling = shouldThrottle;
     try {
@@ -271,7 +270,6 @@ export function createFloatingSubtitleController({
 
   function computeVisibility() {
     return evaluateFloatingSubtitleVisibility({
-      safeMode,
       surface,
       voiceCapabilityEnabled,
       voiceListeningActive: currentState.listening,
@@ -404,11 +402,10 @@ export function createFloatingSubtitleController({
     const eff = snapshot?.effective && typeof snapshot.effective === 'object'
       ? snapshot.effective
       : (snapshot ?? {});
-    safeMode = Boolean(snapshot?.safeMode);
-    voiceCapabilityEnabled = !safeMode && eff.voiceListeningEnabled === true;
-    timelineMemoryEnabled = !safeMode && eff.timelineMemoryEnabled === true;
-    cuaEnabled = !safeMode && eff.cuaEnabled === true;
-    if (!voiceCapabilityEnabled || safeMode) {
+    voiceCapabilityEnabled = eff.voiceListeningEnabled === true;
+    timelineMemoryEnabled = eff.timelineMemoryEnabled === true;
+    cuaEnabled = eff.cuaEnabled === true;
+    if (!voiceCapabilityEnabled) {
       currentState = Object.freeze({
         ...createDefaultSubtitleBarState({
           theme: currentState.theme,
@@ -469,8 +466,8 @@ export function createFloatingSubtitleController({
     if (disposed || !rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
       return false;
     }
-    // Fail-closed: NEVER create or display when voice capability is off or safeMode active
-    if (safeMode || !voiceCapabilityEnabled) {
+    // Fail-closed: NEVER create or display when voice capability is off
+    if (!voiceCapabilityEnabled) {
       currentState = normalizeSubtitleBarSyncPayload(
         {
           ...rawPayload,
@@ -511,9 +508,6 @@ export function createFloatingSubtitleController({
     }
 
     if (action.kind === 'start-screen-ink') {
-      if (safeMode) {
-        return { ok: false, error: 'safe_mode' };
-      }
       const started = await Promise.resolve(
         onStartScreenInk?.({
           source: 'floating-subtitle-bar',
