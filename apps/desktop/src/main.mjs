@@ -218,14 +218,10 @@ export function startDesktopApp({
 
   function buildCapabilitiesSnapshot() {
     const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-    const booted = engine.getBootedCapabilities();
-    // CUA hot-toggles live via dsh-cua volatile(); only voice plugin mounting still requires restart (#336).
-    const restartRequired = effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
     return Object.freeze({
       prefs: currentCapabilitiesPrefs,
       effective,
       blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
-      restartRequired,
     });
   }
 

@@ -554,7 +554,6 @@ export function ThoughtNodeCard({
                   className={`wb-node-head-title${capabilities.canEditThoughtTitle ? ' is-editable' : ''}`}
                   data-thought-semantic-title={id}
                   data-title-source={data.titleSource ?? 'fallback'}
-                  data-title-locked={data.titleLocked === true ? 'true' : 'false'}
                   title={capabilities.canEditThoughtTitle ? copy.doubleClickRename(semanticTitle) : semanticTitle}
                   onDoubleClick={(event) => {
                     if (!capabilities.canEditThoughtTitle) return;
@@ -564,16 +563,6 @@ export function ThoughtNodeCard({
                 >
                   {semanticTitle}
                 </span>
-                {data.titleLocked === true ? (
-                  <span
-                    className="wb-node-title-lock"
-                    data-node-title-lock={id}
-                    title={copy.titleLockedTitle}
-                    aria-label={copy.titleLockedAria}
-                  >
-                    <Icon name="lock" size={11} />
-                  </span>
-                ) : null}
               </div>
             )}
             {collapsed && (premiseDrift.drifted || collapsedStatusSummary.tone !== null) ? (

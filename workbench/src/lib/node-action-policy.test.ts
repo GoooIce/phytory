@@ -31,7 +31,6 @@ const MUTATING_AND_HOST_CAPABILITIES: readonly (keyof NodeActionCapabilities)[] 
   'canEditStickyNote',
   'canEditThoughtTitle',
   'canRegenerateNodeTitle',
-  'canUnlockNodeTitle',
   'canEditDisplayAlias',
   'canEditFrameTitle',
   'canSuggestFrameTitle',
@@ -492,7 +491,7 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
 
   assert.equal(completed.canEditThoughtTitle, true);
   assert.equal(completed.canRegenerateNodeTitle, true);
-  assert.equal(completed.canUnlockNodeTitle, false);
+  assert.equal('canUnlockNodeTitle' in completed, false);
   assert.equal(completed.canEditDisplayAlias, false);
   assert.equal(triage.canEditThoughtTitle, false);
   assert.equal(triage.canEditDisplayAlias, false);

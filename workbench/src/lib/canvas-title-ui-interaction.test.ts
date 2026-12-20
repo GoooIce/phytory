@@ -513,15 +513,17 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
   try {
     const out = harness.exports.renderAll();
 
-    // 1. Header CanvasTitlePill
+    // 1. Header CanvasTitlePill (ADR-0043: zero padlock icon, lock attribute, or locked tooltip even for legacy titleLocked canvases)
     assert.match(out.headerUnlocked, /data-workbench-canvas-title=""/);
     assert.match(out.headerUnlocked, /data-canvas-title-editable="true"/);
-    assert.match(out.headerUnlocked, /data-canvas-title-locked="false"/);
-    assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-lock-indicator=""/);
+    assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-locked=/);
+    assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-lock-indicator/);
     assert.doesNotMatch(out.headerUnlocked, /重新生成标题/, 'no permanent refresh button in header pill');
 
-    assert.match(out.headerLocked, /data-canvas-title-locked="true"/);
-    assert.match(out.headerLocked, /data-canvas-title-lock-indicator=""/);
+    assert.match(out.headerLocked, /data-canvas-title-editable="true"/);
+    assert.doesNotMatch(out.headerLocked, /data-canvas-title-locked=/);
+    assert.doesNotMatch(out.headerLocked, /data-canvas-title-lock-indicator/);
+    assert.doesNotMatch(out.headerLocked, /已锁定|locked/i);
 
     assert.match(out.headerReadOnly, /data-canvas-title-editable="false"/);
     assert.doesNotMatch(out.headerReadOnly, /<button|<input/);
@@ -539,7 +541,8 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
     assert.ok(primaryHeadMatch, 'badged thought node must separate primary head from conditional .wb-node-meta-strip');
     const primaryHeadHtml = primaryHeadMatch[0];
     assert.match(primaryHeadHtml, /data-thought-semantic-title="t-badged"[^>]*>对比：标准化方法假阳性率</);
-    assert.match(primaryHeadHtml, /data-node-title-lock="t-badged"/);
+    assert.doesNotMatch(primaryHeadHtml, /data-title-locked=|data-node-title-lock=/);
+    assert.doesNotMatch(primaryHeadHtml, /标题已锁定/);
     assert.doesNotMatch(primaryHeadHtml, /data-node-override-badge|data-comparative-replay-badge|data-rejected-exploration-badge|data-premise-drift-pill|data-smart-zone|data-session-copy-origin/);
 
     const metaStripMatch = out.thoughtBadgedWork.match(/<div class="wb-node-meta-strip"[\s\S]*?(?=<div class="wb-node-body")/);
@@ -591,7 +594,8 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
 
     assert.match(out.menuThoughtLocked, /data-workbench-menu-rename-title=""/);
     assert.match(out.menuThoughtLocked, /data-workbench-menu-regenerate-title=""/);
-    assert.match(out.menuThoughtLocked, /data-workbench-menu-unlock-title=""/);
+    assert.doesNotMatch(out.menuThoughtLocked, /data-workbench-menu-unlock-title=/);
+    assert.doesNotMatch(out.menuThoughtLocked, /解锁自动命名|Unlock auto-titling/);
 
     assert.match(out.menuFileAliased, /data-workbench-menu-edit-alias=""/);
     assert.match(out.menuFileAliased, /data-workbench-menu-clear-alias=""/);

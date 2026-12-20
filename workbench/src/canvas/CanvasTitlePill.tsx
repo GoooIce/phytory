@@ -27,14 +27,12 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const projectId = useWorkbench((state) => state.projectId);
   const projectName = useWorkbench((state) => state.projectName);
   const projectTitleSource = useWorkbench((state) => state.projectTitleSource);
-  const projectTitleLocked = useWorkbench((state) => state.projectTitleLocked);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const locale = useWorkbench((state) => state.locale);
   const renameCanvas = useWorkbench((state) => state.renameCanvas);
-  const unlockCanvasTitle = useWorkbench((state) => state.unlockCanvasTitle);
   const regenerateCanvasTitle = useWorkbench((state) => state.regenerateCanvasTitle);
   const notify = useWorkbench((state) => state.notify);
 
@@ -249,12 +247,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
     });
   };
 
-  const statusText = projectTitleLocked
-    ? (isEn ? 'Title locked (manual)' : '标题已锁定 · 手动命名')
-    : projectTitleSource === 'auto'
-      ? (isEn ? 'Auto-titling active (auto)' : '自动命名已启用 · 已自动生成')
-      : (isEn ? 'Auto-titling active' : '自动命名已启用');
-
   return (
     <div ref={wrapRef} className="wb-canvas-title-wrap nodrag nopan">
       {editing ? (
@@ -301,10 +293,9 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
         </div>
       ) : (
         <div
-          className={`wb-canvas-title-pill is-editable${projectTitleLocked ? ' is-locked' : ''}${menuOpen ? ' is-menu-open' : ''}`}
+          className={`wb-canvas-title-pill is-editable${menuOpen ? ' is-menu-open' : ''}`}
           data-workbench-canvas-title=""
           data-canvas-title-editable="true"
-          data-canvas-title-locked={projectTitleLocked ? 'true' : 'false'}
           data-canvas-title-source={projectTitleSource ?? ''}
           onContextMenu={openMenuAtContext}
         >
@@ -315,22 +306,11 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             data-canvas-title-edit-trigger=""
             data-tooltip={menuOpen
               ? undefined
-              : (projectTitleLocked
-                ? (isEn ? `${currentTitle} (locked · click to rename)` : `${currentTitle}（已锁定 · 点击重命名）`)
-                : (isEn ? `${currentTitle} (click to rename)` : `${currentTitle}（点击重命名）`))}
+              : (isEn ? `${currentTitle} (click to rename)` : `${currentTitle}（点击重命名）`)}
             aria-label={isEn ? `Canvas title: ${currentTitle}. Click to rename` : `画布标题：${currentTitle}，点击原地重命名`}
             onClick={startEdit}
           >
             <span className="wb-canvas-title-text">{currentTitle}</span>
-            {projectTitleLocked ? (
-              <span
-                className="wb-canvas-title-lock"
-                data-canvas-title-lock-indicator=""
-                aria-label={isEn ? 'Title locked' : '标题已锁定'}
-              >
-                <Icon name="lock" size={11} />
-              </span>
-            ) : null}
           </button>
           <button
             ref={menuTriggerRef}
@@ -374,11 +354,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
           onKeyDown={onMenuKeyDown}
           onClick={(event) => event.stopPropagation()}
         >
-          <div className="wb-canvas-title-menu-status" data-canvas-title-menu-status="">
-            <Icon name={projectTitleLocked ? 'lock' : 'spark'} size={12} />
-            <span>{statusText}</span>
-          </div>
-          <hr className="wb-menu-sep" />
           <button
             type="button"
             role="menuitem"
@@ -396,21 +371,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             <Icon name="refresh" />
             <span>{regenerating ? (isEn ? 'Regenerating…' : '正在重新生成…') : (isEn ? 'Regenerate title' : '重新生成标题')}</span>
           </button>
-          {projectTitleLocked ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-canvas-title-action="unlock"
-              onClick={() => {
-                closeMenuAndFocusTrigger();
-                void unlockCanvasTitle(projectId);
-              }}
-            >
-              <Icon name="unlock" />
-              <span>{isEn ? 'Unlock auto-titling' : '解锁自动命名'}</span>
-            </button>
-          ) : null}
         </div>,
         portalTarget,
       ) : null}

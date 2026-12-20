@@ -23,8 +23,10 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
+  SENSEVOICE_ASSET_LOCK,
   VOICE_API_BASE_PATH,
   VOICE_DEFAULT_MIN_SPEECH_MS,
+  VOICE_DEFAULT_MODEL_ORIGINS,
   VOICE_DEFAULT_RMS_THRESHOLD,
   VOICE_DEFAULT_SILENCE_FINALIZE_MS,
   VOICE_PCM_SAMPLE_RATE,
@@ -40,7 +42,6 @@ import {
   mountDualTransportRoutes,
   safeService,
 } from './host-utils.mjs';
-import { createVoiceModelManager } from './voice-model-manager.mjs';
 
 const ALLOWED_PROVIDERS = new Set(['auto', 'sensevoice-local', 'deepseek-asr']);
 const MAX_VOICE_CHUNK_BODY_BYTES = 512 * 1024;
@@ -49,7 +50,49 @@ const MAX_CLOUD_UTTERANCE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
 const DEFAULT_STREAM_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_SSE_KEEPALIVE_MS = 20_000;
+const SENSEVOICE_PROVIDER_ID = 'sensevoice-local';
+const DEFAULT_PREPARE_WAIT_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_INSPECT_WAIT_TIMEOUT_MS = 10_000;
 const WORKER_SCRIPT_PATH = fileURLToPath(new URL('./voice-streaming-worker.mjs', import.meta.url));
+
+function isLocalPhaseReady(phase) {
+  return phase === 'standby' || phase === 'ready' || phase === 'waking';
+}
+
+function isLocalPhaseTerminal(phase) {
+  return phase === 'standby'
+    || phase === 'ready'
+    || phase === 'waking'
+    || phase === 'failed'
+    || phase === 'cancelled';
+}
+
+function normalizeUiPreparationPhase(phase) {
+  if (phase === 'waking' || phase === 'loading') return 'checking';
+  if (phase === 'unavailable') return 'unprepared';
+  if (
+    phase === 'unprepared'
+    || phase === 'checking'
+    || phase === 'downloading'
+    || phase === 'cancelling'
+    || phase === 'standby'
+    || phase === 'ready'
+    || phase === 'cancelled'
+    || phase === 'failed'
+  ) {
+    return phase;
+  }
+  return 'unprepared';
+}
+
+function resolveLocalModelPaths({ dataRoot, modelDirectory, vadModelPath }) {
+  const modelDir = modelDirectory ?? join(dataRoot, 'models', SENSEVOICE_ASSET_LOCK.model.subdir);
+  return Object.freeze({
+    model: join(modelDir, SENSEVOICE_ASSET_LOCK.model.name),
+    tokens: join(modelDir, SENSEVOICE_ASSET_LOCK.tokens.name),
+    vad: vadModelPath ?? join(dataRoot, 'models', SENSEVOICE_ASSET_LOCK.vad.subdir, SENSEVOICE_ASSET_LOCK.vad.name),
+  });
+}
 
 function resolveVoiceDataRoot(config = {}) {
   const candidates = [
@@ -424,13 +467,35 @@ export function createVoiceRuntime(ctx, config = {}) {
     );
   }
 
-  const modelManager = createVoiceModelManager({
-    dataRoot,
-    ...(config.assets ? { assets: config.assets } : {}),
-    ...(config.origins ? { origins: config.origins } : {}),
-    ...(config.fetchFn ? { fetchFn: config.fetchFn } : {}),
-    onCancelTerminateWorker: terminateAllActiveStreams,
-  });
+  const configuredOrigins = Object.freeze(
+    [...new Set(
+      (Array.isArray(config.origins) ? config.origins : VOICE_DEFAULT_MODEL_ORIGINS)
+        .map(normalizeVoiceDownloadOrigin)
+        .filter(Boolean),
+    )],
+  );
+  const defaultOrigins = configuredOrigins.length > 0 ? configuredOrigins : VOICE_DEFAULT_MODEL_ORIGINS;
+
+  function getSpeechToText() {
+    return safeService(ctx, 'speechToText');
+  }
+
+  function getSenseVoiceProvider(stt = getSpeechToText()) {
+    if (!stt || typeof stt.snapshot !== 'function') return null;
+    try {
+      const snap = stt.snapshot();
+      return snap?.providers?.find((p) => p?.id === SENSEVOICE_PROVIDER_ID) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getDownloadSources(svProvider = getSenseVoiceProvider()) {
+    if (Array.isArray(svProvider?.downloadSources) && svProvider.downloadSources.length > 0) {
+      return svProvider.downloadSources;
+    }
+    return defaultOrigins;
+  }
 
   function validateAllowedDownloadSource(raw) {
     if (raw === null || raw === '') return null;
@@ -438,16 +503,111 @@ export function createVoiceRuntime(ctx, config = {}) {
     if (!cleanOrigin) {
       failHostRoute(400, 'Invalid downloadSource origin');
     }
-    const allowedSources = modelManager.getSnapshot().downloadSources;
+    const allowedSources = getDownloadSources();
     if (!allowedSources.includes(cleanOrigin)) {
       failHostRoute(400, `Unsupported downloadSource origin: ${cleanOrigin}`);
     }
     return cleanOrigin;
   }
 
+  function mapNativePreparation(svProvider = getSenseVoiceProvider()) {
+    const rawPrep = svProvider?.preparation ?? { phase: 'unprepared' };
+    const phase = normalizeUiPreparationPhase(rawPrep.phase);
+    const offlineImported = Boolean(
+      isLocalPhaseReady(rawPrep.phase) && (offlineModelDirectory || offlineVadModelPath),
+    );
+    const downloadSources = Array.isArray(svProvider?.downloadSources)
+      ? svProvider.downloadSources
+      : defaultOrigins;
+    return Object.freeze({
+      phase,
+      step: typeof rawPrep.step === 'string' ? rawPrep.step : null,
+      resource: rawPrep.phase === 'downloading' && typeof rawPrep.resource === 'string' ? rawPrep.resource : null,
+      completedBytes: rawPrep.phase === 'downloading' && Number.isFinite(rawPrep.completedBytes)
+        ? rawPrep.completedBytes
+        : 0,
+      totalBytes: rawPrep.phase === 'downloading' && Number.isFinite(rawPrep.totalBytes)
+        ? rawPrep.totalBytes
+        : 0,
+      downloadSources,
+      selectedSource: preferredDownloadSource,
+      offlineImported,
+      error: rawPrep.phase === 'failed' && typeof rawPrep.message === 'string' ? rawPrep.message : null,
+      downloadFailure: rawPrep.phase === 'failed' && rawPrep.download ? rawPrep.download : null,
+    });
+  }
+
+  async function reconfigureSenseVoiceEntry({ modelDirectory, vadModelPath }) {
+    const loader = safeService(ctx, 'loader');
+    const entries = typeof loader?.entries === 'function' ? [...loader.entries()] : [];
+    const entry = entries.find((candidate) => candidate?.options?.id === 'speech-to-text-sensevoice');
+    if (!entry || typeof entry.update !== 'function') {
+      return false;
+    }
+    const currentConfig = entry.options?.config && typeof entry.options.config === 'object'
+      ? { ...entry.options.config }
+      : {};
+    currentConfig.dataRoot = currentConfig.dataRoot || dataRoot;
+    if (modelDirectory) currentConfig.modelDirectory = modelDirectory;
+    else delete currentConfig.modelDirectory;
+    if (vadModelPath) currentConfig.vadModelPath = vadModelPath;
+    else delete currentConfig.vadModelPath;
+    await entry.update({
+      ...entry.options,
+      config: currentConfig,
+    });
+    return true;
+  }
+
+  async function waitForNativeSenseVoice(stt, predicate, timeoutMs) {
+    const readNow = () => getSenseVoiceProvider(stt)?.preparation ?? { phase: 'unprepared' };
+    if (predicate(readNow())) return readNow();
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      ac.abort(new Error('Timed out waiting for native SenseVoice provider'));
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      if (typeof stt?.follow === 'function') {
+        try {
+          for await (const snap of stt.follow(ac.signal)) {
+            const prep = snap?.providers?.find((p) => p?.id === SENSEVOICE_PROVIDER_ID)?.preparation
+              ?? { phase: 'unprepared' };
+            if (predicate(prep)) return prep;
+          }
+        } catch {
+          /* aborted or stream ended; fall through to readNow() */
+        }
+        return readNow();
+      }
+
+      while (!ac.signal.aborted) {
+        const current = readNow();
+        if (predicate(current)) return current;
+        await new Promise((resolveTick) => {
+          const tick = setTimeout(resolveTick, 15);
+          tick.unref?.();
+        });
+      }
+      return readNow();
+    } finally {
+      clearTimeout(timer);
+      ac.abort();
+    }
+  }
+
+  async function cancelNativePreparation() {
+    const stt = getSpeechToText();
+    if (stt && typeof stt.cancelPreparation === 'function' && getSenseVoiceProvider(stt)) {
+      await stt.cancelPreparation(SENSEVOICE_PROVIDER_ID).catch(() => {});
+    }
+  }
+
   function isCloudAsrAvailable() {
     if (cloudTranscriber) return true;
-    const stt = safeService(ctx, 'speechToText');
+    const stt = getSpeechToText();
     if (!stt || typeof stt.snapshot !== 'function') return false;
     try {
       const snap = stt.snapshot();
@@ -461,13 +621,14 @@ export function createVoiceRuntime(ctx, config = {}) {
   }
 
   function buildStatusSnapshot() {
-    const prep = modelManager.getSnapshot();
-    const localReady = prep.phase === 'standby' || prep.phase === 'ready';
+    const svProvider = getSenseVoiceProvider();
+    const prep = mapNativePreparation(svProvider);
+    const localReady = isLocalPhaseReady(svProvider?.preparation?.phase);
     const cloudAvailable = isCloudAsrAvailable();
 
     let resolvedProvider = configuredProvider;
     if (configuredProvider === 'auto') {
-      resolvedProvider = localReady ? 'sensevoice-local' : (cloudAvailable ? 'deepseek-asr' : 'sensevoice-local');
+      resolvedProvider = localReady ? SENSEVOICE_PROVIDER_ID : (cloudAvailable ? 'deepseek-asr' : SENSEVOICE_PROVIDER_ID);
     }
 
     return {
@@ -484,7 +645,7 @@ export function createVoiceRuntime(ctx, config = {}) {
       preparation: prep,
       providers: [
         {
-          id: 'sensevoice-local',
+          id: SENSEVOICE_PROVIDER_ID,
           name: 'SenseVoice-Small (INT8)',
           location: 'host-local',
           ready: localReady,
@@ -570,23 +731,29 @@ export function createVoiceRuntime(ctx, config = {}) {
 
   async function resolveAdapterForSession({ requestedProvider, language, onEvent }) {
     const choice = ALLOWED_PROVIDERS.has(requestedProvider) ? requestedProvider : configuredProvider;
-    const inspected = await modelManager.inspect({
-      modelDirectory: offlineModelDirectory,
-      vadModelPath: offlineVadModelPath,
-    });
+    const stt = getSpeechToText();
+    const svProvider = getSenseVoiceProvider(stt);
+    const localReady = isLocalPhaseReady(svProvider?.preparation?.phase);
+    const localPaths = localReady
+      ? resolveLocalModelPaths({
+          dataRoot,
+          modelDirectory: offlineModelDirectory,
+          vadModelPath: offlineVadModelPath,
+        })
+      : null;
     const cloudAvailable = isCloudAsrAvailable();
 
     const makeLocalAdapter = () => {
-      if (!inspected.ready || !inspected.paths) {
+      if (!localReady || !localPaths) {
         failHostRoute(503, 'Local SenseVoice model is not prepared yet', {
           code: 'MODEL_NOT_PREPARED',
         });
       }
       if (workerFactory) {
-        return workerFactory({ paths: inspected.paths, language, onEvent });
+        return workerFactory({ paths: localPaths, language, onEvent });
       }
       return spawnIsolatedVoiceWorker({
-        paths: inspected.paths,
+        paths: localPaths,
         language,
         dshNodeModulesDir,
         onEvent,
@@ -601,7 +768,7 @@ export function createVoiceRuntime(ctx, config = {}) {
         });
       }
       return createCloudAsrStreamAdapter({
-        speechToText: safeService(ctx, 'speechToText'),
+        speechToText: stt,
         cloudTranscriber,
         language,
         onEvent,
@@ -627,7 +794,7 @@ export function createVoiceRuntime(ctx, config = {}) {
     }
 
     // `auto`: prefer local verified streaming; seamlessly fall back to cloud ASR when available.
-    if (inspected.ready && inspected.paths) {
+    if (localReady && localPaths) {
       return {
         providerId: 'sensevoice-local',
         mode: 'local-streaming',
@@ -652,15 +819,7 @@ export function createVoiceRuntime(ctx, config = {}) {
     {
       path: '/status',
       methods: ['GET'],
-      handle: async () => {
-        if (modelManager.getSnapshot().phase === 'unprepared') {
-          await modelManager.inspect({
-            modelDirectory: offlineModelDirectory,
-            vadModelPath: offlineVadModelPath,
-          });
-        }
-        return buildStatusSnapshot();
-      },
+      handle: async () => buildStatusSnapshot(),
     },
     {
       path: '/prepare',
@@ -678,35 +837,93 @@ export function createVoiceRuntime(ctx, config = {}) {
           ? validateAllowedDownloadSource(body.downloadSource)
           : preferredDownloadSource;
 
+        const stt = getSpeechToText();
+        const svProvider = getSenseVoiceProvider(stt);
+        if (!stt || !svProvider || typeof stt.prepare !== 'function') {
+          failHostRoute(503, 'Native SenseVoice speech provider is unavailable', {
+            code: 'VOICE_PROVIDER_UNAVAILABLE',
+            details: { status: buildStatusSnapshot() },
+          });
+        }
+
+        const offlineChanged = nextModelDir !== offlineModelDirectory || nextVadPath !== offlineVadModelPath;
         if (nextModelDir !== undefined) offlineModelDirectory = nextModelDir;
         if (nextVadPath !== undefined) offlineVadModelPath = nextVadPath;
         preferredDownloadSource = explicitSource;
 
-        const prepPromise = modelManager.prepare({
-          downloadSource: explicitSource,
-          modelDirectory: offlineModelDirectory,
-          vadModelPath: offlineVadModelPath,
-        });
-
         const isOffline = Boolean(offlineModelDirectory && offlineVadModelPath);
-        if (body.wait === true || isOffline) {
-          try {
-            const result = await prepPromise;
-            return {
-              ok: true,
-              ready: result.ready,
-              offlineImported: result.offlineImported,
-              status: buildStatusSnapshot(),
-            };
-          } catch (error) {
-            failHostRoute(400, error instanceof Error ? error.message : 'Voice model preparation failed', {
-              code: 'VOICE_PREPARE_FAILED',
-              details: { status: buildStatusSnapshot() },
-            });
+        let loaderUpdated = false;
+        if (offlineChanged) {
+          loaderUpdated = await reconfigureSenseVoiceEntry({
+            modelDirectory: offlineModelDirectory,
+            vadModelPath: offlineVadModelPath,
+          });
+          if (loaderUpdated) {
+            await waitForNativeSenseVoice(
+              stt,
+              (prep) => prep.phase !== 'checking',
+              DEFAULT_INSPECT_WAIT_TIMEOUT_MS,
+            );
           }
         }
 
-        void prepPromise.catch(() => {});
+        const currentPhase = getSenseVoiceProvider(stt)?.preparation?.phase;
+        if (isOffline && isLocalPhaseReady(currentPhase)) {
+          return {
+            ok: true,
+            ready: true,
+            offlineImported: true,
+            status: buildStatusSnapshot(),
+          };
+        }
+        if (isOffline && loaderUpdated && !isLocalPhaseReady(currentPhase)) {
+          const message = getSenseVoiceProvider(stt)?.preparation?.message
+            ?? 'Offline SenseVoice model or Silero VAD files are missing or invalid';
+          failHostRoute(400, message, {
+            code: 'VOICE_PREPARE_FAILED',
+            details: { status: buildStatusSnapshot() },
+          });
+        }
+
+        try {
+          stt.prepare(
+            SENSEVOICE_PROVIDER_ID,
+            explicitSource ? { downloadSource: explicitSource } : undefined,
+          );
+        } catch (error) {
+          failHostRoute(400, error instanceof Error ? error.message : 'Voice model preparation failed', {
+            code: 'VOICE_PREPARE_FAILED',
+            details: { status: buildStatusSnapshot() },
+          });
+        }
+
+        if (body.wait === true || isOffline) {
+          let sawActive = false;
+          const settled = await waitForNativeSenseVoice(
+            stt,
+            (prep) => {
+              if (prep.phase === 'checking' || prep.phase === 'downloading' || prep.phase === 'loading' || prep.phase === 'cancelling') {
+                sawActive = true;
+                return false;
+              }
+              return isLocalPhaseTerminal(prep.phase) || (sawActive && prep.phase === 'unprepared');
+            },
+            DEFAULT_PREPARE_WAIT_TIMEOUT_MS,
+          );
+          if (isLocalPhaseReady(settled.phase)) {
+            return {
+              ok: true,
+              ready: true,
+              offlineImported: Boolean(offlineModelDirectory || offlineVadModelPath),
+              status: buildStatusSnapshot(),
+            };
+          }
+          failHostRoute(400, settled.message ?? 'Voice model preparation failed', {
+            code: 'VOICE_PREPARE_FAILED',
+            details: { status: buildStatusSnapshot() },
+          });
+        }
+
         return {
           ok: true,
           started: true,
@@ -718,7 +935,8 @@ export function createVoiceRuntime(ctx, config = {}) {
       path: '/prepare/cancel',
       methods: ['POST'],
       handle: async () => {
-        await modelManager.cancel();
+        await terminateAllActiveStreams();
+        await cancelNativePreparation();
         return {
           ok: true,
           cancelled: true,
@@ -733,26 +951,30 @@ export function createVoiceRuntime(ctx, config = {}) {
         const body = await readBody();
         // Validate ALL fields before mutating any state
         let nextProvider = configuredProvider;
-        if (Object.hasOwn(body, 'provider')) {
+        const providerChanged = Object.hasOwn(body, 'provider');
+        if (providerChanged) {
           if (!ALLOWED_PROVIDERS.has(body.provider)) {
             failHostRoute(400, `Invalid voice provider: ${String(body.provider)}`);
           }
           nextProvider = body.provider;
         }
         let nextLanguage = configuredLanguage;
-        if (Object.hasOwn(body, 'language') && typeof body.language === 'string' && body.language.trim()) {
+        const languageChanged = Object.hasOwn(body, 'language')
+          && typeof body.language === 'string'
+          && body.language.trim() !== '';
+        if (languageChanged) {
           nextLanguage = body.language.trim().slice(0, 32);
         }
         let offlineChanged = false;
         let nextModelDir = offlineModelDirectory;
         if (Object.hasOwn(body, 'modelDirectory')) {
           nextModelDir = sanitizeOptionalAbsPath(body.modelDirectory);
-          offlineChanged = true;
+          offlineChanged = nextModelDir !== offlineModelDirectory;
         }
         let nextVadPath = offlineVadModelPath;
         if (Object.hasOwn(body, 'vadModelPath')) {
           nextVadPath = sanitizeOptionalAbsPath(body.vadModelPath);
-          offlineChanged = true;
+          offlineChanged = offlineChanged || nextVadPath !== offlineVadModelPath;
         }
         let nextDownloadSource = preferredDownloadSource;
         if (Object.hasOwn(body, 'downloadSource')) {
@@ -765,11 +987,34 @@ export function createVoiceRuntime(ctx, config = {}) {
         offlineVadModelPath = nextVadPath;
         preferredDownloadSource = nextDownloadSource;
 
+        const stt = getSpeechToText();
         if (offlineChanged) {
-          await modelManager.inspect({
+          const updated = await reconfigureSenseVoiceEntry({
             modelDirectory: offlineModelDirectory,
             vadModelPath: offlineVadModelPath,
           });
+          if (updated && stt) {
+            await waitForNativeSenseVoice(
+              stt,
+              (prep) => prep.phase !== 'checking',
+              DEFAULT_INSPECT_WAIT_TIMEOUT_MS,
+            );
+          }
+        }
+        if ((providerChanged || languageChanged) && stt && typeof stt.configure === 'function') {
+          const registeredIds = new Set(
+            (typeof stt.snapshot === 'function' ? stt.snapshot()?.providers ?? [] : []).map((p) => p?.id),
+          );
+          const patch = {};
+          if (providerChanged && (configuredProvider === 'auto' || registeredIds.has(configuredProvider))) {
+            patch.providerId = configuredProvider;
+          }
+          if (languageChanged) {
+            patch.language = configuredLanguage;
+          }
+          if (Object.keys(patch).length > 0) {
+            await stt.configure(patch).catch(() => {});
+          }
         }
         return {
           ok: true,
@@ -860,7 +1105,7 @@ export function createVoiceRuntime(ctx, config = {}) {
       methods: ['POST'],
       handle: async () => {
         const stoppedCount = streams.size;
-        await modelManager.cancel();
+        await cancelNativePreparation();
         await terminateAllActiveStreams();
         return {
           ok: true,
@@ -982,7 +1227,7 @@ export function createVoiceRuntime(ctx, config = {}) {
   });
 
   async function dispose() {
-    await modelManager.cancel();
+    await cancelNativePreparation();
     await terminateAllActiveStreams();
   }
 
@@ -990,7 +1235,6 @@ export function createVoiceRuntime(ctx, config = {}) {
     routes,
     nodeHandler: handlers.nodeHandler,
     fetchHandler: handlers.fetchHandler,
-    modelManager,
     ttsPort,
     getStatus: buildStatusSnapshot,
     dispose,

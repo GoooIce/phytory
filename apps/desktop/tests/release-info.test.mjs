@@ -95,7 +95,7 @@ test('preload exposes frozen ADR-0040 capabilities, permissions, and overlays br
   const { bridge, calls } = await loadPreloadBridge({
     invoke: async (channel) => {
       if (channel === DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET) {
-        return { blockSystemInput: true, restartRequired: false };
+        return { blockSystemInput: true };
       }
       if (channel === DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS) {
         return { microphone: 'not-determined', screen: 'not-determined' };
