@@ -116,7 +116,16 @@ test('preload exposes frozen ADR-0040 capabilities, permissions, and overlays br
   assert.equal(Object.isFrozen(bridge.permissions), true);
   assert.deepEqual(Object.keys(bridge.permissions).sort(), ['getMediaStatus', 'openSystemSettings']);
   assert.equal(Object.isFrozen(bridge.overlays), true);
-  assert.deepEqual(Object.keys(bridge.overlays).sort(), ['dispatchScreenInk', 'syncSubtitleBar']);
+  assert.deepEqual(Object.keys(bridge.overlays).sort(), ['dispatchScreenInk', 'onScreenInkEvent', 'syncSubtitleBar']);
+
+  const screenInkEvents = [];
+  const offInk = bridge.overlays.onScreenInkEvent((evt) => screenInkEvents.push(evt));
+  for (const fn of listeners.get(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_ON_EVENT) ?? []) {
+    fn({}, { type: 'cancelled', reason: 'escape' });
+  }
+  assert.deepEqual(screenInkEvents, [{ type: 'cancelled', reason: 'escape' }]);
+  offInk();
+  assert.equal(listeners.get(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_ON_EVENT)?.size ?? 0, 0);
 
   const received = [];
   const off = bridge.capabilities.onChange((snap) => received.push(snap));

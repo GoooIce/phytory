@@ -35,6 +35,7 @@ import {
   isRecoveryShellUrl,
 } from './menu-shell-controller.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
+import { createScreenInkOverlayController } from './screen-ink-overlay-controller.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
 import { registerWorkspaceOpenIpcHandler } from './workspace-open-ipc.mjs';
@@ -234,10 +235,33 @@ export function startDesktopApp({
     }
   }
 
+  function broadcastScreenInkEvent(eventPayload) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_ON_EVENT, eventPayload);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
+  const screenInkOverlay = createScreenInkOverlayController({
+    electron,
+    platform,
+    onMainEvent: broadcastScreenInkEvent,
+  });
+
+  engine.onScreenInkCommand((command) => {
+    if (engine.safeMode) return;
+    void screenInkOverlay.dispatch(command).catch(() => {});
+  });
+
   async function refreshCapabilitiesPrefsFromDisk() {
     const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
-    return buildCapabilitiesSnapshot();
+    const snapshot = buildCapabilitiesSnapshot();
+    screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
+    return snapshot;
   }
 
   async function syncTimelineMemoryHostConfig(snapshot) {
@@ -268,6 +292,7 @@ export function startDesktopApp({
         currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
       }
       const snapshot = buildCapabilitiesSnapshot();
+      screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
       await syncTimelineMemoryHostConfig(snapshot);
       menuShell?.syncCapabilitiesState(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
@@ -321,11 +346,19 @@ export function startDesktopApp({
       skipQuitConfirmation = true;
     },
     getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
-    onPauseAllPerception: () => applyCapabilitiesPatch({
-      voiceListeningEnabled: false,
-      timelineMemoryEnabled: false,
-      cuaEnabled: false,
-    }),
+    onPauseAllPerception: () => {
+      screenInkOverlay.clear({ reason: 'pause-all-perception' });
+      void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason: 'pause-all-perception' }),
+      }).catch(() => {});
+      return applyCapabilitiesPatch({
+        voiceListeningEnabled: false,
+        timelineMemoryEnabled: false,
+        cuaEnabled: false,
+      });
+    },
   });
 
   app.on('second-instance', () => {
@@ -346,6 +379,9 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, async (event, rawState) => {
       assertTrustedAppSender(event);
+      if (rawState?.locale === 'zh' || rawState?.locale === 'en') {
+        screenInkOverlay.syncPresentation({ locale: rawState.locale });
+      }
       return menuShell.syncMenuState(rawState);
     });
 
@@ -366,6 +402,12 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, async (event) => {
       assertTrustedAppSender(event);
+      screenInkOverlay.clear({ reason: 'pause-all-perception' });
+      void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason: 'pause-all-perception' }),
+      }).catch(() => {});
       return applyCapabilitiesPatch({
         voiceListeningEnabled: false,
         timelineMemoryEnabled: false,
@@ -396,10 +438,15 @@ export function startDesktopApp({
       return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload) && false);
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, (event, payload) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, async (event, payload) => {
       assertTrustedAppSender(event);
-      return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload) && false);
+      if (engine.safeMode && payload?.action !== 'clear') {
+        return false;
+      }
+      return screenInkOverlay.dispatch(payload);
     });
+
+    screenInkOverlay.registerIpcHandlers();
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -572,6 +619,7 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    screenInkOverlay.dispose();
     await engine.stop();
     skipQuitConfirmation = true;
     app.quit();

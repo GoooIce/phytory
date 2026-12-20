@@ -4,6 +4,13 @@
  * Changes here require cross-slice coordination (ADR 0039–0042).
  */
 
+import {
+  SCREEN_INK_OVERLAY_CHANNELS,
+  validateScreenInkShortcut,
+} from './screen-ink-contract.mjs';
+
+export { SCREEN_INK_OVERLAY_CHANNELS, validateScreenInkShortcut };
+
 export const DESKTOP_HOST_CONTRACT_VERSION = '2.0.0';
 export const DESKTOP_PYTHON_MINOR = '3.13';
 
@@ -58,6 +65,7 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
+  SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event',
 });
 
 export const DESKTOP_CUA_BLOCK_SYSTEM_INPUT = true;
@@ -190,6 +198,8 @@ export function isValidHostToMainMessage(msg) {
         Number.isSafeInteger(msg.requestId) &&
         DESKTOP_CREDENTIAL_RPC_OPS.includes(msg.op)
       );
+    case 'screen-ink-command':
+      return isPlainObject(msg.command) && typeof msg.command.action === 'string';
     default:
       return false;
   }
@@ -319,27 +329,20 @@ export function resolveDesktopMenuEnablement(options = {}) {
 const VOICE_SUBMIT_MODE_SET = new Set(DESKTOP_VOICE_SUBMIT_MODES);
 const VOICE_ASR_PROVIDER_SET = new Set(DESKTOP_VOICE_ASR_PROVIDERS);
 const PERMISSION_SETTINGS_TARGET_SET = new Set(DESKTOP_PERMISSION_SETTINGS_TARGETS);
-const FORBIDDEN_SCREEN_INK_SHORTCUT_RE = /^(?:esc(?:ape)?|(?:alt|option)\+d)$/i;
 const MAX_WHITELIST_ENTRIES = 128;
 const MAX_PATH_CHARS = 1024;
-const MAX_SHORTCUT_CHARS = 64;
 
 export function isValidDesktopPermissionSettingsTarget(value) {
   return typeof value === 'string' && PERMISSION_SETTINGS_TARGET_SET.has(value);
 }
 
 /**
- * Validate custom Screen Ink shortcut string (ADR-0031: never hard-grab bare Esc or macOS Alt/Option+D).
+ * Validate custom Screen Ink shortcut string under ADR-0031 zero-conflict rules:
+ * never hard-grab bare Esc, unmodified keys, macOS Alt/Option+D, OS/IME switches,
+ * or reserved workbench shortcuts.
  */
 export function isValidScreenInkShortcut(value) {
-  if (value === null) return true;
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_SHORTCUT_CHARS) return false;
-  if (/[\0\r\n\t]/.test(trimmed)) return false;
-  const normalized = trimmed.replace(/\s+/g, '');
-  if (FORBIDDEN_SCREEN_INK_SHORTCUT_RE.test(normalized)) return false;
-  return true;
+  return validateScreenInkShortcut(value).valid;
 }
 
 function sanitizeOptionalFilePath(value) {
@@ -426,8 +429,11 @@ export function sanitizeDesktopCapabilitiesPatch(rawPatch) {
     patch.timelineMaxBytes = rawPatch.timelineMaxBytes;
   }
 
-  if (Object.hasOwn(rawPatch, 'screenInkShortcut') && isValidScreenInkShortcut(rawPatch.screenInkShortcut)) {
-    patch.screenInkShortcut = rawPatch.screenInkShortcut === null ? null : rawPatch.screenInkShortcut.trim();
+  if (Object.hasOwn(rawPatch, 'screenInkShortcut')) {
+    const shortcutCheck = validateScreenInkShortcut(rawPatch.screenInkShortcut);
+    if (shortcutCheck.valid) {
+      patch.screenInkShortcut = shortcutCheck.normalized;
+    }
   }
 
   return patch;

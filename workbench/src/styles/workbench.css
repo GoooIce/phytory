@@ -10463,6 +10463,43 @@
     @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
   }
 
+  /* ── ADR-0040 #313: Screen Ink Composite Snapshot Chips & Shortcut Editor ── */
+  .wb-screen-ink-attachments {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-screen-ink-chip-list {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-screen-ink-chip {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/60 px-2 py-1 text-[11.5px] font-medium text-ink;
+  }
+
+  .wb-screen-ink-chip-thumb {
+    @apply h-[22px] w-8 shrink-0 rounded-[4px] border border-line object-cover;
+  }
+
+  .wb-screen-ink-chip-label {
+    @apply max-w-[200px] truncate text-[11.5px] text-ink;
+  }
+
+  .wb-screen-ink-chip-remove {
+    @apply inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent bg-transparent text-[13px] leading-none text-ink-muted hover:border-line hover:bg-surface hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-screen-ink-error {
+    @apply flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-status-danger/40 bg-status-danger-tint px-2.5 py-1.5 text-[11.5px] text-status-danger;
+  }
+
+  .wb-ink-shortcut-row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-ink-shortcut-input {
+    @apply min-w-[200px] flex-1 rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink placeholder:text-ink-faint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
   @keyframes wb-stage-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.4; }

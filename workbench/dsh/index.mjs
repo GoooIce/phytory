@@ -43,6 +43,7 @@ import { registerStageActionTool } from './stage-action-tool.mjs';
 import { registerPhytoryUiPrompt } from './phytory-ui-prompt.mjs';
 import { registerTimelineMemory } from './timeline-memory-host.mjs';
 import { registerCuaStatusBridge } from './cua-status-bridge.mjs';
+import { registerScreenInkHost } from './screen-ink-host.mjs';
 import { registerVoiceRuntime } from './voice-runtime.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
@@ -212,6 +213,7 @@ export async function apply(ctx, config) {
   registerPhytoryUiPrompt(ctx);
   registerTimelineMemory(ctx, runtimeConfig);
   registerCuaStatusBridge(ctx, runtimeConfig);
+  registerScreenInkHost(ctx, runtimeConfig);
   registerVoiceRuntime(ctx, runtimeConfig);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(createHostContextWithModelCatalogCompat(ctx), config);

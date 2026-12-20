@@ -119,6 +119,7 @@ export interface DesktopPermissionsBridge {
 export interface DesktopOverlaysBridge {
   readonly syncSubtitleBar: (payload: Record<string, unknown>) => Promise<boolean>;
   readonly dispatchScreenInk: (payload: Record<string, unknown>) => Promise<boolean>;
+  readonly onScreenInkEvent?: (listener: (event: Record<string, unknown>) => void) => () => void;
 }
 
 export type DesktopMenuLocale = 'zh' | 'en';
@@ -189,6 +190,14 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings';
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync';
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch';
+  SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event';
+}>;
+
+export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:screen-ink-overlay:state';
+  READY: 'phytory:screen-ink-overlay:ready';
+  CANCEL: 'phytory:screen-ink-overlay:cancel';
+  SUBMIT: 'phytory:screen-ink-overlay:submit';
 }>;
 
 export declare const DESKTOP_CUA_BLOCK_SYSTEM_INPUT: true;
@@ -234,6 +243,11 @@ export declare function isValidDesktopPermissionSettingsTarget(
   value: unknown,
 ): value is DesktopPermissionSettingsTarget;
 export declare function isValidScreenInkShortcut(value: unknown): boolean;
+export declare function validateScreenInkShortcut(value: unknown): Readonly<{
+  valid: boolean;
+  normalized: string | null;
+  reason?: string;
+}>;
 export declare function sanitizeDesktopCapabilitiesPatch(
   rawPatch: unknown,
 ): DesktopCapabilitiesPrefsPatch;

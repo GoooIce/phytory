@@ -34,6 +34,7 @@ const CHANNELS = {
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
+  SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event',
 };
 
 const ALLOWED_MENU_COMMANDS = new Set([
@@ -143,5 +144,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   overlays: Object.freeze({
     syncSubtitleBar: (payload) => ipcRenderer.invoke(CHANNELS.SUBTITLE_BAR_SYNC, payload),
     dispatchScreenInk: (payload) => ipcRenderer.invoke(CHANNELS.SCREEN_INK_DISPATCH, payload),
+    onScreenInkEvent: (listener) => subscribe(CHANNELS.SCREEN_INK_ON_EVENT, listener),
   }),
 }));

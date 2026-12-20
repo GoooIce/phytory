@@ -39,6 +39,7 @@ import {
   type CanvasHostObserver,
   type CanvasHostSnapshot,
   type DshSkillOption,
+  type HostPromptImageAttachment,
   type HostSession,
 } from './host-bridge.ts';
 import {
@@ -133,6 +134,7 @@ export interface SendSessionTurnInput {
   focusedStageViewId?: string | null;
   citedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
+  screenInkAttachments?: readonly HostPromptImageAttachment[];
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
   onSelectSession?: (sessionId: string) => void;
@@ -1474,6 +1476,9 @@ export function createSessionTurnRegistry(
               agentPreset: input.agentPreset,
               model: toCanvasModelId(input.model),
               ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
+              ...(input.screenInkAttachments && input.screenInkAttachments.length > 0
+                ? { attachments: input.screenInkAttachments }
+                : {}),
             },
           );
           if (!submitResult.accepted) {

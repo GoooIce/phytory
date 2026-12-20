@@ -21,6 +21,12 @@ import {
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
+import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
+import {
+  screenInkStore,
+  useScreenInkSnapshot,
+  type PendingScreenInkSnapshot,
+} from '../lib/screen-ink-store.ts';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import { getDefaultHostEnvironmentPort, useHostModelCatalog } from '../lib/host-environment-port.ts';
 import {
@@ -421,6 +427,8 @@ export function SessionChatPane({
   const [voiceMicDenied, setVoiceMicDenied] = useState(false);
   const voiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const screenInkSnap = useScreenInkSnapshot(screenInkStore);
+  const workbenchTheme = useWorkbench((state) => state.theme);
 
   // Store-backed draft scoped by (workspaceId, sessionId)
   const draft = useSessionComposerDraft(workspaceId, sessionId);
@@ -790,6 +798,7 @@ export function SessionChatPane({
     focusedStageViewId,
     citedStageViewId,
     restoreDraftOnError,
+    screenInkAttachments,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
@@ -797,6 +806,7 @@ export function SessionChatPane({
     focusedStageViewId?: string | null;
     citedStageViewId?: string | null;
     restoreDraftOnError: string;
+    screenInkAttachments?: readonly PendingScreenInkSnapshot[];
   }) => {
     const sendScope = { workspaceId, sessionId };
     setLocalValidationError(null);
@@ -815,9 +825,13 @@ export function SessionChatPane({
       citedStageViewId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
+      ...(screenInkAttachments && screenInkAttachments.length > 0 ? { screenInkAttachments } : {}),
       restoreDraftOnError,
       onSelectSession: (nextSid) => onSelectSession(nextSid),
       onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
+        if (screenInkAttachments && screenInkAttachments.length > 0) {
+          screenInkStore.restorePendingSnapshots(screenInkAttachments);
+        }
         const liveScope = draftScopeRef.current;
         const stillOnSendScope =
           liveScope.workspaceId === originWorkspaceId
@@ -846,16 +860,24 @@ export function SessionChatPane({
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending || writeBlocked) return;
+    const hasPendingInk = screenInkStore.getSnapshot().pendingSnapshots.length > 0;
+    if ((!trimmed && !hasPendingInk) || sending || writeBlocked) return;
 
-    const skillErr = composer.validateSlashInvocation(trimmed);
+    const effectiveText = trimmed || (
+      isEn
+        ? 'Please inspect the attached Screen Ink snapshot.'
+        : '请结合我圈出的屏幕标注快照进行分析。'
+    );
+
+    const skillErr = composer.validateSlashInvocation(effectiveText);
     if (skillErr) {
       setLocalValidationError(skillErr);
       return;
     }
 
+    const screenInkAttachments = screenInkStore.consumePendingSnapshots();
     const outgoingPrompt = composeSessionTurnPrompt({
-      userText: trimmed,
+      userText: effectiveText,
       workspaceId,
       slice,
     });
@@ -864,12 +886,13 @@ export function SessionChatPane({
     const focusedStageViewId = resolveFocusedStageViewId(slice);
 
     await dispatchSessionTurn({
-      displayPrompt: trimmed,
+      displayPrompt: effectiveText,
       outgoingPrompt,
       cwd,
       focusedStageViewId,
       citedStageViewId,
       restoreDraftOnError: trimmed,
+      screenInkAttachments,
     });
   };
 
@@ -887,6 +910,7 @@ export function SessionChatPane({
     voiceOrchestrator.setTurnContextResolver(({ sessionId: targetSid, workspaceId: targetWsId, text }) => {
       const clean = text.trim();
       if (!clean || writeBlocked) return null;
+      const pendingInkSnapshots = screenInkStore.consumePendingSnapshots();
       const outgoingPrompt = composeSessionTurnPrompt({
         userText: clean,
         workspaceId: targetWsId ?? workspaceId,
@@ -906,7 +930,13 @@ export function SessionChatPane({
         citedStageViewId: resolvePrimaryCitedStageViewId(slice),
         workspaceSignals: [...composer.view.workspaceSignals],
         knownSkills: [...composer.view.skills],
+        ...(pendingInkSnapshots.length > 0 ? { screenInkAttachments: pendingInkSnapshots } : {}),
         restoreDraftOnError: clean,
+        onErrorRecovery: () => {
+          if (pendingInkSnapshots.length > 0) {
+            screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+          }
+        },
         onSelectSession: (nextSid) => onSelectSession(nextSid),
       };
     });
@@ -1649,6 +1679,16 @@ export function SessionChatPane({
           </div>
         ) : null}
 
+        {/* Removable Screen Ink composite snapshot chips */}
+        <ScreenInkAttachmentChips
+          snapshots={screenInkSnap.pendingSnapshots}
+          locale={locale}
+          disabled={writeBlocked}
+          error={screenInkSnap.lastError}
+          onRemove={(snapshotId) => screenInkStore.removePendingSnapshot(snapshotId)}
+          onDismissError={() => screenInkStore.dismissError()}
+        />
+
         {/* Removable cited view chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">
@@ -1805,6 +1845,24 @@ export function SessionChatPane({
               >
                 <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
               </button>
+              <button
+                type="button"
+                className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
+                data-session-trigger-screen-ink=""
+                aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                disabled={writeBlocked}
+                onClick={() => {
+                  void screenInkStore.startCapture({
+                    source: 'session-composer',
+                    theme: workbenchTheme,
+                    locale,
+                    sessionId: effectiveSessionId,
+                  });
+                }}
+              >
+                <Icon name="pen" size={13} />
+              </button>
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">
@@ -1839,7 +1897,7 @@ export function SessionChatPane({
                   type="button"
                   className="wb-session-send-btn wb-session-send-btn--end"
                   data-session-chat-send=""
-                  disabled={writeBlocked || !draft.trim()}
+                  disabled={writeBlocked || (!draft.trim() && screenInkSnap.pendingSnapshots.length === 0)}
                   onClick={() => { void handleSend(); }}
                 >
                   {isEn ? 'Send' : '发送'}

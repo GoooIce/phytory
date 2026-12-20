@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { validateScreenInkShortcut } from '../../../../packages/workbench-protocols/src/screen-ink-contract.mjs';
 import {
   cuaActivityStore,
   useCuaActivitySnapshot,
@@ -54,10 +55,17 @@ export function DesktopCapabilitiesSection({
   const cuaSnap = useCuaActivitySnapshot(cuaStore);
   const [mediaPermStatus, setMediaPermStatus] = useState<DesktopMediaPermissionSnapshot | null>(null);
   const [pausingAll, setPausingAll] = useState(false);
+  const [shortcutDraft, setShortcutDraft] = useState<string>(initialSnapshot?.prefs.screenInkShortcut ?? '');
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
 
   const isEn = locale === 'en';
   const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
   const { prefs, effective, safeMode, restartRequired } = capabilities;
+
+  useEffect(() => {
+    setShortcutDraft(prefs.screenInkShortcut ?? '');
+    setShortcutError(null);
+  }, [prefs.screenInkShortcut]);
 
   useEffect(() => {
     if (!effective.cuaEnabled) return;
@@ -135,6 +143,34 @@ export function DesktopCapabilitiesSection({
       await controller.load();
     } finally {
       setPausingAll(false);
+    }
+  };
+
+  const handleSaveScreenInkShortcut = async () => {
+    const raw = shortcutDraft.trim();
+    const check = validateScreenInkShortcut(raw === '' ? null : raw);
+    if (!check.valid) {
+      setShortcutError(
+        isEn
+          ? 'Shortcut conflicts with ADR-0031 / OS rules (never bind bare Esc, single keys, macOS Option+D, IME switches, or reserved workbench shortcuts).'
+          : '快捷键不符合 ADR-0031 零冲突规则（禁止绑定裸 Esc、单键、macOS ⌥D、输入法切换或既有工作台快捷键）。',
+      );
+      return;
+    }
+    setShortcutError(null);
+    await controller.update({ screenInkShortcut: check.normalized });
+  };
+
+  const handleResetScreenInkShortcut = async () => {
+    setShortcutDraft('');
+    setShortcutError(null);
+    await controller.update({ screenInkShortcut: null });
+  };
+
+  const handleStartScreenInk = async () => {
+    const overlays = env.getDesktopBridge()?.overlays;
+    if (overlays && typeof overlays.dispatchScreenInk === 'function') {
+      await overlays.dispatchScreenInk({ action: 'start-capture', source: 'settings', locale });
     }
   };
 
@@ -467,6 +503,66 @@ export function DesktopCapabilitiesSection({
             </ul>
           )}
         </div>
+      </div>
+
+      <div className="wb-cua-mgmt-panel" data-desktop-cap-screen-ink-panel="">
+        <div className="wb-cua-mgmt-head">
+          <strong>
+            {isEn ? 'Screen Ink Overlay Shortcut (ADR-0031)' : '屏幕标注层自定义快捷键（ADR-0031）'}
+          </strong>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={controlsLocked}
+            onClick={() => { void handleStartScreenInk(); }}
+            data-desktop-cap-start-screen-ink=""
+          >
+            {isEn ? 'Start Screen Ink' : '开始屏幕圈图'}
+          </button>
+        </div>
+        <p className="wb-settings-note">
+          {isEn
+            ? 'Unbound by default. Press Esc while drawing only cancels the current capture and restores click-through. Bare Esc, macOS Option+D, IME switches, and workbench shortcuts are rejected.'
+            : '默认不绑定全局快捷键；绘制中按 Esc 仅取消本次圈图并立即恢复点击穿透。严格禁止绑定裸 Esc、macOS ⌥D、系统输入法切换与既有工作台快捷键。'}
+        </p>
+        <div className="wb-ink-shortcut-row">
+          <input
+            type="text"
+            className="wb-ink-shortcut-input"
+            value={shortcutDraft}
+            disabled={controlsLocked}
+            placeholder={isEn ? 'e.g. CommandOrControl+Shift+I' : '例如 CommandOrControl+Shift+I'}
+            aria-label={isEn ? 'Custom Screen Ink shortcut' : '屏幕标注自定义快捷键'}
+            data-desktop-cap-screen-ink-shortcut={prefs.screenInkShortcut ?? ''}
+            onChange={(event) => {
+              setShortcutDraft(event.currentTarget.value);
+              setShortcutError(null);
+            }}
+          />
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={controlsLocked}
+            onClick={() => { void handleSaveScreenInkShortcut(); }}
+            data-desktop-cap-save-screen-ink-shortcut=""
+          >
+            {isEn ? 'Save shortcut' : '保存快捷键'}
+          </button>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={controlsLocked || (!prefs.screenInkShortcut && !shortcutDraft)}
+            onClick={() => { void handleResetScreenInkShortcut(); }}
+            data-desktop-cap-reset-screen-ink-shortcut=""
+          >
+            {isEn ? 'Clear' : '清除绑定'}
+          </button>
+        </div>
+        {shortcutError ? (
+          <p className="wb-report-inline-error" role="alert" data-desktop-cap-screen-ink-shortcut-error="">
+            {shortcutError}
+          </p>
+        ) : null}
       </div>
 
       <div className="wb-auto-title-notice" data-desktop-cap-adr0041-disclosure="">

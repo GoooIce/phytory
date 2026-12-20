@@ -210,6 +210,10 @@ export class DesktopHostSupervisor extends EventEmitter {
           void this.#handleCredentialsRpc(child, msg);
           return;
         }
+        if (msg.type === 'screen-ink-command') {
+          this.emit('screen-ink-command', msg.command);
+          return;
+        }
         if (typeof msg.requestId === 'number' && this.#pendingRequests.has(msg.requestId)) {
           const entry = this.#pendingRequests.get(msg.requestId);
           this.#pendingRequests.delete(msg.requestId);

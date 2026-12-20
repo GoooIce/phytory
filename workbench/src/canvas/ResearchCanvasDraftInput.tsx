@@ -73,6 +73,8 @@ import {
 } from '../lib/draft-autocomplete-placement.ts';
 import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { screenInkStore, useScreenInkSnapshot } from '../lib/screen-ink-store.ts';
+import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -278,6 +280,7 @@ export function ResearchCanvasDraftInput({
   const [pinningPath, setPinningPath] = useState<string | null>(null);
   const [recheckingNodeId, setRecheckingNodeId] = useState<string | null>(null);
   const [syncingLocalPreview, setSyncingLocalPreview] = useState(false);
+  const screenInkSnap = useScreenInkSnapshot();
   const autoSyncAttemptedRef = useRef<Set<string>>(new Set());
   const gateBannerId = useId();
   const carryBlockBannerId = useId();
@@ -629,6 +632,7 @@ export function ResearchCanvasDraftInput({
     flight.current = true;
     setBusy(true);
     setError(null);
+    const pendingInkSnapshots = screenInkStore.consumePendingSnapshots();
     try {
       const result = await executeDraftSubmitWithGates({
         nodeId,
@@ -639,22 +643,32 @@ export function ResearchCanvasDraftInput({
         effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
         referenceGate,
         forceOutputCitation,
+        ...(pendingInkSnapshots.length > 0 ? { screenInkAttachments: pendingInkSnapshots } : {}),
       });
       if (
         result.status === 'blocked-slash'
         || result.status === 'blocked-reference'
         || result.status === 'blocked-workspace'
       ) {
+        if (pendingInkSnapshots.length > 0) {
+          screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+        }
         if (result.error) setError(result.error);
         return;
       }
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
+        if (pendingInkSnapshots.length > 0) {
+          screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+        }
         setLiveVersionError(result.submitResult.error);
       } else if (result.status === 'dispatched') {
         composer.resetTransientAfterSubmit();
         setLiveVersionError(null);
       }
     } catch (caught) {
+      if (pendingInkSnapshots.length > 0) {
+        screenInkStore.restorePendingSnapshots(pendingInkSnapshots);
+      }
       if (caught instanceof SessionCarryBlockedError && !forceOutputCitation) {
         setError(null);
       } else {
@@ -807,6 +821,14 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
+      <ScreenInkAttachmentChips
+        snapshots={screenInkSnap.pendingSnapshots}
+        locale={locale}
+        disabled={wireLocked}
+        error={screenInkSnap.lastError}
+        onRemove={(snapshotId) => screenInkStore.removePendingSnapshot(snapshotId)}
+        onDismissError={() => screenInkStore.dismissError()}
+      />
       {citedEntities.length > 0 ? (
         <div
           className="wb-draft-cited-items"

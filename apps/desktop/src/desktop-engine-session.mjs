@@ -237,6 +237,7 @@ export function createDesktopEngineSession({
   if (typeof onStateChanged === 'function') {
     stateListeners.add(onStateChanged);
   }
+  const screenInkCommandListeners = new Set();
 
   let state = DESKTOP_ENGINE_STATES.IDLE;
   let currentSafeMode = typeof explicitSafeMode === 'boolean' ? explicitSafeMode : bootstrap.safeModeFlag;
@@ -405,6 +406,17 @@ export function createDesktopEngineSession({
       });
       startedSupervisor = supervisor;
       hostSupervisor = supervisor;
+      if (typeof supervisor.on === 'function') {
+        supervisor.on('screen-ink-command', (command) => {
+          for (const listener of [...screenInkCommandListeners]) {
+            try {
+              listener(command);
+            } catch {
+              /* isolate screen-ink command listener errors */
+            }
+          }
+        });
+      }
 
       const ready = await supervisor.start();
 
@@ -623,8 +635,17 @@ export function createDesktopEngineSession({
     };
   }
 
+  function addScreenInkCommandListener(listener) {
+    if (typeof listener !== 'function') return () => {};
+    screenInkCommandListeners.add(listener);
+    return () => {
+      screenInkCommandListeners.delete(listener);
+    };
+  }
+
   function disposeListeners() {
     stateListeners.clear();
+    screenInkCommandListeners.clear();
   }
 
   return {
@@ -662,6 +683,7 @@ export function createDesktopEngineSession({
     ensureBackupsDir,
     quarantineAndRestore: runQuarantineAndRestore,
     onStateChanged: addStateListener,
+    onScreenInkCommand: addScreenInkCommandListener,
     disposeListeners,
   };
 }

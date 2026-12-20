@@ -171,12 +171,38 @@ export interface WorkspaceTextReadResult {
   content?: string;
   error?: string;
 }
+export interface HostPromptImageAttachment {
+  readonly kind?: 'screen-ink-snapshot' | 'image';
+  readonly snapshotId?: string;
+  readonly source?: string;
+  readonly apps?: readonly string[];
+  readonly capturedAt?: string;
+  readonly displayId?: string;
+  readonly scaleFactor?: number;
+  readonly strokeCount?: number;
+  readonly keyframeId?: string;
+  readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  readonly width?: number;
+  readonly height?: number;
+  readonly dataBase64?: string;
+  readonly data?: string;
+  readonly bytes?: number | Uint8Array;
+  readonly name?: string;
+}
+
 export interface CanvasHostObserver {
   release(): void;
   cancel?(): Promise<{ ok: boolean; error?: string }>;
   submit(text: string, beforePrompt: (requestId: string) => Promise<void>, task?: ResearchTaskOptions,
     materials?: never[],
-    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
+    options?: {
+      agentPreset?: string;
+      model?: string;
+      reasoningEffort?: string;
+      skipPresetCheck?: boolean;
+      attachments?: readonly HostPromptImageAttachment[];
+      skipSnapshotPolicyCheck?: boolean;
+    }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
   answerApproval(key: string, callId: string, decision: 'allowed-once' | 'rejected'): Promise<void>;
   answerQuestion?(key: string, callId: string, answers: ResearchQuestionAnswer[]): Promise<void>;
   cancelQuestion?(key: string, callId: string): Promise<void>;

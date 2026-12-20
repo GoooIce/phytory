@@ -19,6 +19,7 @@ import {
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
 import { cuaActivityStore } from './lib/cua-activity-slice.ts';
+import { screenInkStore } from './lib/screen-ink-store.ts';
 import { sessionLabel } from './lib/session-label.ts';
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
@@ -267,6 +268,12 @@ export function WorkbenchApp({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  useEffect(() => screenInkStore.startDesktopBridgeSubscription(), []);
+
+  useEffect(() => {
+    void screenInkStore.syncPresentation({ theme, locale });
+  }, [theme, locale]);
 
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
   const currentTitle = source === 'project'
