@@ -14,6 +14,7 @@ import {
   DESKTOP_SHELL_ORIGIN,
   isValidDesktopMenuCommandId,
   isValidDesktopMenuFallbackEditAction,
+  isValidDesktopMenuLocale,
   parseDesktopMenuState,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { ABOUT_DIALOG_BUTTONS, buildDesktopAboutDialogContent } from './about-dialog.mjs';
@@ -24,6 +25,7 @@ import {
   buildDesktopTrayMenuTemplate,
   DESKTOP_RELEASES_URL,
   formatDesktopTrayPresentation,
+  hasEnabledDesktopPerception,
 } from './menu.mjs';
 
 function parseCanonicalUrl(rawUrl) {
@@ -102,9 +104,7 @@ export function createDesktopMenuShellController({
       ? snapshot.voiceListeningActive
       : src.voiceListeningActive;
     return Object.freeze({
-      voiceListeningEnabled: hasExplicitVoiceActive
-        ? (voiceCapabilityEnabled && explicitVoiceActive === true)
-        : voiceCapabilityEnabled,
+      voiceListeningEnabled: voiceCapabilityEnabled,
       ...(hasExplicitVoiceActive ? { voiceListeningActive: explicitVoiceActive === true } : {}),
       timelineMemoryEnabled: src.timelineMemoryEnabled === true,
       cuaEnabled: src.cuaEnabled === true,
@@ -170,6 +170,55 @@ export function createDesktopMenuShellController({
       clipboard?.writeText?.(about.diagnosticText);
     } else if (res?.response === ABOUT_DIALOG_BUTTONS.OPEN_RELEASES) {
       void shell.openExternal(about.releasesUrl);
+    }
+  }
+
+  function shouldShowTray() {
+    if (typeof Tray !== 'function') return false;
+    if (platform === 'win32') return true;
+    if (platform === 'darwin') return hasEnabledDesktopPerception(currentCapabilitiesState);
+    return false;
+  }
+
+  function ensureTray() {
+    if (tray) return tray;
+    if (!shouldShowTray()) return null;
+    const iconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
+    let trayIcon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+    if (platform === 'darwin' && trayIcon) {
+      if (typeof trayIcon.resize === 'function' && (typeof trayIcon.isEmpty !== 'function' || !trayIcon.isEmpty())) {
+        trayIcon = trayIcon.resize({ width: 16, height: 16 });
+      }
+      if (typeof trayIcon.setTemplateImage === 'function') {
+        trayIcon.setTemplateImage(true);
+      }
+    }
+    tray = new Tray(trayIcon);
+    if (platform === 'win32') {
+      tray.on('double-click', () => {
+        showAndFocusMainWindow();
+      });
+    }
+    return tray;
+  }
+
+  function destroyTray() {
+    if (!tray) return;
+    const activeTray = tray;
+    tray = null;
+    try {
+      activeTray.destroy?.();
+    } catch {
+      /* ignore teardown errors on already-destroyed tray */
+    }
+  }
+
+  function syncTrayPresence() {
+    if (shouldShowTray()) {
+      ensureTray();
+      rebuildTrayMenu();
+    } else {
+      destroyTray();
     }
   }
 
@@ -280,7 +329,7 @@ export function createDesktopMenuShellController({
       },
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
-    rebuildTrayMenu();
+    syncTrayPresence();
     return true;
   }
 
@@ -405,9 +454,11 @@ export function createDesktopMenuShellController({
     });
   }
 
-  async function initializeShellControls() {
-    const loadedPrefs = await loadDesktopPrefs(dirs.desktopPrefsFile);
-    persistedLocale = loadedPrefs.locale;
+  async function initializeShellControls({ initialPrefs = null } = {}) {
+    const loadedPrefs = initialPrefs && typeof initialPrefs === 'object'
+      ? initialPrefs
+      : await loadDesktopPrefs(dirs.desktopPrefsFile);
+    persistedLocale = isValidDesktopMenuLocale(loadedPrefs.locale) ? loadedPrefs.locale : null;
     currentLocale = persistedLocale
       ?? resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
     currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
@@ -415,25 +466,6 @@ export function createDesktopMenuShellController({
       typeof getCapabilitiesSnapshot === 'function' ? getCapabilitiesSnapshot() : loadedPrefs,
     );
     currentSurface = 'shell';
-
-    if ((platform === 'win32' || platform === 'darwin') && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
-      let trayIcon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-      if (platform === 'darwin' && trayIcon) {
-        if (typeof trayIcon.resize === 'function' && (typeof trayIcon.isEmpty !== 'function' || !trayIcon.isEmpty())) {
-          trayIcon = trayIcon.resize({ width: 16, height: 16 });
-        }
-        if (typeof trayIcon.setTemplateImage === 'function') {
-          trayIcon.setTemplateImage(true);
-        }
-      }
-      tray = new Tray(trayIcon);
-      if (platform === 'win32') {
-        tray.on('double-click', () => {
-          showAndFocusMainWindow();
-        });
-      }
-    }
 
     rebuildApplicationMenu({ force: true });
   }
@@ -448,5 +480,7 @@ export function createDesktopMenuShellController({
     runFallbackEditAction,
     restartBackendEngine,
     showAndFocusMainWindow,
+    hasTray: () => Boolean(tray),
+    dispose: destroyTray,
   };
 }

@@ -99,6 +99,7 @@ export function runFormaRuntimeSmoke({
     runtimeDir: resolvedRuntimeDir,
     allowDevFallback: false,
     verifyChecksums: true,
+    strict: true,
   });
 
   const machOStats = verifyAssembledFormaRuntime({

@@ -55,6 +55,8 @@ test('builds 6-column macOS and 5-column Windows/Linux bilingual menu bar struct
     assert.equal(zh[0].submenu[0]?.id, 'new-canvas');
     assert.ok(zh[0].submenu.some((item) => item.id === 'open-settings' && item.accelerator === 'CommandOrControl+,'));
     assert.equal(zh[0].submenu.at(-1)?.id, 'quit');
+    assert.equal(zh[3].submenu.some((item) => item.role === 'close'), false, `${platform}: Window menu must not duplicate File -> Close Window`);
+    assert.equal(zh[3].submenu.some((item) => item.id === 'close-window'), false);
     assert.equal(zh[4].submenu.at(-1)?.id, 'about');
 
     const en = buildDesktopMenuTemplate({ platform, locale: 'en', surface: 'app' });
@@ -63,6 +65,7 @@ test('builds 6-column macOS and 5-column Windows/Linux bilingual menu bar struct
       ['File', 'Edit', 'View', 'Window', 'Help'],
     );
     assert.equal(en[0].submenu[0]?.label, 'New Canvas');
+    assert.equal(en[3].submenu.some((item) => item.role === 'close'), false, `${platform}: Window menu must not duplicate File -> Close Window`);
     assert.equal(en[4].submenu.at(-1)?.label, 'About Phytory');
   }
 });
@@ -284,12 +287,66 @@ test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerat
   }
 });
 
+test('View menu hides perception commands and extra separator when all capabilities are off, and shows them when any capability is enabled', () => {
+  for (const locale of ['zh', 'en']) {
+    const idleTemplate = buildDesktopMenuTemplate({
+      platform: 'darwin',
+      locale,
+      surface: 'app',
+      capabilitiesState: {
+        voiceListeningEnabled: false,
+        timelineMemoryEnabled: false,
+        cuaEnabled: false,
+      },
+    });
+    const idleView = idleTemplate.find((col) => col.label === (locale === 'zh' ? '视图' : 'View'));
+    assert.equal(findItemById(idleTemplate, 'toggle-voice-listening'), null);
+    assert.equal(findItemById(idleTemplate, 'start-screen-ink'), null);
+    assert.equal(findItemById(idleTemplate, 'pause-all-perception'), null);
+    // Ensure no consecutive separators left behind
+    for (let i = 1; i < idleView.submenu.length; i += 1) {
+      assert.equal(
+        idleView.submenu[i - 1].type === 'separator' && idleView.submenu[i].type === 'separator',
+        false,
+        `consecutive separator in ${locale} View menu at index ${i}`,
+      );
+    }
+
+    for (const activeCaps of [
+      { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false },
+      { voiceListeningEnabled: false, timelineMemoryEnabled: true, cuaEnabled: false },
+      { voiceListeningEnabled: false, timelineMemoryEnabled: false, cuaEnabled: true },
+    ]) {
+      const enabledTemplate = buildDesktopMenuTemplate({
+        platform: 'darwin',
+        locale,
+        surface: 'app',
+        capabilitiesState: activeCaps,
+      });
+      assert.ok(findItemById(enabledTemplate, 'toggle-voice-listening'));
+      assert.ok(findItemById(enabledTemplate, 'start-screen-ink'));
+      assert.ok(findItemById(enabledTemplate, 'pause-all-perception'));
+    }
+  }
+});
+
 test('shell surface disables every workbench item while keeping Quit, About, Window, Releases, and Troubleshooting enabled', () => {
+  const idleShell = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'shell',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', hasActiveCanvas: true, canWriteCanvas: true },
+  });
+  assert.equal(findItemById(idleShell, 'toggle-voice-listening'), null);
+  assert.equal(findItemById(idleShell, 'start-screen-ink'), null);
+  assert.equal(findItemById(idleShell, 'pause-all-perception'), null);
+
   const template = buildDesktopMenuTemplate({
     platform: 'darwin',
     locale: 'zh',
     surface: 'shell',
     menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', hasActiveCanvas: true, canWriteCanvas: true },
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false },
   });
 
   for (const wbId of [
@@ -372,6 +429,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     platform: 'darwin',
     locale: 'zh',
     surface: 'app',
+    capabilitiesState: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false },
     onCommand: (id) => calls.push(['command', id]),
     onAbout: () => calls.push(['about']),
     onOpenReleases: () => calls.push(['releases']),
