@@ -552,7 +552,7 @@ export async function writeWizardSecretDirect(
       await writeKeyToEnvFile(workspaceReal, envFile, key, value, { execFileFn });
     } else if (target === 'credential-vault') {
       if (!credentialVault || typeof credentialVault.set !== 'function') {
-        fail(503, '桌面端凭证保险库当前不可用，请确认在桌面应用内运行或改用 .env 目标');
+        fail(503, '宿主本机凭据服务（dsh-credentials-local）当前不可用，请检查宿主凭据配置或改用 .env 目标');
       }
       await credentialVault.set(key, value);
     } else if (target === 'gh-secret') {
