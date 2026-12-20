@@ -575,7 +575,6 @@ test('Confined Workspace Asset Route serves artifact bundles, extended MIME type
   const handler = createDesktopProtocolHandler({
     shellDir: root,
     getHostSession: () => ({ baseUrl: 'http://127.0.0.1:41999', cookie: 'dsh_session=tok' }),
-    isSafeMode: () => false,
     resolveWorkspaceRootById: async (wsId) => (wsId === 'ws-case-01' ? wsDir : null),
     fetchFn: async () => {
       upstreamForwarded += 1;

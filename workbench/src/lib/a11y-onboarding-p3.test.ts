@@ -1002,11 +1002,12 @@ test('#F13: zero 示例图集 drift, empty canvas hides legend & disables lens t
   assert.ok(popLensTag.length > 0);
   assert.doesNotMatch(popLensTag, /\bdisabled=""/);
 
-  // SettingsRoute honest English (Beta) label, bilingual helper note, and 默认画布 corpus label
+  // SettingsRoute honest English (Beta) label, bilingual helper note, and localized corpus label
   const { zhHtml, enHtml } = harness.renderSettingsLocaleAndCorpus();
+  assert.match(zhHtml, /默认画布/);
+  assert.match(enHtml, /Default canvas/);
   for (const html of [zhHtml, enHtml]) {
     assert.doesNotMatch(html, /示例图集/);
-    assert.match(html, /默认画布/);
     assert.match(html, /<option value="en"[^>]*>English \(Beta\)<\/option>/);
     assert.match(html, /aria-describedby="wb-locale-beta-note"/);
     assert.match(html, /id="wb-locale-beta-note"[^>]*data-locale-beta-note=""/);

@@ -267,7 +267,7 @@ export function createLiveVoiceController(
           provider = cap.prefs.voiceAsrProvider;
           patch({ configuredProvider: provider });
         }
-        if (cap && (cap.safeMode || !cap.prefs.experimentalDesktopCapabilitiesEnabled)) {
+        if (cap && !cap.prefs.experimentalDesktopCapabilitiesEnabled) {
           const msg = isEn
             ? 'Enable experimental desktop capabilities in Settings before starting Live Voice Listening.'
             : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再启用实时语音监听。';
@@ -450,7 +450,7 @@ export function createLiveVoiceController(
               configuredProvider: cap.prefs?.voiceAsrProvider ?? snapshot.configuredProvider,
               submitMode: cap.prefs?.voiceSubmitMode ?? snapshot.submitMode,
             });
-            if ((!cap.effective?.voiceListeningEnabled || cap.safeMode) && (snapshot.capturing || snapshot.starting || activeSession?.isActive())) {
+            if (!cap.effective?.voiceListeningEnabled && (snapshot.capturing || snapshot.starting || activeSession?.isActive())) {
               void stopCapture({ env });
             }
           }),

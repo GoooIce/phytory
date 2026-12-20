@@ -71,8 +71,6 @@ import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { smartZoneHeaderLabel } from '../../lib/smart-zone.ts';
 import { resolveThoughtNodeSemanticTitle } from '../../lib/title-actions.ts';
-import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
-import { PaperDraftGateBanner } from '../PaperDraftGateBanner.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
 import {
@@ -161,12 +159,6 @@ export function ThoughtNodeCard({
   const effectiveQaRounds = liveQaState?.rounds && liveQaState.rounds.length > 0
     ? liveQaState.rounds
     : (data.sessionQaRounds ?? []);
-  const showPhaseBoundary = Boolean(
-    data.phaseBoundaryReady === true
-    && data.phaseBoundaryDismissed !== true
-    && data.dshTurnState !== 'running'
-    && data.dshTurnState !== 'waiting',
-  );
 
   // A delivered request reads its session once so "waiting for dsh" and "the
   // session has turns the canvas has not imported" stop looking the same.
@@ -945,12 +937,6 @@ export function ThoughtNodeCard({
                   dismissNodeDomainDocConflict(id);
                 }}
               />
-              <PhaseBoundaryBar
-                nodeId={id}
-                tokens={data.tokenCount}
-                visible={showPhaseBoundary && canMutate}
-              />
-              <PaperDraftGateBanner nodeId={id} data={data} nodes={nodes} edges={[...topology.edges]} />
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" readOnly={!canMutate} />
               {standaloneArtifacts.length > 0 ? (
                 <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" readOnly={!canMutate} />

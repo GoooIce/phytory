@@ -49,6 +49,8 @@ async function electronShellFixture(
     repoRoot = undefined,
     createHostSupervisor,
     createCredentialVault,
+    loadDesktopPrefsFn,
+    saveDesktopPrefsFn,
     fetchFn,
   } = {},
 ) {
@@ -91,6 +93,7 @@ async function electronShellFixture(
   const trayTooltips = [];
   const trayTitles = [];
   const trayInstances = [];
+  let trayDestroyCalls = 0;
   const contextMenuPopups = [];
   const inspectElementCalls = [];
   const windowEvents = [];
@@ -128,11 +131,16 @@ async function electronShellFixture(
     constructor(icon) {
       super();
       this.icon = icon;
+      this.destroyed = false;
       trayInstances.push(this);
     }
     setToolTip(tip) { trayTooltips.push(tip); }
     setTitle(title) { trayTitles.push(title); }
     setContextMenu(menu) { trayMenus.push(menu); }
+    destroy() {
+      this.destroyed = true;
+      trayDestroyCalls += 1;
+    }
   }
 
   class BrowserWindow extends EventEmitter {
@@ -339,6 +347,7 @@ async function electronShellFixture(
     trayTooltips,
     trayTitles,
     trayInstances,
+    get trayDestroyCalls() { return trayDestroyCalls; },
     contextMenuPopups,
     inspectElementCalls,
     windowEvents,
@@ -366,6 +375,8 @@ async function electronShellFixture(
         dirs,
         createHostSupervisor: createHostSupervisor ?? defaultCreateHostSupervisor,
         ...(createCredentialVault ? { createCredentialVault } : {}),
+        ...(loadDesktopPrefsFn ? { loadDesktopPrefsFn } : {}),
+        ...(saveDesktopPrefsFn ? { saveDesktopPrefsFn } : {}),
         fetchFn: fetchFn ?? defaultFetchFn,
       });
       if (boot) await boot;
@@ -417,7 +428,7 @@ test('main.mjs re-exports resolveDesktopBootstrapOptions consistently', () => {
     isPackaged: false,
     appPath: '/tmp/app',
   });
-  assert.equal(opts.safeModeFlag, true);
+  assert.equal('safeModeFlag' in opts, false);
   assert.equal(opts.devHmrEnabled, true);
   assert.equal(opts.workbenchDevOrigin, 'http://127.0.0.1:5173');
 });
@@ -498,6 +509,72 @@ test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie ori
   assert.equal(fixture.quitCount, 1);
 });
 
+test('before-quit active-task confirmation dialog localizes for zh and en (OS locale and synced menu locale), and idle quit skips dialog', async (t) => {
+  // 1. English OS locale with active tasks: cancel keeps running, confirm quits
+  let enReply = 0;
+  const enFixture = await electronShellFixture(t, {
+    osLocale: 'en-US',
+    activeTasks: true,
+    dialogResponse: () => enReply,
+  });
+  await enFixture.start();
+  await enFixture.quit();
+  assert.equal(enFixture.dialogCalls.length, 1);
+  const enDialog = enFixture.dialogCalls[0];
+  assert.equal(enDialog.title, 'Phytory');
+  assert.doesNotMatch(enDialog.title, /[\u4e00-\u9fff]/);
+  assert.match(enDialog.message, /running/i);
+  assert.doesNotMatch(enDialog.message, /[\u4e00-\u9fff]/);
+  assert.deepEqual(enDialog.buttons, ['Cancel', 'Quit Anyway']);
+  assert.equal(enDialog.defaultId, 0);
+  assert.equal(enDialog.cancelId, 0);
+  assert.equal(enFixture.quitCount, 0);
+
+  enReply = 1;
+  await enFixture.quit();
+  assert.equal(enFixture.quitCount, 1);
+
+  // 2. Chinese OS locale with active tasks, then switched dynamically to English via MENU_SYNC_STATE
+  const zhFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    activeTasks: true,
+    dialogResponse: () => 0,
+  });
+  await zhFixture.start();
+  await zhFixture.quit();
+  assert.equal(zhFixture.dialogCalls.length, 1);
+  const zhDialog = zhFixture.dialogCalls[0];
+  assert.equal(zhDialog.title, '禾络（Phytory）');
+  assert.match(zhDialog.message, /运行中/);
+  assert.deepEqual(zhDialog.buttons, ['取消退出', '仍要退出']);
+  assert.equal(zhDialog.defaultId, 0);
+  assert.equal(zhDialog.cancelId, 0);
+
+  assert.equal(
+    await zhFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+      ...DEFAULT_DESKTOP_MENU_STATE,
+      locale: 'en',
+    }),
+    true,
+  );
+  await zhFixture.quit();
+  assert.equal(zhFixture.dialogCalls.length, 2);
+  assert.equal(zhFixture.dialogCalls[1].title, 'Phytory');
+  assert.deepEqual(zhFixture.dialogCalls[1].buttons, ['Cancel', 'Quit Anyway']);
+  assert.doesNotMatch(zhFixture.dialogCalls[1].message, /[\u4e00-\u9fff]/);
+
+  // 3. No active tasks in English: exits directly without showing any confirmation dialog
+  const idleFixture = await electronShellFixture(t, {
+    osLocale: 'en-US',
+    activeTasks: false,
+  });
+  await idleFixture.start();
+  await idleFixture.quit();
+  assert.equal(idleFixture.dialogCalls.length, 0);
+  assert.equal(idleFixture.stopCalls, 1);
+  assert.equal(idleFixture.quitCount, 1);
+});
+
 test('desktop release IPC enforces exact URL allowlist and untrusted sender checks across privileged channels', async (t) => {
   const network = t.mock.method(globalThis, 'fetch', () => {
     throw new Error('Desktop release information must stay local');
@@ -540,6 +617,9 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR,
   ]) {
     await assert.rejects(
       fixture.invokeUntrusted(guardedChannel, {}),
@@ -712,9 +792,9 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
   assert.equal(pkgTd.config.formaBin, bundledForma);
   assert.equal(Object.hasOwn(pkgTd.config, 'formaRuntimeMode'), false);
 
-  // 4. Packaged mode with tampered runtime/forma fails closed into recovery before spawning host
+  // 4. Packaged mode with tampered binary skips cold-start sync SHA-256 and boots to app origin (verified lazily on first run_forma call)
   const pkgTamperedResources = join(workDir, 'pkg-tampered-resources');
-  await seedPackagedResources(pkgTamperedResources, { tamperForma: true });
+  const { formaExe: tamperedForma } = await seedPackagedResources(pkgTamperedResources, { tamperForma: true });
   const pkgTamperedOpts = [];
   const pkgTamperedFixture = await electronShellFixture(t, {
     isPackaged: true,
@@ -723,12 +803,29 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
     ...makeStubBootDeps(pkgTamperedOpts),
   });
   await pkgTamperedFixture.start();
-  assert.equal(pkgTamperedFixture.url, 'phytory-app://shell/recovery.html');
-  assert.equal(pkgTamperedOpts.length, 0);
-  const recovery = await pkgTamperedFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
-  assert.match(recovery.detail, /Forma runtime integrity mismatch/);
+  assert.equal(pkgTamperedFixture.url, 'phytory-app://app/');
+  assert.equal(pkgTamperedOpts.length, 1);
+  assert.equal(pkgTamperedOpts[0].formaBin, tamperedForma);
 
-  // 5. Packaged mode with missing runtime/forma also fails closed before spawning host
+  // 5. Packaged mode with corrupt runtime.json degrades gracefully to unavailable without entering recovery
+  const pkgCorruptResources = join(workDir, 'pkg-corrupt-resources');
+  await seedPackagedResources(pkgCorruptResources);
+  await writeFile(join(pkgCorruptResources, 'runtime', 'forma', 'runtime.json'), '{corrupt');
+  const pkgCorruptOpts = [];
+  const pkgCorruptFixture = await electronShellFixture(t, {
+    isPackaged: true,
+    resourcesPath: pkgCorruptResources,
+    extraEnv: { PHYTORY_FORMA_BIN: fakeForma },
+    ...makeStubBootDeps(pkgCorruptOpts),
+  });
+  await pkgCorruptFixture.start();
+  assert.equal(pkgCorruptFixture.url, 'phytory-app://app/');
+  assert.equal(pkgCorruptOpts.length, 1);
+  assert.equal(pkgCorruptOpts[0].formaBin, null);
+  assert.equal(pkgCorruptFixture.engine.getFormaRuntime().available, false);
+  assert.match(pkgCorruptFixture.engine.getFormaRuntime().hint, /Invalid JSON/);
+
+  // 6. Packaged mode with missing runtime/forma also degrades gracefully without entering recovery or falling back to env
   const pkgMissingResources = join(workDir, 'pkg-missing-resources');
   await seedPackagedResources(pkgMissingResources, { omitForma: true });
   const pkgMissingOpts = [];
@@ -739,10 +836,11 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
     ...makeStubBootDeps(pkgMissingOpts),
   });
   await pkgMissingFixture.start();
-  assert.equal(pkgMissingFixture.url, 'phytory-app://shell/recovery.html');
-  assert.equal(pkgMissingOpts.length, 0);
-  const missingRecovery = await pkgMissingFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
-  assert.match(missingRecovery.detail, /Bundled Forma runtime\.json missing/);
+  assert.equal(pkgMissingFixture.url, 'phytory-app://app/');
+  assert.equal(pkgMissingOpts.length, 1);
+  assert.equal(pkgMissingOpts[0].formaBin, null);
+  assert.equal(pkgMissingFixture.engine.getFormaRuntime().available, false);
+  assert.match(pkgMissingFixture.engine.getFormaRuntime().hint, /Bundled Forma runtime\.json missing/);
 });
 
 function findMenuItemById(template, id) {
@@ -1029,86 +1127,89 @@ test('unified restart backend engine gate checks active tasks across Troubleshoo
   assert.equal(fixture.stopCalls, 2);
 });
 
-test('unified Safe Mode restart gate always prompts on app surface (with active-task warning when running) and skips prompt on recovery.html', async (t) => {
-  // 1. On phytory-app://app/ with activeTasks = false -> always prompts Domain Pack suspension notice
-  let hasActiveTasks = false;
-  let dialogReply = 0;
-  const appFixture = await electronShellFixture(t, {
-    osLocale: 'zh-CN',
-    platform: 'darwin',
-    activeTasks: () => hasActiveTasks,
-    dialogResponse: () => dialogReply,
-  });
-  await appFixture.start();
+test('recovery page and IPC expose only retryBoot, sanitizeAndRetry, and openLogsDir with sender checks and real dsh-app-boot sanitizeProfile', async (t) => {
+  const { readFile: readShellFile } = await import('node:fs/promises');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, resolve } = await import('node:path');
+  const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const recoveryHtml = await readShellFile(join(appRoot, 'shell', 'recovery.html'), 'utf8');
+  assert.doesNotMatch(recoveryHtml, /安全模式|禁用全部领域包|隔离异常目录并恢复迁移前快照|打开备份目录|restartSafeMode|quarantineAndRestore|openBackupDir/);
+  assert.match(recoveryHtml, /重新尝试启动/);
+  assert.match(recoveryHtml, /重置配置补丁并重启/);
+  assert.match(recoveryHtml, /打开日志目录/);
+  assert.equal((recoveryHtml.match(/<button\b/g) ?? []).length, 3);
 
-  // Untrusted IPC sender rejected
-  await assert.rejects(
-    appFixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE),
-    /Unauthorized IPC sender/,
-  );
-
-  // Menu trigger while idle -> prompts extension suspension notice without active-task warning; cancel aborts
-  findMenuItemById(appFixture.latestMenu, 'restart-safe-mode').click();
-  await waitFor(() => appFixture.dialogCalls.length === 1);
-  await flushMicrotasks();
-  assert.equal(appFixture.dialogCalls.length, 1);
-  assert.equal(appFixture.dialogCalls[0].type, 'warning');
-  assert.match(appFixture.dialogCalls[0].detail, /自定义扩展与补丁/);
-  assert.doesNotMatch(appFixture.dialogCalls[0].detail, /中断/);
-  assert.equal(appFixture.relaunchCalls.length, 0);
-  assert.equal(appFixture.quitCount, 0);
-  assert.equal(appFixture.stopCalls, 0);
-
-  // IPC trigger while activeTasks = true in English -> appends active-task interruption warning; cancel returns false
-  await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
-    ...DEFAULT_DESKTOP_MENU_STATE,
-    locale: 'en',
-  });
-  hasActiveTasks = true;
-  const canceledSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(canceledSafe, false);
-  assert.equal(appFixture.dialogCalls.length, 2);
-  assert.match(appFixture.dialogCalls[1].detail, /custom extensions and patches/i);
-  assert.match(appFixture.dialogCalls[1].detail, /still running|interrupted/i);
-  assert.equal(appFixture.relaunchCalls.length, 0);
-  assert.equal(appFixture.quitCount, 0);
-
-  // Confirm -> stops engine, relaunches with --safe-mode, and quits
-  dialogReply = 1;
-  const confirmedSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(confirmedSafe, true);
-  assert.equal(appFixture.stopCalls, 1);
-  assert.equal(appFixture.relaunchCalls.length, 1);
-  assert.deepEqual(appFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
-  assert.equal(appFixture.quitCount, 1);
-
-  // 2. On phytory-app://shell/recovery.html -> skips confirmation and relaunches directly into --safe-mode
   const recoveryFixture = await electronShellFixture(t, {
     osLocale: 'zh-CN',
     platform: 'darwin',
-    safeModeArg: true, // verify --safe-mode is not duplicated
   });
+  const futureSchemaPath = join(recoveryFixture.dirs.dataDir, 'future-schema.json');
   await mkdir(recoveryFixture.dirs.dataDir, { recursive: true });
-  await writeFile(join(recoveryFixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
+  await writeFile(futureSchemaPath, JSON.stringify({
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
   }));
   await recoveryFixture.start();
   assert.equal(recoveryFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+  assert.equal(findMenuItemById(recoveryFixture.latestMenu, 'restart-safe-mode'), null);
+  assert.equal(findMenuItemById(recoveryFixture.latestMenu, 'open-backups-dir'), null);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:restart-safe-mode'), false);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:open-backup-dir'), false);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:quarantine-and-restore'), false);
 
-  // Via IPC button on recovery.html
-  const recIpcRes = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(recIpcRes, true);
-  assert.equal(recoveryFixture.dialogCalls.length, 0, 'recovery.html must relaunch directly without confirmation');
-  assert.equal(recoveryFixture.relaunchCalls.length, 1);
-  assert.deepEqual(recoveryFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
-  assert.equal(recoveryFixture.quitCount, 1);
+  // Untrusted IPC senders rejected on new recovery channels
+  for (const ch of [
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR,
+  ]) {
+    await assert.rejects(
+      recoveryFixture.invokeUntrusted(ch),
+      /Unauthorized IPC sender/,
+    );
+  }
 
-  // Via Troubleshooting menu item while on recovery.html
-  findMenuItemById(recoveryFixture.latestMenu, 'restart-safe-mode').click();
-  await waitFor(() => recoveryFixture.quitCount === 2);
-  assert.equal(recoveryFixture.dialogCalls.length, 0, 'Troubleshooting menu on recovery.html must also skip confirmation');
-  assert.equal(recoveryFixture.relaunchCalls.length, 2);
-  assert.equal(recoveryFixture.quitCount, 2);
+  // Action 3: Open logs directory
+  assert.equal(await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR), true);
+  assert.equal(recoveryFixture.openedPaths.includes(recoveryFixture.dirs.logsDir), true);
+
+  // Action 1: Retry boot fails cleanly while blocker remains, then succeeds once blocker is gone
+  const failedRetry = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT);
+  assert.equal(failedRetry.ok, false);
+  assert.equal(recoveryFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+
+  await rm(futureSchemaPath, { force: true });
+  const okRetry = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT);
+  assert.equal(okRetry.ok, true);
+  assert.equal(recoveryFixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // Action 2: Sanitize profile and restart backs up corrupted patch via real dsh-app-boot sanitizeProfile and preserves user files
+  const { readdir, readFile } = await import('node:fs/promises');
+  const realDshDir = resolve(appRoot, '..', '..', '.build', 'dsh-runtime', 'node_modules');
+  const sanitizeFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    platform: 'darwin',
+    extraEnv: { PHYTORY_DSH_NODE_MODULES: realDshDir },
+  });
+  const profDir = join(sanitizeFixture.dirs.dshHomeDir, 'desktop-profile');
+  await mkdir(profDir, { recursive: true });
+  await mkdir(sanitizeFixture.dirs.dataDir, { recursive: true });
+  await writeFile(join(sanitizeFixture.dirs.dataDir, 'canvas.json'), '{"keep":true}\n');
+  await writeFile(join(sanitizeFixture.dirs.dshHomeDir, 'cordis.patch.yml'), '- id: user\n  disabled: true\n');
+  await writeFile(join(profDir, 'cordis.patch.yml'), 'bad: [yaml::');
+  await writeFile(join(profDir, 'package.json'), JSON.stringify({
+    name: 'phytory-desktop-profile',
+    private: true,
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'bad-bundle'] } },
+  }));
+  await sanitizeFixture.start();
+  const sanitizeRes = await sanitizeFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY);
+  assert.equal(sanitizeRes.ok, true);
+  assert.match(sanitizeRes.backupPath, /cordis\.patch\.yml\.bak-\d+/);
+  assert.equal(sanitizeFixture.url, `${DESKTOP_APP_ORIGIN}/`);
+  assert.equal(await readFile(join(sanitizeFixture.dirs.dataDir, 'canvas.json'), 'utf8'), '{"keep":true}\n');
+  assert.equal(await readFile(join(sanitizeFixture.dirs.dshHomeDir, 'cordis.patch.yml'), 'utf8'), '- id: user\n  disabled: true\n');
+  const entries = await readdir(profDir);
+  assert.ok(entries.some((e) => e.startsWith('cordis.patch.yml.bak-')));
 });
 
 test('enhanced native About dialog works on app and recovery shell pages in zh/en, copies sanitized diagnostics, and opens allowlisted Releases URL', async (t) => {
@@ -1140,7 +1241,7 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
   assert.equal(zhAbout.message, '禾络（Phytory） v0.2.0');
   assert.deepEqual(zhAbout.buttons, ['确定', '复制诊断信息', '打开 GitHub Releases']);
   assert.match(zhAbout.detail, /hostContractVersion 2\.0\.0/);
-  assert.match(zhAbout.detail, /常规模式/);
+  assert.doesNotMatch(zhAbout.detail, /常规模式|安全模式|运行模式/);
   assert.match(zhAbout.detail, /Python.*3\.13\.1/);
   assert.match(zhAbout.detail, /Forma CLI.*0\.4\.6/);
   assert.match(zhAbout.detail, /MIT/);
@@ -1175,11 +1276,10 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
   await waitFor(() => fixture.externalUrls.length === 1);
   assert.deepEqual(fixture.externalUrls, ['https://github.com/GoooIce/phytory/releases']);
 
-  // 4. Works zero-dependency on recovery.html shell page in Safe Mode
+  // 4. Works zero-dependency on recovery.html shell page with no run mode line
   const recFixture = await electronShellFixture(t, {
     platform: 'win32',
     osLocale: 'zh-CN',
-    safeMode: true,
     dialogResponse: 1,
   });
   await mkdir(recFixture.dirs.dataDir, { recursive: true });
@@ -1191,10 +1291,10 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
 
   findMenuItemById(recFixture.latestMenu, 'about').click();
   await waitFor(() => recFixture.clipboardWrites.length === 1);
-  assert.match(recFixture.dialogCalls[0].detail, /安全模式/);
+  assert.doesNotMatch(recFixture.dialogCalls[0].detail, /安全模式|常规模式|运行模式/);
   assert.match(recFixture.dialogCalls[0].detail, /Python 3\.13/);
   assert.match(recFixture.dialogCalls[0].detail, /Forma CLI/);
-  assert.match(recFixture.clipboardWrites[0], /Run Mode: safe-mode/i);
+  assert.doesNotMatch(recFixture.clipboardWrites[0], /Run Mode/i);
   assert.equal(recFixture.clipboardWrites[0].includes(recFixture.root), false);
 });
 
@@ -1608,25 +1708,26 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   });
   assert.equal(guideWin.isVisible(), false);
 
-  // 9. SafeMode forces media permission denied even if persisted prefs have voiceListeningEnabled = true
-  const safeFixture = await electronShellFixture(t, {
+  // 9. --safe-mode / PHYTORY_SAFE_MODE=1 no longer suppress media permission when voiceListeningEnabled = true
+  const legacySafeFixture = await electronShellFixture(t, {
     platform: 'darwin',
     safeMode: true,
+    safeModeArg: true,
     extraEnv: { PHYTORY_DATA_DIR: fixture.root },
   });
   const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
-  await saveDesktopPrefs(safeFixture.dirs.desktopPrefsFile, {
+  await saveDesktopPrefs(legacySafeFixture.dirs.desktopPrefsFile, {
     experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
   });
-  await safeFixture.start();
+  await legacySafeFixture.start();
   assert.equal(
-    safeFixture.requestPermission(safeFixture.window.webContents, 'media', {
+    legacySafeFixture.requestPermission(legacySafeFixture.window.webContents, 'media', {
       mediaTypes: ['audio'],
       requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
       isMainFrame: true,
     }),
-    false,
+    true,
   );
 });
 
@@ -1679,20 +1780,31 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
     const fixture = await electronShellFixture(t, { platform, osLocale: 'zh-CN' });
     await fixture.start();
 
-    assert.equal(fixture.trayInstances.length, 1, `expected Tray instance on ${platform}`);
     if (platform === 'darwin') {
-      assert.equal(fixture.trayInstances[0].icon.templateImage, true, 'macOS menu bar tray icon must be a template image');
-      assert.equal(fixture.trayTitles.at(-1), '');
+      assert.equal(fixture.trayInstances.length, 0, 'macOS must not create menu bar Tray when all perception capabilities are off');
+      assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'), null);
+      assert.equal(findMenuItemById(fixture.latestMenu, 'start-screen-ink'), null);
+      assert.equal(findMenuItemById(fixture.latestMenu, 'pause-all-perception'), null);
+    } else {
+      assert.equal(fixture.trayInstances.length, 1, 'expected Tray instance on win32');
+      assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'), null);
     }
 
-    // Enabling ONLY Desktop Timeline Memory updates tray status/tooltip (and macOS menu bar title)
-    // WITHOUT opening any floating window (ADR-0040 §5)
+    // Enabling ONLY Desktop Timeline Memory creates macOS Tray (and updates status/tooltip)
+    // and exposes the View menu perception group WITHOUT opening any floating window (ADR-0040 §5)
     await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
       experimentalDesktopCapabilitiesEnabled: true,
       timelineMemoryEnabled: true,
       voiceListeningEnabled: false,
       cuaEnabled: false,
     });
+    assert.equal(fixture.trayInstances.length, 1, `expected Tray instance on ${platform} when perception is enabled`);
+    assert.ok(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'));
+    assert.ok(findMenuItemById(fixture.latestMenu, 'start-screen-ink'));
+    assert.ok(findMenuItemById(fixture.latestMenu, 'pause-all-perception'));
+    if (platform === 'darwin') {
+      assert.equal(fixture.trayInstances[0].icon.templateImage, true, 'macOS menu bar tray icon must be a template image');
+    }
     assert.equal(fixture.windowOptions.length, 1, `${platform}: timeline-only must never spawn a floating window`);
     assert.equal(
       await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, { visible: true }),
@@ -1706,16 +1818,25 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
     }
 
     // Triggering pause-all-perception from tray while main window is hidden stops capabilities in main,
-    // resets tray back to idle, dispatches MENU_COMMAND to renderer, and does NOT force-show hidden window
+    // resets/destroys macOS tray, hides View menu perception group, dispatches MENU_COMMAND to renderer,
+    // and does NOT force-show hidden window
     fixture.window.hide();
     fixture.windowEvents.length = 0;
     fixture.sentEvents.length = 0;
-    findMenuItemById(fixture.latestTrayMenu, 'pause-all-perception').click();
-    await waitFor(() => !/时间轴记忆录制中/.test(fixture.trayTooltips.at(-1) ?? ''));
+    const prevTrayMenu = fixture.latestTrayMenu;
+    findMenuItemById(prevTrayMenu, 'pause-all-perception').click();
+    if (platform === 'darwin') {
+      await waitFor(() => fixture.trayDestroyCalls === 1);
+      assert.equal(fixture.trayInstances[0].destroyed, true, 'macOS Tray must be destroyed when all perception capabilities are turned off');
+    } else {
+      await waitFor(() => !/时间轴记忆录制中/.test(fixture.trayTooltips.at(-1) ?? ''));
+      assert.equal(fixture.trayInstances[0].destroyed, false, 'win32 Tray stays alive across pause-all');
+    }
     const afterPause = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET);
     assert.equal(afterPause.effective.timelineMemoryEnabled, false);
     assert.equal(afterPause.effective.voiceListeningEnabled, false);
     assert.equal(afterPause.effective.cuaEnabled, false);
+    assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'), null);
     assert.equal(
       fixture.sentEvents.some(
         (evt) => evt.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND && evt.payload === 'pause-all-perception',
@@ -1723,18 +1844,29 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
       true,
     );
     assert.equal(fixture.windowEvents.includes('show'), false, 'tray pause-all should not steal focus by showing hidden window');
-    if (platform === 'darwin') {
-      assert.equal(fixture.trayTitles.at(-1), '');
-    }
 
-    // Triggering open-settings from tray shows/focuses main window and dispatches open-settings
-    fixture.windowEvents.length = 0;
-    findMenuItemById(fixture.latestTrayMenu, 'open-settings').click();
-    assert.deepEqual(fixture.windowEvents, [
-      'show',
-      'focus',
-      `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:open-settings`,
-    ]);
+    if (platform === 'darwin') {
+      // Enabling voiceListeningEnabled even while live capture is inactive MUST recreate macOS Tray and View perception group
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+        experimentalDesktopCapabilitiesEnabled: true,
+        voiceListeningEnabled: true,
+      });
+      assert.equal(fixture.trayInstances.length, 2, 'macOS Tray must be recreated when voice capability is enabled');
+      assert.equal(fixture.trayTitles.at(-1), '', 'inactive voice capture must not show live recording badge');
+      assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening').label, '开始实时语音监听');
+      await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+      assert.equal(fixture.trayInstances[1].destroyed, true);
+      assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'), null);
+    } else {
+      // Triggering open-settings from tray shows/focuses main window and dispatches open-settings
+      fixture.windowEvents.length = 0;
+      findMenuItemById(fixture.latestTrayMenu, 'open-settings').click();
+      assert.deepEqual(fixture.windowEvents, [
+        'show',
+        'focus',
+        `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:open-settings`,
+      ]);
+    }
   }
 });
 
@@ -1923,4 +2055,131 @@ test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 vis
     await waitFor(() => !subWin.isVisible());
     assert.equal(subWin.isVisible(), false);
   }
+});
+
+test('window close follows platform conventions: Win/Linux quit when idle without tray modal, hide only when active/perception with tray, never silent-hide on Linux (#333)', async (t) => {
+  // 1. Windows idle -> quits cleanly, never hides, zero Chinese tray modal
+  const winIdle = await electronShellFixture(t, { platform: 'win32', activeTasks: false });
+  await winIdle.start();
+  winIdle.window.close();
+  await waitFor(() => winIdle.quitCount === 1);
+  assert.equal(winIdle.hideCalls, 0);
+  assert.equal(winIdle.dialogCalls.length, 0);
+
+  // 2. Windows with active tasks -> hides to tray, never quits, zero Chinese tray modal
+  const winActive = await electronShellFixture(t, { platform: 'win32', activeTasks: true });
+  await winActive.start();
+  winActive.window.close();
+  await waitFor(() => winActive.hideCalls === 1);
+  assert.equal(winActive.quitCount, 0);
+  assert.equal(winActive.dialogCalls.length, 0);
+
+  // 3. Windows with enabled perception (no active tasks) -> hides to tray, never quits, zero modal
+  const winPerception = await electronShellFixture(t, { platform: 'win32', activeTasks: false });
+  await winPerception.start();
+  await winPerception.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    timelineMemoryEnabled: true,
+  });
+  winPerception.window.close();
+  await flushMicrotasks();
+  assert.equal(winPerception.hideCalls, 1);
+  assert.equal(winPerception.quitCount, 0);
+  assert.equal(winPerception.dialogCalls.length, 0);
+
+  // 4. Linux idle -> quits cleanly, never creates tray, never hides
+  const linuxIdle = await electronShellFixture(t, { platform: 'linux', activeTasks: false });
+  await linuxIdle.start();
+  assert.equal(linuxIdle.trayInstances.length, 0);
+  linuxIdle.window.close();
+  await flushMicrotasks();
+  assert.equal(linuxIdle.quitCount, 1);
+  assert.equal(linuxIdle.hideCalls, 0);
+  assert.equal(linuxIdle.dialogCalls.length, 0);
+
+  // 5. Linux with active tasks & enabled perception -> STILL never silent-hides, delegates to quit path with active-task confirmation
+  const linuxActive = await electronShellFixture(t, { platform: 'linux', activeTasks: true, dialogResponse: 0 });
+  await linuxActive.start();
+  await linuxActive.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    experimentalDesktopCapabilitiesEnabled: true,
+    timelineMemoryEnabled: true,
+  });
+  linuxActive.window.close();
+  await flushMicrotasks();
+  assert.equal(linuxActive.trayInstances.length, 0);
+  assert.equal(linuxActive.hideCalls, 0, 'Linux without tray must never silently hide main window');
+  assert.equal(linuxActive.quitCount, 1);
+  await linuxActive.quit();
+  assert.equal(linuxActive.dialogCalls.length, 1, 'before-quit protects active tasks on Linux');
+  assert.equal(linuxActive.stopCalls, 0);
+
+  // 6. macOS idle -> hides window so Dock activation can restore it
+  const macIdle = await electronShellFixture(t, { platform: 'darwin', activeTasks: false });
+  await macIdle.start();
+  macIdle.window.close();
+  await flushMicrotasks();
+  assert.equal(macIdle.hideCalls, 1);
+  assert.equal(macIdle.quitCount, 0);
+});
+
+test('cold start reads desktop-prefs.json exactly once across main, menu shell, and engine session, and skips read-after-write on capability updates (#333)', async (t) => {
+  const { loadDesktopPrefs, saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
+  let loadCalls = 0;
+  let saveCalls = 0;
+  const capturedOverlays = [];
+
+  const fixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    osLocale: 'zh-CN',
+    loadDesktopPrefsFn: async (filePath) => {
+      loadCalls += 1;
+      return loadDesktopPrefs(filePath);
+    },
+    saveDesktopPrefsFn: async (filePath, patch) => {
+      saveCalls += 1;
+      return saveDesktopPrefs(filePath, patch);
+    },
+    createHostSupervisor: (opts) => {
+      capturedOverlays.push(opts.overlayFile);
+      return {
+        isRunning: true,
+        async start() {
+          return { url: 'http://127.0.0.1:43250/auth?t=ok', baseUrl: 'http://127.0.0.1:43250', port: 43250 };
+        },
+        async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+        async stop() { this.isRunning = false; },
+      };
+    },
+  });
+
+  // Seed prefs BEFORE cold start (bypassing spy)
+  await saveDesktopPrefs(fixture.dirs.desktopPrefsFile, {
+    locale: 'en',
+    experimentalDesktopCapabilitiesEnabled: true,
+    timelineMemoryEnabled: true,
+  });
+
+  await fixture.start();
+  assert.equal(loadCalls, 1, 'cold start must read desktop-prefs.json exactly once');
+  assert.deepEqual(fixture.latestMenu.map((col) => col.label), ['Phytory', 'File', 'Edit', 'View', 'Window', 'Help']);
+  assert.ok(findMenuItemById(fixture.latestMenu, 'toggle-voice-listening'));
+  assert.equal(fixture.trayInstances.length, 1);
+
+  const overlay = JSON.parse(await readFile(capturedOverlays[0], 'utf8'));
+  const td = overlay.find((entry) => Array.isArray(entry.insert)).insert.find((entry) => entry.id === 'thoughtdag');
+  assert.equal(td.config.timelineMemory.enabled, true);
+
+  // Saving capability patch must NOT immediately re-read desktop-prefs.json
+  const loadsBeforeSave = loadCalls;
+  const updated = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    cuaEnabled: true,
+  });
+  assert.equal(saveCalls, 1);
+  assert.equal(loadCalls, loadsBeforeSave, 'capability save must update in-memory state without immediate disk re-read');
+  assert.equal(updated.effective.timelineMemoryEnabled, true);
+  assert.equal(updated.effective.cuaEnabled, true);
+
+  // Engine restart (not cold start) reads fresh prefs from disk
+  await fixture.engine.restart();
+  assert.equal(loadCalls, loadsBeforeSave + 1, 'engine.restart() must reload desktop-prefs.json from disk');
 });

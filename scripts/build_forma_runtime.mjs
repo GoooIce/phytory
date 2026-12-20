@@ -498,6 +498,7 @@ export function readAndVerifyFormaRuntime({
     runtimeDir,
     allowDevFallback: false,
     verifyChecksums,
+    strict: true,
   });
   return {
     ...resolved,

@@ -29,10 +29,11 @@ import {
 import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
+  sanitizeRecoveryDetail,
 } from './desktop-engine-session.mjs';
 import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
 import { createFloatingSubtitleController } from './floating-subtitle-controller.mjs';
-import { DESKTOP_RELEASES_URL } from './menu.mjs';
+import { DESKTOP_RELEASES_URL, hasEnabledDesktopPerception } from './menu.mjs';
 import {
   classifyDesktopSurface,
   createDesktopMenuShellController,
@@ -99,7 +100,7 @@ export function isAllowedAppOriginSender(event, mainWindow) {
  *   1. Request comes from `mainWindow.webContents` main frame (`isMainFrame !== false`)
  *   2. Canonical origin of both mainFrame and requestingUrl/securityOrigin === `phytory-app://app`
  *   3. Permission === `'media'` and `details.mediaTypes` is non-empty and strictly `['audio']` only (video always denied)
- *   4. Live Voice Listening is explicitly enabled and `safeMode` is inactive
+ *   4. Live Voice Listening is explicitly enabled
  */
 export function isAllowedDesktopMediaPermissionRequest({
   webContents,
@@ -107,9 +108,8 @@ export function isAllowedDesktopMediaPermissionRequest({
   details = {},
   mainWindow,
   voiceListeningEnabled = false,
-  safeMode = false,
 } = {}) {
-  if (safeMode || voiceListeningEnabled !== true) return false;
+  if (voiceListeningEnabled !== true) return false;
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (!webContents || webContents !== mainWindow.webContents) return false;
   if (details?.isMainFrame === false) return false;
@@ -152,6 +152,8 @@ export function startDesktopApp({
   createHostSupervisor,
   hostSupervisorFactory,
   createCredentialVault,
+  loadDesktopPrefsFn = loadDesktopPrefs,
+  saveDesktopPrefsFn = saveDesktopPrefs,
   findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
@@ -189,9 +191,9 @@ export function startDesktopApp({
   }
 
   let mainWindow = null;
-  let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
+  let closeDecisionInFlight = false;
   let currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
   let capabilitiesSaveChain = Promise.resolve();
 
@@ -211,15 +213,14 @@ export function startDesktopApp({
     ...(hostSupervisorFactory ? { hostSupervisorFactory } : {}),
     ...(createHostSupervisor ? { createHostSupervisor } : {}),
     ...(createCredentialVault ? { createCredentialVault } : {}),
+    loadDesktopPrefsFn,
     fetchFn,
   });
 
   const { dirs } = engine;
 
   function buildCapabilitiesSnapshot() {
-    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
-      safeMode: engine.safeMode,
-    });
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
     const booted = engine.getBootedCapabilities();
     const restartRequired =
       effective.cuaEnabled !== booted.cuaEnabled
@@ -227,7 +228,6 @@ export function startDesktopApp({
     return Object.freeze({
       prefs: currentCapabilitiesPrefs,
       effective,
-      safeMode: Boolean(engine.safeMode),
       blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
       restartRequired,
     });
@@ -248,8 +248,7 @@ export function startDesktopApp({
 
   function syncMenuCapabilitiesWithLiveVoice(snapshot = buildCapabilitiesSnapshot()) {
     const activeVoice = Boolean(
-      !snapshot.safeMode
-      && snapshot.effective?.voiceListeningEnabled
+      snapshot.effective?.voiceListeningEnabled
       && liveVoiceListeningActive,
     );
     menuShell?.syncCapabilitiesState({
@@ -314,8 +313,8 @@ export function startDesktopApp({
     platform,
     onMainEvent: broadcastSubtitleBarEvent,
     onStartScreenInk: (opts) => {
-      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
-      return engine.safeMode || !effective.experimentalDesktopCapabilitiesEnabled
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
+      return !effective.experimentalDesktopCapabilitiesEnabled
         ? false
         : screenInkOverlay.startCapture(opts);
     },
@@ -323,21 +322,24 @@ export function startDesktopApp({
   });
 
   engine.onScreenInkCommand((command) => {
-    if (engine.safeMode && command?.action !== 'clear') return;
-    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+    const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
     if (!effective.experimentalDesktopCapabilitiesEnabled && command?.action !== 'clear') return;
     void screenInkOverlay.dispatch(command).catch(() => {});
   });
 
-  async function refreshCapabilitiesPrefsFromDisk() {
-    const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+  function applyLoadedCapabilitiesPrefs(loaded) {
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
     screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
-      safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+      disabled: !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
     });
     floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
+  }
+
+  async function refreshCapabilitiesPrefsFromDisk() {
+    const loaded = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+    return applyLoadedCapabilitiesPrefs(loaded);
   }
 
   async function syncScreenInkHostConfig(snapshot) {
@@ -378,18 +380,22 @@ export function startDesktopApp({
     const sanitized = sanitizeDesktopCapabilitiesPatch(rawPatch);
     const task = capabilitiesSaveChain.then(async () => {
       if (Object.keys(sanitized).length > 0) {
-        await saveDesktopPrefs(dirs.desktopPrefsFile, sanitized);
-        const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
-        currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+        const saved = await saveDesktopPrefsFn(dirs.desktopPrefsFile, sanitized);
+        if (saved) {
+          currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs({
+            ...currentCapabilitiesPrefs,
+            ...sanitized,
+          });
+        }
       }
       const snapshot = buildCapabilitiesSnapshot();
       screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
-        safeMode: snapshot.safeMode || !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+        disabled: !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
       });
       if (!snapshot.effective.experimentalDesktopCapabilitiesEnabled) {
         screenInkOverlay.clear({ reason: 'experimental-disabled' });
       }
-      if (!snapshot.effective.voiceListeningEnabled || snapshot.safeMode) {
+      if (!snapshot.effective.voiceListeningEnabled) {
         liveVoiceListeningActive = false;
       }
       floatingSubtitle.syncCapabilities(snapshot);
@@ -481,7 +487,6 @@ export function startDesktopApp({
     nativeImage,
     shell,
     Tray,
-    argv,
     platform,
     packaged,
     appVersion,
@@ -491,9 +496,6 @@ export function startDesktopApp({
     getMainWindow: () => mainWindow,
     loadMainWindowUrl,
     resolveDesktopIconPath,
-    onSkipQuitConfirmation: () => {
-      skipQuitConfirmation = true;
-    },
     getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
     onPauseAllPerception: () => pauseAllPerceptionAndControl('pause-all-perception'),
   });
@@ -588,10 +590,7 @@ export function startDesktopApp({
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, async (event, payload) => {
       assertTrustedAppSender(event);
       const isAlwaysAllowedAction = payload?.action === 'clear' || payload?.action === 'sync-presentation';
-      if (engine.safeMode && !isAlwaysAllowedAction) {
-        return false;
-      }
-      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, { safeMode: engine.safeMode });
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
       if (!effective.experimentalDesktopCapabilitiesEnabled && !isAlwaysAllowedAction) {
         return false;
       }
@@ -652,26 +651,57 @@ export function startDesktopApp({
       return engine.getRecoveryStatus();
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, async (event, snapshotId) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT, async (event) => {
       assertTrustedSender(event);
-      const result = await engine.quarantineAndRestore({ snapshotId });
-      app.relaunch();
-      skipQuitConfirmation = true;
-      app.quit();
-      return { ok: true, ...result };
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+      }
+      try {
+        await engine.restart();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
+        }
+        return { ok: true };
+      } catch (error) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+        }
+        return {
+          ok: false,
+          error: sanitizeRecoveryDetail(error instanceof Error ? error.message : String(error)),
+          recovery: engine.getRecoveryStatus(),
+        };
+      }
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_BACKUP_DIR, async (event) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY, async (event) => {
       assertTrustedSender(event);
-      const backupsDir = await engine.ensureBackupsDir();
-      await shell.openPath(backupsDir);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+      }
+      try {
+        const result = await engine.sanitizeProfileAndRestart();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
+        }
+        return { ok: true, backupPath: result?.backupPath ?? null };
+      } catch (error) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+        }
+        return {
+          ok: false,
+          error: sanitizeRecoveryDetail(error instanceof Error ? error.message : String(error)),
+          recovery: engine.getRecoveryStatus(),
+        };
+      }
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR, async (event) => {
+      assertTrustedSender(event);
+      const logsDir = await engine.ensureLogsDir();
+      await shell.openPath(logsDir);
       return true;
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, async (event) => {
-      assertTrustedSender(event);
-      const res = await menuShell.restartInSafeMode();
-      return res.ok;
     });
 
     registerWorkspaceOpenIpcHandler({
@@ -736,16 +766,34 @@ export function startDesktopApp({
     win.on('close', (event) => {
       if (quitting) return;
       event.preventDefault();
-      win.hide();
-      if (platform === 'win32' && !trayNoticeShown) {
-        trayNoticeShown = true;
-        void dialog.showMessageBox(win, {
-          type: 'info',
-          title: DESKTOP_APP_DISPLAY_NAME_ZH,
-          message: '禾络（Phytory）已最小化到系统托盘',
-          detail: '关闭主窗口不会中断后台研究任务；右键托盘图标可重新打开或退出。',
-        });
+      if (platform === 'darwin') {
+        win.hide();
+        return;
       }
+      if (!menuShell.hasTray()) {
+        app.quit();
+        return;
+      }
+      if (hasEnabledDesktopPerception(resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs))) {
+        win.hide();
+        return;
+      }
+      if (closeDecisionInFlight) return;
+      closeDecisionInFlight = true;
+      void engine.inspectActiveTasks()
+        .catch(() => ({ activeTasks: false }))
+        .then((inspectRes) => {
+          closeDecisionInFlight = false;
+          if (quitting || win.isDestroyed()) return;
+          if (
+            inspectRes?.activeTasks
+            || hasEnabledDesktopPerception(resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs))
+          ) {
+            win.hide();
+          } else {
+            app.quit();
+          }
+        });
     });
 
     menuShell.attachWebContentsListeners(win);
@@ -766,11 +814,14 @@ export function startDesktopApp({
 
     const inspectRes = await engine.inspectActiveTasks();
     if (inspectRes.activeTasks) {
+      const isEn = menuShell.getLocale() === 'en';
       const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
         type: 'warning',
-        title: DESKTOP_APP_DISPLAY_NAME_ZH,
-        message: '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
-        buttons: ['取消退出', '仍要退出'],
+        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
+        message: isEn
+          ? 'Research turns or statistical tasks are still running. Quit anyway?'
+          : '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
+        buttons: isEn ? ['Cancel', 'Quit Anyway'] : ['取消退出', '仍要退出'],
         defaultId: 0,
         cancelId: 0,
       });
@@ -778,6 +829,7 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    menuShell.dispose?.();
     permissionGuide.dispose();
     floatingSubtitle.dispose();
     screenInkOverlay.dispose();
@@ -794,27 +846,23 @@ export function startDesktopApp({
   });
 
   void app.whenReady().then(async () => {
-    await refreshCapabilitiesPrefsFromDisk().catch(() => {});
+    const initialPrefs = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+    applyLoadedCapabilitiesPrefs(initialPrefs);
 
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
-        safeMode: engine.safeMode,
-      });
+      const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
       const allowed = isAllowedDesktopMediaPermissionRequest({
         webContents,
         permission,
         details,
         mainWindow,
         voiceListeningEnabled: effective.voiceListeningEnabled,
-        safeMode: engine.safeMode,
       });
       callback(allowed);
     });
     if (typeof session.defaultSession.setPermissionCheckHandler === 'function') {
       session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-        const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs, {
-          safeMode: engine.safeMode,
-        });
+        const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
         return isAllowedDesktopMediaPermissionRequest({
           webContents,
           permission,
@@ -825,7 +873,6 @@ export function startDesktopApp({
           },
           mainWindow,
           voiceListeningEnabled: effective.voiceListeningEnabled,
-          safeMode: engine.safeMode,
         });
       });
     }
@@ -874,7 +921,7 @@ export function startDesktopApp({
 
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
-    await menuShell.initializeShellControls();
+    await menuShell.initializeShellControls({ initialPrefs });
     menuShell.syncCapabilitiesState(buildCapabilitiesSnapshot());
 
     if (
@@ -894,7 +941,7 @@ export function startDesktopApp({
     await createMainWindow();
 
     try {
-      await engine.boot();
+      await engine.boot({ initialPrefs });
       if (mainWindow && !mainWindow.isDestroyed()) {
         await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
       }

@@ -21,6 +21,7 @@ import {
   exportCanvasHtml,
   exportCanvasSnapshotJson,
   exportCanvasWithSensitivePathGuard,
+  resolveCanvasBackupLabel,
 } from './canvas-backup-slice.ts';
 import {
   createDesktopReleaseController,
@@ -322,6 +323,39 @@ test('CanvasBackupSlice exports IDB JSON snapshot, XSS-escaped HTML, share summa
   const linkErr = await copyCanvasReadOnlyLink({ nodes, edges }, failingEnv);
   assert.equal(linkErr.ok, false);
   assert.equal(linkErr.toast.kind, 'error');
+
+  // English localization for backup label, share summary, and read-only link copy
+  assert.equal(resolveCanvasBackupLabel({ projectName: null, source: 'corpus' }, 'Untitled canvas', 'en'), 'Default canvas');
+  const enSummary = await copyCanvasShareSummary({
+    source: 'corpus',
+    projectId: null,
+    projectName: null,
+    nodes,
+    edges,
+  }, env, 'en');
+  assert.equal(enSummary.ok, true);
+  assert.doesNotMatch(enSummary.statusMessage, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(enSummary.text, /[\u4e00-\u9fff]/);
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'http://127.0.0.1:3082', pathname: '/' },
+  });
+  try {
+    const enLink = await copyCanvasReadOnlyLink({ nodes, edges }, env, 'en');
+    assert.equal(enLink.ok, true);
+    assert.doesNotMatch(enLink.statusMessage, /[\u4e00-\u9fff]/);
+    assert.doesNotMatch(enLink.toast.message, /[\u4e00-\u9fff]/);
+    const enLinkErr = await copyCanvasReadOnlyLink({ nodes, edges }, failingEnv, 'en');
+    assert.equal(enLinkErr.ok, false);
+    assert.doesNotMatch(enLinkErr.toast.message, /[\u4e00-\u9fff]/);
+  } finally {
+    if (prevLocation === undefined) {
+      delete (globalThis as { location?: unknown }).location;
+    } else {
+      Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
+    }
+  }
 });
 
 test('Slice 6 local canvas JSON/HTML export downloads directly without local-path danger confirmation (ADR-0043 #324)', async () => {

@@ -114,7 +114,7 @@ test('resolveManagedFormaRuntime verifies bundled runtime.json and SHA-256 check
   assert.equal(winResolved.executable, winBundle.exePath);
 });
 
-test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampered, escaping, forma-mcp, or symlinked runtime', async (t) => {
+test('resolveManagedFormaRuntime degrades gracefully by default in packaged mode without throwing or falling back to ambient binaries, while strict:true fails closed for build scripts', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-forma-pkg-fail-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -125,18 +125,27 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   if (process.platform !== 'win32') await chmod(decoyExe, 0o755);
   const ambientEnv = { PHYTORY_FORMA_BIN: decoyExe, PATH: decoyBinDir };
 
+  function assertDegradesAndStrictThrows(opts, pattern) {
+    const degraded = resolveManagedFormaRuntime({ ...opts, env: ambientEnv });
+    assert.equal(degraded.available, false);
+    assert.equal(degraded.mode, 'unavailable');
+    assert.equal(degraded.executable, null);
+    assert.equal(degraded.runtimeRoot, null);
+    assert.equal(degraded.licensePath, null);
+    assert.equal(degraded.manifest, null);
+    assert.equal(typeof degraded.hint, 'string');
+    assert.match(degraded.hint, pattern);
+
+    assert.throws(
+      () => resolveManagedFormaRuntime({ ...opts, strict: true, env: ambientEnv }),
+      pattern,
+    );
+  }
+
   // 1. Missing runtimeDir or missing runtime.json
-  assert.throws(
-    () => resolveManagedFormaRuntime({ allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
-    /runtimeDir/,
-  );
-  assert.throws(
-    () => resolveManagedFormaRuntime({
-      runtimeDir: join(root, 'absent-runtime'),
-      allowDevFallback: false,
-      verifyChecksums: true,
-      env: ambientEnv,
-    }),
+  assertDegradesAndStrictThrows({ allowDevFallback: false, verifyChecksums: true }, /runtimeDir/);
+  assertDegradesAndStrictThrows(
+    { runtimeDir: join(root, 'absent-runtime'), allowDevFallback: false, verifyChecksums: true },
     /runtime\.json missing|Bundled Forma/,
   );
 
@@ -144,32 +153,40 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const badJsonDir = join(root, 'bad-json');
   await createBundledFormaDir(badJsonDir, { writeManifest: false });
   await writeFile(join(badJsonDir, FORMA_RUNTIME_SUBDIR, 'runtime.json'), '{not-json');
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: badJsonDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: badJsonDir, allowDevFallback: false, verifyChecksums: true },
     /Invalid JSON/,
   );
 
   // 3. Unsupported schemaVersion or distributionBoundary
   const badSchemaDir = join(root, 'bad-schema');
   await createBundledFormaDir(badSchemaDir, { manifestOverrides: { schemaVersion: 2 } });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: badSchemaDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: badSchemaDir, allowDevFallback: false, verifyChecksums: true },
     /schemaVersion/,
   );
 
   const badBoundaryDir = join(root, 'bad-boundary');
   await createBundledFormaDir(badBoundaryDir, { manifestOverrides: { distributionBoundary: 'linked-library' } });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: badBoundaryDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: badBoundaryDir, allowDevFallback: false, verifyChecksums: true },
     /distributionBoundary/,
   );
 
-  // 4. Tampered executable bytes
+  // 4. Tampered executable bytes: default verifyChecksums=false skips cold-start sync SHA-256; verifyChecksums=true degrades (or throws with strict)
   const tamperedExeDir = join(root, 'tampered-exe');
   const tamperedExeBundle = await createBundledFormaDir(tamperedExeDir);
   await writeFile(tamperedExeBundle.exePath, '#!/bin/sh\necho tampered\n');
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: tamperedExeDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  const skippedChecksum = resolveManagedFormaRuntime({
+    runtimeDir: tamperedExeDir,
+    allowDevFallback: false,
+    env: ambientEnv,
+  });
+  assert.equal(skippedChecksum.available, true, 'cold-start packaged resolve must skip synchronous SHA-256 by default');
+  assert.equal(skippedChecksum.mode, 'bundled');
+  assert.equal(skippedChecksum.executable, tamperedExeBundle.exePath);
+  assertDegradesAndStrictThrows(
+    { runtimeDir: tamperedExeDir, allowDevFallback: false, verifyChecksums: true },
     /integrity mismatch.*forma/,
   );
 
@@ -177,8 +194,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const tamperedLicDir = join(root, 'tampered-lic');
   const tamperedLicBundle = await createBundledFormaDir(tamperedLicDir);
   await writeFile(tamperedLicBundle.licensePath, 'tampered notice text\n');
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: tamperedLicDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: tamperedLicDir, allowDevFallback: false, verifyChecksums: true },
     /integrity mismatch.*LICENSE/,
   );
 
@@ -187,8 +204,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   await createBundledFormaDir(noLicEntryDir, {
     manifestOverrides: { files: { forma: sha256('#!/bin/sh\necho forma 0.4.6\n') } },
   });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: noLicEntryDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: noLicEntryDir, allowDevFallback: false, verifyChecksums: true },
     /LICENSE/,
   );
 
@@ -205,8 +222,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
       },
     },
   });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: escapeExeDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: escapeExeDir, allowDevFallback: false, verifyChecksums: true },
     /invalid|escapes/,
   );
 
@@ -220,8 +237,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
       },
     },
   });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: escapeFilesDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: escapeFilesDir, allowDevFallback: false, verifyChecksums: true },
     /invalid|escapes/,
   );
 
@@ -229,8 +246,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const strayMcpDir = join(root, 'stray-mcp');
   const strayMcpBundle = await createBundledFormaDir(strayMcpDir);
   await writeFile(join(strayMcpBundle.formaDir, 'forma-mcp'), 'forbidden');
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: strayMcpDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: strayMcpDir, allowDevFallback: false, verifyChecksums: true },
     /forma-mcp/,
   );
 
@@ -238,8 +255,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   await createBundledFormaDir(declaredMcpDir, {
     executableName: 'forma-mcp',
   });
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: declaredMcpDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: declaredMcpDir, allowDevFallback: false, verifyChecksums: true },
     /forma-mcp/,
   );
 
@@ -247,8 +264,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const symlinkInsideDir = join(root, 'symlink-inside');
   const symlinkInsideBundle = await createBundledFormaDir(symlinkInsideDir);
   await symlink(outsideFile, join(symlinkInsideBundle.formaDir, 'sneaky-link'));
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: symlinkInsideDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: symlinkInsideDir, allowDevFallback: false, verifyChecksums: true },
     /symbolic link|symlink/i,
   );
 
@@ -256,8 +273,8 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const symlinkExeBundle = await createBundledFormaDir(symlinkExeDir);
   await rm(symlinkExeBundle.exePath);
   await symlink(outsideFile, symlinkExeBundle.exePath);
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: symlinkExeDir, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: symlinkExeDir, allowDevFallback: false, verifyChecksums: true },
     /symbolic link|symlink/i,
   );
 
@@ -266,10 +283,23 @@ test('resolveManagedFormaRuntime fails closed in packaged mode on missing, tampe
   const symlinkRootRuntime = join(root, 'symlink-root-runtime');
   await mkdir(symlinkRootRuntime, { recursive: true });
   await symlink(realBundle.formaDir, join(symlinkRootRuntime, FORMA_RUNTIME_SUBDIR));
-  assert.throws(
-    () => resolveManagedFormaRuntime({ runtimeDir: symlinkRootRuntime, allowDevFallback: false, verifyChecksums: true, env: ambientEnv }),
+  assertDegradesAndStrictThrows(
+    { runtimeDir: symlinkRootRuntime, allowDevFallback: false, verifyChecksums: true },
     /symbolic link|symlink/i,
   );
+
+  // 10. Corrupt dev-bundled manifest also degrades cleanly without throwing when strict is false
+  const corruptDevRepo = join(root, 'corrupt-dev-repo');
+  await createBundledFormaDir(join(corruptDevRepo, '.build', 'runtime'), { writeManifest: false });
+  await writeFile(join(corruptDevRepo, '.build', 'runtime', FORMA_RUNTIME_SUBDIR, 'runtime.json'), '{broken');
+  const devDegraded = resolveManagedFormaRuntime({
+    repoRoot: corruptDevRepo,
+    allowDevFallback: true,
+    env: {},
+  });
+  assert.equal(devDegraded.available, false);
+  assert.equal(devDegraded.mode, 'unavailable');
+  assert.match(devDegraded.hint, /Invalid JSON/);
 });
 
 test('resolveManagedFormaRuntime follows 4-tier dev fallback and returns unavailable without throwing when absent', async (t) => {

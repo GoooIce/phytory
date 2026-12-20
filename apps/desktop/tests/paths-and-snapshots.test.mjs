@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,11 +7,8 @@ import test from 'node:test';
 import { resolveDesktopPaths } from '../src/paths.mjs';
 import {
   inspectDataCompatibility,
-  listSnapshots,
-  maybeCreatePreMigrationSnapshot,
-  quarantineAndRestore,
   SchemaDowngradeBlockedError,
-} from '../src/snapshots.mjs';
+} from '../src/schema-compatibility.mjs';
 
 test('resolveDesktopPaths isolates from .dsh and .genieyumi across macOS and Windows', () => {
   const home = '/Users/example';
@@ -83,51 +80,28 @@ test('resolveDesktopPaths supports PHYTORY_DATA_DIR and bootstrap.json redirecti
   }
 });
 
-test('snapshots capture version upgrades, keep at most 3, block schema downgrades, and quarantine/restore', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-snap-'));
+test('inspectDataCompatibility enforces forward-only schemaVersion guard for JSON and SQLite without mutating disk', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-schema-guard-'));
   try {
     const dirs = resolveDesktopPaths({ platform: 'linux', env: { PHYTORY_DATA_DIR: root }, home: root });
     await mkdir(dirs.dataDir, { recursive: true });
     await mkdir(dirs.dshHomeDir, { recursive: true });
 
-    // Initial seeded v0.1.0 state
-    await writeFile(join(dirs.dataDir, 'app-version.json'), JSON.stringify({ schemaVersion: 1, version: '0.1.0' }));
+    // Current schemaVersion passes cleanly
     await writeFile(join(dirs.dataDir, 'canvases.json'), JSON.stringify({ schemaVersion: 1, title: 'v010' }));
     await writeFile(join(dirs.dshHomeDir, 'settings.json'), JSON.stringify({ theme: 'light' }));
+    const ok = await inspectDataCompatibility({ dirs });
+    assert.equal(ok.ok, true);
 
-    let tick = 1_000;
-    const now = () => new Date(1_700_000_000_000 + tick++ * 1000);
-
-    // Same version does not snapshot
-    const noop = await maybeCreatePreMigrationSnapshot({ dirs, appVersion: '0.1.0', now });
-    assert.equal(noop.created, false);
-
-    // 4 consecutive upgrades -> retains only 3 latest snapshots
-    for (const ver of ['0.2.0', '0.3.0', '0.4.0', '0.5.0']) {
-      await writeFile(join(dirs.dataDir, 'canvases.json'), JSON.stringify({ schemaVersion: 1, title: `before-${ver}` }));
-      const snap = await maybeCreatePreMigrationSnapshot({ dirs, appVersion: ver, now });
-      assert.equal(snap.created, true);
-    }
-    const retained = await listSnapshots(dirs);
-    assert.equal(retained.length, 3);
-    assert.equal(retained[0].toVersion, '0.5.0');
-
-    // Corrupt / higher schemaVersion on disk -> inspectDataCompatibility blocks without mutating disk
+    // Higher JSON schemaVersion blocks downgrade without mutating disk
     await writeFile(join(dirs.dataDir, 'canvases.json'), JSON.stringify({ schemaVersion: 99, title: 'future' }));
     await assert.rejects(
       () => inspectDataCompatibility({ dirs }),
       (err) => err instanceof SchemaDowngradeBlockedError && err.foundVersion === 99,
     );
 
-    // Quarantine current corrupt dirs and restore newest snapshot
-    const restored = await quarantineAndRestore({ dirs, now });
-    assert.equal(restored.restoredSnapshotId, retained[0].id);
-    const restoredCanvas = JSON.parse(await readFile(join(dirs.dataDir, 'canvases.json'), 'utf8'));
-    assert.equal(restoredCanvas.title, 'before-0.5.0');
-    const quarantinedCanvas = JSON.parse(await readFile(join(restored.quarantinePath, 'data', 'canvases.json'), 'utf8'));
-    assert.equal(quarantinedCanvas.schemaVersion, 99);
-
-    // SQLite higher PRAGMA user_version must also block downgrade
+    // Restore valid JSON and verify SQLite higher PRAGMA user_version also blocks downgrade
+    await writeFile(join(dirs.dataDir, 'canvases.json'), JSON.stringify({ schemaVersion: 1, title: 'v010' }));
     const futureDbPath = join(dirs.dataDir, 'future-ledger.sqlite');
     const db = new DatabaseSync(futureDbPath);
     db.exec('PRAGMA user_version = 42');

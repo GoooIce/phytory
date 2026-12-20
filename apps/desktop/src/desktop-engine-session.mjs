@@ -4,22 +4,22 @@
  * Owns the full desktop backend engine lifecycle independent of Electron GUI primitives:
  *   1. Isolated ADR-0039 directory preparation
  *   2. Forward-only schemaVersion downgrade guard (`inspectDataCompatibility`)
- *   3. Pre-migration atomic snapshot (`maybeCreatePreMigrationSnapshot`)
- *   4. Fail-closed OS CredentialVault initialization
- *   5. Managed Python & Forma CLI runtime resolution
- *   6. `@deepseek-ai/dsh` runtime discovery
- *   7. Dynamic desktop runtime overlay configuration
- *   8. Host supervisor startup and loopback session authentication
+ *   3. Fail-closed OS CredentialVault initialization
+ *   4. Managed Python & Forma CLI runtime resolution
+ *   5. `@deepseek-ai/dsh` runtime discovery
+ *   6. Dynamic desktop runtime overlay configuration
+ *   7. Host supervisor startup and loopback session authentication
  *
  * Also manages clean teardown (`hostSupervisor.stop`), engine restart,
- * secret-redacted recovery context capture, active-task inspection, dynamic workspace root lookup,
+ * `@deepseek-ai/dsh-app-boot` `sanitizeProfile` recovery, secret-redacted recovery
+ * context capture, active-task inspection, dynamic workspace root lookup,
  * and `createDesktopProtocolHandler` wiring.
  */
 import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_APP_DISPLAY_NAME_ZH,
@@ -30,6 +30,7 @@ import {
   resolveEffectiveDesktopCapabilities,
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { DESKTOP_PROFILE_BUNDLES } from '../../../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { loadDesktopPrefs } from './desktop-prefs.mjs';
@@ -45,10 +46,8 @@ import { resolveManagedPythonRuntime } from './python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from './runtime-overlay.mjs';
 import {
   inspectDataCompatibility,
-  maybeCreatePreMigrationSnapshot,
-  quarantineAndRestore,
   SchemaDowngradeBlockedError,
-} from './snapshots.mjs';
+} from './schema-compatibility.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_APP_ROOT = resolve(__dirname, '..');
@@ -68,7 +67,7 @@ export const DEFAULT_RECOVERY_STATUS = Object.freeze({
   inRecovery: false,
   title: '禾络（Phytory）恢复模式',
   detail: '当前未触发启动故障恢复。',
-  summary: '可继续进入工作台或打开备份目录。',
+  summary: '可继续进入工作台或打开日志目录。',
 });
 
 const SECRET_QUERY_PARAM_RE = /([?&](?:t|token|auth|api[_-]?key|secret|access_token|password)=)([^&\s"'`<>]+)/gi;
@@ -111,19 +110,26 @@ export function buildRecoveryContext(error, { step = null } = {}) {
     detail: isDowngrade
       ? `发现高于当前支持版本的 schemaVersion（v${error.foundVersion} > v${error.expectedVersion}），为防止数据损坏已以只读安全页拦截。`
       : sanitizeRecoveryDetail(error instanceof Error ? error.message : String(error)),
-    summary: '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
+    summary: '可选择「重新尝试启动」、「重置配置补丁并重启」或「打开日志目录」。',
   });
 }
 
+async function loadDshSanitizeProfile(dshNodeModulesDir) {
+  const appBootEntry = join(dshNodeModulesDir, '@deepseek-ai', 'dsh-app-boot', 'lib', 'index.js');
+  const mod = await import(pathToFileURL(appBootEntry).href);
+  if (typeof mod?.sanitizeProfile !== 'function') {
+    throw new Error('sanitizeProfile is not exported by @deepseek-ai/dsh-app-boot');
+  }
+  return mod.sanitizeProfile;
+}
+
 export function resolveDesktopBootstrapOptions({
-  argv = process.argv,
   env = process.env,
   resourcesPath = process.resourcesPath,
   isPackaged = false,
   appPath,
   dirs = null,
 } = {}) {
-  const safeModeFlag = argv.includes('--safe-mode') || env?.PHYTORY_SAFE_MODE === '1';
   const startupEnvSnapshot = { ...env };
   const workbenchDevOrigin = !isPackaged
     ? normalizeLoopbackDevOrigin(
@@ -138,7 +144,6 @@ export function resolveDesktopBootstrapOptions({
     appPath,
   });
   return {
-    safeModeFlag,
     startupEnvSnapshot,
     workbenchDevOrigin,
     devHmrEnabled,
@@ -155,7 +160,6 @@ export function createDesktopEngineSession({
   appPath,
   appVersion = '0.0.0',
   dirs: providedDirs = null,
-  safeMode: explicitSafeMode,
   devHmr: explicitDevHmr,
   workbenchDevOrigin: explicitWorkbenchDevOrigin,
 
@@ -185,8 +189,7 @@ export function createDesktopEngineSession({
   loadDesktopPrefsFn = loadDesktopPrefs,
   authenticateHostSessionFn = authenticateHostSession,
   inspectDataCompatibilityFn = inspectDataCompatibility,
-  maybeCreatePreMigrationSnapshotFn = maybeCreatePreMigrationSnapshot,
-  quarantineAndRestoreFn = quarantineAndRestore,
+  sanitizeProfileFn = null,
   fetchFn = globalThis.fetch,
 
   onStateChanged = null,
@@ -240,17 +243,36 @@ export function createDesktopEngineSession({
   const screenInkCommandListeners = new Set();
 
   let state = DESKTOP_ENGINE_STATES.IDLE;
-  let currentSafeMode = typeof explicitSafeMode === 'boolean' ? explicitSafeMode : bootstrap.safeModeFlag;
   let hostSupervisor = null;
   let hostSession = null;
   let credentialVault = null;
   let pythonRuntime = null;
   let formaRuntime = null;
-  let bootedCapabilities = resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS, { safeMode: currentSafeMode });
+  let bootedCapabilities = resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
   let recoveryContext = null;
   const resolvedVerifyFormaChecksums =
-    typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : packaged;
+    typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : false;
   let activeStopPromise = null;
+  let lifecycleQueue = Promise.resolve();
+
+  function runLifecycleSerialized(fn) {
+    const task = lifecycleQueue.then(fn, fn);
+    lifecycleQueue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  function resolveDshNodeModulesDir() {
+    const dshNodeModulesDir = explicitDshNodeModulesDir || locateDshNodeModulesFn({
+      resourcesPath: packaged ? resourcesPath : undefined,
+      homeDir,
+      isPackaged: packaged,
+      env,
+    });
+    if (!dshNodeModulesDir) {
+      throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
+    }
+    return dshNodeModulesDir;
+  }
 
   function setState(nextState, extra = {}) {
     const previousState = state;
@@ -258,7 +280,6 @@ export function createDesktopEngineSession({
     const event = {
       state: nextState,
       previousState,
-      safeMode: currentSafeMode,
       recovery: recoveryContext,
       ...extra,
     };
@@ -280,8 +301,7 @@ export function createDesktopEngineSession({
     }
   }
 
-  async function runBootPipeline({ safeMode = currentSafeMode } = {}) {
-    currentSafeMode = Boolean(safeMode);
+  async function runBootPipeline({ initialPrefs = null } = {}) {
     recoveryContext = null;
     let currentStep = 'dirs';
     let startedSupervisor = null;
@@ -303,11 +323,7 @@ export function createDesktopEngineSession({
       currentStep = 'compatibility';
       await inspectDataCompatibilityFn({ dirs });
 
-      // 3. Atomic pre-migration snapshot on version change (retains latest 3)
-      currentStep = 'snapshot';
-      await maybeCreatePreMigrationSnapshotFn({ dirs, appVersion });
-
-      // 4. OS-backed CredentialVault initialization (fail-closed)
+      // 3. OS-backed CredentialVault initialization (fail-closed)
       currentStep = 'credential-vault';
       credentialVault = null;
       const nextVault = createCredentialVault({
@@ -318,7 +334,7 @@ export function createDesktopEngineSession({
       await nextVault.initialize();
       credentialVault = nextVault;
 
-      // 5. Managed Python & Forma CLI runtime resolution
+      // 4. Managed Python & Forma CLI runtime resolution
       currentStep = 'python-runtime';
       pythonRuntime = resolvePythonRuntimeFn({
         runtimeDir: dirs.runtimeDir,
@@ -337,24 +353,16 @@ export function createDesktopEngineSession({
         env,
       });
 
-      // 6. @deepseek-ai/dsh runtime discovery
+      // 5. @deepseek-ai/dsh runtime discovery
       currentStep = 'dsh-runtime';
-      const dshNodeModulesDir = explicitDshNodeModulesDir || locateDshNodeModulesFn({
-        resourcesPath: packaged ? resourcesPath : undefined,
-        homeDir,
-        isPackaged: packaged,
-        env,
-      });
-      if (!dshNodeModulesDir) {
-        throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
-      }
+      const dshNodeModulesDir = resolveDshNodeModulesDir();
 
-      // 7. Dynamic runtime overlay configuration (load persisted prefs first so toggles survive restarts)
+      // 6. Dynamic runtime overlay configuration (load persisted prefs first so toggles survive restarts)
       currentStep = 'runtime-overlay';
-      const persistedPrefs = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
-      const effectiveCapabilities = resolveEffectiveDesktopCapabilities(persistedPrefs, {
-        safeMode: currentSafeMode,
-      });
+      const persistedPrefs = initialPrefs && typeof initialPrefs === 'object'
+        ? initialPrefs
+        : await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+      const effectiveCapabilities = resolveEffectiveDesktopCapabilities(persistedPrefs);
       bootedCapabilities = effectiveCapabilities;
 
       const stagedPluginPath = join(effectiveRepoRootBase, 'workbench', 'dsh', 'index.mjs');
@@ -376,7 +384,6 @@ export function createDesktopEngineSession({
         timelineMemoryDir: dirs.timelineMemoryDir,
         pythonRuntime,
         formaRuntime,
-        safeMode: currentSafeMode,
         devHmr: resolvedDevHmr,
         experimentalDesktopCapabilitiesEnabled: effectiveCapabilities.experimentalDesktopCapabilitiesEnabled,
         cuaEnabled: effectiveCapabilities.cuaEnabled,
@@ -441,17 +448,21 @@ export function createDesktopEngineSession({
     }
   }
 
-  async function boot({ safeMode = currentSafeMode } = {}) {
-    if (hostSupervisor) {
-      await teardownRunningProcesses();
-    }
-    return runBootPipeline({ safeMode });
+  async function boot({ initialPrefs = null } = {}) {
+    return runLifecycleSerialized(async () => {
+      if (hostSupervisor) {
+        await teardownRunningProcesses();
+      }
+      return runBootPipeline({ initialPrefs });
+    });
   }
 
-  async function restart({ safeMode = currentSafeMode } = {}) {
-    setState(DESKTOP_ENGINE_STATES.RESTARTING);
-    await teardownRunningProcesses();
-    return runBootPipeline({ safeMode });
+  async function restart() {
+    return runLifecycleSerialized(async () => {
+      setState(DESKTOP_ENGINE_STATES.RESTARTING);
+      await teardownRunningProcesses();
+      return runBootPipeline();
+    });
   }
 
   async function stop() {
@@ -545,7 +556,6 @@ export function createDesktopEngineSession({
       shellDir: overrideShellDir,
       webRootDir,
       getHostSession: () => hostSession,
-      isSafeMode: () => currentSafeMode,
       resolveWorkspaceRootById,
       workbenchDevOrigin,
       fetchFn: overrideFetchFn,
@@ -576,16 +586,30 @@ export function createDesktopEngineSession({
     return toSafeCredentialInfo(await vault.describe(ref));
   }
 
-  async function ensureBackupsDir() {
-    await mkdir(dirs.backupsDir, { recursive: true, mode: 0o700 });
-    return dirs.backupsDir;
+  async function ensureLogsDir() {
+    await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
+    return dirs.logsDir;
   }
 
-  async function runQuarantineAndRestore({ snapshotId = null } = {}) {
-    if (hostSupervisor?.isRunning || state === DESKTOP_ENGINE_STATES.READY) {
-      await stop();
-    }
-    return quarantineAndRestoreFn({ dirs, snapshotId });
+  async function sanitizeProfileAndRestart() {
+    return runLifecycleSerialized(async () => {
+      setState(DESKTOP_ENGINE_STATES.RESTARTING);
+      let backupPath;
+      try {
+        await teardownRunningProcesses();
+        const sanitizeImpl = typeof sanitizeProfileFn === 'function'
+          ? sanitizeProfileFn
+          : await loadDshSanitizeProfile(resolveDshNodeModulesDir());
+        const profileDir = join(dirs.dshHomeDir, 'desktop-profile');
+        backupPath = await sanitizeImpl(DESKTOP_APP_NAME, profileDir, DESKTOP_PROFILE_BUNDLES);
+      } catch (error) {
+        recoveryContext = buildRecoveryContext(error, { step: 'sanitize-profile' });
+        setState(DESKTOP_ENGINE_STATES.RECOVERY, { step: 'sanitize-profile' });
+        throw error;
+      }
+      const ready = await runBootPipeline();
+      return { backupPath: backupPath ?? null, ready };
+    });
   }
 
   function getAppInfo() {
@@ -596,7 +620,6 @@ export function createDesktopEngineSession({
       version: appVersion,
       hostContractVersion: DESKTOP_HOST_CONTRACT_VERSION,
       pythonMinor: DESKTOP_PYTHON_MINOR,
-      safeMode: currentSafeMode,
       dirs: {
         userCoreDir: dirs.userCoreDir,
         dataDir: dirs.dataDir,
@@ -651,9 +674,6 @@ export function createDesktopEngineSession({
 
   return {
     dirs,
-    get safeMode() {
-      return currentSafeMode;
-    },
     get workbenchDevOrigin() {
       return resolvedWorkbenchDevOrigin;
     },
@@ -681,8 +701,8 @@ export function createDesktopEngineSession({
     describeCredential,
     setCredential,
     unsetCredential,
-    ensureBackupsDir,
-    quarantineAndRestore: runQuarantineAndRestore,
+    ensureLogsDir,
+    sanitizeProfileAndRestart,
     onStateChanged: addStateListener,
     onScreenInkCommand: addScreenInkCommandListener,
     disposeListeners,

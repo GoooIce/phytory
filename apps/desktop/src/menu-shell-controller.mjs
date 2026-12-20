@@ -1,7 +1,7 @@
 /**
  * Desktop shell UI orchestration for native menus, Windows tray, restricted text
  * context menus, native About dialog, navigation surface classification, and
- * unified backend/Safe-Mode restart confirmation gates (ADR-0031).
+ * unified backend restart confirmation gate (ADR-0031 / ADR-0042).
  */
 import {
   DEFAULT_DESKTOP_MENU_STATE,
@@ -14,6 +14,7 @@ import {
   DESKTOP_SHELL_ORIGIN,
   isValidDesktopMenuCommandId,
   isValidDesktopMenuFallbackEditAction,
+  isValidDesktopMenuLocale,
   parseDesktopMenuState,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { ABOUT_DIALOG_BUTTONS, buildDesktopAboutDialogContent } from './about-dialog.mjs';
@@ -24,6 +25,7 @@ import {
   buildDesktopTrayMenuTemplate,
   DESKTOP_RELEASES_URL,
   formatDesktopTrayPresentation,
+  hasEnabledDesktopPerception,
 } from './menu.mjs';
 
 function parseCanonicalUrl(rawUrl) {
@@ -62,7 +64,6 @@ export function createDesktopMenuShellController({
   nativeImage,
   shell,
   Tray,
-  argv = process.argv,
   platform = process.platform,
   packaged = false,
   appVersion = '0.0.0',
@@ -72,7 +73,6 @@ export function createDesktopMenuShellController({
   getMainWindow,
   loadMainWindowUrl,
   resolveDesktopIconPath,
-  onSkipQuitConfirmation,
   getCapabilitiesSnapshot,
   onPauseAllPerception,
 }) {
@@ -85,7 +85,6 @@ export function createDesktopMenuShellController({
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,
     cuaEnabled: false,
-    safeMode: Boolean(engine?.safeMode),
   });
   let lastAppliedMenuSignature = null;
   let prefsSaveChain = Promise.resolve();
@@ -98,21 +97,17 @@ export function createDesktopMenuShellController({
 
   function normalizeCapabilitiesSnapshot(snapshot) {
     const src = snapshot?.effective && typeof snapshot.effective === 'object' ? snapshot.effective : (snapshot ?? {});
-    const safeMode = Boolean(snapshot?.safeMode ?? engine?.safeMode);
-    const voiceCapabilityEnabled = !safeMode && src.voiceListeningEnabled === true;
+    const voiceCapabilityEnabled = src.voiceListeningEnabled === true;
     const hasExplicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
       || typeof src.voiceListeningActive === 'boolean';
     const explicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
       ? snapshot.voiceListeningActive
       : src.voiceListeningActive;
     return Object.freeze({
-      voiceListeningEnabled: hasExplicitVoiceActive
-        ? (voiceCapabilityEnabled && explicitVoiceActive === true)
-        : voiceCapabilityEnabled,
+      voiceListeningEnabled: voiceCapabilityEnabled,
       ...(hasExplicitVoiceActive ? { voiceListeningActive: explicitVoiceActive === true } : {}),
-      timelineMemoryEnabled: !safeMode && src.timelineMemoryEnabled === true,
-      cuaEnabled: !safeMode && src.cuaEnabled === true,
-      safeMode,
+      timelineMemoryEnabled: src.timelineMemoryEnabled === true,
+      cuaEnabled: src.cuaEnabled === true,
     });
   }
 
@@ -166,7 +161,6 @@ export function createDesktopMenuShellController({
       pythonMinor: appInfo?.pythonMinor ?? DESKTOP_PYTHON_MINOR,
       pythonRuntime: engine.getPythonRuntimeInfo(),
       formaRuntime: engine.getFormaRuntimeInfo(),
-      safeMode: Boolean(appInfo?.safeMode ?? engine.safeMode),
       platform,
       arch: process.arch,
       electronVersion: process.versions?.electron ?? null,
@@ -176,6 +170,55 @@ export function createDesktopMenuShellController({
       clipboard?.writeText?.(about.diagnosticText);
     } else if (res?.response === ABOUT_DIALOG_BUTTONS.OPEN_RELEASES) {
       void shell.openExternal(about.releasesUrl);
+    }
+  }
+
+  function shouldShowTray() {
+    if (typeof Tray !== 'function') return false;
+    if (platform === 'win32') return true;
+    if (platform === 'darwin') return hasEnabledDesktopPerception(currentCapabilitiesState);
+    return false;
+  }
+
+  function ensureTray() {
+    if (tray) return tray;
+    if (!shouldShowTray()) return null;
+    const iconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
+    let trayIcon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+    if (platform === 'darwin' && trayIcon) {
+      if (typeof trayIcon.resize === 'function' && (typeof trayIcon.isEmpty !== 'function' || !trayIcon.isEmpty())) {
+        trayIcon = trayIcon.resize({ width: 16, height: 16 });
+      }
+      if (typeof trayIcon.setTemplateImage === 'function') {
+        trayIcon.setTemplateImage(true);
+      }
+    }
+    tray = new Tray(trayIcon);
+    if (platform === 'win32') {
+      tray.on('double-click', () => {
+        showAndFocusMainWindow();
+      });
+    }
+    return tray;
+  }
+
+  function destroyTray() {
+    if (!tray) return;
+    const activeTray = tray;
+    tray = null;
+    try {
+      activeTray.destroy?.();
+    } catch {
+      /* ignore teardown errors on already-destroyed tray */
+    }
+  }
+
+  function syncTrayPresence() {
+    if (shouldShowTray()) {
+      ensureTray();
+      rebuildTrayMenu();
+    } else {
+      destroyTray();
     }
   }
 
@@ -269,9 +312,6 @@ export function createDesktopMenuShellController({
       onOpenLogsDir: () => {
         void shell.openPath(dirs.logsDir);
       },
-      onOpenBackupsDir: () => {
-        void engine.ensureBackupsDir().then((backupsDir) => shell.openPath(backupsDir)).catch(() => {});
-      },
       onReload: () => {
         const mainWindow = getActiveMainWindow();
         if (mainWindow) {
@@ -281,9 +321,6 @@ export function createDesktopMenuShellController({
       onRestartEngine: () => {
         triggerRestartBackendEngine();
       },
-      onRestartSafeMode: () => {
-        void restartInSafeMode().catch(() => {});
-      },
       onCloseWindow: () => {
         closeActiveOrMainWindow();
       },
@@ -292,7 +329,7 @@ export function createDesktopMenuShellController({
       },
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
-    rebuildTrayMenu();
+    syncTrayPresence();
     return true;
   }
 
@@ -377,40 +414,6 @@ export function createDesktopMenuShellController({
     });
   }
 
-  async function restartInSafeMode() {
-    const mainWindow = getActiveMainWindow();
-    const currentUrl = mainWindow ? mainWindow.webContents.mainFrame?.url : null;
-    const onRecoveryShell = isRecoveryShellUrl(currentUrl);
-    if (!onRecoveryShell) {
-      const inspectRes = await engine.inspectActiveTasks();
-      const isEn = currentLocale === 'en';
-      const baseDetail = isEn
-        ? 'Safe Mode temporarily suspends custom extensions and patches, starting only the MIT base workbench for troubleshooting.'
-        : '安全模式将临时停用自定义扩展与补丁，仅以 MIT 基础工作台启动以便排查故障。';
-      const activeTaskDetail = isEn
-        ? '\n\nWarning: Research turns or statistical tasks are still running and will be interrupted by restarting.'
-        : '\n\n警告：当前仍有运行中的研究轮次或统计计算任务，立即重启将中断这些任务。';
-      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
-        type: 'warning',
-        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
-        message: isEn
-          ? 'Restart Phytory in Safe Mode?'
-          : '确定以安全模式重启禾络（Phytory）吗？',
-        detail: inspectRes.activeTasks ? `${baseDetail}${activeTaskDetail}` : baseDetail,
-        buttons: isEn ? ['Cancel', 'Restart in Safe Mode'] : ['取消', '以安全模式重启'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (response !== 1) return { ok: false, canceled: true };
-    }
-
-    await engine.stop();
-    app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
-    onSkipQuitConfirmation?.();
-    app.quit();
-    return { ok: true };
-  }
-
   function attachWebContentsListeners(win) {
     if (typeof win.webContents?.on !== 'function') return;
     // Electron 44 `did-start-navigation` passes `details: Event<WebContentsDidStartNavigationEventParams>`
@@ -451,9 +454,11 @@ export function createDesktopMenuShellController({
     });
   }
 
-  async function initializeShellControls() {
-    const loadedPrefs = await loadDesktopPrefs(dirs.desktopPrefsFile);
-    persistedLocale = loadedPrefs.locale;
+  async function initializeShellControls({ initialPrefs = null } = {}) {
+    const loadedPrefs = initialPrefs && typeof initialPrefs === 'object'
+      ? initialPrefs
+      : await loadDesktopPrefs(dirs.desktopPrefsFile);
+    persistedLocale = isValidDesktopMenuLocale(loadedPrefs.locale) ? loadedPrefs.locale : null;
     currentLocale = persistedLocale
       ?? resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
     currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
@@ -462,29 +467,11 @@ export function createDesktopMenuShellController({
     );
     currentSurface = 'shell';
 
-    if ((platform === 'win32' || platform === 'darwin') && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
-      let trayIcon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-      if (platform === 'darwin' && trayIcon) {
-        if (typeof trayIcon.resize === 'function' && (typeof trayIcon.isEmpty !== 'function' || !trayIcon.isEmpty())) {
-          trayIcon = trayIcon.resize({ width: 16, height: 16 });
-        }
-        if (typeof trayIcon.setTemplateImage === 'function') {
-          trayIcon.setTemplateImage(true);
-        }
-      }
-      tray = new Tray(trayIcon);
-      if (platform === 'win32') {
-        tray.on('double-click', () => {
-          showAndFocusMainWindow();
-        });
-      }
-    }
-
     rebuildApplicationMenu({ force: true });
   }
 
   return {
+    getLocale: () => currentLocale,
     initializeShellControls,
     attachWebContentsListeners,
     updateSurfaceFromUrl,
@@ -492,7 +479,8 @@ export function createDesktopMenuShellController({
     syncCapabilitiesState,
     runFallbackEditAction,
     restartBackendEngine,
-    restartInSafeMode,
     showAndFocusMainWindow,
+    hasTray: () => Boolean(tray),
+    dispose: destroyTray,
   };
 }

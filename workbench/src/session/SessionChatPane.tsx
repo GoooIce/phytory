@@ -56,7 +56,6 @@ import { sessionLabel } from '../lib/session-label.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
-  MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
   deterministicSessionUiViewId,
@@ -383,8 +382,6 @@ export function SessionChatPane({
   const focusReport = useSessionStageStore((state) => state.focusReport);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const removeCitedReport = useSessionStageStore((state) => state.removeCitedReport);
-  const dismissStageContextForTurn = useSessionStageStore((state) => state.dismissStageContextForTurn);
-  const restoreStageContextForTurn = useSessionStageStore((state) => state.restoreStageContextForTurn);
   const setStageContextEnabled = useSessionStageStore((state) => state.setStageContextEnabled);
   const consumeComposerPrefillDraft = useSessionStageStore((state) => state.consumeComposerPrefillDraft);
 
@@ -476,7 +473,7 @@ export function SessionChatPane({
     [workspaceId, slice, locale],
   );
   const isStageContextAttached = Boolean(
-    stageContextSnapshot && slice.stageContextEnabled && !slice.stageContextDismissedForTurn,
+    stageContextSnapshot && slice.stageContextEnabled,
   );
   const createTurnStageAnchorPolicy = useCallback(
     (turnIndex: number, isLiveStreamingTurn = false): MarkdownStageAnchorPolicy => ({
@@ -1351,7 +1348,7 @@ export function SessionChatPane({
 
       {/* Docked Composer */}
       <div className="wb-session-chat-foot" data-session-chat-composer-shell="">
-        {/* Default-mounted compact Stage Context chip (single-turn dismissible + expandable metadata preview) */}
+        {/* Default-mounted compact Stage Context chip (persistently toggleable + human-readable preview) */}
         {stageContextSnapshot ? (
           isStageContextAttached ? (
             <div
@@ -1397,11 +1394,11 @@ export function SessionChatPane({
                   type="button"
                   className="wb-session-stage-ctx-dismiss"
                   data-stage-context-dismiss=""
-                  aria-label={isEn ? 'Dismiss stage context for this turn' : '本轮关闭当前舞台态'}
-                  title={isEn ? 'Dismiss for this turn (restores after send)' : '本轮移除（发送后自动恢复）'}
+                  aria-label={isEn ? 'Disable automatic stage context' : '关闭自动附带当前舞台态'}
+                  title={isEn ? 'Disable automatic stage context (stays off until re-attached)' : '关闭自动附带当前舞台态（后续回合保持关闭，可随时重新附带）'}
                   onClick={() => {
                     sessionTurnRegistry.setStageContextPreviewOpen(sessionId, false);
-                    dismissStageContextForTurn(workspaceId);
+                    setStageContextEnabled(workspaceId, false);
                   }}
                 >
                   ×
@@ -1412,10 +1409,7 @@ export function SessionChatPane({
                   {stageContextSnapshot.activeViewLabel ? (
                     <div className="wb-session-stage-ctx-preview-row">
                       <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
-                      <span>
-                        {stageContextSnapshot.activeViewLabel}
-                        {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
-                      </span>
+                      <span>{stageContextSnapshot.activeViewLabel}</span>
                     </div>
                   ) : null}
                   {stageContextSnapshot.hasSemanticMissing ? (
@@ -1442,40 +1436,12 @@ export function SessionChatPane({
                       <span>{stageContextSnapshot.selectedVariableLabel}</span>
                     </div>
                   ) : null}
-                  {stageContextSnapshot.visibleCardIds.length > 0 ? (
-                    <div className="wb-session-stage-ctx-preview-row">
-                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Visible cards' : '活跃/可见卡片'}</span>
-                      <code>
-                        {stageContextSnapshot.payload.activeReportId
-                          ? `${stageContextSnapshot.payload.activeReportId} · `
-                          : ''}
-                        {stageContextSnapshot.visibleCardIds.join(', ')}
-                      </code>
-                    </div>
-                  ) : null}
-                  {stageContextSnapshot.payload.analysisIndexFingerprint ? (
-                    <div className="wb-session-stage-ctx-preview-row">
-                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Index fp' : '索引指纹'}</span>
-                      <code>{stageContextSnapshot.payload.analysisIndexFingerprint}</code>
-                    </div>
-                  ) : null}
                   <div className="wb-session-stage-ctx-preview-foot">
-                    <span className="wb-session-stage-ctx-budget">
+                    <span>
                       {isEn
-                        ? `Metadata only (no raw tables) · ${stageContextSnapshot.byteLength} / ${MAX_STAGE_CONTEXT_PREFIX_BYTES} B`
-                        : `仅透传轻量元数据（不含原始数据表）· ${stageContextSnapshot.byteLength} / ${MAX_STAGE_CONTEXT_PREFIX_BYTES} B`}
+                        ? 'Metadata only (no raw tables)'
+                        : '仅透传轻量元数据（不含原始数据表）'}
                     </span>
-                    <button
-                      type="button"
-                      className="wb-session-stage-ctx-disable"
-                      data-stage-context-disable=""
-                      onClick={() => {
-                        sessionTurnRegistry.setStageContextPreviewOpen(sessionId, false);
-                        setStageContextEnabled(workspaceId, false);
-                      }}
-                    >
-                      {isEn ? 'Pause for workspace' : '暂停本工作区自动附带'}
-                    </button>
                   </div>
                 </div>
               ) : null}
@@ -1484,22 +1450,18 @@ export function SessionChatPane({
             <div
               className="wb-session-stage-ctx-wrap is-dismissed"
               data-stage-context-chip=""
-              data-stage-context-state={slice.stageContextEnabled ? 'dismissed-turn' : 'disabled'}
+              data-stage-context-state="disabled"
             >
               <span className="wb-session-stage-ctx-muted">
-                {slice.stageContextEnabled
-                  ? (isEn
-                      ? 'Stage context dismissed for this turn'
-                      : '当前舞台态：本轮已移除（发送后自动恢复）')
-                  : (isEn
-                      ? 'Stage context paused for this workspace'
-                      : '当前舞台态：已关闭（不会随消息附带）')}
+                {isEn
+                  ? 'Stage context off (not attached to messages)'
+                  : '当前舞台态：已关闭（不会随消息附带）'}
               </span>
               <button
                 type="button"
                 className="wb-session-stage-ctx-restore"
                 data-stage-context-restore=""
-                onClick={() => restoreStageContextForTurn(workspaceId)}
+                onClick={() => setStageContextEnabled(workspaceId, true)}
               >
                 {isEn ? 'Re-attach' : '重新附带'}
               </button>

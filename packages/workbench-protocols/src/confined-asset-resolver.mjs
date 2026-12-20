@@ -3,14 +3,13 @@
  * (ADR-0008, ADR-0022, ADR-0024, ADR-0034).
  *
  * Single deep module owning the full Confined Asset Route policy pipeline behind
- * a narrow workspace lookup adapter seam (`lookupWorkspaceRoot`, `isSafeMode`):
+ * a narrow workspace lookup adapter seam (`lookupWorkspaceRoot`):
  *   1. Method fencing (`GET` / `HEAD` only; `405` with `allow: GET, HEAD` otherwise)
  *   2. Origin / Referer fencing (`null` opaque sandbox origin or exact same-origin; `403` otherwise)
  *   3. Raw pathname extraction & confined workspace route parsing (`workspace-artifact`, `workspace-media`, `workspace-scene`)
- *   4. Global safe-mode gating (`403`)
- *   5. Workspace root resolution (`403` when unavailable, `404` when workspaceId unknown)
- *   6. Confined disk read via Hardened Local-FS Kernel (`'reject-all'` symlink policy, byte caps, `headOnly`)
- *   7. Uniform Desktop/Web response headers and minimal JSON `{ error }` envelopes
+ *   4. Workspace root resolution (`403` when unavailable, `404` when workspaceId unknown)
+ *   5. Confined disk read via Hardened Local-FS Kernel (`'reject-all'` symlink policy, byte caps, `headOnly`)
+ *   6. Uniform Desktop/Web response headers and minimal JSON `{ error }` envelopes
  *      (empty body on `HEAD`, mandatory `cache-control: no-store` and `x-content-type-options: nosniff`).
  *
  * IMPORTANT: Node-only module (`confined-asset-fs.mjs`). Do NOT import
@@ -83,14 +82,12 @@ export function buildConfinedAssetErrorResponse({
 
 /**
  * Create a transport-neutral Confined Asset Route resolver consuming a
- * narrow host lookup adapter (`lookupWorkspaceRoot`, `isSafeMode`).
+ * narrow host lookup adapter (`lookupWorkspaceRoot`).
  */
 export function createConfinedAssetResolver(adapter = {}) {
   const safeAdapter = adapter && typeof adapter === 'object' ? adapter : {};
   const {
     lookupWorkspaceRoot = null,
-    isSafeMode = null,
-    safeMode = false,
     readRootAsset = readConfinedRootAsset,
   } = safeAdapter;
 
@@ -146,16 +143,6 @@ export function createConfinedAssetResolver(adapter = {}) {
         return buildConfinedAssetErrorResponse({
           status: parsed.status,
           reason: parsed.reason,
-          headOnly,
-        });
-      }
-
-      const globalSafeMode =
-        typeof isSafeMode === 'function' ? Boolean(await isSafeMode()) : Boolean(safeMode);
-      if (globalSafeMode) {
-        return buildConfinedAssetErrorResponse({
-          status: 403,
-          reason: 'safe_mode_active',
           headOnly,
         });
       }

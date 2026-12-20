@@ -1246,7 +1246,6 @@ export function createSessionTurnRegistry(
         if (!isStillActiveTurn()) return;
         const stage = getStageStore().getState();
         stage.clearCitedReports(originWorkspaceId);
-        stage.resetStageContextTurnDismissal(originWorkspaceId);
       };
 
       try {

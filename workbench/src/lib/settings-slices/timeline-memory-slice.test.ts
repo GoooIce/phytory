@@ -133,7 +133,6 @@ test('createTimelineMemoryController manages whitelist, retention/quota, live st
   let hostState: TimelineMemoryStatusSnapshot = {
     enabled: true,
     paused: false,
-    safeMode: false,
     capturing: false,
     timelineMemoryDirConfigured: true,
     platform: 'darwin',
@@ -319,7 +318,6 @@ test('DesktopTimelineMemorySection renders whitelist, retention/quota, stats, an
     initialStatus: {
       enabled: true,
       paused: false,
-      safeMode: false,
       capturing: true,
       timelineMemoryDirConfigured: true,
       platform: 'darwin',

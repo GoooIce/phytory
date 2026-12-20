@@ -7,7 +7,7 @@
  * zero additional OCR models and zero added signed binaries / core PEs.
  *
  * Capture loop enforces four strict gates before any capture work:
- *   1. Enabled & not safeMode
+ *   1. Enabled
  *   2. Not globally paused
  *   3. Non-empty explicit user whitelist AND foreground app matches whitelist
  *   4. Minimum sample throttling interval
@@ -650,7 +650,6 @@ export function createTimelineMemoryCaptureScheduler({
   nowFn = () => Date.now(),
   enabled = false,
   paused = false,
-  safeMode = false,
   whitelist = [],
   captureIntervalMs = DEFAULT_TIMELINE_CAPTURE_INTERVAL_MS,
   frameDiffThreshold = DEFAULT_TIMELINE_FRAME_DIFF_THRESHOLD,
@@ -658,9 +657,8 @@ export function createTimelineMemoryCaptureScheduler({
   maxFrameBytes = DEFAULT_TIMELINE_MAX_FRAME_BYTES,
   minAxCharsForOcrSkip = DEFAULT_MIN_AX_CHARS_FOR_OCR_SKIP,
 } = {}) {
-  let isEnabled = !Boolean(safeMode) && Boolean(enabled)
+  let isEnabled = Boolean(enabled)
   let isPaused = Boolean(paused)
-  const isSafeMode = Boolean(safeMode)
   let currentWhitelist = Array.isArray(whitelist) ? [...whitelist] : []
   let intervalMs = Number.isFinite(captureIntervalMs) && captureIntervalMs >= 100
     ? Math.trunc(captureIntervalMs)
@@ -676,8 +674,7 @@ export function createTimelineMemoryCaptureScheduler({
     return {
       enabled: isEnabled,
       paused: isPaused,
-      safeMode: isSafeMode,
-      capturing: Boolean(isEnabled && !isPaused && !isSafeMode && currentWhitelist.length > 0),
+      capturing: Boolean(isEnabled && !isPaused && currentWhitelist.length > 0),
       whitelist: [...currentWhitelist],
       captureIntervalMs: intervalMs,
       platform: adapter?.platform ?? process.platform,
@@ -691,7 +688,7 @@ export function createTimelineMemoryCaptureScheduler({
     captureIntervalMs: nextIntervalMs,
   } = {}) {
     if (typeof nextEnabled === 'boolean') {
-      isEnabled = !isSafeMode && nextEnabled
+      isEnabled = nextEnabled
     }
     if (typeof nextPaused === 'boolean') {
       isPaused = nextPaused
@@ -702,7 +699,7 @@ export function createTimelineMemoryCaptureScheduler({
     if (typeof nextIntervalMs === 'number' && Number.isFinite(nextIntervalMs) && nextIntervalMs >= 100) {
       intervalMs = Math.trunc(nextIntervalMs)
     }
-    if (!isEnabled || isPaused || isSafeMode) {
+    if (!isEnabled || isPaused) {
       stop()
     }
     return getState()
@@ -710,8 +707,8 @@ export function createTimelineMemoryCaptureScheduler({
 
   async function tick() {
     if (inFlight) return { captured: false, reason: 'busy' }
-    // Gate 1: feature enabled & not safeMode
-    if (!isEnabled || isSafeMode) {
+    // Gate 1: feature enabled
+    if (!isEnabled) {
       return { captured: false, reason: 'disabled' }
     }
     // Gate 2: not globally paused
@@ -756,7 +753,7 @@ export function createTimelineMemoryCaptureScheduler({
       const needsOcrFallback = axNonSpaceLen < minAxCharsForOcrSkip
 
       // Re-verify foreground window & whitelist before capturing frame to avoid TOCTOU leak
-      if (!isEnabled || isPaused || isSafeMode) {
+      if (!isEnabled || isPaused) {
         return { captured: false, reason: 'disabled' }
       }
       const fgBeforeFrame = await adapter.getForegroundWindow?.()
@@ -782,7 +779,6 @@ export function createTimelineMemoryCaptureScheduler({
         if (
           !isEnabled
           || isPaused
-          || isSafeMode
           || !fgAfterFrame
           || !matchesTimelineAppWhitelist(fgAfterFrame, currentWhitelist)
           || !isSameForegroundTarget(fg, fgAfterFrame)
@@ -882,7 +878,7 @@ export function createTimelineMemoryCaptureScheduler({
   }
 
   function start() {
-    if (timer || !isEnabled || isPaused || isSafeMode) return
+    if (timer || !isEnabled || isPaused) return
     timer = setInterval(() => {
       void tick().catch(() => {})
     }, intervalMs)

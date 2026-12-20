@@ -343,7 +343,6 @@ export function createCloudAsrStreamAdapter({ speechToText, cloudTranscriber, la
 }
 
 export function createVoiceRuntime(ctx, config = {}) {
-  const safeMode = Boolean(config?.safeMode);
   const dataRoot = resolveVoiceDataRoot(config);
   const dshNodeModulesDir = typeof config.dshNodeModulesDir === 'string' ? config.dshNodeModulesDir : '';
   const workerFactory = typeof config.workerFactory === 'function' ? config.workerFactory : null;
@@ -472,8 +471,7 @@ export function createVoiceRuntime(ctx, config = {}) {
     }
 
     return {
-      safeMode,
-      enabled: !safeMode && config.desktopCapabilities?.voiceListeningEnabled !== false,
+      enabled: config.desktopCapabilities?.voiceListeningEnabled !== false,
       activeProvider: resolvedProvider,
       configuredProvider,
       language: configuredLanguage,
@@ -668,11 +666,6 @@ export function createVoiceRuntime(ctx, config = {}) {
       path: '/prepare',
       methods: ['POST'],
       handle: async ({ readBody }) => {
-        if (safeMode) {
-          failHostRoute(403, 'Live Voice Listening is disabled in Safe Mode', {
-            code: 'SAFE_MODE_DISABLED',
-          });
-        }
         const body = await readBody();
         // Validate ALL inputs before mutating any runtime state
         const nextModelDir = Object.hasOwn(body, 'modelDirectory')
@@ -788,11 +781,6 @@ export function createVoiceRuntime(ctx, config = {}) {
       path: '/session/start',
       methods: ['POST'],
       handle: async ({ readBody }) => {
-        if (safeMode) {
-          failHostRoute(403, 'Live Voice Listening is disabled in Safe Mode', {
-            code: 'SAFE_MODE_DISABLED',
-          });
-        }
         await pruneIdleStreams();
         if (streams.size >= maxConcurrentStreams) {
           failHostRoute(429, `Maximum concurrent voice streams (${maxConcurrentStreams}) exceeded`, {

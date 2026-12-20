@@ -55,17 +55,36 @@ test('evaluateFloatingSubtitleVisibility enforces strict ADR-0040 §5 truth tabl
   const surfaces = ['app', 'shell'];
   const bools = [false, true];
 
-  for (const safeMode of bools) {
-    for (const surface of surfaces) {
-      for (const voiceCapabilityEnabled of bools) {
-        for (const voiceListeningActive of bools) {
-          for (const timelineMemoryEnabled of bools) {
-            for (const cuaEnabled of bools) {
-              for (const mainWindowFocused of bools) {
-                for (const mainWindowVisible of bools) {
-                  for (const screenInkCapturing of bools) {
-                    const result = evaluateFloatingSubtitleVisibility({
-                      safeMode,
+  for (const surface of surfaces) {
+    for (const voiceCapabilityEnabled of bools) {
+      for (const voiceListeningActive of bools) {
+        for (const timelineMemoryEnabled of bools) {
+          for (const cuaEnabled of bools) {
+            for (const mainWindowFocused of bools) {
+              for (const mainWindowVisible of bools) {
+                for (const screenInkCapturing of bools) {
+                  const result = evaluateFloatingSubtitleVisibility({
+                    surface,
+                    voiceCapabilityEnabled,
+                    voiceListeningActive,
+                    timelineMemoryEnabled,
+                    cuaEnabled,
+                    mainWindowFocused,
+                    mainWindowVisible,
+                    screenInkCapturing,
+                  });
+
+                  const expectedVisible =
+                    surface === 'app'
+                    && voiceCapabilityEnabled
+                    && voiceListeningActive
+                    && !screenInkCapturing
+                    && (!mainWindowFocused || !mainWindowVisible);
+
+                  assert.equal(
+                    result.visible,
+                    expectedVisible,
+                    `matrix mismatch for ${JSON.stringify({
                       surface,
                       voiceCapabilityEnabled,
                       voiceListeningActive,
@@ -74,34 +93,10 @@ test('evaluateFloatingSubtitleVisibility enforces strict ADR-0040 §5 truth tabl
                       mainWindowFocused,
                       mainWindowVisible,
                       screenInkCapturing,
-                    });
-
-                    const expectedVisible =
-                      !safeMode
-                      && surface === 'app'
-                      && voiceCapabilityEnabled
-                      && voiceListeningActive
-                      && !screenInkCapturing
-                      && (!mainWindowFocused || !mainWindowVisible);
-
-                    assert.equal(
-                      result.visible,
-                      expectedVisible,
-                      `matrix mismatch for ${JSON.stringify({
-                        safeMode,
-                        surface,
-                        voiceCapabilityEnabled,
-                        voiceListeningActive,
-                        timelineMemoryEnabled,
-                        cuaEnabled,
-                        mainWindowFocused,
-                        mainWindowVisible,
-                        screenInkCapturing,
-                      })}: got ${JSON.stringify(result)}`,
-                    );
-                    assert.equal(typeof result.reason, 'string');
-                    assert.ok(result.reason.length > 0);
-                  }
+                    })}: got ${JSON.stringify(result)}`,
+                  );
+                  assert.equal(typeof result.reason, 'string');
+                  assert.ok(result.reason.length > 0);
                 }
               }
             }
@@ -113,7 +108,6 @@ test('evaluateFloatingSubtitleVisibility enforces strict ADR-0040 §5 truth tabl
 
   // Explicit reason check for Timeline-Memory-only (with or without CUA): NEVER shows floating bar
   const timelineOnly = evaluateFloatingSubtitleVisibility({
-    safeMode: false,
     surface: 'app',
     voiceCapabilityEnabled: false,
     voiceListeningActive: true,

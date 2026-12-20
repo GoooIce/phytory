@@ -56,6 +56,13 @@ test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_DATA_SCHEMA_VERSION, 1);
   assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, 'phytory:release:info');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, 'phytory:release:open-page');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS, 'phytory:recovery:status');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT, 'phytory:recovery:retry-boot');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY, 'phytory:recovery:sanitize-and-retry');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR, 'phytory:recovery:open-logs-dir');
+  assert.equal('RECOVERY_QUARANTINE_AND_RESTORE' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('RECOVERY_OPEN_BACKUP_DIR' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('RECOVERY_RESTART_SAFE_MODE' in DESKTOP_PRELOAD_CHANNELS, false);
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_OPEN_PATH, 'phytory:workspace:open-path');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, 'phytory:workspace:resolve-dropped-path');
   assert.deepEqual(
@@ -430,14 +437,14 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
   assert.equal(isValidScreenInkShortcut('Alt+D'), false);
   assert.equal(isValidScreenInkShortcut('Option+D'), false);
 
-  // Effective capabilities gate behind master experimental switch AND safeMode, and always lock blockSystemInput: true
+  // Effective capabilities gate behind master experimental switch and always lock blockSystemInput: true
   const normalizedOff = normalizeDesktopCapabilitiesPrefs({
     experimentalDesktopCapabilitiesEnabled: false,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: true,
     cuaEnabled: true,
   });
-  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOff, { safeMode: false }), {
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOff), {
     experimentalDesktopCapabilitiesEnabled: false,
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,
@@ -451,18 +458,19 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
     timelineMemoryEnabled: false,
     cuaEnabled: true,
   });
-  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn, { safeMode: false }), {
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn), {
     experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
     cuaEnabled: true,
     blockSystemInput: true,
   });
+  // Legacy safeMode option is retired and no longer suppresses effective capabilities
   assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn, { safeMode: true }), {
-    experimentalDesktopCapabilitiesEnabled: false,
-    voiceListeningEnabled: false,
+    experimentalDesktopCapabilitiesEnabled: true,
+    voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
-    cuaEnabled: false,
+    cuaEnabled: true,
     blockSystemInput: true,
   });
 });

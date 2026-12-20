@@ -35,7 +35,6 @@ export declare const FLOATING_SUBTITLE_MARGIN_BOTTOM: number;
 export declare const FLOATING_SUBTITLE_MARGIN_X: number;
 
 export interface FloatingSubtitleVisibilityInput {
-  readonly safeMode?: boolean;
   readonly surface?: string;
   readonly voiceCapabilityEnabled?: boolean;
   readonly voiceListeningActive?: boolean;

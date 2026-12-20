@@ -128,14 +128,13 @@ function createFakeHostContext({ cuaAccess = null } = {}) {
   return ctx
 }
 
-test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desktop perception/CUA host subsystems with zero mcp-guard interception or audit ledger', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-adr0040-safemode-'))
+test('ADR-0040/0041 convergence: legacy safeMode config flag no longer disables perception/CUA host subsystems with zero mcp-guard interception or audit ledger', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-adr0040-legacy-safe-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
   })
 
   const revokedIds = []
-  let decisionInvoked = false
   const ctx = createFakeHostContext({
     cuaAccess: {
       applications: async () => ({
@@ -145,14 +144,15 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
       }),
       systemStatus: async () => ({ platform: 'darwin', accessibility: true, screenRecording: true }),
       revoke: async (id) => { revokedIds.push(id) },
-      openSettings: async () => { throw new Error('must not be called in safeMode') },
-      requestPermission: async () => { throw new Error('must not be called in safeMode') },
+      openSettings: async () => {},
+      requestPermission: async () => ({ platform: 'darwin', accessibility: true, screenRecording: true }),
     },
   })
   t.after(() => ctx.disposeAll())
 
   const baseConfig = {
     safeMode: true,
+    experimentalDesktopCapabilitiesEnabled: true,
     stateDir: join(root, 'state'),
     timelineMemoryDir: join(root, 'timeline'),
     desktopCapabilities: {
@@ -169,10 +169,7 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
     },
     autoStartPolling: false,
     decisionClient: {
-      decide: async () => {
-        decisionInvoked = true
-        return { ok: true, driver: 'decisions', value: { command: 'create_thought' } }
-      },
+      decide: async () => ({ ok: true, driver: 'decisions', value: { command: 'create_thought' } }),
     },
   }
 
@@ -182,42 +179,29 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
   registerCuaStatusBridge(ctx, baseConfig)
   const screenInk = registerScreenInkHost(ctx, baseConfig)
 
-  // 1. Voice runtime fails closed in safeMode
+  // 1. Voice runtime omits safeMode field and honors enabled capability
   const voiceStatus = await ctx.dispatchFetch('/thoughtdag/api/voice/status')
   assert.equal(voiceStatus.status, 200)
-  assert.equal(voiceStatus.json?.safeMode, true)
-  assert.equal(voiceStatus.json?.enabled, false)
+  assert.equal('safeMode' in (voiceStatus.json ?? {}), false)
+  assert.equal(voiceStatus.json?.enabled, true)
 
-  const voiceStart = await ctx.dispatchFetch('/thoughtdag/api/voice/session/start', {
-    method: 'POST',
-    body: { provider: 'auto' },
-  })
-  assert.equal(voiceStart.status, 403)
-
-  const voicePrep = await ctx.dispatchFetch('/thoughtdag/api/voice/prepare', {
-    method: 'POST',
-    body: {},
-  })
-  assert.equal(voicePrep.status, 403)
-
-  // 2. Canvas voice routing fails closed without touching decisionClient or LLM
+  // 2. Canvas voice routing is not blocked by legacy safeMode
   const routeRes = await ctx.dispatchFetch('/thoughtdag/api/voice/route-canvas', {
     method: 'POST',
     body: { utterance: '新建一个思维节点', catalog: [] },
   })
-  assert.equal(routeRes.status, 403)
-  assert.equal(decisionInvoked, false)
+  assert.equal(routeRes.status, 200)
 
-  // 3. Timeline memory exposes zero tools and stays disabled/not capturing
+  // 3. Timeline memory omits safeMode field and honors enabled config
   const tlStatus = await ctx.dispatchFetch('/thoughtdag/api/timeline-memory/status')
   assert.equal(tlStatus.status, 200)
-  assert.equal(tlStatus.json?.safeMode, true)
-  assert.equal(tlStatus.json?.enabled, false)
-  assert.equal(tlStatus.json?.capturing, false)
-  assert.equal(ctx.registeredTools.has('timeline_memory_search'), false)
-  assert.equal(ctx.registeredTools.has('timeline_memory_get_frame'), false)
+  assert.equal('safeMode' in (tlStatus.json ?? {}), false)
+  assert.equal(tlStatus.json?.enabled, true)
+  assert.equal(tlStatus.json?.capturing, true)
+  assert.equal(ctx.registeredTools.has('timeline_memory_search'), true)
+  assert.equal(ctx.registeredTools.has('timeline_memory_get_frame'), true)
 
-  // 4. CUA status bridge reports unavailable in safeMode, ignores operation events, blocks permission prompts, yet still allows revoke
+  // 4. CUA status bridge omits safeMode field, tracks active apps, and keeps blockSystemInput hard-locked
   ctx.emit('cua/operation-submit', {
     sessionId: 'sess-1',
     method: 'launchApp',
@@ -225,17 +209,11 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
   })
   const cuaStatus = await ctx.dispatchFetch('/thoughtdag/api/cua/status')
   assert.equal(cuaStatus.status, 200)
-  assert.equal(cuaStatus.json?.safeMode, true)
-  assert.equal(cuaStatus.json?.available, false)
+  assert.equal('safeMode' in (cuaStatus.json ?? {}), false)
+  assert.equal(cuaStatus.json?.available, true)
   assert.equal(cuaStatus.json?.blockSystemInput, true)
   assert.equal(cuaStatus.json?.systemInputWritable, false)
-  assert.deepEqual(cuaStatus.json?.activeApps, [])
-
-  const cuaPerm = await ctx.dispatchFetch('/thoughtdag/api/cua/open-settings', {
-    method: 'POST',
-    body: { permission: 'accessibility', locale: 'zh' },
-  })
-  assert.equal(cuaPerm.status, 403)
+  assert.equal(cuaStatus.json?.activeApps?.length, 1)
 
   const cuaRevoke = await ctx.dispatchFetch('/thoughtdag/api/cua/revoke', {
     method: 'POST',
@@ -244,13 +222,10 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
   assert.equal(cuaRevoke.status, 200)
   assert.deepEqual(revokedIds, ['app-zotero'])
 
-  // 5. Screen Ink host registers zero tools and refuses annotate in safeMode
-  assert.equal(ctx.registeredTools.has('screen_ink_annotate'), false)
-  assert.equal(ctx.registeredTools.has('screen_ink_clear'), false)
-  const inkAnnotate = screenInk.controller.annotate({
-    primitives: [{ kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.2, height: 0.2 }],
-  })
-  assert.equal(inkAnnotate.ok, false)
+  // 5. Screen Ink host is not blocked by legacy safeMode
+  assert.equal(ctx.registeredTools.has('screen_ink_annotate'), true)
+  assert.equal(ctx.registeredTools.has('screen_ink_clear'), true)
+  assert.equal(screenInk.controller.getState().enabled, true)
 
   // 6. ADR-0043: retired MCP pre-execute guard leaves mcp__* calls unintercepted with zero audit files while preserving downstream hooks
   const roMcp = await ctx.emitPreExecute({ name: 'mcp__local_db__query_readonly', args: {} })
@@ -288,7 +263,6 @@ test('ADR-0040/0041 convergence: voice /stop-all emergency endpoint terminates a
 
   let terminatedStreams = 0
   registerVoiceRuntime(ctx, {
-    safeMode: false,
     stateDir: join(root, 'state'),
     cloudTranscriber: async () => ({ text: '测试转写', audioSeconds: 0.5 }),
     workerFactory: () => ({
@@ -300,7 +274,6 @@ test('ADR-0040/0041 convergence: voice /stop-all emergency endpoint terminates a
     }),
   })
   registerScreenInkHost(ctx, {
-    safeMode: false,
     policySeams: customSeams,
     dispatchOverlay: () => {},
   })

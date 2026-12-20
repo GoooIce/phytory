@@ -9,8 +9,7 @@
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
  *     `deepseek-auth`, `llm-deepseek-account`).
- *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`) and `safeMode`
- *     gating (omitting `extraPatches` when `safeMode` is active).
+ *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`).
  *   - Persists overlay and `desktop-profile/` (`package.json`, `cordis.patch.yml`)
  *     atomically with `0o600` file / `0o700` dir permissions via `hardened-local-fs.mjs`.
  *
@@ -195,7 +194,6 @@ export function buildDshRuntimeOverlay({
   pythonArgs,
   formaRuntime = null,
   formaBin,
-  safeMode = false,
   devHmr = false,
   experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
@@ -208,7 +206,6 @@ export function buildDshRuntimeOverlay({
   voiceModelDirectory = null,
   voiceVadModelPath = null,
   cuaMacosHelperPath = null,
-  extraPatches = [],
 } = {}) {
   normalizeMode(mode);
 
@@ -236,12 +233,11 @@ export function buildDshRuntimeOverlay({
     );
   }
 
-  const normalizedSafeMode = Boolean(safeMode);
   const normalizedDevHmr = Boolean(devHmr);
-  const effectiveCuaEnabled = !normalizedSafeMode && Boolean(cuaEnabled);
-  const effectiveVoiceListeningEnabled = !normalizedSafeMode && Boolean(voiceListeningEnabled);
-  const effectiveTimelineMemoryEnabled = !normalizedSafeMode && Boolean(timelineMemoryEnabled);
-  const effectiveExperimentalDesktopCapabilitiesEnabled = !normalizedSafeMode && (
+  const effectiveCuaEnabled = Boolean(cuaEnabled);
+  const effectiveVoiceListeningEnabled = Boolean(voiceListeningEnabled);
+  const effectiveTimelineMemoryEnabled = Boolean(timelineMemoryEnabled);
+  const effectiveExperimentalDesktopCapabilitiesEnabled = (
     Boolean(experimentalDesktopCapabilitiesEnabled)
     || effectiveCuaEnabled
     || effectiveVoiceListeningEnabled
@@ -292,7 +288,6 @@ export function buildDshRuntimeOverlay({
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
-    safeMode: normalizedSafeMode,
     experimentalDesktopCapabilitiesEnabled: effectiveExperimentalDesktopCapabilitiesEnabled,
     desktopCapabilities: {
       voiceListeningEnabled: effectiveVoiceListeningEnabled,
@@ -336,12 +331,8 @@ export function buildDshRuntimeOverlay({
     ],
   });
 
-  if (!normalizedSafeMode && Array.isArray(extraPatches) && extraPatches.length > 0) {
-    overlay.push(...extraPatches);
-  }
-
-  // ADR-0040 §1: Applied last so neither upstream defaults nor extraPatches can
-  // implicitly enable ui-cua or unlock blockSystemInput on native CUA providers.
+  // ADR-0040 §1: Applied last so upstream defaults cannot implicitly enable
+  // ui-cua or unlock blockSystemInput on native CUA providers.
   // Cordis patch `config` performs whole-object replacement, so `agentPreset: 'ptc'`
   // must be restated explicitly on `cua-macos` and `cua-windows`.
   overlay.push({
@@ -412,7 +403,6 @@ export async function writeDesktopRuntimeConfig({
   pythonArgs,
   formaRuntime = null,
   formaBin,
-  safeMode = false,
   devHmr = false,
   experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
@@ -425,7 +415,6 @@ export async function writeDesktopRuntimeConfig({
   voiceModelDirectory = null,
   voiceVadModelPath = null,
   cuaMacosHelperPath = null,
-  extraPatches = [],
 } = {}) {
   if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
     throw new TypeError('dshHomeDir must be a non-empty string in writeDesktopRuntimeConfig');
@@ -433,7 +422,7 @@ export async function writeDesktopRuntimeConfig({
   const resolvedHome = resolve(dshHomeDir.trim());
   const profileDir = join(resolvedHome, 'desktop-profile');
   const overlayFile = join(resolvedHome, 'runtime-overlay.json');
-  const effectiveVoiceListeningEnabled = !Boolean(safeMode) && Boolean(voiceListeningEnabled);
+  const effectiveVoiceListeningEnabled = Boolean(voiceListeningEnabled);
   const profileBundles = effectiveVoiceListeningEnabled
     ? [...DESKTOP_PROFILE_BUNDLES, VOICE_INPUT_PROFILE_BUNDLE]
     : [...DESKTOP_PROFILE_BUNDLES];
@@ -478,7 +467,6 @@ export async function writeDesktopRuntimeConfig({
     pythonArgs,
     formaRuntime,
     formaBin,
-    safeMode,
     devHmr,
     experimentalDesktopCapabilitiesEnabled,
     cuaEnabled,
@@ -491,7 +479,6 @@ export async function writeDesktopRuntimeConfig({
     voiceModelDirectory,
     voiceVadModelPath,
     cuaMacosHelperPath,
-    extraPatches,
   });
 
   await atomicWriteJsonFile({
