@@ -1,14 +1,12 @@
-import { defaultWorkbench, type WorkbenchStoreInstance } from '../../store.ts';
+import { defaultWorkbench, defaultWorkspaceBindingCoordinator, type WorkbenchStoreInstance } from '../../store.ts';
 import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
   commitCanvasDraftCommand,
-  fetchAndApplyDraftDatasetVersion,
   saveBranchQuestionText,
   saveCanvasQuestionDraft,
   setDraftContextPassMode,
 } from '../canvas-draft-store.ts';
 import {
-  canvasDraftVersionIssue,
   inspectCanvasDraft,
   supportsBranchFollowUp,
   type CanvasQuestionDraft,
@@ -17,10 +15,8 @@ import { slashSkillInvocationError } from '../canvas-slash-skills.ts';
 import {
   addWorkspaceViaNativePicker,
   inheritedCanvasWorkspace,
-  rememberCanvasWorkspace,
 } from '../canvas-workspace-selection.ts';
 import { inspectorSelection } from '../evidence/inspector.ts';
-import { datasetVersion } from '../host-bridge.ts';
 import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
@@ -119,8 +115,7 @@ export async function executeDraftSubmitWithGates(
         locale: wbState.locale,
       });
       if (added.status === 'added') {
-        rememberCanvasWorkspace(projectId, added.workspaceId);
-        deps.store.store.getState().setPhytoryWorkspaceId(added.workspaceId);
+        defaultWorkspaceBindingCoordinator.bindProjectWorkspace(projectId, added.workspaceId);
         deps.store.store.getState().setSessionModeWorkspace(added.workspaceId);
       } else if (added.status === 'error' || added.status === 'unavailable') {
         deps.store.store.getState().notify('error', added.error);
@@ -175,9 +170,8 @@ export async function executeDraftSubmitWithGates(
         }
         return { status: 'blocked-workspace' };
       }
-      rememberCanvasWorkspace(projectId, added.workspaceId);
+      defaultWorkspaceBindingCoordinator.bindProjectWorkspace(projectId, added.workspaceId);
       const afterBind = deps.store.store.getState();
-      afterBind.setPhytoryWorkspaceId(added.workspaceId);
       afterBind.setSessionModeWorkspace(added.workspaceId);
       effectiveWsId = added.workspaceId;
     }
@@ -412,17 +406,6 @@ export async function submitInlineCanvasDraft(
   if (!latestDraft) throw new Error('追问草稿已不存在');
 
   if (shouldUseStructuredDraftDispatch(latestDraft)) {
-    const hypothesisScope = Object.hasOwn(latestDraft.composition, 'hypothesisScope');
-    if (canvasDraftVersionIssue(latestDraft) && !hypothesisScope && !latestDraft.researchRevision?.verification) {
-      const fetchVersionFn = options.fetchVersion
-        ?? (deps.host.fetchDatasetVersion ? () => deps.host.fetchDatasetVersion!() : datasetVersion);
-      const versionResult = await fetchAndApplyDraftDatasetVersion(nodeId, fetchVersionFn, { store: deps.store });
-      if (!versionResult.ok) {
-        throw new Error(versionResult.error);
-      }
-      latestDraft = versionResult.draft;
-    }
-
     const canQueueOrBranch = supportsBranchFollowUp(latestDraft)
       && (latestDraft.sourceNodeIds.length > 0 || Boolean(latestDraft.branchParentNodeId));
     if (canQueueOrBranch) {
@@ -468,8 +451,6 @@ export async function commitComposerDraft(options: CommitComposerDraftOptions): 
   const { candidate, mode, position, hypothesisScope, expectedText, onSaved } = options;
   const deps = resolveCanvasTurnDeps(options);
   const dispatch = extractTurnDispatchOptions(options);
-  const fetchVersionFn = options.fetchVersion
-    ?? (options.host?.fetchDatasetVersion ? () => options.host!.fetchDatasetVersion!() : datasetVersion);
 
   saveCanvasQuestionDraft(candidate, { position, store: deps.store });
   await deps.store.persistActiveCanvas();
@@ -495,17 +476,6 @@ export async function commitComposerDraft(options: CommitComposerDraftOptions): 
   onSaved?.(saved);
   if (mode === 'save-only') {
     return { draft: saved, dispatched: false };
-  }
-
-  // If an evidence/precise draft is missing a dataset version, attempt an in-place
-  // live version fetch so 「保存并执行」 remains single-step whenever host API is up.
-  if (canvasDraftVersionIssue(saved) && !hypothesisScope && !saved.researchRevision?.verification) {
-    const versionResult = await fetchAndApplyDraftDatasetVersion(candidate.requestId, fetchVersionFn, { store: deps.store });
-    if (!versionResult.ok) {
-      throw new Error(versionResult.error);
-    }
-    saved = versionResult.draft;
-    await deps.store.persistActiveCanvas();
   }
 
   const hasExplicitDeps = Boolean(options.store || options.host || options.materials || options.executionJournal);

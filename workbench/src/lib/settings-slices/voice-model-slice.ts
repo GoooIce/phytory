@@ -53,6 +53,7 @@ export interface VoiceModelController {
   setProvider(provider: DesktopVoiceAsrProvider): Promise<void>;
   setSubmitMode(mode: DesktopVoiceSubmitMode): Promise<void>;
   setPreferredDownloadSource(origin: string | null): void;
+  setLocale(locale: WorkbenchLocale): void;
 }
 
 export interface VoiceModelControllerOptions {
@@ -70,7 +71,8 @@ export function createVoiceModelController(
   options: VoiceModelControllerOptions = {},
 ): VoiceModelController {
   const loadOnStart = options.loadOnStart !== false;
-  const isEn = options.locale === 'en';
+  let currentLocale: WorkbenchLocale = options.locale ?? 'zh';
+  const isEn = () => currentLocale === 'en';
   const hostClient = options.hostClient ?? createVoiceHostClient({
     fetchImpl: env.runtime.fetch ?? globalThis.fetch,
   });
@@ -204,7 +206,7 @@ export function createVoiceModelController(
         loading: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Failed to load voice model status' : '读取语音模型状态失败'),
+          : (isEn() ? 'Failed to load voice model status' : '读取语音模型状态失败'),
       });
     }
   };
@@ -232,7 +234,7 @@ export function createVoiceModelController(
         busy: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Failed to start voice model preparation' : '启动语音模型准备失败'),
+          : (isEn() ? 'Failed to start voice model preparation' : '启动语音模型准备失败'),
       });
     }
   };
@@ -254,7 +256,7 @@ export function createVoiceModelController(
         busy: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Failed to cancel model preparation' : '取消模型准备失败'),
+          : (isEn() ? 'Failed to cancel model preparation' : '取消模型准备失败'),
       });
     }
   };
@@ -300,7 +302,7 @@ export function createVoiceModelController(
         busy: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Offline model import validation failed' : '离线模型导入校验失败'),
+          : (isEn() ? 'Offline model import validation failed' : '离线模型导入校验失败'),
       });
     }
   };
@@ -329,7 +331,7 @@ export function createVoiceModelController(
         busy: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Failed to switch speech recognition engine' : '切换语音识别引擎失败'),
+          : (isEn() ? 'Failed to switch speech recognition engine' : '切换语音识别引擎失败'),
       });
     }
   };
@@ -353,7 +355,7 @@ export function createVoiceModelController(
         busy: false,
         error: error instanceof Error
           ? error.message
-          : (isEn ? 'Failed to update submission mode' : '更新提交模式失败'),
+          : (isEn() ? 'Failed to update submission mode' : '更新提交模式失败'),
       });
     }
   };
@@ -416,6 +418,9 @@ export function createVoiceModelController(
     setPreferredDownloadSource(origin) {
       patchSnapshot({ downloadSource: origin });
     },
+    setLocale(nextLocale) {
+      currentLocale = nextLocale;
+    },
   };
 }
 
@@ -432,14 +437,17 @@ export function useVoiceModelController(
   const hostClient = options.hostClient;
   const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createVoiceModelController(env, { loadOnStart, initialState, hostClient, locale }),
-    [env, loadOnStart, initialState, hostClient, locale],
+    () => createVoiceModelController(env, { loadOnStart, initialState, hostClient }),
+    [env, loadOnStart, initialState, hostClient],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
+  useEffect(() => {
+    controller.setLocale(locale);
+  }, [controller, locale]);
   useEffect(() => controller.start(), [controller]);
   const downloadSources = snapshot.runtimeStatus?.downloadSources ?? VOICE_DEFAULT_MODEL_ORIGINS;
   return { snapshot, controller, downloadSources };

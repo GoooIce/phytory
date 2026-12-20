@@ -2033,7 +2033,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
     assert.equal(env.host.submittedPrompts.length, 1);
   }
 
-  // 4) struct-root (also exercises fetchAndApplyDraftDatasetVersion via host.fetchDatasetVersion + store.transactGraph)
+  // 4) struct-root executes without requiring or fetching datasetVersion (#318)
   {
     const projectId = 'proj-inline-sroot';
     const draft = prepareCanvasDraft({
@@ -2074,7 +2074,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
     assert.equal(env.materials.calls.statWorkspacePaths, 0);
     assert.equal(env.host.submittedPrompts.length, 1);
     const updatedDraft = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'r-sroot')?.data.questionDraft;
-    assert.equal(updatedDraft?.composition.datasetVersion, 'v-live-sroot');
+    assert.equal(updatedDraft?.composition.datasetVersion, null);
   }
 });
 

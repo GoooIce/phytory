@@ -129,7 +129,7 @@ export function HandoffPanel({
         handoffPacket: exported.packet,
         handoffMarkdown: exported.markdown,
       }, false);
-      notify('success', copy.notifyExported(exported.exportPath));
+      notify('success', copy.notifyExported(exported.exportPath, exported.packet.redactionSummary.totalRedacted));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : copy.notifyExportFailed);
     } finally {
@@ -151,7 +151,7 @@ export function HandoffPanel({
         text = exported.markdown;
       }
       await writeClipboardText(text);
-      notify('success', copy.notifyCopied);
+      notify('success', copy.notifyCopied(packet.redactionSummary.totalRedacted));
     } catch {
       notify('info', copy.notifyCopyFallback);
     } finally {

@@ -62,6 +62,7 @@ import {
   resolveFocusedStageViewId,
   resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,
+  formatStageContextDisplay,
   stageTurnUiProjectionKey,
   stageWorkspaceKey,
   useSessionStageStore,
@@ -1133,6 +1134,9 @@ export function SessionChatPane({
 
         {parsedSession.turns.map((turn) => {
           const userParts = splitUserCitedPrefix(turn.question);
+          const stageDisplay = userParts.stageContext
+            ? formatStageContextDisplay(userParts.stageContext, locale)
+            : null;
           const turnReceipt = receiptsByTurn.get(turn.index);
           const turnStageEvents = stageEventsByTurn.get(turn.index) ?? [];
           const sentTurnNodeId = findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, turn)?.id ?? null;
@@ -1145,18 +1149,20 @@ export function SessionChatPane({
             >
               {turn.question ? (
                 <article className="wb-session-msg is-user" data-session-msg-role="user">
-                  {userParts.stageContext ? (
+                  {stageDisplay ? (
                     <details className="wb-session-msg-stage-pill" data-session-msg-stage-context="">
                       <summary className="wb-session-msg-stage-summary">
                         <span>
-                          {isEn ? 'Stage' : '当前舞台态'} · {userParts.stageContext.summaryLine}
+                          {isEn ? 'Stage' : '当前舞台态'} · {stageDisplay.summaryLine}
                         </span>
                       </summary>
-                      <ul className="wb-session-msg-stage-list">
-                        {userParts.stageContext.rawLines.map((line, idx) => (
-                          <li key={idx}>{line}</li>
-                        ))}
-                      </ul>
+                      {stageDisplay.lines.length > 0 ? (
+                        <ul className="wb-session-msg-stage-list">
+                          {stageDisplay.lines.map((line, idx) => (
+                            <li key={idx}>{line}</li>
+                          ))}
+                        </ul>
+                      ) : null}
                     </details>
                   ) : null}
                   {userParts.citedCount > 0 ? (

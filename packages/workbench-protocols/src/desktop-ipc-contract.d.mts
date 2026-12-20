@@ -98,17 +98,9 @@ export interface DesktopCapabilitiesBridge {
   readonly onChange: (listener: (snapshot: DesktopCapabilitiesSnapshot) => void) => () => void;
 }
 
-export interface DesktopPermissionSettingsOpenOptions {
-  readonly locale?: DesktopMenuLocale;
-  readonly theme?: 'archival-light' | 'precision-dark' | 'command-dark';
-}
-
 export interface DesktopPermissionsBridge {
   readonly getMediaStatus: () => Promise<DesktopMediaPermissionSnapshot>;
-  readonly openSystemSettings: (
-    target: DesktopPermissionSettingsTarget,
-    options?: DesktopPermissionSettingsOpenOptions,
-  ) => Promise<boolean>;
+  readonly openSystemSettings: (target: DesktopPermissionSettingsTarget) => Promise<boolean>;
 }
 
 export interface DesktopOverlaysBridge {

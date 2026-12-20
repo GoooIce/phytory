@@ -436,7 +436,7 @@ test('ADR-0040 cross-surface convergence: emergency stop synchronously resets Sc
     assert.equal(result.capabilitiesPaused, true);
     assert.equal(result.screenInkCleared, true);
     assert.equal(result.subtitleHidden, true);
-    assert.deepEqual(result.cuaRevokedAppIds, ['app-zotero']);
+    assert.deepEqual(result.cuaRevokedAppIds, []);
     assert.deepEqual(cancelledSessions, ['sess-cua-1']);
 
     assert.equal(orchestrator.getSnapshot().listening, false);
@@ -444,7 +444,6 @@ test('ADR-0040 cross-surface convergence: emergency stop synchronously resets Sc
     assert.equal(orchestrator.getSnapshot().countdownAction, null);
     assert.equal(floatingBridge.getSnapshot().floatingVisible, false);
     assert.equal(inkStore.getSnapshot().activeMode, 'idle', 'screenInkStore must synchronously return to idle on emergency stop');
-    assert.equal(cuaStore.getSnapshot().allowedApps.length, 0);
   } finally {
     stopFloating();
     stopInk();

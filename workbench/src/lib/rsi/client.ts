@@ -5,7 +5,7 @@ import { getDomainApiBase } from '../domain-extensions.ts';
 
 async function getJson<T>(path: string): Promise<T> {
   const apiBase = getDomainApiBase();
-  if (!apiBase) throw new Error('未加载领域数据服务');
+  if (!apiBase) throw new Error('未配置可选数据扩展服务');
   const response = await fetch(apiBase + path, { credentials: 'same-origin' });
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;

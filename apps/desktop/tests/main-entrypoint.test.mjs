@@ -199,3 +199,23 @@ test('isAllowedOriginSender accepts phytory-app://app and phytory-app://shell ma
   assert.equal(isRecoveryShellUrl('phytory-app://user@shell/recovery.html'), false);
   assert.equal(isRecoveryShellUrl('phytory-app://app/recovery.html'), false);
 });
+
+test('buildLoadingShellUrl encodes resolved locale and theme query params for loading.html (#321)', async () => {
+  const { buildLoadingShellUrl } = await import('../src/menu-shell-controller.mjs');
+  assert.equal(
+    buildLoadingShellUrl({ locale: 'zh', shouldUseDarkColors: false }),
+    'phytory-app://shell/loading.html?locale=zh&theme=archival-light',
+  );
+  assert.equal(
+    buildLoadingShellUrl({ locale: 'en', shouldUseDarkColors: true }),
+    'phytory-app://shell/loading.html?locale=en&theme=precision-dark',
+  );
+  assert.equal(
+    buildLoadingShellUrl({ locale: 'zh', theme: 'command-dark', shouldUseDarkColors: false }),
+    'phytory-app://shell/loading.html?locale=zh&theme=command-dark',
+  );
+  assert.equal(
+    buildLoadingShellUrl({ locale: 'fr', theme: 'invalid-theme', shouldUseDarkColors: false }),
+    'phytory-app://shell/loading.html?theme=archival-light',
+  );
+});

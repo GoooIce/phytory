@@ -420,7 +420,8 @@ test('wizard reports host dsh-credentials-local unavailability with .env fallbac
     assert.equal(writeRes.status, 503);
     assert.doesNotMatch(writeRes.text, /桌面端凭证保险库/);
     assert.doesNotMatch(writeRes.text, /桌面应用内运行/);
-    assert.match(writeRes.json?.error ?? writeRes.text, /dsh-credentials-local/);
+    assert.doesNotMatch(writeRes.json?.error ?? writeRes.text, /dsh-credentials-local/);
+    assert.match(writeRes.json?.error ?? writeRes.text, /本机私有凭据服务/);
     assert.match(writeRes.json?.error ?? writeRes.text, /\.env/);
     assert.ok(!writeRes.text.includes('tok-should-not-leak-99'));
   } finally {

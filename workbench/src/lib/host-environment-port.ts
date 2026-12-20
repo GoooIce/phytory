@@ -35,7 +35,6 @@ import {
   type DesktopMenuRoute,
   type DesktopMenuState,
   type DesktopOverlaysBridge,
-  type DesktopPermissionSettingsOpenOptions,
   type DesktopPermissionSettingsTarget,
   type DesktopPermissionsBridge,
   type DesktopReleaseInfo,
@@ -87,7 +86,6 @@ export type {
   DesktopMenuRoute,
   DesktopMenuState,
   DesktopOverlaysBridge,
-  DesktopPermissionSettingsOpenOptions,
   DesktopPermissionSettingsTarget,
   DesktopPermissionsBridge,
   DesktopReleaseInfo,
@@ -317,7 +315,7 @@ export interface HostEnvironmentRuntimePort {
   openExternalUrl(url: string): Promise<void>;
   getNotificationPermission(): NotificationPermissionState;
   requestNotificationPermission(): Promise<NotificationPermissionState>;
-  readHostDiagnostics(): Promise<HostDiagnosticsSnapshot>;
+  readHostDiagnostics(options?: { locale?: WorkbenchLocale }): Promise<HostDiagnosticsSnapshot>;
   clearLegacySecretStorage(): void;
   now(): Date;
 }
@@ -805,7 +803,7 @@ export interface BrowserHostEnvironmentOptions {
   }) => Promise<HostSkillsFetchResult>;
   skillCacheTtlMs?: number;
   materialsHost?: MaterialsHost;
-  readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
+  readHostDiagnostics?: (options?: { locale?: WorkbenchLocale }) => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
 
@@ -1107,7 +1105,7 @@ export function createBrowserHostEnvironmentPort(
     return openHostDshSettings(sectionId);
   };
 
-  const readHostDiagnostics = options.readHostDiagnostics ?? (async (): Promise<HostDiagnosticsSnapshot> => {
+  const readHostDiagnostics = options.readHostDiagnostics ?? (async (diagOptions?: { locale?: WorkbenchLocale }): Promise<HostDiagnosticsSnapshot> => {
     const [verRes, sessRes] = await Promise.allSettled([hostVersion(), listSessions()]);
     const errors: string[] = [];
     let version: { version: string | null; latest: string | null } | null = null;
@@ -1123,10 +1121,11 @@ export function createBrowserHostEnvironmentPort(
     } else {
       errors.push(sessRes.reason instanceof Error ? sessRes.reason.message : String(sessRes.reason));
     }
+    const sep = diagOptions?.locale === 'en' ? '; ' : '；';
     return {
       version,
       sessionCount,
-      error: errors.length > 0 ? errors.join('；') : null,
+      error: errors.length > 0 ? errors.join(sep) : null,
     };
   });
 
@@ -1363,7 +1362,7 @@ export interface InMemoryHostEnvironmentOptions {
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   canOpenDshSettings?: () => boolean;
   openDshSettings?: (sectionId?: string) => boolean;
-  readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
+  readHostDiagnostics?: (options?: { locale?: WorkbenchLocale }) => Promise<HostDiagnosticsSnapshot>;
   now?: () => Date;
 }
 
@@ -1454,10 +1453,7 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
       microphone: options.mediaStatus?.microphone ?? 'not-determined',
       screen: options.mediaStatus?.screen ?? 'not-determined',
     }),
-    openSystemSettings: async (
-      target: DesktopPermissionSettingsTarget,
-      _options?: DesktopPermissionSettingsOpenOptions,
-    ) => {
+    openSystemSettings: async (target: DesktopPermissionSettingsTarget) => {
       openedPermissionTargets.push(target);
       return true;
     },

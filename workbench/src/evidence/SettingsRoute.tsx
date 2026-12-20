@@ -225,8 +225,13 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           <h2>{isEn ? 'Models, Accounts, Plugins & MCP' : '模型、账号、插件与 MCP'}</h2>
           <p className="wb-settings-note">
             {isEn
-              ? 'Manage model gateways, account sign-in, plugins, and MCP servers in unified Model Connection or native dsh Settings. Inline Execution Channel pickers in Canvas and Session remain unaffected.'
-              : '模型网关、账号授权、插件与 MCP 服务器统一在「模型接入」或 dsh 原生设置中管理；画布与会话内的执行通道选择器仍可直接使用。'}
+              ? 'Manage model gateways, account sign-in, plugins, and MCP servers in unified Model Connection or Host Settings. Inline Execution Channel pickers in Canvas and Session remain unaffected.'
+              : '模型网关、账号授权、插件与 MCP 服务器统一在「模型接入」或宿主高级设置中管理；画布与会话内的执行通道选择器仍可直接使用。'}
+          </p>
+          <p className="wb-settings-note" data-settings-credentials-disclosure="">
+            {isEn
+              ? 'Model API keys and account tokens are stored write-only in Phytory’s isolated local private credentials file (0o600 owner-only, never read back in plaintext and never placed in browser storage).'
+              : '模型密钥与账号令牌经宿主只写通道保存在本机隔离配置目录的私有凭据文件（0o600 仅属主可读，不回读明文，不写入浏览器存储）。'}
           </p>
           {(modelSnapshot.canOpenModelConnection || canOpenDshSettings) ? (
             <div className="wb-settings-actions">
@@ -247,7 +252,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
                   data-settings-open-dsh-settings=""
                   onClick={() => { openDshSettings(); }}
                 >
-                  {isEn ? 'Open dsh Settings' : '打开 dsh 原生设置'}
+                  {isEn ? 'Open Host Settings' : '打开宿主高级设置'}
                 </button>
               ) : null}
             </div>
@@ -536,8 +541,8 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           <h1>{isEn ? 'Appearance, Workspace & Diagnostics' : '外观、工作区与诊断'}</h1>
           <p>
             {isEn
-              ? 'Configure Phytory theme, naming, workspace conventions, backups, and diagnostics. Manage models, accounts, plugins, and MCP servers in Model Connection or dsh Settings.'
-              : '配置 Phytory 外观、命名、工作区约定、备份与诊断；模型、账号、插件与 MCP 请在模型接入或 dsh 原生设置中管理。'}
+              ? 'Configure Phytory theme, naming, workspace conventions, backups, and diagnostics. Manage models, accounts, plugins, and MCP servers in Model Connection or Host Settings.'
+              : '配置 Phytory 外观、命名、工作区约定、备份与诊断；模型、账号、插件与 MCP 请在模型接入或宿主高级设置中管理。'}
           </p>
         </div>
         <div className="wb-index-actions">

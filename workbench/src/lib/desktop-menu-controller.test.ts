@@ -1058,12 +1058,12 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
   assert.equal(await controller.handleCommand('toggle-voice-listening'), true);
   assert.equal(voiceOn, false);
 
-  // 4. pause-all-perception clears Screen Ink and hides floating subtitle bar
+  // 4. pause-all-perception delegates to capabilities.pauseAll() as single executor (no duplicate overlay clear/hide IPCs)
   voiceOn = true;
   assert.equal(await controller.handleCommand('pause-all-perception'), true);
   assert.equal(voiceOn, false);
-  assert.equal(overlayInkCalls.some((c) => c.action === 'clear'), true);
-  assert.equal(overlaySubtitleCalls.some((c) => c.visible === false), true);
+  assert.equal(overlayInkCalls.some((c) => c.action === 'clear'), false);
+  assert.equal(overlaySubtitleCalls.some((c) => c.visible === false), false);
 });
 
 test('#317: native menu/tray pause-all-perception event performs local-only emergency sync without duplicate pauseAll/revoke/overlay calls', async () => {

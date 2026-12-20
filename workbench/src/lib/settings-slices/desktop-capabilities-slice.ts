@@ -19,7 +19,7 @@ import {
   type DesktopCapabilitiesSnapshot,
   type HostEnvironmentPort,
 } from '../host-environment-port.ts';
-import type { WorkbenchLocale, WorkbenchTheme } from '../settings.ts';
+import type { WorkbenchLocale } from '../settings.ts';
 
 export interface DesktopCapabilitiesSliceSnapshot {
   readonly hasDesktopBridge: boolean;
@@ -37,6 +37,7 @@ export interface DesktopCapabilitiesController {
   load(): Promise<void>;
   update(patch: DesktopCapabilitiesPrefsPatch): Promise<void>;
   pauseAll(): Promise<void>;
+  setLocale(locale: WorkbenchLocale): void;
 }
 
 export function createDefaultDesktopCapabilitiesSnapshot(): DesktopCapabilitiesSnapshot {
@@ -56,7 +57,8 @@ export function createDesktopCapabilitiesController(
   } = {},
 ): DesktopCapabilitiesController {
   const loadOnStart = options.loadOnStart !== false;
-  const isEn = options.locale === 'en';
+  let currentLocale: WorkbenchLocale = options.locale ?? 'zh';
+  const isEn = () => currentLocale === 'en';
   const listeners = new Set<() => void>();
   let mounted = true;
 
@@ -114,7 +116,7 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         loading: false,
-        error: isEn
+        error: isEn()
           ? 'Unable to load desktop capability preferences. Please try again.'
           : '无法读取桌面能力偏好，请稍后重试。',
       });
@@ -136,7 +138,7 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         saving: false,
-        error: isEn
+        error: isEn()
           ? 'Failed to save desktop capability settings. Please try again.'
           : '保存桌面能力设置失败，请稍后重试。',
       });
@@ -158,7 +160,7 @@ export function createDesktopCapabilitiesController(
       if (!mounted) return;
       patchSnapshot({
         saving: false,
-        error: isEn
+        error: isEn()
           ? 'Failed to pause desktop capabilities. Please try again.'
           : '暂停桌面能力失败，请稍后重试。',
       });
@@ -214,6 +216,9 @@ export function createDesktopCapabilitiesController(
     load,
     update,
     pauseAll,
+    setLocale(nextLocale) {
+      currentLocale = nextLocale;
+    },
   };
 }
 
@@ -236,7 +241,6 @@ export async function openDesktopPermissionSettings({
   alreadyGranted = false,
   cuaAvailable = false,
   locale = 'zh',
-  theme,
   env = getDefaultHostEnvironmentPort(),
   cuaStore,
 }: {
@@ -244,7 +248,6 @@ export async function openDesktopPermissionSettings({
   alreadyGranted?: boolean;
   cuaAvailable?: boolean;
   locale?: WorkbenchLocale;
-  theme?: WorkbenchTheme;
   env?: HostEnvironmentPort;
   cuaStore?: Pick<CuaActivityStore, 'openSystemPermissionSettings' | 'requestSystemPermission'>;
 }): Promise<OpenDesktopPermissionSettingsOutcome> {
@@ -262,10 +265,7 @@ export async function openDesktopPermissionSettings({
 
   const permBridge = env.getDesktopBridge()?.permissions;
   if (permBridge && typeof permBridge.openSystemSettings === 'function') {
-    const opened = await permBridge.openSystemSettings(target, {
-      locale,
-      ...(theme ? { theme } : {}),
-    });
+    const opened = await permBridge.openSystemSettings(target);
     if (opened) return 'desktop-bridge';
   }
   return 'unavailable';
@@ -286,14 +286,17 @@ export function useDesktopCapabilitiesController(
   const initialSnapshot = options.initialSnapshot;
   const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createDesktopCapabilitiesController(env, { loadOnStart, initialSnapshot, locale }),
-    [env, loadOnStart, initialSnapshot, locale],
+    () => createDesktopCapabilitiesController(env, { loadOnStart, initialSnapshot }),
+    [env, loadOnStart, initialSnapshot],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
+  useEffect(() => {
+    controller.setLocale(locale);
+  }, [controller, locale]);
   useEffect(() => controller.start(), [controller]);
   return { snapshot, controller };
 }

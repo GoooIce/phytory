@@ -31,6 +31,7 @@ import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
 import { createFloatingSubtitleController } from './floating-subtitle-controller.mjs';
 import { DESKTOP_RELEASES_URL, hasEnabledDesktopPerception } from './menu.mjs';
 import {
+  buildLoadingShellUrl,
   classifyDesktopSurface,
   createDesktopMenuShellController,
   extractCanonicalOrigin,
@@ -136,7 +137,6 @@ const SYSTEM_PERMISSION_SETTINGS_URLS = Object.freeze({
 
 export function startDesktopApp({
   electron = require('electron'),
-  argv = process.argv,
   env = process.env,
   platform = process.platform,
   resourcesPath = process.resourcesPath,
@@ -163,6 +163,7 @@ export function startDesktopApp({
     systemPreferences,
     Tray,
     nativeImage,
+    nativeTheme,
   } = electron;
 
   app.setName(DESKTOP_APP_NAME);
@@ -189,7 +190,6 @@ export function startDesktopApp({
   let capabilitiesSaveChain = Promise.resolve();
 
   const engine = createDesktopEngineSession({
-    argv,
     env,
     resourcesPath,
     isPackaged: packaged,
@@ -207,14 +207,6 @@ export function startDesktopApp({
   });
 
   const { dirs } = engine;
-
-  function anyDesktopCapabilityEnabled(effective) {
-    return Boolean(
-      effective?.voiceListeningEnabled
-      || effective?.timelineMemoryEnabled
-      || effective?.cuaEnabled,
-    );
-  }
 
   function buildCapabilitiesSnapshot() {
     const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
@@ -294,7 +286,7 @@ export function startDesktopApp({
     onMainEvent: broadcastSubtitleBarEvent,
     onStartScreenInk: (opts) => {
       const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-      return !anyDesktopCapabilityEnabled(effective)
+      return !hasEnabledDesktopPerception(effective)
         ? false
         : screenInkOverlay.startCapture(opts);
     },
@@ -303,7 +295,7 @@ export function startDesktopApp({
 
   engine.onScreenInkCommand((command) => {
     const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-    if (!anyDesktopCapabilityEnabled(effective) && command?.action !== 'clear') return;
+    if (!hasEnabledDesktopPerception(effective) && command?.action !== 'clear') return;
     void screenInkOverlay.dispatch(command).catch(() => {});
   });
 
@@ -311,15 +303,10 @@ export function startDesktopApp({
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
     screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
-      disabled: !anyDesktopCapabilityEnabled(snapshot.effective),
+      disabled: !hasEnabledDesktopPerception(snapshot.effective),
     });
     floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
-  }
-
-  async function refreshCapabilitiesPrefsFromDisk() {
-    const loaded = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
-    return applyLoadedCapabilitiesPrefs(loaded);
   }
 
   async function syncScreenInkHostConfig(snapshot) {
@@ -329,7 +316,22 @@ export function startDesktopApp({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          enabled: anyDesktopCapabilityEnabled(snapshot.effective),
+          enabled: hasEnabledDesktopPerception(snapshot.effective),
+        }),
+      });
+    } catch {
+      /* best-effort hot sync; persisted prefs also apply on next host boot */
+    }
+  }
+
+  async function syncVoiceListeningHostConfig(snapshot) {
+    if (!engine.getHostSession()) return;
+    try {
+      await engine.fetchHost('/thoughtdag/api/voice/configure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          enabled: snapshot.effective.voiceListeningEnabled,
         }),
       });
     } catch {
@@ -370,7 +372,7 @@ export function startDesktopApp({
       }
       const cuaPatched = Object.hasOwn(sanitized, 'cuaEnabled');
       const nextEffective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-      const anyCapOn = anyDesktopCapabilityEnabled(nextEffective);
+      const anyCapOn = hasEnabledDesktopPerception(nextEffective);
       screenInkOverlay.syncShortcut(currentCapabilitiesPrefs.screenInkShortcut, {
         disabled: !anyCapOn,
       });
@@ -388,6 +390,7 @@ export function startDesktopApp({
       await Promise.all([
         syncTimelineMemoryHostConfig(snapshot),
         syncScreenInkHostConfig(snapshot),
+        syncVoiceListeningHostConfig(snapshot),
       ]);
       syncMenuCapabilitiesWithLiveVoice(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
@@ -467,6 +470,7 @@ export function startDesktopApp({
     dialog,
     Menu,
     nativeImage,
+    nativeTheme,
     shell,
     Tray,
     platform,
@@ -512,9 +516,9 @@ export function startDesktopApp({
       return menuShell.runFallbackEditAction(action);
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, async (event) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, (event) => {
       assertTrustedAppSender(event);
-      return refreshCapabilitiesPrefsFromDisk();
+      return buildCapabilitiesSnapshot();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, async (event, rawPatch) => {
@@ -564,7 +568,7 @@ export function startDesktopApp({
       assertTrustedAppSender(event);
       const isAlwaysAllowedAction = payload?.action === 'clear' || payload?.action === 'sync-presentation';
       const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-      if (!anyDesktopCapabilityEnabled(effective) && !isAlwaysAllowedAction) {
+      if (!hasEnabledDesktopPerception(effective) && !isAlwaysAllowedAction) {
         return false;
       }
       if (payload?.action === 'sync-presentation') {
@@ -597,17 +601,21 @@ export function startDesktopApp({
       return engine.getRecoveryStatus();
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT, async (event) => {
-      assertTrustedSender(event);
+    const getLoadingUrl = () => buildLoadingShellUrl({
+      locale: menuShell.getLocale(),
+      shouldUseDarkColors: Boolean(nativeTheme?.shouldUseDarkColors),
+    });
+
+    async function runRecoveryRestart(restartFn) {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+        await loadMainWindowUrl(getLoadingUrl());
       }
       try {
-        await engine.restart();
+        const result = await restartFn();
         if (mainWindow && !mainWindow.isDestroyed()) {
           await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
         }
-        return { ok: true };
+        return { ok: true, ...(result?.backupPath !== undefined ? { backupPath: result.backupPath } : {}) };
       } catch (error) {
         if (mainWindow && !mainWindow.isDestroyed()) {
           await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
@@ -618,29 +626,16 @@ export function startDesktopApp({
           recovery: engine.getRecoveryStatus(),
         };
       }
+    }
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT, async (event) => {
+      assertTrustedSender(event);
+      return runRecoveryRestart(() => engine.restart());
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY, async (event) => {
       assertTrustedSender(event);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
-      }
-      try {
-        const result = await engine.sanitizeProfileAndRestart();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
-        }
-        return { ok: true, backupPath: result?.backupPath ?? null };
-      } catch (error) {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
-        }
-        return {
-          ok: false,
-          error: sanitizeRecoveryDetail(error instanceof Error ? error.message : String(error)),
-          recovery: engine.getRecoveryStatus(),
-        };
-      }
+      return runRecoveryRestart(() => engine.sanitizeProfileAndRestart());
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR, async (event) => {
@@ -745,7 +740,10 @@ export function startDesktopApp({
     floatingSubtitle.attachMainWindow(win);
 
     mainWindow = win;
-    await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+    await loadMainWindowUrl(buildLoadingShellUrl({
+      locale: menuShell.getLocale(),
+      shouldUseDarkColors: Boolean(nativeTheme?.shouldUseDarkColors),
+    }));
     return win;
   }
 

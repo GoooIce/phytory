@@ -334,8 +334,10 @@ export async function executeStructuredTurnInternal(
   const checked = inspectCanvasDraft(draft, { projectId: state.projectId, requestId: nodeId, nodes: state.nodes, edges: state.edges });
   if (checked.reconciliation.length) throw new Error(`问题或来源已变化；请重新编辑并核对完整预览。\n${checked.reconciliation.join('\n')}`);
   if (checked.compilation.text !== confirmedText) throw new Error('问题或来源已变化；请重新编辑并核对完整预览');
-  const versionIssue = canvasDraftVersionIssue(draft);
-  if (versionIssue) throw new Error(versionIssue);
+  if (draft.exampleVersionRequired) {
+    const versionIssue = canvasDraftVersionIssue(draft);
+    if (versionIssue) throw new Error(versionIssue);
+  }
   // The native input contains the question and version. Its budget and preset
   // are sent separately and also belong to this specific confirmation.
   if (confirmedDraft && (confirmedDraft.projectId !== state.projectId || confirmedDraft.requestId !== nodeId
@@ -418,7 +420,7 @@ export async function executeStructuredTurnInternal(
           ...(draft.researchGoal.protocol
             ? {
               protocol: draft.researchGoal.protocol,
-              datasetVersion: draft.composition.datasetVersion!,
+              ...(draft.composition.datasetVersion ? { datasetVersion: draft.composition.datasetVersion } : {}),
               ...(draft.researchGoal.compareExplanations ? { compareExplanations: true } : {}),
             }
             : {}),

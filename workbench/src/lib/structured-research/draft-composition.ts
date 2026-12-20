@@ -122,10 +122,9 @@ export async function resolveResearchExample(version: string | null): Promise<{ 
   if (!example || example.endpoints.length < 2) {
     throw new Error('当前未配置领域示例实体，请手动搜索选择。');
   }
-  if (!version) throw new Error('尚未读到数据集版本；请稍后重试或手动搜索实体。');
   const [src, dst] = await Promise.all(
     example.endpoints.slice(0, 2).map(async (endpoint) => {
-      const matches = (await searchEntities(endpoint.type, endpoint.id, 8, version))
+      const matches = (await searchEntities(endpoint.type, endpoint.id, 8, version ?? undefined))
         .filter((item) => item.type === endpoint.type && item.id === endpoint.id);
       if (matches.length !== 1) throw new Error(`示例实体 ${endpoint.type}:${endpoint.id} 没有唯一精确匹配；请重新搜索选择。`);
       return matches[0];

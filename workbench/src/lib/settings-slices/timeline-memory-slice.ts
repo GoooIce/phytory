@@ -48,6 +48,7 @@ export interface TimelineMemoryController {
   clearByApp(appName: string): Promise<void>;
   clearByTimeRange(input: { startTime?: string; endTime?: string }): Promise<void>;
   clearAll(): Promise<void>;
+  setLocale(locale: WorkbenchLocale): void;
 }
 
 export function formatTimelineBytes(rawBytes: number): string {
@@ -115,7 +116,8 @@ export function createTimelineMemoryController(
   } = {},
 ): TimelineMemoryController {
   const loadOnStart = options.loadOnStart !== false;
-  const isEn = options.locale === 'en';
+  let currentLocale: WorkbenchLocale = options.locale ?? 'zh';
+  const isEn = () => currentLocale === 'en';
   const listeners = new Set<() => void>();
   let mounted = true;
 
@@ -205,7 +207,7 @@ export function createTimelineMemoryController(
         loading: false,
         error: err instanceof Error
           ? err.message
-          : (isEn ? 'Unable to load desktop timeline memory status' : '无法读取桌面时间轴记忆状态'),
+          : (isEn() ? 'Unable to load desktop timeline memory status' : '无法读取桌面时间轴记忆状态'),
       });
     }
   };
@@ -245,7 +247,7 @@ export function createTimelineMemoryController(
         saving: false,
         error: err instanceof Error
           ? err.message
-          : (isEn ? 'Failed to save timeline memory configuration' : '保存时间轴记忆配置失败'),
+          : (isEn() ? 'Failed to save timeline memory configuration' : '保存时间轴记忆配置失败'),
       });
     }
   };
@@ -303,7 +305,7 @@ export function createTimelineMemoryController(
       patchSnapshot({
         clearing: false,
         status: res?.stats ? { ...snapshot.status, stats: res.stats } : snapshot.status,
-        notice: isEn
+        notice: isEn()
           ? `Cleared ${deletedEntries} entries and ${deletedKeyframes} keyframes.`
           : `已清除 ${deletedEntries} 条索引与 ${deletedKeyframes} 张关键帧。`,
       });
@@ -313,7 +315,7 @@ export function createTimelineMemoryController(
         clearing: false,
         error: err instanceof Error
           ? err.message
-          : (isEn ? 'Failed to clear timeline memory' : '清除时间轴记忆失败'),
+          : (isEn() ? 'Failed to clear timeline memory' : '清除时间轴记忆失败'),
       });
     }
   };
@@ -385,6 +387,9 @@ export function createTimelineMemoryController(
     clearByApp,
     clearByTimeRange,
     clearAll,
+    setLocale(nextLocale) {
+      currentLocale = nextLocale;
+    },
   };
 }
 
@@ -405,14 +410,17 @@ export function useTimelineMemoryController(
   const initialSelectableApps = options.initialSelectableApps;
   const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createTimelineMemoryController(env, { loadOnStart, initialStatus, initialSelectableApps, locale }),
-    [env, loadOnStart, initialStatus, initialSelectableApps, locale],
+    () => createTimelineMemoryController(env, { loadOnStart, initialStatus, initialSelectableApps }),
+    [env, loadOnStart, initialStatus, initialSelectableApps],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
+  useEffect(() => {
+    controller.setLocale(locale);
+  }, [controller, locale]);
   useEffect(() => controller.start(), [controller]);
   return { snapshot, controller };
 }

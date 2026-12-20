@@ -178,18 +178,19 @@ test('executeEmergencyPauseAllPerception synchronously stops voice/timeline, pau
     assert.equal(result.screenInkCleared, true);
     assert.equal(result.subtitleHidden, true);
     assert.deepEqual(emergencyEvents, ['topbar-emergency-stop']);
-    assert.deepEqual([...result.cuaRevokedAppIds].sort(), ['app-excel', 'app-zotero']);
+    // Single-executor invariant: when `capabilities.pauseAll()` succeeds in Desktop mode,
+    // renderer does NOT fire redundant overlay IPCs or `revokeAllApps()`; main.mjs handles them atomically.
+    assert.deepEqual(result.cuaRevokedAppIds, []);
     assert.deepEqual(result.cuaCancelledSessionIds, ['sess-cua-active']);
     assert.deepEqual(cancelledSessions, ['sess-cua-active']);
-    assert.deepEqual(screenInkCalls, [{ action: 'clear', reason: 'topbar-emergency-stop' }]);
-    assert.deepEqual(subtitleCalls, [{ visible: false, reason: 'topbar-emergency-stop' }]);
+    assert.deepEqual(screenInkCalls, []);
+    assert.deepEqual(subtitleCalls, []);
 
     const capAfter = capFake.getSnapshotSync();
     assert.equal(capAfter.effective.voiceListeningEnabled, false);
     assert.equal(capAfter.effective.timelineMemoryEnabled, false);
     assert.equal(capAfter.effective.cuaEnabled, false);
     assert.equal(capAfter.blockSystemInput, true);
-    assert.equal(cuaStore.getSnapshot().allowedApps.length, 0);
   } finally {
     offEmergency();
   }

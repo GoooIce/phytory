@@ -194,42 +194,96 @@ export async function executeEmergencyPauseAllPerception(
     return true;
   };
 
-  const tasks: Array<Promise<unknown>> = [
-    (async () => {
-      if (hasDesktopCapabilities) {
-        await bridge!.capabilities!.pauseAll!();
-        capabilitiesPaused = true;
-        voiceStopped = true;
-        timelinePaused = true;
+  const runIndividualFallbacks = async () => {
+    const fallbackTasks: Array<Promise<unknown>> = [
+      (async () => {
+        if (bridge?.overlays && typeof bridge.overlays.dispatchScreenInk === 'function') {
+          await bridge.overlays.dispatchScreenInk({ action: 'clear', reason });
+          screenInkCleared = true;
+        }
+      })(),
+      (async () => {
+        if (bridge?.overlays && typeof bridge.overlays.syncSubtitleBar === 'function') {
+          await bridge.overlays.syncSubtitleBar({ visible: false, reason });
+          subtitleHidden = true;
+        }
+      })(),
+      (async () => {
+        const revoked = await cuaStore.revokeAllApps();
+        cuaRevokedAppIds = [...revoked.revokedIds];
+      })(),
+    ];
+    const fallbackResults = await Promise.allSettled(fallbackTasks);
+    for (const settled of fallbackResults) {
+      if (settled.status === 'rejected') {
+        errors.push(settled.reason instanceof Error ? settled.reason.message : String(settled.reason));
       }
-    })(),
-    (async () => {
-      if (typeof deps.stopVoiceCapture === 'function') {
-        const res = await deps.stopVoiceCapture();
-        if (res !== false) voiceStopped = true;
-      }
-    })(),
-    (async () => {
-      if (bridge?.overlays && typeof bridge.overlays.dispatchScreenInk === 'function') {
-        await bridge.overlays.dispatchScreenInk({ action: 'clear', reason });
-        screenInkCleared = true;
-      }
-    })(),
-    (async () => {
-      if (bridge?.overlays && typeof bridge.overlays.syncSubtitleBar === 'function') {
-        await bridge.overlays.syncSubtitleBar({ visible: false, reason });
-        subtitleHidden = true;
-      }
-    })(),
-    (async () => {
-      const revoked = await cuaStore.revokeAllApps();
-      cuaRevokedAppIds = [...revoked.revokedIds];
-    })(),
-    ...activeCuaSessionIds.map(async (sessionId) => {
-      await cancelSession(sessionId);
-      cuaCancelledSessionIds.push(sessionId);
-    }),
-  ];
+    }
+  };
+
+  const tasks: Array<Promise<unknown>> = hasDesktopCapabilities
+    ? [
+        // In Desktop mode, `bridge.capabilities.pauseAll()` atomically stops voice,
+        // disables timeline memory, clears Screen Ink, hides Floating Subtitle,
+        // revokes all CUA app grants, and sets `cuaEnabled: false` in main.mjs.
+        // Only run renderer-side voice stop callback and CUA session cancels alongside it;
+        // do NOT fire duplicate revokeAllApps / dispatchScreenInk / syncSubtitleBar IPCs
+        // unless `pauseAll()` itself fails.
+        (async () => {
+          try {
+            await bridge!.capabilities!.pauseAll!();
+            capabilitiesPaused = true;
+            voiceStopped = true;
+            timelinePaused = true;
+            screenInkCleared = true;
+            subtitleHidden = true;
+            if (typeof cuaStore.refresh === 'function') {
+              await cuaStore.refresh();
+            }
+          } catch (error) {
+            await runIndividualFallbacks();
+            throw error;
+          }
+        })(),
+        (async () => {
+          if (typeof deps.stopVoiceCapture === 'function') {
+            const res = await deps.stopVoiceCapture();
+            if (res !== false) voiceStopped = true;
+          }
+        })(),
+        ...activeCuaSessionIds.map(async (sessionId) => {
+          await cancelSession(sessionId);
+          cuaCancelledSessionIds.push(sessionId);
+        }),
+      ]
+    : [
+        (async () => {
+          if (typeof deps.stopVoiceCapture === 'function') {
+            const res = await deps.stopVoiceCapture();
+            if (res !== false) voiceStopped = true;
+          }
+        })(),
+        (async () => {
+          if (bridge?.overlays && typeof bridge.overlays.dispatchScreenInk === 'function') {
+            await bridge.overlays.dispatchScreenInk({ action: 'clear', reason });
+            screenInkCleared = true;
+          }
+        })(),
+        (async () => {
+          if (bridge?.overlays && typeof bridge.overlays.syncSubtitleBar === 'function') {
+            await bridge.overlays.syncSubtitleBar({ visible: false, reason });
+            subtitleHidden = true;
+          }
+        })(),
+        (async () => {
+          const revoked = await cuaStore.revokeAllApps();
+          cuaRevokedAppIds = [...revoked.revokedIds];
+        })(),
+        ...activeCuaSessionIds.map(async (sessionId) => {
+          await cancelSession(sessionId);
+          cuaCancelledSessionIds.push(sessionId);
+        }),
+      ];
 
   // When no desktop capabilities bridge exists (e.g. host-only/browser runtime),
   // fall back to host HTTP emergency stop endpoints so stop is actually enforced.

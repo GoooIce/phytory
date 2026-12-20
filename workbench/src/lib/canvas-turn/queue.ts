@@ -146,8 +146,10 @@ export async function requestBranchSend(
   if (dispatchMode === 'branch') {
     assertExampleReadyForDispatch(node!, draft);
     if (draft.branchDraftText !== undefined && !draft.branchDraftText.trim()) throw new Error('请先填写追问');
-    const versionIssue = canvasDraftVersionIssue(draft);
-    if (versionIssue) throw new Error(versionIssue);
+    if (draft.exampleVersionRequired) {
+      const versionIssue = canvasDraftVersionIssue(draft);
+      if (versionIssue) throw new Error(versionIssue);
+    }
   } else {
     const draftText = (draft.branchDraftText ?? draft.question).trim();
     if (!draftText) throw new Error('请先填写追问');

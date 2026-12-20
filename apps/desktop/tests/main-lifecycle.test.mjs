@@ -456,7 +456,9 @@ test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie ori
 
   await fixture.start();
   assert.equal(fixture.url, 'phytory-app://app/');
-  assert.deepEqual(fixture.navigationHistory, ['phytory-app://shell/loading.html', 'phytory-app://app/']);
+  assert.equal(fixture.navigationHistory.length, 2);
+  assert.match(fixture.navigationHistory[0], /^phytory-app:\/\/shell\/loading\.html\?locale=(zh|en)&theme=(archival-light|precision-dark|command-dark)$/);
+  assert.equal(fixture.navigationHistory[1], 'phytory-app://app/');
   assert.ok(fixture.windowOptions[0]?.icon?.endsWith('icon.png') || fixture.windowOptions[0]?.icon?.endsWith('icon.ico'));
   if (process.platform === 'darwin') {
     assert.equal(fixture.dockIcons.length, 1);
@@ -1096,10 +1098,9 @@ test('unified restart backend engine gate checks active tasks across Troubleshoo
   await waitFor(() => fixture.stopCalls === 1 && fixture.url === `${DESKTOP_APP_ORIGIN}/`);
   assert.equal(fixture.dialogCalls.length, 3);
   assert.match(fixture.dialogCalls[2].message, /Restart the backend engine/i);
-  assert.deepEqual(fixture.navigationHistory, [
-    `${DESKTOP_SHELL_ORIGIN}/loading.html`,
-    `${DESKTOP_APP_ORIGIN}/`,
-  ]);
+  assert.equal(fixture.navigationHistory.length, 2);
+  assert.match(fixture.navigationHistory[0], /^phytory-app:\/\/shell\/loading\.html\?locale=en&theme=(archival-light|precision-dark|command-dark)$/);
+  assert.equal(fixture.navigationHistory[1], `${DESKTOP_APP_ORIGIN}/`);
   assert.equal(fixture.stopCalls, 1);
 
   // 4. Idle (no active tasks) via Troubleshooting menu -> restarts immediately without prompting
@@ -1108,10 +1109,9 @@ test('unified restart backend engine gate checks active tasks across Troubleshoo
   findMenuItemById(fixture.latestMenu, 'restart-engine').click();
   await waitFor(() => fixture.stopCalls === 2 && fixture.url === `${DESKTOP_APP_ORIGIN}/`);
   assert.equal(fixture.dialogCalls.length, 3, 'idle restart must not prompt confirmation');
-  assert.deepEqual(fixture.navigationHistory, [
-    `${DESKTOP_SHELL_ORIGIN}/loading.html`,
-    `${DESKTOP_APP_ORIGIN}/`,
-  ]);
+  assert.equal(fixture.navigationHistory.length, 2);
+  assert.match(fixture.navigationHistory[0], /^phytory-app:\/\/shell\/loading\.html\?locale=en&theme=(archival-light|precision-dark|command-dark)$/);
+  assert.equal(fixture.navigationHistory[1], `${DESKTOP_APP_ORIGIN}/`);
   assert.equal(fixture.stopCalls, 2);
 });
 

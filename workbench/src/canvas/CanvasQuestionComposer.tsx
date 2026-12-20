@@ -27,8 +27,6 @@ import { hypothesisGoalBody, hypothesisScopedGoal, hypothesisScopeComposition, h
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { beginSessionCopyVisit } from '../lib/session-copies.ts';
-import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { confirmedExampleVersion } from '../lib/canvas-turn/index.ts';
 import {
   ensureWorkspacePhytoryInitialized,
   type PhytoryInitActionKind,
@@ -122,15 +120,11 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   const readOnly = storeReadOnly || Boolean(targetDraftNode?.data.archived);
   const saveError = useWorkbench(state => state.saveError);
   const [original] = useState(() => nodes.find(node => node.id === entry.draftId)?.data.questionDraft);
-  const [exampleNative] = useState(() => researchCanvasExample(nodes.find(node => node.id === entry.draftId))?.native === true);
   const [researchRevision, setResearchRevision] = useState(original?.researchRevision ?? entry.researchRevision);
   const verification = researchRevisionShape(researchRevision) ? researchRevision.verification : undefined;
   const [scopeRead] = useState(() => readHypothesisScope(original?.composition));
   const [hypothesisScope] = useState(scopeRead.scope ?? entry.hypothesisScope);
-  const needsExampleVersion = exampleNative && (!original?.composition.datasetVersion
-    || original.exampleConfirmedDatasetVersion !== original.composition.datasetVersion);
-  const originalComposition = needsExampleVersion && original ? { ...original.composition, datasetVersion: null } : original?.composition;
-  const initialComposition = hypothesisScope ? hypothesisScopeComposition(hypothesisScope) : originalComposition ?? entry.initialComposition;
+  const initialComposition = hypothesisScope ? hypothesisScopeComposition(hypothesisScope) : original?.composition ?? entry.initialComposition;
   const [ownerProjectId, setOwnerProjectId] = useState(original?.projectId ?? projectId);
   const bufferOwner = { projectId: ownerProjectId, draftId: entry.draftId,
     intent: original?.intent ?? entry.intent ?? 'root', sourceNodeIds: original?.sourceNodeIds ?? entry.sourceNodeIds ?? [], entryPoint: entry.entryPoint,
@@ -201,12 +195,6 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   if (original?.branchDraftText !== undefined) candidate.branchDraftText = candidate.question;
   if (!branchParentNodeId) delete candidate.branchParentNodeId;
   if (!taskMode) delete candidate.branchQuestionText;
-  if (exampleNative) {
-    candidate.exampleVersionRequired = true;
-    const confirmed = confirmedExampleVersion(candidate, null, !needsExampleVersion ? original?.exampleConfirmedDatasetVersion : undefined);
-    if (confirmed && confirmed === candidate.composition.datasetVersion) candidate.exampleConfirmedDatasetVersion = confirmed;
-    else delete candidate.exampleConfirmedDatasetVersion;
-  }
   const compiled = inspectCanvasDraft(candidate, graph).compilation;
   const compilation = taskMode && !goal.trim() ? { ...compiled, text: '', issues: ['请先描述研究目标。'] } : compiled;
   const originalInspection = original ? inspectCanvasDraft(original, graph) : null;
@@ -214,9 +202,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   const originalBlockingIssues = originalInspection
     ? originalInspection.blockingIssues.filter(issue => issue !== '请先填写追问。')
     : [];
-  const missingInvestigationVersion = taskMode && investigation && !composer.version;
-  const saveDisabled = !!scopeRead.issue || !canSaveHere || compilation.issues.length > 0 || (taskMode && !goal.trim()) || missingInvestigationVersion
-    || (exampleNative && (!candidate.composition.datasetVersion || candidate.exampleConfirmedDatasetVersion !== candidate.composition.datasetVersion));
+  const saveDisabled = !!scopeRead.issue || !canSaveHere || compilation.issues.length > 0 || (taskMode && !goal.trim());
 
   useEffect(() => {
     if (!inputChanged || readOnly || locked) return;
@@ -348,8 +334,6 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
         onChange={event => { setCompareExplanations(event.target.checked); setInputChanged(true); }} />比较已有调整结果的不同解释</label> : null}
       {investigation && compareExplanations ? <p>有实际关联后，Agent 可提出两种待检验的解释供你选择，再读取同一实体对已有的混杂分析。缺少分析时如实保留未知；不会新增计算。提问与比较也消耗下方预算，请核对调用上限。</p> : null}
       {composer.version ? <div className="wb-research-goal-dataset"><span>当前草稿 dataset {composer.version}</span></div> : null}
-      {exampleNative && !candidate.exampleConfirmedDatasetVersion ? <p role="status" data-example-version-required="">实际研究需要重新读取并确认数据版本；示例的占位版本不会用于发送。</p> : null}
-      {missingInvestigationVersion ? <p role="alert">多步调查需要实际数据版本；请重新读取版本。</p> : null}
       <p>上限：{limits.maxCalls} 次工具调用 · {Math.round(limits.deadlineMs / 1000)} 秒，包含模型运行和等待回复。可能消耗模型额度。</p>
       <details><summary>执行预算</summary>
         <label className="wb-research-field"><span>最多工具调用次数</span><input data-research-max-calls="" type="number" min={1} max={100} value={limits.maxCalls}

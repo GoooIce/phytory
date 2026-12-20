@@ -45,6 +45,13 @@ export function formatHostDriftMessage(
 }
 let cachedSnapshot: HostDriftState | null = null;
 
+function resolveDefaultDriftLocale(): 'zh' | 'en' {
+  if (typeof document !== 'undefined' && document.documentElement?.lang?.toLowerCase().startsWith('en')) {
+    return 'en';
+  }
+  return 'zh';
+}
+
 function buildSnapshot(): HostDriftState {
   hydrateDismissed();
   const routes = [...missingRoutes];
@@ -52,7 +59,7 @@ function buildSnapshot(): HostDriftState {
     drifted: routes.length > 0,
     dismissed,
     missingRoutes: routes,
-    message: formatHostDriftMessage('zh'),
+    message: formatHostDriftMessage(resolveDefaultDriftLocale()),
   };
 }
 

@@ -44,8 +44,8 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
         : '经宿主掩码框直接写入工作区 .env（Git 仓会先校验 .gitignore）。',
       stepVaultTitle: en ? 'Write host credential token' : '写入宿主本机凭据令牌',
       stepVaultDesc: en
-        ? 'Write directly via host-only channel to the isolated dsh-home private credentials file (0o600 owner-only), never exposed to model context.'
-        : '经宿主只写通道直接存入隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读），不进入模型上下文。',
+        ? 'Write directly via host-only channel to the isolated local data directory’s private credentials file (0o600 owner-only), never exposed to model context.'
+        : '经宿主只写通道直接存入本机隔离配置目录的私有凭据文件（0o600 仅属主可读），不进入模型上下文。',
       stepParamTitle: en ? 'Enter non-sensitive environment tag' : '填写非敏感环境标识',
       stepParamDesc: en
         ? 'Record the target environment label (non-sensitive params are persisted for checkpoint resume).'
@@ -210,9 +210,17 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
           : `已拉起 Fresh 顶层会话（${sessionId}），并用溯源引用边连回原节点。`
       ),
       notifyContinueFailed: en ? 'Failed to launch Fresh session' : '拉起 Fresh 会话失败',
-      notifyExported: (path: string) => (en ? `Exported redacted Handoff Packet to ${path}` : `已导出脱敏交接包到 ${path}`),
+      notifyExported: (path: string, redactedCount = 0) => (
+        en
+          ? (redactedCount > 0 ? `Exported redacted Handoff Packet to ${path}` : `Exported Handoff Packet to ${path}`)
+          : (redactedCount > 0 ? `已导出脱敏交接包到 ${path}` : `已导出交接包到 ${path}`)
+      ),
       notifyExportFailed: en ? 'Failed to export Handoff Packet' : '导出交接包失败',
-      notifyCopied: en ? 'Copied redacted Handoff Packet Markdown.' : '已复制脱敏后的交接包 Markdown。',
+      notifyCopied: (redactedCount = 0) => (
+        en
+          ? (redactedCount > 0 ? 'Copied redacted Handoff Packet Markdown.' : 'Copied Handoff Packet Markdown.')
+          : (redactedCount > 0 ? '已复制脱敏后的交接包 Markdown。' : '已复制交接包 Markdown。')
+      ),
       notifyCopyFallback: en ? 'Clipboard unavailable; export to $TMPDIR directly instead.' : '剪贴板暂不可用，可直接导出到 $TMPDIR 使用。',
       panelAriaLabel: en ? 'Handoff Packet' : '便携交接包',
       panelTitle: en ? 'Handoff Packet (/handoff)' : '便携交接包（/handoff）',

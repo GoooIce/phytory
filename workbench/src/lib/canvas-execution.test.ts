@@ -207,7 +207,7 @@ test('原生增量按已归属回合投影，父轮结束前不可发送，最�
   assert.equal(releases, 1, '确切会话观察器只释放一次');
 });
 
-test('单步本地研究允许保存未定版本的目标，执行前必须采用冻结版本', async () => {
+test('单步本地研究允许在无 datasetVersion 时保存并直接执行，保留显式冻结版本 (#318)', async () => {
   const origin = await savedRequest('离线研究目标', 'single-step-version');
   const researchGoal = { text: '比较同一配对的观测记录', maxCalls: 12, deadlineMs: 180000 };
   let creates = 0;
@@ -219,22 +219,21 @@ test('单步本地研究允许保存未定版本的目标，执行前必须采�
       return { accepted: false, rejected: true };
     } }),
   } } } });
-  for (const datasetVersion of [null, '', '   ', 'not_recorded']) {
-    const draft = prepareCanvasDraft({ ...origin.draft, composition: { ...origin.draft.composition, datasetVersion },
-      researchGoal, nodes: [], edges: [], now: 'today' });
-    saveCanvasQuestionDraft(draft);
-    assert.equal(useWorkbench.getState().nodes.find(node => node.id === origin.nodeId)?.data.questionDraft?.researchGoal?.text, researchGoal.text);
-    await assert.rejects(dispatchCanvasRequest(origin.nodeId, draft.contextText, draft), /执行前需要确定数据版本/);
-  }
-  assert.equal(creates, 0);
-  assert.deepEqual(submissions, []);
-  assert.deepEqual(listCanvasExecutions(), []);
-  const pinned = prepareCanvasDraft({ ...origin.draft, researchGoal, nodes: [], edges: [], now: 'today' });
-  saveCanvasQuestionDraft(pinned);
-  await dispatchCanvasRequest(origin.nodeId, pinned.contextText, pinned);
+  const unversioned = prepareCanvasDraft({ ...origin.draft, composition: { ...origin.draft.composition, datasetVersion: null },
+    researchGoal, nodes: [], edges: [], now: 'today' });
+  saveCanvasQuestionDraft(unversioned);
+  assert.equal(useWorkbench.getState().nodes.find(node => node.id === origin.nodeId)?.data.questionDraft?.researchGoal?.text, researchGoal.text);
+  await dispatchCanvasRequest(origin.nodeId, unversioned.contextText, unversioned);
   assert.equal(creates, 1);
-  assert.deepEqual(submissions, [pinned.contextText]);
-  assert.match(submissions[0], /\[dataset frozen/);
+  assert.deepEqual(submissions, [unversioned.contextText]);
+
+  const pinnedOrigin = await savedRequest('冻结版本研究目标', 'single-step-version-pinned');
+  const pinned = prepareCanvasDraft({ ...pinnedOrigin.draft, researchGoal, nodes: [], edges: [], now: 'today' });
+  saveCanvasQuestionDraft(pinned);
+  await dispatchCanvasRequest(pinnedOrigin.nodeId, pinned.contextText, pinned);
+  assert.equal(creates, 2);
+  assert.equal(submissions[1], pinned.contextText);
+  assert.match(submissions[1], /\[dataset frozen/);
 });
 
 test('确认后变更了预算，即使完整执行文本相同也须重新授权', async () => {
