@@ -354,3 +354,46 @@ test('wizard allows direct .env write in non-Git workspace without requiring .gi
     await rm(wsDir, { recursive: true, force: true });
   }
 });
+
+test('wizard reports host dsh-credentials-local unavailability with .env fallback instead of desktop-only vault copy', async () => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-wiz-nocred-'));
+  await initPhytoryWorkspace(wsDir);
+  const srv = await startWizardServer(wsDir);
+  try {
+    const created = await srv.request('', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId: srv.workspaceId,
+        slug: 'host-cred-unavailable',
+        title: '配置宿主本机凭据',
+        steps: [
+          {
+            id: 'step-cred',
+            title: '写入宿主本机凭据',
+            kind: 'secret',
+            secretTarget: { target: 'credential-vault', key: 'LAB_HOST_TOKEN' },
+          },
+        ],
+      }),
+    });
+    assert.equal(created.status, 201);
+
+    const writeRes = await srv.request('/host-cred-unavailable/secret', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId: srv.workspaceId,
+        stepId: 'step-cred',
+        value: 'tok-should-not-leak-99',
+      }),
+    });
+    assert.equal(writeRes.status, 503);
+    assert.doesNotMatch(writeRes.text, /桌面端凭证保险库/);
+    assert.doesNotMatch(writeRes.text, /桌面应用内运行/);
+    assert.match(writeRes.json?.error ?? writeRes.text, /dsh-credentials-local/);
+    assert.match(writeRes.json?.error ?? writeRes.text, /\.env/);
+    assert.ok(!writeRes.text.includes('tok-should-not-leak-99'));
+  } finally {
+    await srv.close();
+    await rm(wsDir, { recursive: true, force: true });
+  }
+});
