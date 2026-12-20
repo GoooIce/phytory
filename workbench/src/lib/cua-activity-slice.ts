@@ -2,7 +2,8 @@
  * Controlled Computer Use (CUA) Activity & Grant Store (ADR-0040 §4 / #311).
  *
  * Standalone `useSyncExternalStore`-compatible external store (zero `useWorkbench.setState`
- * calls) bridging `window.__dshThoughtDagHost?.cua` and `/thoughtdag/api/cua/*`.
+ * calls) bridging `window.__dshThoughtDagHost?.cua` (backed by native `dsh-cua`
+ * `remote.cuaAccess` RPC and `sessionApps` stream).
  * Permanently clamps `blockSystemInput: true` and `systemInputWritable: false` and never
  * exposes any interface to unlock physical mouse/keyboard takeover.
  */
@@ -53,7 +54,6 @@ export interface CuaRevokeResult {
 
 export interface CuaActivityStoreOptions {
   getHostCuaBridge?: () => HostCuaBridge | null;
-  fetchImpl?: typeof fetch | null;
 }
 
 export interface CuaActivityStore {
@@ -101,10 +101,6 @@ function readDefaultHostCuaBridge(): HostCuaBridge | null {
   if (typeof window === 'undefined') return null;
   const host = (window as unknown as { __dshThoughtDagHost?: ThoughtDagHost }).__dshThoughtDagHost;
   return host?.cua ?? null;
-}
-
-function readDefaultFetch(): typeof fetch | null {
-  return typeof fetch === 'function' ? fetch : null;
 }
 
 function normalizeGrantList(raw: unknown): readonly HostCuaApplicationGrant[] {
@@ -210,7 +206,6 @@ function clampCuaSnapshot(
 
 export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): CuaActivityStore {
   const getHostCua = options.getHostCuaBridge ?? readDefaultHostCuaBridge;
-  const getFetch = () => (options.fetchImpl !== undefined ? options.fetchImpl : readDefaultFetch());
   const listeners = new Set<() => void>();
   let snapshot: CuaActivitySnapshot = createEmptyCuaActivitySnapshot();
   let bridgeSub: (() => void) | null = null;
@@ -251,51 +246,14 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
   const refresh = async (): Promise<CuaActivitySnapshot> => {
     ensureBridgeBound();
     const bridge = getHostCua();
-    if (bridge && typeof bridge.refresh === 'function') {
-      setSnapshot(Object.freeze({ ...snapshot, loading: true, error: null }));
-      try {
-        const refreshed = await bridge.refresh();
-        const latest = typeof bridge.getSnapshot === 'function' ? bridge.getSnapshot() : refreshed;
-        const clamped = clampCuaSnapshot(latest ?? refreshed, { loading: false, revoking: snapshot.revoking });
-        setSnapshot(clamped);
-        return clamped;
-      } catch (error) {
-        const failed = Object.freeze({
-          ...snapshot,
-          loading: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        setSnapshot(failed);
-        return failed;
-      }
-    }
-
-    const fetchImpl = getFetch();
-    if (typeof fetchImpl !== 'function') {
+    if (!bridge || typeof bridge.refresh !== 'function') {
       return snapshot;
     }
-
     setSnapshot(Object.freeze({ ...snapshot, loading: true, error: null }));
     try {
-      const res = await fetchImpl('/thoughtdag/api/cua/status', { method: 'GET' });
-      if (!res.ok) {
-        const failed = Object.freeze({ ...snapshot, loading: false });
-        setSnapshot(failed);
-        return failed;
-      }
-      const data = await res.json() as Record<string, unknown>;
-      const appsObj = (data.applications && typeof data.applications === 'object'
-        ? data.applications
-        : {}) as Record<string, unknown>;
-      const clamped = clampCuaSnapshot({
-        available: Boolean(data.available),
-        activeApps: data.activeApps as HostCuaActiveApp[],
-        pendingApprovals: snapshot.pendingApprovals,
-        allowedApps: appsObj.allowedApps as HostCuaApplicationGrant[],
-        blockedApps: appsObj.blockedApps as HostCuaApplicationGrant[],
-        persistentAvailable: Boolean(appsObj.persistentAvailable),
-        systemStatus: (data.systemStatus as HostCuaSystemPermissionState | null) ?? null,
-      }, { loading: false, revoking: snapshot.revoking, error: null });
+      const refreshed = await bridge.refresh();
+      const latest = typeof bridge.getSnapshot === 'function' ? bridge.getSnapshot() : refreshed;
+      const clamped = clampCuaSnapshot(latest ?? refreshed, { loading: false, revoking: snapshot.revoking });
       setSnapshot(clamped);
       return clamped;
     } catch (error) {
@@ -315,30 +273,14 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
     setSnapshot(Object.freeze({ ...snapshot, revoking: true, error: null }));
     try {
       const bridge = getHostCua();
-      if (bridge && typeof bridge.revoke === 'function') {
-        const res = await bridge.revoke(id);
-        const nextSnap = clampCuaSnapshot(bridge.getSnapshot(), { revoking: false });
-        setSnapshot(nextSnap);
-        return { ok: Boolean(res?.ok), revokedIds: res?.revokedIds ?? [id], failedIds: [] };
+      if (!bridge || typeof bridge.revoke !== 'function') {
+        setSnapshot(Object.freeze({ ...snapshot, revoking: false }));
+        return { ok: false, revokedIds: [], failedIds: [id] };
       }
-      const fetchImpl = getFetch();
-      if (typeof fetchImpl === 'function') {
-        const res = await fetchImpl('/thoughtdag/api/cua/revoke', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ appId: id }),
-        });
-        if (!res.ok) throw new Error(`revoke failed (${res.status})`);
-      }
-      setSnapshot(Object.freeze({
-        ...snapshot,
-        revoking: false,
-        allowedApps: Object.freeze(snapshot.allowedApps.filter((a) => a.id !== id)),
-        activeApps: Object.freeze(
-          snapshot.activeApps.map((a) => (a.appId === id ? Object.freeze({ ...a, status: 'inactive' as const }) : a)),
-        ),
-      }));
-      return { ok: true, revokedIds: [id], failedIds: [] };
+      const res = await bridge.revoke(id);
+      const nextSnap = clampCuaSnapshot(bridge.getSnapshot(), { revoking: false });
+      setSnapshot(nextSnap);
+      return { ok: Boolean(res?.ok), revokedIds: res?.revokedIds ?? [id], failedIds: [] };
     } catch (error) {
       setSnapshot(Object.freeze({
         ...snapshot,
@@ -353,44 +295,18 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
     setSnapshot(Object.freeze({ ...snapshot, revoking: true, error: null }));
     try {
       const bridge = getHostCua();
-      if (bridge && typeof bridge.revokeAll === 'function') {
-        const res = await bridge.revokeAll();
-        const nextSnap = clampCuaSnapshot(bridge.getSnapshot(), { revoking: false });
-        setSnapshot(nextSnap);
-        return {
-          ok: Boolean(res?.ok),
-          revokedIds: res?.revokedIds ?? [],
-          failedIds: res?.failedIds ?? [],
-        };
+      if (!bridge || typeof bridge.revokeAll !== 'function') {
+        setSnapshot(Object.freeze({ ...snapshot, revoking: false }));
+        return { ok: false, revokedIds: [], failedIds: [] };
       }
-      const prevIds = [...new Set([
-        ...snapshot.allowedApps.map((a) => a.id),
-        ...snapshot.activeApps.filter((a) => a.status !== 'inactive').map((a) => a.appId),
-      ])];
-      const fetchImpl = getFetch();
-      let revokedIds = prevIds;
-      let failedIds: string[] = [];
-      if (typeof fetchImpl === 'function') {
-        const res = await fetchImpl('/thoughtdag/api/cua/revoke', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ all: true }),
-        });
-        if (res.ok) {
-          const data = await res.json() as { revokedIds?: string[]; failedIds?: string[] };
-          if (Array.isArray(data.revokedIds)) revokedIds = data.revokedIds;
-          if (Array.isArray(data.failedIds)) failedIds = data.failedIds;
-        }
-      }
-      setSnapshot(Object.freeze({
-        ...snapshot,
-        revoking: false,
-        allowedApps: EMPTY_GRANTS,
-        activeApps: Object.freeze(
-          snapshot.activeApps.map((a) => Object.freeze({ ...a, status: 'inactive' as const })),
-        ),
-      }));
-      return { ok: failedIds.length === 0, revokedIds, failedIds };
+      const res = await bridge.revokeAll();
+      const nextSnap = clampCuaSnapshot(bridge.getSnapshot(), { revoking: false });
+      setSnapshot(nextSnap);
+      return {
+        ok: Boolean(res?.ok),
+        revokedIds: res?.revokedIds ?? [],
+        failedIds: res?.failedIds ?? [],
+      };
     } catch (error) {
       setSnapshot(Object.freeze({
         ...snapshot,
@@ -409,19 +325,6 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
     if (bridge && typeof bridge.openSettings === 'function') {
       return Boolean(await bridge.openSettings(permission, locale));
     }
-    const fetchImpl = getFetch();
-    if (typeof fetchImpl === 'function') {
-      try {
-        const res = await fetchImpl('/thoughtdag/api/cua/open-settings', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ permission, locale }),
-        });
-        return res.ok;
-      } catch {
-        return false;
-      }
-    }
     return false;
   };
 
@@ -434,24 +337,6 @@ export function createCuaActivityStore(options: CuaActivityStoreOptions = {}): C
       const next = await bridge.requestPermission(permission, locale);
       syncFromHostBridge();
       return next;
-    }
-    const fetchImpl = getFetch();
-    if (typeof fetchImpl === 'function') {
-      try {
-        const res = await fetchImpl('/thoughtdag/api/cua/request-permission', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ permission, locale }),
-        });
-        if (res.ok) {
-          const data = await res.json() as { systemStatus?: HostCuaSystemPermissionState | null };
-          const next = data.systemStatus ?? null;
-          setSnapshot(Object.freeze({ ...snapshot, systemStatus: next }));
-          return next;
-        }
-      } catch {
-        return null;
-      }
     }
     return null;
   };

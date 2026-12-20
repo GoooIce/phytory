@@ -44,7 +44,6 @@ async function electronShellFixture(
     osLocale = 'zh-CN',
     platform = process.platform,
     execPath = undefined,
-    findSystemSettingsBounds = undefined,
     resourcesPath = undefined,
     repoRoot = undefined,
     createHostSupervisor,
@@ -369,7 +368,6 @@ async function electronShellFixture(
         isPackaged,
         platform,
         ...(execPath ? { execPath } : {}),
-        ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
         ...(resourcesPath ? { resourcesPath } : {}),
         ...(repoRoot ? { repoRoot } : {}),
         dirs,
@@ -1533,9 +1531,8 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
     false,
   );
 
-  // Enable experimental master switch + Live Voice Listening via trusted app IPC
+  // Enable Live Voice Listening directly (no 4th master switch) via trusted app IPC
   const updated = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-    experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
     blockSystemInput: false, // adversarial attempt must be ignored
   });
@@ -1544,6 +1541,16 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   assert.equal(updated.blockSystemInput, true);
   assert.equal('blockSystemInput' in updated.prefs, false);
   assert.equal(updated.restartRequired, true);
+
+  // Toggling CUA alone hot-updates via dsh-cua volatile() and NEVER sets restartRequired
+  const cuaFixture = await electronShellFixture(t, { platform: 'darwin' });
+  await cuaFixture.start();
+  const cuaEnabledSnap = await cuaFixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
+    cuaEnabled: true,
+  });
+  assert.equal(cuaEnabledSnap.effective.cuaEnabled, true);
+  assert.equal(cuaEnabledSnap.restartRequired, false);
+  assert.equal(cuaEnabledSnap.blockSystemInput, true);
 
   // 1. All 4 conditions satisfied -> ALLOW pure audio
   assert.equal(
@@ -1677,36 +1684,20 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   assert.match(fixture.externalUrls[0], /Privacy_Microphone/);
   assert.equal(fixture.createdBrowserWindows.length, 1);
 
-  // 8b. Opening macOS Accessibility settings opens Privacy_Accessibility AND spawns the isolated drag-guide card beside System Settings
+  // 8b. Opening macOS Accessibility settings opens Privacy_Accessibility directly WITHOUT spawning the retired custom JXA drag-guide window
   const accFixture = await electronShellFixture(t, {
     platform: 'darwin',
     execPath: '/Applications/Phytory.app/Contents/MacOS/Phytory',
-    findSystemSettingsBounds: async () => ({ x: 300, y: 120, width: 715, height: 640 }),
   });
   await accFixture.start();
   assert.equal(
-    await accFixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'accessibility', {
-      locale: 'zh',
-      theme: 'precision-dark',
-    }),
+    await accFixture.invoke(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'accessibility'),
     true,
   );
   assert.equal(accFixture.externalUrls.length, 1);
   assert.match(accFixture.externalUrls[0], /Privacy_Accessibility/);
-  const waitDeadline = Date.now() + 500;
-  while (Date.now() < waitDeadline && !accFixture.createdBrowserWindows[1]?.isVisible()) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  assert.equal(accFixture.createdBrowserWindows.length, 2);
-  const guideWin = accFixture.createdBrowserWindows[1];
-  assert.equal(guideWin.isVisible(), true);
-  assert.equal(guideWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/permission-guide.html`);
-  assert.equal(guideWin.getBounds().x, 300 + 715 + 10);
-  await accFixture.handlers.get('phytory:permission-guide-overlay:close')({
-    sender: guideWin.webContents,
-    senderFrame: guideWin.webContents.mainFrame,
-  });
-  assert.equal(guideWin.isVisible(), false);
+  assert.equal(accFixture.createdBrowserWindows.length, 1);
+  assert.equal(accFixture.handlers.has('phytory:permission-guide-overlay:close'), false);
 
   // 9. --safe-mode / PHYTORY_SAFE_MODE=1 no longer suppress media permission when voiceListeningEnabled = true
   const legacySafeFixture = await electronShellFixture(t, {
@@ -1717,7 +1708,6 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   });
   const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
   await saveDesktopPrefs(legacySafeFixture.dirs.desktopPrefsFile, {
-    experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
   });
   await legacySafeFixture.start();
@@ -1751,7 +1741,6 @@ test('timelineMemory capability updates and pauseAll hot-sync /thoughtdag/api/ti
   await fixture.start();
 
   const enabled = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-    experimentalDesktopCapabilitiesEnabled: true,
     timelineMemoryEnabled: true,
     timelineAppWhitelist: ['Zotero', 'Preview'],
     timelineRetentionDays: 5,
@@ -1793,7 +1782,6 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
     // Enabling ONLY Desktop Timeline Memory creates macOS Tray (and updates status/tooltip)
     // and exposes the View menu perception group WITHOUT opening any floating window (ADR-0040 §5)
     await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-      experimentalDesktopCapabilitiesEnabled: true,
       timelineMemoryEnabled: true,
       voiceListeningEnabled: false,
       cuaEnabled: false,
@@ -1874,7 +1862,7 @@ test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, 
   const fixture = await electronShellFixture(t, { platform: 'darwin' });
   await fixture.start();
 
-  // Screen Ink dispatch is gated behind experimentalDesktopCapabilitiesEnabled
+  // Screen Ink dispatch is gated until at least one desktop capability is enabled
   const blockedBeforeOptIn = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {
     action: 'annotate',
     coordinateSpace: 'normalized',
@@ -1884,7 +1872,7 @@ test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, 
   });
   assert.equal(blockedBeforeOptIn, false);
   await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-    experimentalDesktopCapabilitiesEnabled: true,
+    cuaEnabled: true,
   });
 
   // Trigger Model -> User annotation through mainWindow SCREEN_INK_DISPATCH
@@ -1945,7 +1933,6 @@ test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 vis
 
     // 1. Timeline Memory + CUA enabled WITHOUT voice listening -> blur/hide NEVER creates floating subtitle window
     await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-      experimentalDesktopCapabilitiesEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: true,
       voiceListeningEnabled: false,
@@ -1960,7 +1947,6 @@ test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 vis
     // 2. Enable Live Voice while main window is focused -> stays hidden (InlineVoiceBar handles focused window)
     mainWin.focus();
     await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     });
     assert.equal(

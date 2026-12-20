@@ -9,9 +9,6 @@ import {
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
 } from './floating-subtitle-contract.mjs';
 import {
-  PERMISSION_GUIDE_OVERLAY_CHANNELS,
-} from './permission-guide-contract.mjs';
-import {
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 } from './screen-ink-contract.mjs';
@@ -19,7 +16,6 @@ import {
 export {
   FLOATING_SUBTITLE_ACTION_KINDS,
   FLOATING_SUBTITLE_OVERLAY_CHANNELS,
-  PERMISSION_GUIDE_OVERLAY_CHANNELS,
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 };
@@ -94,7 +90,6 @@ export const MIN_TIMELINE_MAX_BYTES = 64 * 1024 * 1024;
 export const MAX_TIMELINE_MAX_BYTES = 20 * 1024 * 1024 * 1024;
 
 export const DEFAULT_DESKTOP_CAPABILITIES_PREFS = Object.freeze({
-  experimentalDesktopCapabilitiesEnabled: false,
   voiceListeningEnabled: false,
   timelineMemoryEnabled: false,
   cuaEnabled: false,
@@ -181,6 +176,10 @@ export function isValidMainToHostMessage(msg) {
         typeof msg.ok === 'boolean' &&
         (msg.error === undefined || typeof msg.error === 'string')
       );
+    case 'set-cua-enabled':
+      return Number.isSafeInteger(msg.requestId) && typeof msg.enabled === 'boolean';
+    case 'revoke-all-cua':
+      return Number.isSafeInteger(msg.requestId);
     default:
       return false;
   }
@@ -214,6 +213,13 @@ export function isValidHostToMainMessage(msg) {
       );
     case 'screen-ink-command':
       return isPlainObject(msg.command) && typeof msg.command.action === 'string';
+    case 'set-cua-enabled-result':
+    case 'revoke-all-cua-result':
+      return (
+        Number.isSafeInteger(msg.requestId) &&
+        typeof msg.ok === 'boolean' &&
+        (msg.error === undefined || typeof msg.error === 'string')
+      );
     default:
       return false;
   }
@@ -392,7 +398,6 @@ export function sanitizeDesktopCapabilitiesPatch(rawPatch) {
   const patch = {};
 
   for (const boolKey of [
-    'experimentalDesktopCapabilitiesEnabled',
     'voiceListeningEnabled',
     'timelineMemoryEnabled',
     'cuaEnabled',
@@ -468,17 +473,15 @@ export function normalizeDesktopCapabilitiesPrefs(raw) {
 
 /**
  * Resolve effective runtime desktop capability switches given persisted prefs.
- * Enforces opt-in gating behind the experimental master switch and permanently
- * locks `blockSystemInput: true` (ADR-0040 §1).
+ * The three opt-in capabilities toggle independently (all default false) and
+ * `blockSystemInput: true` remains permanently locked (ADR-0040 / ADR-0043).
  */
 export function resolveEffectiveDesktopCapabilities(rawPrefs) {
   const normalized = normalizeDesktopCapabilitiesPrefs(rawPrefs);
-  const masterOn = normalized.experimentalDesktopCapabilitiesEnabled === true;
   return Object.freeze({
-    experimentalDesktopCapabilitiesEnabled: masterOn,
-    voiceListeningEnabled: masterOn && normalized.voiceListeningEnabled === true,
-    timelineMemoryEnabled: masterOn && normalized.timelineMemoryEnabled === true,
-    cuaEnabled: masterOn && normalized.cuaEnabled === true,
+    voiceListeningEnabled: normalized.voiceListeningEnabled === true,
+    timelineMemoryEnabled: normalized.timelineMemoryEnabled === true,
+    cuaEnabled: normalized.cuaEnabled === true,
     blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
   });
 }

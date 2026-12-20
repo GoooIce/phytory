@@ -339,6 +339,14 @@ export class DesktopHostSupervisor extends EventEmitter {
     return this.#sendRequest({ type: 'quit-inspection' }, timeoutMs);
   }
 
+  async setCuaEnabled(enabled, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
+    return this.#sendRequest({ type: 'set-cua-enabled', enabled: Boolean(enabled) }, timeoutMs);
+  }
+
+  async revokeAllCua(timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
+    return this.#sendRequest({ type: 'revoke-all-cua' }, timeoutMs);
+  }
+
   async stop({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS, killGraceMs = 1500 } = {}) {
     if (this.#stopping) return this.#stopping;
     const child = this.#child;

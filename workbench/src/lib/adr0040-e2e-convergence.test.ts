@@ -85,7 +85,6 @@ const uiHarnessPromise = (async () => {
       export function renderAllAdr0040Surfaces(locale: 'zh' | 'en'): Record<string, string> {
         const cap = createInMemoryDesktopCapabilitiesBridge({
           initialPrefs: {
-            experimentalDesktopCapabilitiesEnabled: true,
             voiceListeningEnabled: true,
             timelineMemoryEnabled: true,
             cuaEnabled: true,
@@ -386,7 +385,6 @@ test('ADR-0040 terminology & theme convergence: zero GLOSSARY _Avoid_ terms or i
 test('ADR-0040 cross-surface convergence: emergency stop synchronously resets Screen Ink store, halts voice countdown, hides floating subtitle bar, and revokes CUA', async (t) => {
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: true,
@@ -457,7 +455,6 @@ test('ADR-0040 cross-surface convergence: emergency stop synchronously resets Sc
 test('ADR-0040 dual-mode convergence: Screen Ink snapshot syncs to Floating Subtitle Bar and attaches cleanly across both Canvas Mode and Session Mode voice turns', async (t) => {
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });

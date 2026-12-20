@@ -29,7 +29,6 @@ test('downsampleFloat32ToPcm16 accurately converts 48kHz audio to 16kHz PCM16 an
 test('createLiveVoiceCaptureSession blocks cleanly when macOS microphone permission is denied without calling getUserMedia', async () => {
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });

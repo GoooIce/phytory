@@ -127,7 +127,6 @@ test('createCuaActivityStore permanently clamps blockSystemInput: true, never ex
 test('executeEmergencyPauseAllPerception synchronously stops voice/timeline, pauses desktop capabilities, revokes CUA apps, cancels active CUA sessions, and clears Screen Ink & Subtitle Bar (#311)', async () => {
   const capFake = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
       timelineMemoryEnabled: true,
       cuaEnabled: true,

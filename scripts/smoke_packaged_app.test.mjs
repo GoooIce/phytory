@@ -103,7 +103,7 @@ test('smoke_packaged_app.mjs wires Forma read-only smoke, DesktopEngineSession c
   assert.match(src, /assertPackagedSkillsIncludeForma\(/);
   assert.match(src, /verifyPackagedRunForma\(/);
   assert.match(src, /verifyPackagedMacAppBrandAndSigning\(/);
-  assert.match(src, /\/thoughtdag\/api\/cua\/status/);
+  assert.doesNotMatch(src, /\/thoughtdag\/api\/cua\/status/);
 
   const engineSrc = readFileSync(
     join(REPO_ROOT, 'apps', 'desktop', 'src', 'desktop-engine-session.mjs'),

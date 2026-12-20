@@ -74,6 +74,12 @@ test('locks desktop identity and manual release IPC contract constants', () => {
 test('validates shared Main <-> Host IPC messages cleanly and rejects retired sidecar IPC messages', () => {
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 1 }), true);
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 'bad' }), false);
+  assert.equal(isValidMainToHostMessage({ type: 'set-cua-enabled', requestId: 3, enabled: true }), true);
+  assert.equal(isValidMainToHostMessage({ type: 'set-cua-enabled', requestId: 3, enabled: 'yes' }), false);
+  assert.equal(isValidMainToHostMessage({ type: 'revoke-all-cua', requestId: 4 }), true);
+  assert.equal(isValidHostToMainMessage({ type: 'set-cua-enabled-result', requestId: 3, ok: true, enabled: true }), true);
+  assert.equal(isValidHostToMainMessage({ type: 'set-cua-enabled-result', requestId: 3, ok: 'yes' }), false);
+  assert.equal(isValidHostToMainMessage({ type: 'revoke-all-cua-result', requestId: 4, ok: true }), true);
   assert.equal(
     isValidMainToHostMessage({
       type: 'sidecar-endpoint-update',
@@ -363,7 +369,7 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(nullOpts.commands['pause-all-perception'], true);
 });
 
-test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutable blockSystemInput, and ADR-0031 shortcut guard', () => {
+test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutable blockSystemInput, and ADR-0031 shortcut guard', async () => {
   assert.equal(DESKTOP_CUA_BLOCK_SYSTEM_INPUT, true);
   assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET, 'phytory:capabilities:get');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE, 'phytory:capabilities:update');
@@ -378,9 +384,9 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
   assert.deepEqual(DESKTOP_VOICE_ASR_PROVIDERS, ['auto', 'sensevoice-local', 'deepseek-asr']);
   assert.deepEqual(DESKTOP_PERMISSION_SETTINGS_TARGETS, ['microphone', 'screen', 'accessibility']);
 
-  // Defaults are strictly opt-in (all false) with 7d / 2GB retention and no writable blockSystemInput
+  // Defaults are strictly opt-in (all 3 false) with 7d / 2GB retention, no 4th master switch, and no writable blockSystemInput
+  assert.equal('PERMISSION_GUIDE_OVERLAY_CHANNELS' in (await import('../src/desktop-ipc-contract.mjs')), false);
   assert.deepEqual(DEFAULT_DESKTOP_CAPABILITIES_PREFS, {
-    experimentalDesktopCapabilitiesEnabled: false,
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,
     cuaEnabled: false,
@@ -395,9 +401,10 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
   });
   assert.equal(DEFAULT_TIMELINE_RETENTION_DAYS, 7);
   assert.equal(DEFAULT_TIMELINE_MAX_BYTES, 2 * 1024 * 1024 * 1024);
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in DEFAULT_DESKTOP_CAPABILITIES_PREFS, false);
   assert.equal('blockSystemInput' in DEFAULT_DESKTOP_CAPABILITIES_PREFS, false);
 
-  // Patch sanitizer strips blockSystemInput, unknown keys, null bytes, and ADR-0031 conflicting shortcuts
+  // Patch sanitizer strips retired experimentalDesktopCapabilitiesEnabled, blockSystemInput, unknown keys, null bytes, and ADR-0031 conflicting shortcuts
   const patch = sanitizeDesktopCapabilitiesPatch({
     experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
@@ -413,11 +420,11 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
     timelineMaxBytes: 1024 * 1024 * 1024,
     screenInkShortcut: 'CommandOrControl+Shift+I',
   });
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in patch, false);
   assert.equal('blockSystemInput' in patch, false);
   assert.equal('unknownField' in patch, false);
   assert.equal('voiceVadModelPath' in patch, false);
   assert.deepEqual(patch, {
-    experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
     cuaEnabled: true,
     voiceSubmitMode: 'draft-only',
@@ -437,37 +444,34 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
   assert.equal(isValidScreenInkShortcut('Alt+D'), false);
   assert.equal(isValidScreenInkShortcut('Option+D'), false);
 
-  // Effective capabilities gate behind master experimental switch and always lock blockSystemInput: true
-  const normalizedOff = normalizeDesktopCapabilitiesPrefs({
+  // Legacy experimentalDesktopCapabilitiesEnabled: false is ignored and never blocks the 3 independent capabilities
+  const legacyPrefs = normalizeDesktopCapabilitiesPrefs({
     experimentalDesktopCapabilitiesEnabled: false,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: true,
     cuaEnabled: true,
   });
-  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOff), {
-    experimentalDesktopCapabilitiesEnabled: false,
-    voiceListeningEnabled: false,
-    timelineMemoryEnabled: false,
-    cuaEnabled: false,
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in legacyPrefs, false);
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(legacyPrefs), {
+    voiceListeningEnabled: true,
+    timelineMemoryEnabled: true,
+    cuaEnabled: true,
     blockSystemInput: true,
   });
 
-  const normalizedOn = normalizeDesktopCapabilitiesPrefs({
-    experimentalDesktopCapabilitiesEnabled: true,
+  const singleOn = normalizeDesktopCapabilitiesPrefs({
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
     cuaEnabled: true,
   });
-  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn), {
-    experimentalDesktopCapabilitiesEnabled: true,
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(singleOn), {
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
     cuaEnabled: true,
     blockSystemInput: true,
   });
   // Legacy safeMode option is retired and no longer suppresses effective capabilities
-  assert.deepEqual(resolveEffectiveDesktopCapabilities(normalizedOn, { safeMode: true }), {
-    experimentalDesktopCapabilitiesEnabled: true,
+  assert.deepEqual(resolveEffectiveDesktopCapabilities(singleOn, { safeMode: true }), {
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
     cuaEnabled: true,

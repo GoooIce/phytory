@@ -716,7 +716,6 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
   // Persist user opt-in settings before boot
   await saveDesktopPrefs(dirs.desktopPrefsFile, {
     locale: 'en',
-    experimentalDesktopCapabilitiesEnabled: true,
     cuaEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
@@ -760,7 +759,6 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
     assert.equal((await stat(dirs.timelineMemoryDir)).mode & 0o777, 0o700);
   }
   assert.deepEqual(engine.getBootedCapabilities(), {
-    experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
     timelineMemoryEnabled: false,
     cuaEnabled: true,

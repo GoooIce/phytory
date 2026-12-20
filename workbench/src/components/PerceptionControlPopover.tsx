@@ -124,8 +124,11 @@ export function PerceptionControlPopover({
     readOnly
     || saving
     || pausing
-    || !hasCapabilitiesBridge
-    || !prefs.experimentalDesktopCapabilitiesEnabled;
+    || !hasCapabilitiesBridge;
+  const anyCapabilityEnabled =
+    effective.voiceListeningEnabled
+    || effective.timelineMemoryEnabled
+    || effective.cuaEnabled;
 
   const updateAnchorPosition = useCallback(() => {
     const triggerEl = triggerRef.current;
@@ -225,7 +228,7 @@ export function PerceptionControlPopover({
   };
 
   const handleStartScreenInk = async () => {
-    if (!prefs.experimentalDesktopCapabilitiesEnabled || readOnly) return;
+    if (!anyCapabilityEnabled || readOnly) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'topbar' });
@@ -316,12 +319,6 @@ export function PerceptionControlPopover({
           {isEn
             ? 'Available inside Phytory Desktop app. All perception switches default to off.'
             : '仅在 Phytory 桌面端应用内可切换；当前环境保持默认关闭。'}
-        </div>
-      ) : !prefs.experimentalDesktopCapabilitiesEnabled ? (
-        <div className="wb-perception-notice" role="status" data-perception-optin-notice="">
-          {isEn
-            ? 'Experimental master switch is off. Enable opt-in inside Settings first.'
-            : '实验总开关尚未开启，请先前往「设置 → 桌面感知与受控操控」显式开启。'}
         </div>
       ) : null}
 
@@ -490,8 +487,8 @@ export function PerceptionControlPopover({
       {restartRequired ? (
         <div className="wb-perception-notice is-warn" role="status">
           {isEn
-            ? 'Restart backend engine to mount/unmount voice or CUA runtime plugins.'
-            : '重启后台引擎后按新开关装配或卸载语音与操控插件。'}
+            ? 'Restart backend engine to mount/unmount the Live Voice runtime plugin.'
+            : '重启后台引擎后按新开关装配或卸载实时语音插件。'}
         </div>
       ) : null}
 
@@ -499,7 +496,7 @@ export function PerceptionControlPopover({
         <button
           type="button"
           className="wb-perception-footer-btn"
-          disabled={subSwitchesLocked}
+          disabled={subSwitchesLocked || !anyCapabilityEnabled}
           onClick={() => { void handleStartScreenInk(); }}
           data-perception-start-ink=""
         >

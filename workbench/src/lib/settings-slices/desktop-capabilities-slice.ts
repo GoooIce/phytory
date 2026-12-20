@@ -225,13 +225,12 @@ export type OpenDesktopPermissionSettingsOutcome =
   | 'unavailable';
 
 /**
- * Open macOS/Windows system permission settings with drag-to-authorize guidance when unauthorized:
+ * Open macOS/Windows system permission settings via native `dsh-cua` RPC when available:
  * - When CUA runtime is available & permission is NOT yet granted: calls `cuaStore.requestSystemPermission`
- *   so `dsh-cua-macos` opens System Settings alongside its native floating drag guide.
+ *   so `dsh-cua-macos` opens System Settings alongside its native floating drag guide for `Phytory Computer Use.app`.
  * - When CUA runtime is available & permission IS already granted: calls `cuaStore.openSystemPermissionSettings`
  *   without spawning an unnecessary drag guide.
- * - Otherwise (or if CUA fails): falls back to Electron `permissions.openSystemSettings(target, { locale, theme })`
- *   which opens System Settings alongside Phytory's floating `.app` drag-guide card on macOS.
+ * - Otherwise (or if CUA fails): falls back to Electron `permissions.openSystemSettings(target)` to open the OS pane directly.
  */
 export async function openDesktopPermissionSettings({
   target,

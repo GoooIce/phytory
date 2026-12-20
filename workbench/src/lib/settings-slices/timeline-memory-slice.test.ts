@@ -60,7 +60,6 @@ const uiHarnessPromise = (async () => {
       }) {
         const capBridge = createInMemoryDesktopCapabilitiesBridge({
           initialPrefs: {
-            experimentalDesktopCapabilitiesEnabled: true,
             timelineMemoryEnabled: opts.initialStatus?.enabled ?? false,
             timelineAppWhitelist: opts.initialStatus?.whitelist ?? [],
             timelineRetentionDays: opts.initialStatus?.retentionDays ?? 7,
@@ -124,7 +123,6 @@ const uiHarnessPromise = (async () => {
 test('createTimelineMemoryController manages whitelist, retention/quota, live stats, and app/range/all clears', async () => {
   const capFake = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       timelineMemoryEnabled: true,
     },
   });

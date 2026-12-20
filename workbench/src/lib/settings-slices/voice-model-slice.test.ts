@@ -53,7 +53,6 @@ const uiHarnessPromise = (async () => {
       }) {
         const capBridge = createInMemoryDesktopCapabilitiesBridge({
           initialPrefs: {
-            experimentalDesktopCapabilitiesEnabled: true,
             voiceListeningEnabled: true,
           },
         });
@@ -155,7 +154,6 @@ const uiHarnessPromise = (async () => {
 test('createVoiceModelController manages on-demand prepare, cancel, offline import, provider switch, and macOS mic settings open', async () => {
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: true,
     },
   });

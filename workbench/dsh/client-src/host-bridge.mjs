@@ -1359,7 +1359,6 @@ export function createHostBridge(adapter = {}) {
   const cuaSessionWatchers = new Map()
   const cuaStreamedAppsBySession = new Map()
   const cuaApprovalSeenAt = new Map()
-  let cuaHostActiveApps = []
   let cuaAllowedApps = []
   let cuaBlockedApps = []
   let cuaPersistentAvailable = false
@@ -1447,10 +1446,6 @@ export function createHostBridge(adapter = {}) {
 
   const mergeActiveCuaApps = () => {
     const byKey = new Map()
-    for (const app of cuaHostActiveApps) {
-      if (!app || typeof app.sessionId !== 'string' || typeof app.appId !== 'string') continue
-      byKey.set(`${app.sessionId}:${app.appId}`, { ...app })
-    }
     for (const [sessionId, apps] of cuaStreamedAppsBySession.entries()) {
       for (const app of apps ?? []) {
         if (!app || typeof app.appId !== 'string') continue
@@ -1626,30 +1621,12 @@ export function createHostBridge(adapter = {}) {
           if (sysRes.status === 'fulfilled' && sysRes.value !== null) {
             cuaSystemStatus = unwrapRemoteValue(sysRes.value) ?? null
           }
-        }
-        if (typeof fetchImpl === 'function') {
-          try {
-            const res = await fetchImpl('/thoughtdag/api/cua/status', { method: 'GET' })
-            if (res?.ok) {
-              const data = await res.json()
-              if (data && typeof data === 'object') {
-                if (typeof data.available === 'boolean' && !remoteCua) {
-                  cuaAvailable = data.available
-                }
-                if (Array.isArray(data.activeApps)) {
-                  cuaHostActiveApps = data.activeApps
-                }
-                if (!remoteCua && data.applications) {
-                  cuaAllowedApps = normalizeGrantList(data.applications.allowedApps)
-                  cuaBlockedApps = normalizeGrantList(data.applications.blockedApps)
-                  cuaPersistentAvailable = Boolean(data.applications.persistentAvailable)
-                }
-                if (!remoteCua && data.systemStatus !== undefined) {
-                  cuaSystemStatus = data.systemStatus ?? null
-                }
-              }
-            }
-          } catch { /* host route optional in minimal mocks */ }
+        } else {
+          cuaAvailable = false
+          cuaAllowedApps = []
+          cuaBlockedApps = []
+          cuaPersistentAvailable = false
+          cuaSystemStatus = null
         }
       } catch (error) {
         cuaError = error instanceof Error ? error.message : String(error)
@@ -1663,20 +1640,11 @@ export function createHostBridge(adapter = {}) {
       const id = typeof appId === 'string' ? appId.trim() : ''
       if (!id) return { ok: false, revokedIds: [] }
       const remoteCua = getRemoteCuaAccess()
-      if (remoteCua && typeof remoteCua.revoke === 'function') {
-        unwrapRemoteValue(await remoteCua.revoke(id))
-      } else if (typeof fetchImpl === 'function') {
-        const res = await fetchImpl('/thoughtdag/api/cua/revoke', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ appId: id }),
-        })
-        if (!res?.ok) throw new Error(`revoke failed (${res?.status ?? 'error'})`)
+      if (!remoteCua || typeof remoteCua.revoke !== 'function') {
+        return { ok: false, revokedIds: [] }
       }
+      unwrapRemoteValue(await remoteCua.revoke(id))
       cuaAllowedApps = cuaAllowedApps.filter((item) => item.id !== id)
-      cuaHostActiveApps = cuaHostActiveApps.map((item) => (
-        item.appId === id ? { ...item, status: 'inactive' } : item
-      ))
       for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
         cuaStreamedAppsBySession.set(
           sid,
@@ -1713,23 +1681,7 @@ export function createHostBridge(adapter = {}) {
           }
         }
       }
-      if (typeof fetchImpl === 'function') {
-        try {
-          const res = await fetchImpl('/thoughtdag/api/cua/revoke', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ all: true }),
-          })
-          if (res?.ok) {
-            const body = await res.json()
-            for (const id of Array.isArray(body?.revokedIds) ? body.revokedIds : []) {
-              if (!revokedIds.includes(id)) revokedIds.push(id)
-            }
-          }
-        } catch { /* best-effort */ }
-      }
       cuaAllowedApps = []
-      cuaHostActiveApps = cuaHostActiveApps.map((item) => ({ ...item, status: 'inactive' }))
       for (const [sid, list] of cuaStreamedAppsBySession.entries()) {
         cuaStreamedAppsBySession.set(sid, list.map((item) => ({ ...item, status: 'inactive' })))
       }
@@ -1744,14 +1696,6 @@ export function createHostBridge(adapter = {}) {
         unwrapRemoteValue(await remoteCua.openSettings(permission, normalizedLocale))
         return true
       }
-      if (typeof fetchImpl === 'function') {
-        const res = await fetchImpl('/thoughtdag/api/cua/open-settings', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ permission, locale: normalizedLocale }),
-        })
-        return Boolean(res?.ok)
-      }
       return false
     },
     requestPermission: async (permission, localeCode = 'zh') => {
@@ -1763,19 +1707,6 @@ export function createHostBridge(adapter = {}) {
         cuaSystemStatus = nextStatus ?? null
         emitCuaSnapshot()
         return cuaSystemStatus
-      }
-      if (typeof fetchImpl === 'function') {
-        const res = await fetchImpl('/thoughtdag/api/cua/request-permission', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ permission, locale: normalizedLocale }),
-        })
-        if (res?.ok) {
-          const data = await res.json()
-          cuaSystemStatus = data?.systemStatus ?? null
-          emitCuaSnapshot()
-          return cuaSystemStatus
-        }
       }
       return null
     },

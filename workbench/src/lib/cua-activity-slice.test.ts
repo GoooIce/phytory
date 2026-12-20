@@ -68,12 +68,10 @@ test('createCuaWorkbenchWatcher calls refresh() and watchSessionApps() when CUA 
 
   const cuaStore = createCuaActivityStore({
     getHostCuaBridge: () => fakeBridge,
-    fetchImpl: null,
   });
 
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       cuaEnabled: false,
     },
   });

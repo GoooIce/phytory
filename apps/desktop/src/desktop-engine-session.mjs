@@ -385,7 +385,6 @@ export function createDesktopEngineSession({
         pythonRuntime,
         formaRuntime,
         devHmr: resolvedDevHmr,
-        experimentalDesktopCapabilitiesEnabled: effectiveCapabilities.experimentalDesktopCapabilitiesEnabled,
         cuaEnabled: effectiveCapabilities.cuaEnabled,
         voiceListeningEnabled: effectiveCapabilities.voiceListeningEnabled,
         timelineMemoryEnabled: effectiveCapabilities.timelineMemoryEnabled,
@@ -497,6 +496,36 @@ export function createDesktopEngineSession({
       };
     } catch {
       return { activeTasks: false, scheduledTasks: false, tasks: [] };
+    }
+  }
+
+  async function setCuaEnabled(enabled, timeoutMs) {
+    const nextEnabled = Boolean(enabled);
+    if (!hostSupervisor?.isRunning || typeof hostSupervisor.setCuaEnabled !== 'function') {
+      return { ok: false, reason: 'host-unavailable' };
+    }
+    try {
+      const res = await hostSupervisor.setCuaEnabled(nextEnabled, timeoutMs);
+      if (res?.ok) {
+        bootedCapabilities = Object.freeze({
+          ...bootedCapabilities,
+          cuaEnabled: nextEnabled,
+        });
+      }
+      return res;
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async function revokeAllCua(timeoutMs) {
+    if (!hostSupervisor?.isRunning || typeof hostSupervisor.revokeAllCua !== 'function') {
+      return { ok: true, revokedIds: [], failedIds: [] };
+    }
+    try {
+      return await hostSupervisor.revokeAllCua(timeoutMs);
+    } catch (error) {
+      return { ok: false, revokedIds: [], failedIds: [], error: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -695,6 +724,8 @@ export function createDesktopEngineSession({
     restart,
     stop,
     inspectActiveTasks,
+    setCuaEnabled,
+    revokeAllCua,
     resolveWorkspaceRootById,
     fetchHost,
     createProtocolHandler,

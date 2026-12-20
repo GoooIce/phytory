@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyCuaEnabledVolatile,
   collectHostIndexInjections,
   resolveAuthenticatedEntryUrl,
+  revokeAllCuaGrants,
 } from '../src/host-entry.mjs';
 
 test('resolveAuthenticatedEntryUrl prefers dsh 0.3.0 webserver/entry-url entry with open: true', () => {
@@ -149,4 +151,74 @@ test('collectHostIndexInjections forwards ctx.connection.browserPeer with webSer
     collectHostIndexInjections({ webServer: { collectIndexInjections: () => null } }),
     [],
   );
+});
+
+test('applyCuaEnabledVolatile hot-toggles ui-cua via volatile entry.update while hard-locking blockSystemInput: true', async () => {
+  const updates = [];
+  const uiCuaEntry = {
+    options: {
+      id: 'ui-cua',
+      name: '@deepseek-ai/dsh-cua',
+      config: { enabled: false, blockSystemInput: true },
+    },
+    async update(nextOptions) {
+      updates.push(nextOptions);
+      this.options = nextOptions;
+    },
+  };
+  const ctx = {
+    loader: {
+      entries: () => [
+        { options: { id: 'other-plugin', config: {} }, async update() {} },
+        uiCuaEntry,
+      ],
+    },
+  };
+
+  const enabledRes = await applyCuaEnabledVolatile(ctx, true);
+  assert.deepEqual(enabledRes, { ok: true, enabled: true, blockSystemInput: true });
+  assert.deepEqual(updates, [
+    {
+      id: 'ui-cua',
+      name: '@deepseek-ai/dsh-cua',
+      config: { enabled: true, blockSystemInput: true },
+    },
+  ]);
+
+  const disabledRes = await applyCuaEnabledVolatile(ctx, false);
+  assert.deepEqual(disabledRes, { ok: true, enabled: false, blockSystemInput: true });
+  assert.equal(uiCuaEntry.options.config.enabled, false);
+  assert.equal(uiCuaEntry.options.config.blockSystemInput, true);
+
+  // Missing ui-cua entry (e.g. Linux) degrades cleanly without throwing
+  const missingRes = await applyCuaEnabledVolatile({ loader: { entries: () => [] } }, true);
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.reason, 'ui-cua-unavailable');
+});
+
+test('revokeAllCuaGrants revokes every saved grant through native ctx.cuaAccess and degrades cleanly when unmounted', async () => {
+  const revoked = [];
+  const ctx = {
+    get(name) {
+      if (name === 'cuaAccess') {
+        return {
+          applications: async () => ({
+            allowedApps: [{ id: 'app-a', name: 'Zotero' }, { id: 'app-b', name: 'Preview' }],
+            blockedApps: [],
+            persistentAvailable: true,
+          }),
+          revoke: async (id) => {
+            revoked.push(id);
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const res = await revokeAllCuaGrants(ctx);
+  assert.deepEqual(res, { ok: true, revokedIds: ['app-a', 'app-b'], failedIds: [] });
+  assert.deepEqual(revoked, ['app-a', 'app-b']);
+
+  const unavailable = await revokeAllCuaGrants({ get: () => undefined });
+  assert.deepEqual(unavailable, { ok: true, revokedIds: [], failedIds: [] });
 });

@@ -67,7 +67,6 @@ export type DesktopPermissionSettingsTarget = 'microphone' | 'screen' | 'accessi
 export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown' | 'unsupported';
 
 export interface DesktopCapabilitiesPrefs {
-  readonly experimentalDesktopCapabilitiesEnabled: boolean;
   readonly voiceListeningEnabled: boolean;
   readonly timelineMemoryEnabled: boolean;
   readonly cuaEnabled: boolean;
@@ -84,7 +83,6 @@ export interface DesktopCapabilitiesPrefs {
 export type DesktopCapabilitiesPrefsPatch = Partial<DesktopCapabilitiesPrefs>;
 
 export interface EffectiveDesktopCapabilities {
-  readonly experimentalDesktopCapabilitiesEnabled: boolean;
   readonly voiceListeningEnabled: boolean;
   readonly timelineMemoryEnabled: boolean;
   readonly cuaEnabled: boolean;
@@ -114,7 +112,6 @@ export interface DesktopCapabilitiesBridge {
 export interface DesktopPermissionSettingsOpenOptions {
   readonly locale?: DesktopMenuLocale;
   readonly theme?: 'archival-light' | 'precision-dark' | 'command-dark';
-  readonly showDragGuide?: boolean;
 }
 
 export interface DesktopPermissionsBridge {
@@ -229,15 +226,6 @@ export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
   READY: 'phytory:screen-ink-overlay:ready';
   CANCEL: 'phytory:screen-ink-overlay:cancel';
   SUBMIT: 'phytory:screen-ink-overlay:submit';
-}>;
-
-export declare const PERMISSION_GUIDE_OVERLAY_CHANNELS: Readonly<{
-  STATE_PUSH: 'phytory:permission-guide-overlay:state';
-  READY: 'phytory:permission-guide-overlay:ready';
-  START_DRAG: 'phytory:permission-guide-overlay:start-drag';
-  REVEAL_IN_FINDER: 'phytory:permission-guide-overlay:reveal-in-finder';
-  FOCUS_MAIN: 'phytory:permission-guide-overlay:focus-main';
-  CLOSE: 'phytory:permission-guide-overlay:close';
 }>;
 
 export declare const DESKTOP_CUA_BLOCK_SYSTEM_INPUT: true;

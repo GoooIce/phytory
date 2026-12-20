@@ -311,7 +311,6 @@ export async function runPackagedAppSmoke({
       '/',
       '/thoughtdag/workbench.mjs',
       '/thoughtdag/api/skills',
-      '/thoughtdag/api/cua/status',
       '/api/workbench/canvases',
     ]) {
       const res = await engine.fetchHost(routePath);
@@ -321,11 +320,6 @@ export async function runPackagedAppSmoke({
       if (routePath === '/thoughtdag/api/skills') {
         const skillsPayload = await res.json();
         assertPackagedSkillsIncludeForma(skillsPayload, { appDir: layout.appDir });
-      } else if (routePath === '/thoughtdag/api/cua/status') {
-        const cuaStatus = await res.json();
-        if (cuaStatus?.available !== false || cuaStatus?.blockSystemInput !== true || cuaStatus?.systemInputWritable !== false) {
-          throw new Error(`Unexpected default packaged /thoughtdag/api/cua/status payload: ${JSON.stringify(cuaStatus)}`);
-        }
       } else {
         await res.body?.cancel?.().catch(() => {});
       }

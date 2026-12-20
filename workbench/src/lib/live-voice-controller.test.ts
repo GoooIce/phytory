@@ -40,7 +40,6 @@ test('createLiveVoiceController starts/stops real capture with configured ASR pr
 
   const cap = createInMemoryDesktopCapabilitiesBridge({
     initialPrefs: {
-      experimentalDesktopCapabilitiesEnabled: true,
       voiceListeningEnabled: false,
       voiceAsrProvider: 'deepseek-asr',
       voiceSubmitMode: 'auto-countdown',
