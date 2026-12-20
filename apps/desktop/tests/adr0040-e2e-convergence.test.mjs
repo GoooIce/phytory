@@ -358,12 +358,14 @@ test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no l
   assert.equal(snap.effective.cuaEnabled, true);
   assert.equal(await h.checkMicPermission(['audio']), true);
 
-  // 3. CredentialVault zero regression: secret persists encrypted in secrets.enc (never plaintext)
-  const secretValue = 'sk-adr0041-vault-regression-check-9999';
-  await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET)(h.appSenderEvent(), 'magpie_api_key', secretValue);
-  const desc = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE)(h.appSenderEvent(), 'magpie_api_key');
-  assert.equal(desc.configured, true);
-  assert.equal(desc.source, 'vault');
-  const rawVaultBytes = await readFile(h.dirs.secretsFile, 'utf8');
-  assert.equal(rawVaultBytes.includes(secretValue), false, 'secrets.enc must never contain plaintext API key');
+  // 3. ADR-0042 native credentials: overlay enables native credentials, omits phytory-credentials, and leaves desktop credential IPCs removed
+  assert.equal(overlay.some((p) => p.id === 'credentials' && p.disabled === true), false);
+  assert.equal(
+    overlay.flatMap((p) => (Array.isArray(p.insert) ? p.insert : [])).some((entry) => entry.id === 'phytory-credentials'),
+    false,
+  );
+  assert.equal(h.handlers.has('phytory:credentials:set'), false);
+  assert.equal(h.handlers.has('phytory:credentials:describe'), false);
+  assert.equal(h.handlers.has('phytory:wizard:write-secret'), false);
+  assert.equal(h.handlers.has('phytory:wizard:probe-keys'), false);
 });

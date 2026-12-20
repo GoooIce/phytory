@@ -1,69 +1,18 @@
 /**
- * Desktop Main IPC handlers for `/wizard` Host-Only Secret Handling (ADR-0005, Ticket #47).
+ * Desktop Main IPC handler for `/wizard` external documentation links (ADR-0005 / ADR-0042).
  *
- * Guarantees:
- * - Writes wizard secrets directly into OS-backed `CredentialVault` without echoing plaintext
- * - Probes key existence live via `toSafeCredentialInfo` (zero plaintext)
- * - Gates external wizard documentation links to `http://` / `https://` only
+ * Secret writes and key probes now run natively in the `dsh` host through `ctx.credentials`
+ * (`@deepseek-ai/dsh-credentials-local`, `<dsh-home>/.credentials.yaml` `0o600`).
+ * This handler gates external wizard documentation links strictly to `http://` / `https://`.
  */
-import {
-  DESKTOP_PRELOAD_CHANNELS,
-  toSafeCredentialInfo,
-} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import {
-  WIZARD_ENV_KEY_RE,
-  buildRedactedWizardReceipt,
-  isValidWizardExternalUrl,
-} from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
-import { CredentialVaultUnavailableError } from './credential-vault.mjs';
+import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { isValidWizardExternalUrl } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 
 export function registerWizardSecretIpcHandlers({
   ipcMain,
   isAllowedSender,
-  getCredentialVault,
   openExternalUrl,
 }) {
-  ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET, async (event, payload) => {
-    if (!isAllowedSender(event)) throw new Error('Unauthorized IPC sender');
-    const vault = getCredentialVault();
-    if (!vault) throw new CredentialVaultUnavailableError();
-
-    const stepId = typeof payload?.stepId === 'string' ? payload.stepId.trim() : '';
-    const key = typeof payload?.key === 'string' ? payload.key.trim() : '';
-    const value = typeof payload?.value === 'string' ? payload.value : '';
-    if (!WIZARD_ENV_KEY_RE.test(key)) {
-      throw new TypeError(`Invalid wizard credential key "${key}"`);
-    }
-    if (!value) {
-      throw new TypeError('Wizard secret value must be a non-empty string');
-    }
-
-    await vault.set(key, value);
-    const safeInfo = toSafeCredentialInfo(await vault.describe(key));
-    return buildRedactedWizardReceipt({
-      ok: true,
-      stepId,
-      key,
-      target: 'credential-vault',
-      configured: safeInfo.configured,
-    });
-  });
-
-  ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.WIZARD_PROBE_KEYS, async (event, rawKeys) => {
-    if (!isAllowedSender(event)) throw new Error('Unauthorized IPC sender');
-    const vault = getCredentialVault();
-    if (!vault) throw new CredentialVaultUnavailableError();
-
-    const list = Array.isArray(rawKeys) ? rawKeys : [];
-    const keys = {};
-    for (const rawKey of list) {
-      if (typeof rawKey !== 'string' || !WIZARD_ENV_KEY_RE.test(rawKey.trim())) continue;
-      const key = rawKey.trim();
-      keys[key] = toSafeCredentialInfo(await vault.describe(key));
-    }
-    return { keys };
-  });
-
   ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.WIZARD_OPEN_EXTERNAL_URL, async (event, rawUrl) => {
     if (!isAllowedSender(event)) throw new Error('Unauthorized IPC sender');
     if (!isValidWizardExternalUrl(rawUrl)) {

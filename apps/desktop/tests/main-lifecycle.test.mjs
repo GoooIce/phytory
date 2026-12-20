@@ -23,7 +23,6 @@ import {
   startDesktopApp,
 } from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
-import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 /**
  * Lightweight Electron shell fixture testing the thin GUI, IPC sender-check,
@@ -48,7 +47,6 @@ async function electronShellFixture(
     resourcesPath = undefined,
     repoRoot = undefined,
     createHostSupervisor,
-    createCredentialVault,
     fetchFn,
   } = {},
 ) {
@@ -272,7 +270,11 @@ async function electronShellFixture(
         return Promise.resolve(false);
       },
     },
-    safeStorage: makeAesCryptoAdapter({ passphrase: 'electron-shell-fixture' }),
+    safeStorage: new Proxy({}, {
+      get(_target, prop) {
+        throw new Error(`Desktop main must never access safeStorage (${String(prop)})`);
+      },
+    }),
     shell: {
       openExternal(url) { externalUrls.push(url); },
       openPath(targetPath) { openedPaths.push(targetPath); },
@@ -365,7 +367,6 @@ async function electronShellFixture(
         ...(repoRoot ? { repoRoot } : {}),
         dirs,
         createHostSupervisor: createHostSupervisor ?? defaultCreateHostSupervisor,
-        ...(createCredentialVault ? { createCredentialVault } : {}),
         fetchFn: fetchFn ?? defaultFetchFn,
       });
       if (boot) await boot;
@@ -536,9 +537,6 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
     DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE,
     DESKTOP_PRELOAD_CHANNELS.APP_INFO,
     DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
@@ -626,12 +624,6 @@ async function seedPackagedResources(resourcesDir, { tamperForma = false, omitFo
 
 function makeStubBootDeps(capturedSupervisorOpts) {
   return {
-    createCredentialVault: () => ({
-      async initialize() {},
-      async describe() { return { configured: false, writable: true }; },
-      async set() {},
-      async unset() {},
-    }),
     createHostSupervisor: (opts) => {
       capturedSupervisorOpts.push(opts);
       return {
@@ -1784,9 +1776,7 @@ test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, 
     senderFrame: overlayWin.webContents.mainFrame,
   };
   for (const sensitiveChannel of [
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
-    DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+    DESKTOP_PRELOAD_CHANNELS.WIZARD_OPEN_EXTERNAL_URL,
     DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
     DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
   ]) {
@@ -1878,9 +1868,7 @@ test('Floating Subtitle Bar window via main.mjs enforces strict ADR-0040 §5 vis
       senderFrame: subWin.webContents.mainFrame,
     };
     for (const sensitiveChannel of [
-      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
-      DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
-      DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+      DESKTOP_PRELOAD_CHANNELS.WIZARD_OPEN_EXTERNAL_URL,
       DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
       DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC,
       DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,

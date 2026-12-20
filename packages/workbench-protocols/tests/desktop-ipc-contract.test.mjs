@@ -63,6 +63,12 @@ test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal('RECOVERY_QUARANTINE_AND_RESTORE' in DESKTOP_PRELOAD_CHANNELS, false);
   assert.equal('RECOVERY_OPEN_BACKUP_DIR' in DESKTOP_PRELOAD_CHANNELS, false);
   assert.equal('RECOVERY_RESTART_SAFE_MODE' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('CREDENTIALS_DESCRIBE' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('CREDENTIALS_SET' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('CREDENTIALS_UNSET' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('WIZARD_WRITE_SECRET' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal('WIZARD_PROBE_KEYS' in DESKTOP_PRELOAD_CHANNELS, false);
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.WIZARD_OPEN_EXTERNAL_URL, 'phytory:wizard:open-external-url');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_OPEN_PATH, 'phytory:workspace:open-path');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, 'phytory:workspace:resolve-dropped-path');
   assert.deepEqual(
@@ -126,7 +132,16 @@ test('validates shared Main <-> Host IPC messages cleanly and rejects retired si
       op: 'resolve',
       ref: 'DEEPSEEK_API_KEY',
     }),
-    true,
+    false,
+  );
+  assert.equal(
+    isValidMainToHostMessage({
+      type: 'credentials-rpc-result',
+      requestId: 7,
+      ok: true,
+      result: null,
+    }),
+    false,
   );
   assert.equal(
     isValidActiveTaskSummary({ id: 'x', kind: 'unknown', label: 'bad', status: 'running' }),

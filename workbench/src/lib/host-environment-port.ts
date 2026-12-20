@@ -44,7 +44,6 @@ import {
   type DesktopVoiceSubmitMode,
   type EffectiveDesktopCapabilities,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import type { WizardSecretReceipt } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
 import { writeClipboardText } from './browser-compat.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
@@ -103,12 +102,6 @@ export type {
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
 
-export interface DesktopCredentialStatusInfo {
-  configured?: boolean;
-  source?: string;
-  writable?: boolean;
-}
-
 export interface DesktopDroppedPathResult {
   ok: boolean;
   insideWorkspace: boolean;
@@ -116,12 +109,6 @@ export interface DesktopDroppedPathResult {
   kind?: 'file' | 'directory';
   size?: number;
   mtimeMs?: number;
-}
-
-export interface DesktopCredentialsBridge {
-  describe?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
-  set?: (ref: string, value: string) => Promise<DesktopCredentialStatusInfo>;
-  unset?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
 }
 
 export interface DesktopWorkspaceBridge {
@@ -137,17 +124,10 @@ export interface DesktopWorkspaceBridge {
 }
 
 export interface DesktopWizardBridge {
-  writeSecret?: (payload: {
-    stepId: string;
-    key: string;
-    value: string;
-  }) => Promise<WizardSecretReceipt>;
-  probeKeys?: (keys: string[]) => Promise<unknown>;
   openExternalUrl?: (targetUrl: string) => Promise<{ ok: boolean }>;
 }
 
 export interface DesktopBridge {
-  credentials?: DesktopCredentialsBridge;
   releaseInfo?: DesktopReleaseInfoBridge;
   workspace?: DesktopWorkspaceBridge;
   wizard?: DesktopWizardBridge;

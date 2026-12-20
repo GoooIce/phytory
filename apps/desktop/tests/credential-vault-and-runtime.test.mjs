@@ -8,8 +8,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
-import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
 import {
   authenticateHostSession,
   createDesktopProtocolHandler,
@@ -25,7 +23,7 @@ import {
 } from '../src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
 import { clampWindowBounds } from '../src/window-state.mjs';
-import { loadPreloadBridge, makeAesCryptoAdapter } from './test-helpers.mjs';
+import { loadPreloadBridge } from './test-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -44,160 +42,23 @@ test('desktop runtime bridge only exposes Python runtime information', async () 
   );
 });
 
-test('CredentialVault encrypts at 0o600, honors vault > env precedence, strips describe() secrets, and fails closed', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-'));
-  try {
-    const secretsFile = join(root, 'secrets.enc');
-    const unavailableVault = new CredentialVault({
-      filePath: secretsFile,
-      cryptoAdapter: makeAesCryptoAdapter({ available: false }),
-      envFallback: { DEEPSEEK_API_KEY: 'sk-env-secret' },
-    });
-    await assert.rejects(() => unavailableVault.initialize(), CredentialVaultUnavailableError);
-
-    const vault = new CredentialVault({
-      filePath: secretsFile,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-      envFallback: { DEEPSEEK_API_KEY: 'sk-env-fallback' },
-    });
-    assert.deepEqual(await vault.describe('DEEPSEEK_API_KEY'), {
-      configured: true,
-      source: 'env',
-      writable: true,
-    });
-    assert.equal((await vault.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-env-fallback');
-
-    await vault.set('DEEPSEEK_API_KEY', 'sk-vault-super-secret');
-    const described = await vault.describe('DEEPSEEK_API_KEY');
-    assert.deepEqual(described, { configured: true, source: 'vault', writable: true });
-    assert.ok(!JSON.stringify(described).includes('sk-vault'));
-
-    const rawCipher = await readFile(secretsFile, 'utf8');
-    assert.ok(!rawCipher.includes('sk-vault-super-secret'));
-    if (process.platform !== 'win32') {
-      const st = await stat(secretsFile);
-      assert.equal(st.mode & 0o777, 0o600);
-    }
-
-    // Re-open in fresh CredentialVault instance
-    const reloaded = new CredentialVault({
-      filePath: secretsFile,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-      envFallback: { DEEPSEEK_API_KEY: 'sk-env-fallback' },
-    });
-    assert.equal((await reloaded.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-vault-super-secret');
-
-    // Records support modify & list
-    await reloaded.writeRecord('llm-pi/default', { kind: 'api-key', key: 'rec-secret' });
-    assert.deepEqual(await reloaded.listRecords(), [{ key: 'llm-pi/default', kind: 'api-key' }]);
-    await reloaded.deleteRecord('llm-pi/default');
-    assert.equal(await reloaded.readRecord('llm-pi/default'), undefined);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('CredentialVault refuses symlinked secrets.enc and parent symlinks and enforces 0o600 under permissive umask', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-hardened-'));
-  const prevUmask = process.platform === 'win32' ? null : process.umask(0o000);
-  try {
-    const victim = join(root, 'victim.txt');
-    const outsideDir = join(root, 'outside-dir');
-    await mkdir(outsideDir, { recursive: true });
-    await writeFile(victim, 'DO_NOT_OVERWRITE', 'utf8');
-
-    // 1. Pre-existing symlinked secrets.enc rejected on both initialize() and set()
-    const symlinkSecrets = join(root, 'secrets-link.enc');
-    await symlink(victim, symlinkSecrets);
-    const linkVault = new CredentialVault({
-      filePath: symlinkSecrets,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    await assert.rejects(() => linkVault.initialize(), { code: 'ERR_SYMLINK_REJECTED' });
-    await assert.rejects(() => linkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
-    assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_OVERWRITE');
-
-    // 2. Symlinked parent directory (and nested missing subdir beneath symlink parent) rejected
-    const symlinkParent = join(root, 'linked-vault-dir');
-    await symlink(outsideDir, symlinkParent);
-    const parentLinkVault = new CredentialVault({
-      filePath: join(symlinkParent, 'secrets.enc'),
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    await assert.rejects(() => parentLinkVault.initialize(), { code: 'ERR_SYMLINK_REJECTED' });
-    await assert.rejects(() => parentLinkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
-    assert.equal(existsSync(join(outsideDir, 'secrets.enc')), false);
-
-    const nestedParentLinkVault = new CredentialVault({
-      filePath: join(symlinkParent, 'nested', 'secrets.enc'),
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    await assert.rejects(() => nestedParentLinkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
-    assert.equal(existsSync(join(outsideDir, 'nested', 'secrets.enc')), false);
-
-    // 3. Umask-proof 0o600 enforcement under permissive umask(0o000)
-    const hardenedSecrets = join(root, 'real-vault', 'secrets.enc');
-    const hardenedVault = new CredentialVault({
-      filePath: hardenedSecrets,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    await hardenedVault.set('DEEPSEEK_API_KEY', 'sk-umask-proof');
-    if (process.platform !== 'win32') {
-      const st = await stat(hardenedSecrets);
-      assert.equal(st.mode & 0o777, 0o600, 'secrets.enc must remain 0o600 even under umask 0o000');
-    }
-  } finally {
-    if (prevUmask !== null) process.umask(prevUmask);
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('dsh-credentials-plugin proxies ctx.credentials over IPC without reading disk YAML', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-cred-plugin-'));
-  try {
-    const vault = new CredentialVault({
-      filePath: join(root, 'secrets.enc'),
-      cryptoAdapter: makeAesCryptoAdapter(),
-    });
-    const transport = new EventEmitter();
-    const rpc = createProcessCredentialRpc({
-      transport,
-      sendFn: async (msg) => {
-        if (msg.op === 'set') await vault.set(msg.ref, msg.value);
-        const result =
-          msg.op === 'resolve'
-            ? (await vault.resolve(msg.ref)) ?? null
-            : msg.op === 'describe'
-              ? await vault.describe(msg.ref)
-              : null;
-        transport.emit('message', { type: 'credentials-rpc-result', requestId: msg.requestId, ok: true, result });
-      },
-    });
-
-    class FakeBase {
-      constructor(ctx) {
-        this.ctx = ctx;
-      }
-      notifyUpdated(ref) {
-        this.ctx.events.push(['updated', ref]);
-      }
-    }
-    const ctx = {
-      events: [],
-      service: null,
-      plugin(Cls) {
-        ctx.service = new Cls(ctx);
-      },
-    };
-    await applyCredentialsPlugin(ctx, { rpc, CredentialProviderBase: FakeBase });
-    await ctx.service.set('DEEPSEEK_API_KEY', 'sk-ipc-123');
-    const info = await ctx.service.describe('DEEPSEEK_API_KEY');
-    assert.deepEqual(info, { configured: true, source: 'vault', writable: true });
-    assert.equal((await ctx.service.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-ipc-123');
-    assert.deepEqual(ctx.events, [['updated', 'DEEPSEEK_API_KEY']]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+test('desktop preload omits credentials bridge and limits wizard bridge to openExternalUrl', async () => {
+  const { bridge, calls } = await loadPreloadBridge({
+    invoke: async () => ({ ok: true, url: 'https://example.org/docs' }),
+  });
+  assert.equal('credentials' in bridge, false);
+  assert.deepEqual(Object.keys(bridge.wizard), ['openExternalUrl']);
+  assert.equal('writeSecret' in bridge.wizard, false);
+  assert.equal('probeKeys' in bridge.wizard, false);
+  await bridge.wizard.openExternalUrl('https://example.org/docs');
+  assert.deepEqual(calls, [{
+    channel: DESKTOP_PRELOAD_CHANNELS.WIZARD_OPEN_EXTERNAL_URL,
+    args: ['https://example.org/docs'],
+  }]);
+  assert.deepEqual(
+    Object.values(DESKTOP_PRELOAD_CHANNELS).filter((channel) => channel.startsWith('phytory:credentials:')),
+    [],
+  );
 });
 
 test('python-runtime strips secrets, caps BLAS, tracks tasks, and host-supervisor locates .build/dsh-runtime & worktrees', async () => {
@@ -278,7 +139,7 @@ test('python-runtime strips secrets, caps BLAS, tracks tasks, and host-superviso
   }
 });
 
-test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepseek-account enabled (ADR-0014), and mounts thoughtdag', async () => {
+test('runtime overlay disables telemetry/sidebar/hmr, keeps native credentials & deepseek-account enabled (ADR-0014 / ADR-0042), and mounts thoughtdag', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-overlay-'));
   try {
     const out = await generateDesktopRuntimeConfig({
@@ -294,11 +155,13 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
       'ui-sidebar',
       'desktop-product-telemetry',
       'product-analytics',
-      'credentials',
       'hmr',
     ]) {
       assert.ok(disabledIds.includes(id), `Expected ${id} to be disabled`);
     }
+    assert.equal(disabledIds.includes('credentials'), false, 'Expected native credentials plugin to remain enabled');
+    const insertedIds = out.overlay.flatMap((row) => (Array.isArray(row.insert) ? row.insert.map((e) => e.id) : []));
+    assert.equal(insertedIds.includes('phytory-credentials'), false, 'Expected phytory-credentials not to be injected');
     for (const id of ['deepseek-account', 'deepseek-auth', 'llm-deepseek-account']) {
       assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
     }
@@ -330,42 +193,9 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
   }
 });
 
-test('CredentialVault persists deepseek-account-platform grant/device records and MAGPIE_API_KEY cleanly', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-account-'));
-  try {
-    const secretsFile = join(root, 'secrets.enc');
-    const vault = new CredentialVault({
-      filePath: secretsFile,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    await vault.set('MAGPIE_API_KEY', 'sk-magpie-secret');
-    await vault.writeRecord('deepseek-account-platform/device', {
-      kind: 'grant',
-      payload: { id: 'dev-uuid-1' },
-    });
-    await vault.writeRecord('deepseek-account-platform/default', {
-      kind: 'grant',
-      payload: { token: 'ds-grant-secret', issuer: 'https://platform.deepseek.com' },
-    });
-    const reloaded = new CredentialVault({
-      filePath: secretsFile,
-      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
-    });
-    assert.equal((await reloaded.resolve('MAGPIE_API_KEY'))?.value, 'sk-magpie-secret');
-    assert.deepEqual(await reloaded.readRecord('deepseek-account-platform/device'), {
-      kind: 'grant',
-      payload: { id: 'dev-uuid-1' },
-    });
-    assert.deepEqual(await reloaded.describeRecord('deepseek-account-platform/default'), {
-      configured: true,
-      kind: 'grant',
-      writable: true,
-    });
-    await reloaded.unset('MAGPIE_API_KEY');
-    assert.equal(await reloaded.resolve('MAGPIE_API_KEY'), undefined);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+test('deleted legacy CredentialVault and phytory-credentials modules remain absent', () => {
+  assert.equal(existsSync(join(REPO_ROOT, 'apps', 'desktop', 'src', 'credential-vault.mjs')), false);
+  assert.equal(existsSync(join(REPO_ROOT, 'apps', 'desktop', 'src', 'dsh-credentials-plugin.mjs')), false);
 });
 
 test('protocol-proxy routes shell, workspace-assets, and clamps window bounds cleanly', async () => {

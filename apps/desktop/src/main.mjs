@@ -2,7 +2,7 @@
  * First-party Phytory Electron 44 desktop shell (ADR 0039 / ADR 0040).
  * Thin GUI & security boundary adapter: single-instance lock, BrowserWindow/Tray/Menu/dialogs,
  * IPC sender origin checks, and loopback WebSocket cookie injection — delegating headless
- * engine lifecycle, vault, recovery, and protocol proxy to DesktopEngineSession.
+ * engine lifecycle, recovery, and protocol proxy to DesktopEngineSession.
  */
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
@@ -151,7 +151,6 @@ export function startDesktopApp({
   dirs: providedDirs = null,
   createHostSupervisor,
   hostSupervisorFactory,
-  createCredentialVault,
   findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
@@ -163,7 +162,6 @@ export function startDesktopApp({
     ipcMain,
     Menu,
     protocol,
-    safeStorage,
     screen,
     session,
     shell,
@@ -207,10 +205,8 @@ export function startDesktopApp({
     appRoot: APP_ROOT,
     desktopSrcDir: __dirname,
     shellDir: join(APP_ROOT, 'shell'),
-    cryptoAdapter: safeStorage,
     ...(hostSupervisorFactory ? { hostSupervisorFactory } : {}),
     ...(createHostSupervisor ? { createHostSupervisor } : {}),
-    ...(createCredentialVault ? { createCredentialVault } : {}),
     fetchFn,
   });
 
@@ -620,21 +616,6 @@ export function startDesktopApp({
       return engine.getPythonRuntimeInfo();
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE, async (event, ref) => {
-      assertTrustedSender(event);
-      return engine.describeCredential(ref);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET, async (event, ref, value) => {
-      assertTrustedSender(event);
-      return engine.setCredential(ref, value);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET, async (event, ref) => {
-      assertTrustedSender(event);
-      return engine.unsetCredential(ref);
-    });
-
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS, (event) => {
       assertTrustedSender(event);
       return engine.getRecoveryStatus();
@@ -703,7 +684,6 @@ export function startDesktopApp({
     registerWizardSecretIpcHandlers({
       ipcMain,
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
-      getCredentialVault: engine.getCredentialVault,
       openExternalUrl: (url) => shell.openExternal(url),
     });
   }

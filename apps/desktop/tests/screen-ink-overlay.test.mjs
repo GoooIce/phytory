@@ -220,11 +220,11 @@ test('dedicated screen-ink-preload.cjs exposes ONLY minimal overlay API and zero
   // Verify raw source contains zero references to sensitive main IPC channels
   const rawSource = await readFile(OVERLAY_PRELOAD_PATH, 'utf8');
   for (const forbidden of [
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
-    DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
-    DESKTOP_PRELOAD_CHANNELS.WIZARD_PROBE_KEYS,
+    'phytory:credentials:describe',
+    'phytory:credentials:set',
+    'phytory:credentials:unset',
+    'phytory:wizard:write-secret',
+    'phytory:wizard:probe-keys',
     DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
     'phytoryDesktop',
   ]) {

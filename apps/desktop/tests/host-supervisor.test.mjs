@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CredentialVault } from '../src/credential-vault.mjs';
 import {
   DesktopHostSupervisor,
   HostFatalError,
   locateDshNodeModules,
 } from '../src/host-supervisor.mjs';
-import { createFakeChildProcess, makeAesCryptoAdapter } from './test-helpers.mjs';
+import { createFakeChildProcess } from './test-helpers.mjs';
 
 function makeSupervisorConfig(overrides = {}) {
   return {
@@ -260,123 +257,24 @@ test('DesktopHostSupervisor handles correlated RPC (quitInspection with active t
   await assert.rejects(() => supervisor.quitInspection(50), /unavailable/);
 });
 
-test('DesktopHostSupervisor dispatches all credentials-rpc operations and error handling cleanly', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-sup-creds-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-
-  const vault = new CredentialVault({
-    filePath: join(root, 'secrets.enc'),
-    cryptoAdapter: makeAesCryptoAdapter(),
-    envFallback: { ENV_ONLY_KEY: 'sk-from-env' },
-  });
-
-  const replies = new Map();
-  const waitReply = (requestId) => new Promise((resolveReply) => {
-    replies.set(requestId, resolveReply);
-  });
-
+test('DesktopHostSupervisor ignores retired credentials-rpc messages from host child', async () => {
+  const replies = [];
   const child = createFakeChildProcess({
     onSend(msg) {
-      if (msg.type === 'credentials-rpc-result' && replies.has(msg.requestId)) {
-        const resolveReply = replies.get(msg.requestId);
-        replies.delete(msg.requestId);
-        resolveReply(msg);
-      }
+      replies.push(msg);
     },
   });
-
   const supervisor = new DesktopHostSupervisor(makeSupervisorConfig({
-    credentialVault: vault,
     spawnFn() {
       queueMicrotask(() => child.emitMessage(makeReadyMessage()));
       return child;
     },
   }));
   await supervisor.start();
-
-  let reqId = 100;
-  async function rpc(op, fields = {}) {
-    const requestId = ++reqId;
-    const promise = waitReply(requestId);
-    child.emitMessage({ type: 'credentials-rpc', requestId, op, ...fields });
-    return promise;
-  }
-
-  // resolve missing -> null, resolve env -> value
-  assert.deepEqual((await rpc('resolve', { ref: 'MISSING_KEY' })), {
-    type: 'credentials-rpc-result', requestId: 101, ok: true, result: null,
-  });
-  const envResolved = await rpc('resolve', { ref: 'ENV_ONLY_KEY' });
-  assert.equal(envResolved.ok, true);
-  assert.deepEqual(envResolved.result, { value: 'sk-from-env', source: 'env' });
-
-  // describe, set, resolve, unset
-  const descBefore = await rpc('describe', { ref: 'DEEPSEEK_API_KEY' });
-  assert.deepEqual(descBefore.result, { configured: false, writable: true });
-
-  const setRes = await rpc('set', { ref: 'DEEPSEEK_API_KEY', value: 'sk-secret-999' });
-  assert.equal(setRes.ok, true);
-  assert.deepEqual(setRes.result, { configured: true, source: 'vault', writable: true });
-  assert.ok(!JSON.stringify(setRes).includes('sk-secret-999'));
-
-  const resolved = await rpc('resolve', { ref: 'DEEPSEEK_API_KEY' });
-  assert.deepEqual(resolved.result, { value: 'sk-secret-999', source: 'vault' });
-
-  const unsetRes = await rpc('unset', { ref: 'DEEPSEEK_API_KEY' });
-  assert.equal(unsetRes.ok, true);
-  assert.deepEqual(unsetRes.result, { configured: false, writable: true });
-
-  // readRecord (missing -> null), writeRecord, describeRecord, listRecords, deleteRecord
-  assert.equal((await rpc('readRecord', { key: 'llm-pi/default' })).result, null);
-  const written = await rpc('writeRecord', {
-    key: 'llm-pi/default',
-    record: { kind: 'api-key', key: 'rec-secret' },
-  });
-  assert.equal(written.ok, true);
-  assert.deepEqual(written.result, { kind: 'api-key', key: 'rec-secret' });
-
-  const readBack = await rpc('readRecord', { key: 'llm-pi/default' });
-  assert.deepEqual(readBack.result, { kind: 'api-key', key: 'rec-secret' });
-
-  const descRec = await rpc('describeRecord', { key: 'llm-pi/default' });
-  assert.deepEqual(descRec.result, { configured: true, kind: 'api-key', writable: true });
-
-  const listed = await rpc('listRecords');
-  assert.deepEqual(listed.result, [{ key: 'llm-pi/default', kind: 'api-key' }]);
-
-  const deleted = await rpc('deleteRecord', { key: 'llm-pi/default' });
-  assert.equal(deleted.ok, true);
-  assert.equal(deleted.result, true);
-  assert.equal((await rpc('readRecord', { key: 'llm-pi/default' })).result, null);
-
-  // Error handling: invalid ref / invalid record
-  const badRef = await rpc('set', { ref: 'bad-ref!', value: 'x' });
-  assert.equal(badRef.ok, false);
-  assert.match(badRef.error, /Invalid credential ref/);
-
-  // Unavailable vault returns ok: false
-  const noVaultReplies = [];
-  const noVaultChild = createFakeChildProcess({
-    onSend(msg) {
-      if (msg.type === 'credentials-rpc-result') noVaultReplies.push(msg);
-    },
-  });
-  const noVaultSup = new DesktopHostSupervisor(makeSupervisorConfig({
-    credentialVault: null,
-    spawnFn() {
-      queueMicrotask(() => noVaultChild.emitMessage(makeReadyMessage()));
-      return noVaultChild;
-    },
-  }));
-  await noVaultSup.start();
-  noVaultChild.emitMessage({ type: 'credentials-rpc', requestId: 9, op: 'listRecords' });
+  child.emitMessage({ type: 'credentials-rpc', requestId: 9, op: 'resolve', ref: 'DEEPSEEK_API_KEY' });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(noVaultReplies, [
-    { type: 'credentials-rpc-result', requestId: 9, ok: false, error: 'CredentialVault unavailable' },
-  ]);
-
+  assert.deepEqual(replies, []);
   child.emitExit(0, null);
-  noVaultChild.emitExit(0, null);
 });
 
 test('DesktopHostSupervisor.stop() clears timers on graceful exit and escalates to SIGTERM then SIGKILL', async () => {

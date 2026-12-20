@@ -57,10 +57,10 @@ export function getCollabAndGatesCopy(locale: WorkbenchLocale = 'zh') {
       stepEnvDesc: en
         ? 'Write directly to workspace .env via host masked input (verifies .gitignore first in Git repos).'
         : '经宿主掩码框直接写入工作区 .env（Git 仓会先校验 .gitignore）。',
-      stepVaultTitle: en ? 'Write desktop CredentialVault token' : '写入桌面保险库令牌',
+      stepVaultTitle: en ? 'Write host credential token' : '写入宿主本机凭据令牌',
       stepVaultDesc: en
-        ? 'Write directly into the OS-encrypted desktop CredentialVault without plaintext disk storage.'
-        : '直接写入 OS 加密的桌面端 CredentialVault，不落盘明文。',
+        ? 'Write directly via host-only channel to the isolated dsh-home private credentials file (0o600 owner-only), never exposed to model context.'
+        : '经宿主只写通道直接存入隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读），不进入模型上下文。',
       stepParamTitle: en ? 'Enter non-sensitive environment tag' : '填写非敏感环境标识',
       stepParamDesc: en
         ? 'Record the target environment label (non-sensitive params are persisted for checkpoint resume).'
