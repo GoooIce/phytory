@@ -6,6 +6,8 @@
  * - Exposes ONLY `window.phytorySubtitleBar` with 3 narrow overlay channels.
  * - NEVER exposes main desktop bridge, credentials, wizard secrets, workspace, recovery,
  *   capabilities, permissions, or Runtime Host Approval answering APIs.
+ * - Action allowlist validation lives strictly in the main-process single contract
+ *   (`normalizeFloatingSubtitleAction`); this sandboxed preload never forks a copy.
  * - CommonJS `.cjs` required under `"type": "module"` sandboxed Electron preloads.
  */
 'use strict';
@@ -18,31 +20,6 @@ const OVERLAY_CHANNELS = Object.freeze({
   ACTION: 'phytory:subtitle-bar-overlay:action',
 });
 
-const ALLOWED_ACTION_KINDS = new Set([
-  'cancel-countdown',
-  'send-now',
-  'toggle-submit-mode',
-  'mute-voice',
-  'override-target-node',
-  'override-create-thought',
-  'override-create-note',
-  'start-screen-ink',
-  'focus-main-window',
-  'dismiss-notices',
-]);
-
-function sanitizeAction(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
-  if (!ALLOWED_ACTION_KINDS.has(kind)) return null;
-  if (kind === 'override-target-node') {
-    const nodeId = typeof raw.nodeId === 'string' ? raw.nodeId.trim().slice(0, 128) : '';
-    if (!nodeId) return null;
-    return { kind, nodeId };
-  }
-  return { kind };
-}
-
 contextBridge.exposeInMainWorld('phytorySubtitleBar', Object.freeze({
   onState: (listener) => {
     if (typeof listener !== 'function') return () => {};
@@ -52,10 +29,9 @@ contextBridge.exposeInMainWorld('phytorySubtitleBar', Object.freeze({
   },
   ready: () => ipcRenderer.invoke(OVERLAY_CHANNELS.READY),
   dispatchAction: (rawAction) => {
-    const action = sanitizeAction(rawAction);
-    if (!action) {
+    if (!rawAction || typeof rawAction !== 'object' || Array.isArray(rawAction)) {
       return Promise.resolve({ ok: false, error: 'invalid_action' });
     }
-    return ipcRenderer.invoke(OVERLAY_CHANNELS.ACTION, action);
+    return ipcRenderer.invoke(OVERLAY_CHANNELS.ACTION, rawAction);
   },
 }));

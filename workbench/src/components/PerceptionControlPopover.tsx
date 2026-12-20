@@ -70,7 +70,13 @@ export function PerceptionControlPopover({
   const env = providedEnv ?? getDefaultHostEnvironmentPort();
   const dialogId = useId();
   const [open, setOpen] = useState(initialOpen);
+  const [prevRoute, setPrevRoute] = useState(route);
   const [pausing, setPausing] = useState(false);
+
+  if (prevRoute !== route) {
+    setPrevRoute(route);
+    if (open) setOpen(false);
+  }
   const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number }>({
     left: VIEWPORT_PADDING,
@@ -455,8 +461,8 @@ export function PerceptionControlPopover({
               </div>
               <div className="wb-perception-row-meta">
                 {isEn
-                  ? 'Physical input locked (blockSystemInput: true)'
-                  : '物理鼠键已锁定禁止（blockSystemInput: true）'}
+                  ? 'Physical input locked (permanent)'
+                  : '物理鼠键已锁定禁止（不可解除）'}
               </div>
               {hasCuaGrantsOrActive ? (
                 <div className="wb-perception-row-meta-actions">

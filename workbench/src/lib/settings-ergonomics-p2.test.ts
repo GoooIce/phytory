@@ -595,7 +595,7 @@ test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and om
   assert.match(css, /\.wb-agent-activity-label\s*\{[^}]*truncate/);
 });
 
-test('#F11 / ADR-0037 SessionChatPane uses host-truth session titles without dead lock icon, omits retired execution mode selector, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
+test('#F11 / ADR-0037 / ADR-0043 SessionChatPane uses host-truth session titles without dead lock icon, omits retired execution mode selector, structures 2-row composer, allows + New while streaming without confirm guard, and closes overflow menu on outside/Escape', async () => {
   const harness = await harnessPromise;
   const out = harness.runSessionChatScenarios();
 
@@ -610,12 +610,13 @@ test('#F11 / ADR-0037 SessionChatPane uses host-truth session titles without dea
   assert.match(out.unsyncedLocalTitleHtml, /data-session-title-sync-status="local-only"/);
   assert.match(out.unsyncedLocalTitleHtml, /仅本机显示 · 未同步/);
 
-  // 2. Streaming new-session boundary confirmation guard
-  assert.match(out.streamingGuardHtml, /data-session-new-streaming-guard=""/);
-  assert.match(out.streamingGuardHtml, /data-session-chat-new-confirming="true"/);
-  assert.match(out.streamingGuardHtml, /确认中断并新建/);
-  assert.match(out.streamingGuardHtml, /data-session-new-streaming-confirm=""/);
-  assert.match(out.streamingGuardHtml, /data-session-new-streaming-cancel=""/);
+  // 2. Streaming new-session never renders confirm guard or rewrites + New button (ADR-0043 #324)
+  assert.doesNotMatch(out.streamingGuardHtml, /data-session-new-streaming-guard/);
+  assert.doesNotMatch(out.streamingGuardHtml, /data-session-chat-new-confirming/);
+  assert.doesNotMatch(out.streamingGuardHtml, /确认中断并新建/);
+  assert.doesNotMatch(out.streamingGuardHtml, /data-session-new-streaming-confirm/);
+  assert.doesNotMatch(out.streamingGuardHtml, /data-session-new-streaming-cancel/);
+  assert.match(out.streamingGuardHtml, /data-session-chat-new=""[^>]*>\+ 新会话<\/button>/);
 
   // 3. 2-row compact composer toolbar with right-aligned send button
   assert.match(out.composerStandardHtml, /data-session-composer-row="primary"/);
@@ -623,10 +624,10 @@ test('#F11 / ADR-0037 SessionChatPane uses host-truth session titles without dea
   assert.match(out.composerStandardHtml, /wb-session-send-btn--end/);
   assert.doesNotMatch(out.composerStandardHtml, /data-quick-tasks-trigger=/);
 
-  // 4. Static contract check for outside pointerdown & Escape closing `moreOpen` and zero retired domain-packs deep-link
+  // 4. Static contract check for removed single-item overflow menu (#319) and zero retired domain-packs deep-link
   const paneSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'session/SessionChatPane.tsx'), 'utf8');
-  assert.match(paneSrc, /addEventListener\('pointerdown', onPointerDown, true\)/);
-  assert.match(paneSrc, /event\.key !== 'Escape'/);
+  assert.doesNotMatch(paneSrc, /data-session-chat-more=/);
+  assert.doesNotMatch(paneSrc, /data-session-chat-menu=/);
   assert.doesNotMatch(paneSrc, /openSettingsSection\('desktop-domain-packs'\)/);
 });
 

@@ -54,6 +54,7 @@ export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
   'ui-sidebar',
   'desktop-product-telemetry',
   'product-analytics',
+  'experimental-inspector',
 ]);
 export const HMR_PLUGIN_IDS = Object.freeze(['hmr', 'client-hmr']);
 export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
