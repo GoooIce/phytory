@@ -19,8 +19,7 @@ export const SETTINGS_CATEGORIES = [
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
 export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<SettingsCategory, 'all'>>> = Object.freeze({
-  models: 'models-workspace',
-  keys: 'models-workspace',
+  'host-settings': 'models-workspace',
   'workspace-conventions': 'models-workspace',
   'auto-titling': 'models-workspace',
   appearance: 'appearance',

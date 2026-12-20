@@ -510,6 +510,7 @@ export function createHostBridge(adapter = {}) {
   }
 
   let openModelConnectionImpl = () => false
+  let openDshSettingsImpl = null
   let readModelConnectionSummaryImpl = () => ({
     ...DEFAULT_MODEL_CONNECTION_SUMMARY,
     magpie: { ...DEFAULT_MODEL_CONNECTION_SUMMARY.magpie },
@@ -519,6 +520,10 @@ export function createHostBridge(adapter = {}) {
   const bindModelConnection = ({ openModal, getSummary } = {}) => {
     if (typeof openModal === 'function') openModelConnectionImpl = openModal
     if (typeof getSummary === 'function') readModelConnectionSummaryImpl = getSummary
+  }
+
+  const bindHostSettings = (openSettingsFn) => {
+    openDshSettingsImpl = typeof openSettingsFn === 'function' ? openSettingsFn : null
   }
 
   const currentSession = () => {
@@ -1772,6 +1777,12 @@ export function createHostBridge(adapter = {}) {
     subscribeLocale,
     openWorkbench: () => layout?.selectPanel?.(workbenchPanelId),
     openModelConnection: (options) => openModelConnectionImpl(options),
+    canOpenDshSettings: () => typeof openDshSettingsImpl === 'function',
+    openDshSettings: (sectionId) => {
+      if (typeof openDshSettingsImpl !== 'function') return false
+      openDshSettingsImpl(sectionId)
+      return true
+    },
     getModelConnectionSummary: () => readModelConnectionSummaryImpl(),
   }
 
@@ -1790,6 +1801,7 @@ export function createHostBridge(adapter = {}) {
     cua,
     hostApi,
     bindModelConnection,
+    bindHostSettings,
     syncSessionStatus,
     syncCuaAccess,
   }

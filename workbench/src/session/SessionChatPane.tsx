@@ -430,6 +430,7 @@ export function SessionChatPane({
   const [titleDraft, setTitleDraft] = useState('');
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
   const [hostAvailableSessions, setHostAvailableSessions] = useState<readonly VoiceBoundSessionOption[]>([]);
+  const hasDesktopCapabilities = Boolean(getDefaultHostEnvironmentPort().getDesktopBridge()?.capabilities);
   const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
   const screenInkSnap = useScreenInkSnapshot(screenInkStore);
@@ -1711,40 +1712,44 @@ export function SessionChatPane({
               >
                 @
               </button>
-              <button
-                type="button"
-                className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
-                data-session-trigger-voice=""
-                aria-pressed={voiceSnap.listening}
-                aria-label={voiceSnap.listening
-                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
-                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
-                title={voiceSnap.listening
-                  ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
-                  : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
-                disabled={writeBlocked}
-                onClick={() => { void handleToggleLiveVoice(); }}
-              >
-                <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
-              </button>
-              <button
-                type="button"
-                className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
-                data-session-trigger-screen-ink=""
-                aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
-                title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
-                disabled={writeBlocked}
-                onClick={() => {
-                  void screenInkStore.startCapture({
-                    source: 'session-composer',
-                    theme: workbenchTheme,
-                    locale,
-                    sessionId: effectiveSessionId,
-                  });
-                }}
-              >
-                <Icon name="pen" size={13} />
-              </button>
+              {hasDesktopCapabilities ? (
+                <>
+                  <button
+                    type="button"
+                    className={`wb-session-trigger-btn${voiceSnap.listening ? ' is-voice-active' : ''}`}
+                    data-session-trigger-voice=""
+                    aria-pressed={voiceSnap.listening}
+                    aria-label={voiceSnap.listening
+                      ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                      : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                    title={voiceSnap.listening
+                      ? (isEn ? 'Stop Live Voice Listening' : '停止实时语音监听')
+                      : (isEn ? 'Start Live Voice Listening' : '开启实时语音监听')}
+                    disabled={writeBlocked}
+                    onClick={() => { void handleToggleLiveVoice(); }}
+                  >
+                    <Icon name={voiceSnap.listening ? 'mic-off' : 'mic'} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`wb-session-trigger-btn${screenInkSnap.activeMode === 'capture' ? ' is-voice-active' : ''}`}
+                    data-session-trigger-screen-ink=""
+                    aria-label={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                    title={isEn ? 'Start Screen Ink capture' : '开始屏幕圈图'}
+                    disabled={writeBlocked}
+                    onClick={() => {
+                      void screenInkStore.startCapture({
+                        source: 'session-composer',
+                        theme: workbenchTheme,
+                        locale,
+                        sessionId: effectiveSessionId,
+                      });
+                    }}
+                  >
+                    <Icon name="pen" size={13} />
+                  </button>
+                </>
+              ) : null}
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">

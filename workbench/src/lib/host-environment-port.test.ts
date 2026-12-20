@@ -300,6 +300,7 @@ test('browser HostEnvironmentPort bridges inbound phytory-model-connection-chang
   const target = new EventTarget();
   let catalogFetches = 0;
   let magpieConnected = false;
+  const openedDshSections: Array<string | undefined> = [];
 
   const fakeWindow: BrowserWindowLike = {
     addEventListener: (type, listener) => target.addEventListener(type, listener),
@@ -313,6 +314,10 @@ test('browser HostEnvironmentPort bridges inbound phytory-model-connection-chang
     },
     __dshThoughtDagHost: {
       openModelConnection: () => true,
+      openDshSettings: (sectionId) => {
+        openedDshSections.push(sectionId);
+        return true;
+      },
       getModelConnectionSummary: () => ({
         loaded: true,
         hasAnyAvailableModel: magpieConnected,
@@ -340,6 +345,9 @@ test('browser HostEnvironmentPort bridges inbound phytory-model-connection-chang
   assert.equal(rel?.currentVersion, '0.9.1');
   assert.equal(env.catalog.canOpenModelConnection(), true);
   assert.equal(env.catalog.openModelConnection({ tab: 'magpie' }), true);
+  assert.equal(env.catalog.canOpenDshSettings?.(), true);
+  assert.equal(env.catalog.openDshSettings?.('mcp'), true);
+  assert.deepEqual(openedDshSections, ['mcp']);
 
   await env.catalog.ensureModelCatalogLoaded();
   assert.equal(catalogFetches, 1);
