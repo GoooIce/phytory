@@ -8,6 +8,11 @@ import {
   DOMAIN_DOC_TOOL_NAME,
   type DomainDocReceipt,
 } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import {
+  extractScreenInkMetadataMarkers,
+  parseScreenInkAttachmentFilename,
+  stripScreenInkMetadataMarkers,
+} from '../../../packages/workbench-protocols/src/screen-ink-contract.mjs';
 import { evidenceFromTools } from './evidence/record.ts';
 import type { EvidenceRecord, EvidenceValidation } from './evidence/types.ts';
 
@@ -315,19 +320,39 @@ function extractScreenInkSnapshotsFromUserData(data: Record<string, any>): Sessi
       else if (asRecord(rec.screenInk)) pushCandidate(rec.screenInk);
     }
   }
+  if (typeof data.content === 'string') {
+    for (const marker of extractScreenInkMetadataMarkers(data.content)) {
+      pushCandidate(marker);
+    }
+  }
   if (Array.isArray(data.content)) {
     for (const block of data.content) {
       const rec = asRecord(block);
       if (!rec) continue;
-      if (rec.type === 'screen_ink_snapshot') {
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        for (const marker of extractScreenInkMetadataMarkers(rec.text)) {
+          pushCandidate(marker);
+        }
+      } else if (rec.type === 'screen_ink_snapshot') {
         pushCandidate(rec);
       } else if (asRecord(rec.screenInk)) {
         pushCandidate(rec.screenInk);
       } else {
         const attachment = asRecord(rec.attachment);
         if (attachment) {
-          if (attachment.kind === 'screen-ink-snapshot') pushCandidate(attachment);
-          else if (asRecord(attachment.screenInk)) pushCandidate(attachment.screenInk);
+          if (attachment.kind === 'screen-ink-snapshot') {
+            pushCandidate(attachment);
+          } else if (asRecord(attachment.screenInk)) {
+            pushCandidate(attachment.screenInk);
+          } else if (typeof attachment.name === 'string') {
+            const parsedName = parseScreenInkAttachmentFilename(attachment.name);
+            if (parsedName) {
+              pushCandidate({
+                snapshotId: parsedName.snapshotId,
+                source: 'screen-ink-attachment',
+              });
+            }
+          }
         }
         const blockMeta = asRecord(rec.metadata);
         if (blockMeta?.kind === 'screen-ink-snapshot') pushCandidate(blockMeta);
@@ -338,14 +363,16 @@ function extractScreenInkSnapshotsFromUserData(data: Record<string, any>): Sessi
 }
 
 function partsText(content: unknown, depth = 0): string {
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') return stripScreenInkMetadataMarkers(content);
   if (!Array.isArray(content) || depth > 3) return '';
   return content
     .map((part) => {
-      if (typeof part === 'string') return part;
+      if (typeof part === 'string') return stripScreenInkMetadataMarkers(part);
       const record = asRecord(part);
       if (record === null) return '';
-      if (record.type === 'text' && typeof record.text === 'string') return record.text;
+      if (record.type === 'text' && typeof record.text === 'string') {
+        return stripScreenInkMetadataMarkers(record.text);
+      }
       if (record.type === 'image') return '[image omitted]';
       if (record.type === 'reasoning') return '';
       if (record.content !== undefined) return partsText(record.content, depth + 1);

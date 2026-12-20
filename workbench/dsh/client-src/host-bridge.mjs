@@ -14,6 +14,78 @@ import {
   normalizeHostWorkbenchLocale,
 } from './sidebar-locale.mjs'
 
+const SCREEN_INK_API_BASE_PATH = '/thoughtdag/api/screen-ink'
+const SCREEN_INK_ATTACHMENT_KIND = 'screen-ink-snapshot'
+const SAFE_SCREEN_INK_ID_RE = /^[A-Za-z0-9._-]{1,96}$/
+const ALLOWED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const DSH_FILE_UPLOAD_PATH = '/api/session/uploadFileBinary'
+
+function buildScreenInkAttachmentFilename(snapshotId, mediaType = 'image/png') {
+  const safeId = typeof snapshotId === 'string' && SAFE_SCREEN_INK_ID_RE.test(snapshotId.trim())
+    ? snapshotId.trim()
+    : 'snapshot'
+  const lower = String(mediaType || '').toLowerCase()
+  const ext = lower === 'image/jpeg' || lower === 'image/jpg'
+    ? 'jpg'
+    : (lower === 'image/webp' ? 'webp' : (lower === 'image/gif' ? 'gif' : 'png'))
+  return `screen-ink-snapshot__${safeId}.${ext}`
+}
+
+function buildScreenInkMetadataMarker(meta) {
+  if (!meta || typeof meta !== 'object') return ''
+  const snapshotId = typeof meta.snapshotId === 'string' && SAFE_SCREEN_INK_ID_RE.test(meta.snapshotId.trim())
+    ? meta.snapshotId.trim()
+    : ''
+  if (!snapshotId) return ''
+  const cleanShort = (val, max) => (typeof val === 'string' ? val.replace(/[\0\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '')
+  const apps = Array.isArray(meta.apps)
+    ? [...new Set(meta.apps.map((a) => cleanShort(a, 64)).filter(Boolean))]
+    : undefined
+  const payload = {
+    snapshotId,
+    ...(cleanShort(meta.source, 64) ? { source: cleanShort(meta.source, 64) } : {}),
+    ...(apps && apps.length > 0 ? { apps } : {}),
+    ...(cleanShort(meta.capturedAt, 48) ? { capturedAt: cleanShort(meta.capturedAt, 48) } : {}),
+    ...(typeof meta.strokeCount === 'number' && Number.isFinite(meta.strokeCount) && meta.strokeCount >= 0
+      ? { strokeCount: Math.trunc(meta.strokeCount) }
+      : {}),
+    ...(typeof meta.keyframeId === 'string' && SAFE_SCREEN_INK_ID_RE.test(meta.keyframeId.trim())
+      ? { keyframeId: meta.keyframeId.trim() }
+      : {}),
+  }
+  return `<!-- phytory:screen-ink-snapshot ${JSON.stringify(payload)} -->`
+}
+
+function decodeBase64ToBytes(rawBase64) {
+  const clean = typeof rawBase64 === 'string'
+    ? rawBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+    : ''
+  if (!clean) return new Uint8Array(0)
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(clean)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i)
+    }
+    return out
+  }
+  if (typeof Buffer !== 'undefined') {
+    return Uint8Array.from(Buffer.from(clean, 'base64'))
+  }
+  return new Uint8Array(0)
+}
+
+function encodeBytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64')
+  }
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i])
+  }
+  return globalThis.btoa(bin)
+}
+
 export { BUILTIN_PRESET_ZH }
 
 export const WORKBENCH_PANEL_ID = 'native-workbench'
@@ -410,6 +482,7 @@ export function createHostBridge(adapter = {}) {
     getRemoteFileRefs = () => null,
     getRemoteWorkspace = () => null,
     getRemoteCuaAccess = () => null,
+    getFileUpload = () => null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
     tWorkbench = null,
     workbenchPanelId = WORKBENCH_PANEL_ID,
@@ -793,7 +866,110 @@ export function createHostBridge(adapter = {}) {
             if (Array.isArray(materials) && materials.length > 0) {
               throw new Error(translate('hbErrNoAttachments'))
             }
-            const submission = session.beginSubmission({ text, mode: 'queue', attachments: [] })
+            const rawAttachments = Array.isArray(options?.attachments) ? options.attachments : []
+            const uploadedRefs = []
+            const promptAttachmentParts = []
+            const metadataMarkers = []
+
+            for (const att of rawAttachments) {
+              if (!att || typeof att !== 'object') continue
+              const mediaType = typeof att.mediaType === 'string' && ALLOWED_IMAGE_MEDIA_TYPES.has(att.mediaType.toLowerCase())
+                ? att.mediaType.toLowerCase()
+                : 'image/png'
+              const isScreenInk = att.kind === SCREEN_INK_ATTACHMENT_KIND
+              const snapshotId = typeof att.snapshotId === 'string' && att.snapshotId.trim()
+                ? att.snapshotId.trim()
+                : ''
+              const fileName = isScreenInk && snapshotId
+                ? buildScreenInkAttachmentFilename(snapshotId, mediaType)
+                : (typeof att.name === 'string' && att.name.trim() ? att.name.trim() : 'attachment.png')
+
+              if (isScreenInk && snapshotId && typeof fetchImpl === 'function' && options?.skipSnapshotPolicyCheck !== true) {
+                const authRes = await fetchImpl(`${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    snapshotId,
+                    sessionId,
+                    ...(typeof att.source === 'string' ? { source: att.source } : {}),
+                    ...(Array.isArray(att.apps) ? { apps: att.apps } : {}),
+                    ...(typeof att.displayId === 'string' ? { displayId: att.displayId } : {}),
+                    ...(typeof att.capturedAt === 'string' ? { capturedAt: att.capturedAt } : {}),
+                    ...(typeof att.strokeCount === 'number' ? { strokeCount: att.strokeCount } : {}),
+                  }),
+                })
+                if (authRes && authRes.status !== 404) {
+                  let authJson = null
+                  try { authJson = await authRes.json() } catch { authJson = null }
+                  if (authRes.status === 403 || authJson?.allowed === false || authJson?.decision === 'deny') {
+                    const reason = authJson?.reason || 'read_policy_denied'
+                    throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`)
+                  }
+                }
+              }
+
+              const bytes = att.bytes instanceof Uint8Array
+                ? att.bytes
+                : decodeBase64ToBytes(att.dataBase64 ?? att.data)
+              if (bytes.byteLength === 0) continue
+
+              let staged = null
+              const fileUploadSvc = getFileUpload()
+              if (fileUploadSvc && typeof fileUploadSvc.uploadImage === 'function') {
+                const body = typeof Blob === 'function' ? new Blob([bytes], { type: mediaType }) : bytes
+                const uploadRes = await fileUploadSvc.uploadImage(sessionId, body, mediaType, fileName)
+                if (uploadRes?.ok && uploadRes.value?.receiptId) {
+                  staged = uploadRes.value
+                } else if (uploadRes && uploadRes.ok === false) {
+                  throw new Error(uploadRes.error?.message ?? 'Image attachment upload failed')
+                }
+              } else if (typeof fetchImpl === 'function') {
+                const query = new URLSearchParams({ sessionId, mediaType, name: fileName })
+                const uploadHttp = await fetchImpl(`${DSH_FILE_UPLOAD_PATH}?${query.toString()}`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/octet-stream' },
+                  body: bytes,
+                })
+                if (uploadHttp?.ok) {
+                  let parsed = null
+                  try { parsed = await uploadHttp.json() } catch { parsed = null }
+                  if (parsed?.ok && parsed.value?.receiptId) {
+                    staged = parsed.value
+                  } else if (parsed && parsed.ok === false) {
+                    throw new Error(parsed.error?.message ?? 'Image attachment upload failed')
+                  }
+                }
+              }
+
+              if (staged?.receiptId) {
+                if (staged.image) uploadedRefs.push(staged.image)
+                promptAttachmentParts.push({ type: 'file', receiptId: staged.receiptId })
+              } else {
+                const data = typeof att.dataBase64 === 'string' && att.dataBase64.trim()
+                  ? att.dataBase64.replace(/^data:[^;]+;base64,/i, '').trim()
+                  : encodeBytesToBase64(bytes)
+                promptAttachmentParts.push({ type: 'image', mediaType, data, name: fileName })
+              }
+
+              if (isScreenInk && snapshotId) {
+                const marker = buildScreenInkMetadataMarker({
+                  snapshotId,
+                  source: att.source,
+                  apps: att.apps,
+                  capturedAt: att.capturedAt,
+                  strokeCount: att.strokeCount,
+                  keyframeId: att.keyframeId,
+                })
+                if (marker && !String(text).includes(snapshotId)) {
+                  metadataMarkers.push(marker)
+                }
+              }
+            }
+
+            const outgoingText = metadataMarkers.length > 0
+              ? (String(text).trim() ? `${String(text).trim()}\n${metadataMarkers.join('\n')}` : metadataMarkers.join('\n'))
+              : text
+            const submission = session.beginSubmission({ text: outgoingText, mode: 'queue', attachments: uploadedRefs })
             try {
               await beforePrompt(submission.requestId)
             } catch (error) {
@@ -802,7 +978,7 @@ export function createHostBridge(adapter = {}) {
             }
             if (task) {
               try {
-                const admission = { ...task, ...(task.protocol === 'investigation.v1' ? { promptText: text } : {}) }
+                const admission = { ...task, ...(task.protocol === 'investigation.v1' ? { promptText: outgoingText } : {}) }
                 const response = await fetchImpl('/thoughtdag/api/research-tasks/admit', {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
@@ -814,7 +990,8 @@ export function createHostBridge(adapter = {}) {
                 throw error
               }
             }
-            const result = await session.prompt([{ type: 'text', text }], 'queue', undefined, submission.requestId)
+            const promptParts = [{ type: 'text', text: outgoingText }, ...promptAttachmentParts]
+            const result = await session.prompt(promptParts, 'queue', undefined, submission.requestId)
             if (result.ok) {
               selectedPresetBySession.delete(sessionId)
               return { accepted: true }

@@ -90,6 +90,8 @@ async function electronShellFixture(
   const contextMenuPopups = [];
   const inspectElementCalls = [];
   const windowEvents = [];
+  const createdBrowserWindows = [];
+  let nextWcId = 1;
   let reloadCalls = 0;
   let hideCalls = 0;
   let permissionRequestHandler = null;
@@ -131,13 +133,16 @@ async function electronShellFixture(
   class BrowserWindow extends EventEmitter {
     constructor(opts) {
       super();
-      window = this;
+      if (!window) window = this;
+      createdBrowserWindows.push(this);
       this._minimized = false;
-      this._visible = true;
+      this._visible = opts.show !== false;
+      this._bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width ?? 1280, height: opts.height ?? 800 };
       windowOptions.push(opts);
       const wc = new EventEmitter();
+      const wcId = nextWcId++;
       Object.assign(wc, {
-        id: 1,
+        id: wcId,
         mainFrame: { url: '' },
         setWindowOpenHandler() {},
         send(channel, payload) {
@@ -155,11 +160,20 @@ async function electronShellFixture(
     isDestroyed() { return false; }
     isMinimized() { return this._minimized; }
     isVisible() { return this._visible; }
+    setBounds(b) { this._bounds = { ...b }; }
+    getBounds() { return { ...this._bounds }; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setMenuBarVisibility() {}
+    setIgnoreMouseEvents() {}
+    setFocusable() {}
     minimize() { this._minimized = true; windowEvents.push('minimize'); }
     restore() { this._minimized = false; windowEvents.push('restore'); }
     show() { this._visible = true; windowEvents.push('show'); }
+    showInactive() { this._visible = true; }
     focus() { windowEvents.push('focus'); }
     hide() { this._visible = false; hideCalls += 1; windowEvents.push('hide'); }
+    destroy() {}
     close() {
       const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
       this.emit('close', ev);
@@ -219,7 +233,11 @@ async function electronShellFixture(
       },
       setApplicationMenu(menu) { appliedMenus.push(menu); },
     },
-    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    screen: {
+      getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }),
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+    },
     session: {
       defaultSession: {
         setPermissionRequestHandler(handler) {
@@ -312,6 +330,8 @@ async function electronShellFixture(
     contextMenuPopups,
     inspectElementCalls,
     windowEvents,
+    createdBrowserWindows,
+    handlers,
     mediaAccessStatusCalls,
     askForMediaAccessCalls,
     requestPermission(webContents, permission, details = {}) {
@@ -1668,4 +1688,57 @@ test('macOS menu bar Tray & Windows Tray mirror perception recording state witho
       `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:open-settings`,
     ]);
   }
+});
+
+test('Screen Ink overlay window spawned via main.mjs is isolated from main IPC, credentials, and loopback dsh cookies (#313)', async (t) => {
+  const fixture = await electronShellFixture(t, { platform: 'darwin' });
+  await fixture.start();
+
+  // Trigger Model -> User annotation through mainWindow SCREEN_INK_DISPATCH
+  const ok = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, {
+    action: 'annotate',
+    coordinateSpace: 'normalized',
+    primitives: [
+      { kind: 'highlight_box', x: 0.1, y: 0.1, width: 0.25, height: 0.2, color: 'accent', label: 'Inspect' },
+    ],
+  });
+  assert.equal(ok, true);
+  assert.equal(fixture.createdBrowserWindows.length, 2);
+
+  const mainWin = fixture.createdBrowserWindows[0];
+  const overlayWin = fixture.createdBrowserWindows[1];
+  assert.notEqual(overlayWin.webContents.id, mainWin.webContents.id);
+  assert.match(fixture.windowOptions[1].webPreferences.preload, /screen-ink-preload\.cjs$/);
+  assert.equal(overlayWin.webContents.mainFrame.url, `${DESKTOP_SHELL_ORIGIN}/screen-ink.html`);
+
+  // Overlay window MUST NOT be allowed to call ANY main window IPC (credentials, wizard, capabilities, menu)
+  const overlaySender = {
+    sender: overlayWin.webContents,
+    senderFrame: overlayWin.webContents.mainFrame,
+  };
+  for (const sensitiveChannel of [
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
+    DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
+    DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
+    DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH,
+  ]) {
+    await assert.rejects(
+      () => fixture.handlers.get(sensitiveChannel)(overlaySender, {}),
+      /Unauthorized IPC sender/,
+      `overlay window must be rejected on ${sensitiveChannel}`,
+    );
+  }
+
+  // Loopback dsh WebSocket cookie injection MUST NOT inject auth cookie for overlay window
+  const wsRes = fixture.interceptWsHeaders({
+    webContentsId: overlayWin.webContents.id,
+    url: 'ws://127.0.0.1:43121/socket',
+    requestHeaders: { Origin: DESKTOP_SHELL_ORIGIN },
+  });
+  assert.deepEqual(wsRes, {});
+
+  // Emergency pause-all clears Screen Ink overlay immediately
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL);
+  assert.equal(overlayWin.isVisible(), false);
 });

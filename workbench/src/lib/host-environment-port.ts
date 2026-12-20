@@ -1393,6 +1393,7 @@ export interface InMemoryDesktopCapabilitiesBridgeHandle {
   readonly openedPermissionTargets: DesktopPermissionSettingsTarget[];
   readonly subtitleBarPayloads: Record<string, unknown>[];
   readonly screenInkPayloads: Record<string, unknown>[];
+  emitScreenInkEvent(event: Record<string, unknown>): void;
 }
 
 export function createInMemoryDesktopCapabilitiesBridge(options: {
@@ -1410,6 +1411,7 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
   const openedPermissionTargets: DesktopPermissionSettingsTarget[] = [];
   const subtitleBarPayloads: Record<string, unknown>[] = [];
   const screenInkPayloads: Record<string, unknown>[] = [];
+  const screenInkListeners = new Set<(event: Record<string, unknown>) => void>();
 
   const getSnapshotSync = (): DesktopCapabilitiesSnapshot => {
     const effective = resolveEffectiveDesktopCapabilities(prefs, { safeMode });
@@ -1481,7 +1483,23 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
       screenInkPayloads.push(payload);
       return true;
     },
+    onScreenInkEvent: (listener: (event: Record<string, unknown>) => void) => {
+      screenInkListeners.add(listener);
+      return () => {
+        screenInkListeners.delete(listener);
+      };
+    },
   });
+
+  const emitScreenInkEvent = (event: Record<string, unknown>): void => {
+    for (const listener of [...screenInkListeners]) {
+      try {
+        listener(event);
+      } catch {
+        /* isolate listener errors */
+      }
+    }
+  };
 
   return {
     bridge,
@@ -1491,6 +1509,7 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
     openedPermissionTargets,
     subtitleBarPayloads,
     screenInkPayloads,
+    emitScreenInkEvent,
   };
 }
 

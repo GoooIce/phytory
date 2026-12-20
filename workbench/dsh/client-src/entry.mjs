@@ -153,6 +153,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     let remoteLlmSvc = hasCordisInject ? null : (ctx.remote?.llm ?? null)
     let remoteAccountSvc = hasCordisInject ? null : (ctx.remote?.account ?? null)
     let remoteCuaAccessSvc = hasCordisInject ? null : (ctx.remote?.cuaAccess ?? null)
+    let fileUploadSvc = hasCordisInject ? null : (ctx.fileUpload ?? null)
     let onRemoteConnectionServicesChanged = null
     let onRemoteAccountServiceReady = null
     let onSessionStatusChanged = null
@@ -260,6 +261,21 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
           }
         })
       } catch { /* optional when ui-cua is disabled */ }
+      try {
+        ctx.inject(['fileUpload'], (fCtx) => {
+          let svc = null
+          try { svc = fCtx.fileUpload ?? null } catch { svc = null }
+          if (!svc && typeof fCtx.get === 'function') {
+            try { svc = fCtx.get('fileUpload') ?? null } catch { svc = null }
+          }
+          fileUploadSvc = svc
+          if (typeof fCtx.effect === 'function') {
+            fCtx.effect(() => () => {
+              if (fileUploadSvc === svc) fileUploadSvc = null
+            }, 'dsh-thoughtdag: fileUpload')
+          }
+        })
+      } catch { /* optional in older dsh runtimes */ }
     }
 
     ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
@@ -283,6 +299,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemoteFileRefs: () => remoteFileRefsSvc,
       getRemoteWorkspace: () => remoteWorkspaceSvc,
       getRemoteCuaAccess: () => remoteCuaAccessSvc,
+      getFileUpload: () => fileUploadSvc,
       fetchImpl,
       tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,

@@ -6,6 +6,7 @@
     "./canvas-voice-routing-contract": "./src/canvas-voice-routing-contract.mjs",
     "./generative-artifact-contract": "./src/generative-artifact-contract.mjs",
     "./local-data-policy-seams": "./src/local-data-policy-seams.mjs",
+    "./screen-ink-contract": "./src/screen-ink-contract.mjs",
     "./timeline-memory-contract": "./src/timeline-memory-contract.mjs",
     "./turn-ui-routing-contract": "./src/turn-ui-routing-contract.mjs",
     "./voice-runtime-contract": "./src/voice-runtime-contract.mjs",
