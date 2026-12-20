@@ -18,8 +18,10 @@ test('resolveDesktopPaths isolates from .dsh and .genieyumi across macOS and Win
   assert.equal(mac.dataDir, '/Users/example/Library/Application Support/Phytory/data');
   assert.equal(mac.timelineMemoryDir, '/Users/example/Library/Application Support/Phytory/timeline-memory');
   assert.equal(mac.timelineMemoryDir.includes('.phytory'), false);
-  assert.equal(mac.packagesDir, '/Users/example/Library/Application Support/Phytory/packages');
-  assert.equal(mac.cacheDir, '/Users/example/Library/Caches/Phytory');
+  assert.equal('packagesDir' in mac, false);
+  assert.equal('stagingMaterialsDir' in mac, false);
+  assert.equal('cacheDir' in mac, false);
+  assert.equal('tempDir' in mac, false);
   assert.equal(mac.logsDir, '/Users/example/Library/Logs/Phytory');
   assert.ok(!mac.userCoreDir.includes('.dsh'));
   assert.ok(!mac.userCoreDir.includes('.genieyumi'));
@@ -33,13 +35,11 @@ test('resolveDesktopPaths isolates from .dsh and .genieyumi across macOS and Win
   assert.ok(!win.userCoreDir.includes('Roaming'));
 });
 
-test('resolveDesktopPaths supports PHYTORY_DATA_DIR and bootstrap.json redirection while rejecting symlinks', async () => {
+test('resolveDesktopPaths supports PHYTORY_DATA_DIR redirection, ignores retired bootstrap.json, and rejects symlinks', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-paths-'));
   try {
     const customData = join(root, 'custom-data');
-    const customPackages = join(root, 'custom-packs');
     await mkdir(customData, { recursive: true });
-    await mkdir(customPackages, { recursive: true });
 
     // 1. Env override wins cleanly
     const fromEnv = resolveDesktopPaths({
@@ -50,17 +50,16 @@ test('resolveDesktopPaths supports PHYTORY_DATA_DIR and bootstrap.json redirecti
     assert.equal(fromEnv.userCoreDir, customData);
     assert.equal(fromEnv.redirectsSource, 'env');
 
-    // 2. bootstrap.json in defaultRoot redirects data & packages
+    // 2. Retired bootstrap.json in defaultRoot is ignored
     const defaultRoot = resolveDesktopPaths({ platform: 'linux', env: {}, home: root }).defaultRootDir;
     await mkdir(defaultRoot, { recursive: true });
     await writeFile(
       join(defaultRoot, 'bootstrap.json'),
-      JSON.stringify({ dataDir: customData, packagesDir: customPackages }),
+      JSON.stringify({ dataDir: customData }),
     );
-    const fromBoot = resolveDesktopPaths({ platform: 'linux', env: {}, home: root });
-    assert.equal(fromBoot.userCoreDir, customData);
-    assert.equal(fromBoot.packagesDir, customPackages);
-    assert.equal(fromBoot.redirectsSource, 'bootstrap');
+    const fromDefault = resolveDesktopPaths({ platform: 'linux', env: {}, home: root });
+    assert.equal(fromDefault.userCoreDir, defaultRoot);
+    assert.equal(fromDefault.redirectsSource, 'default');
 
     // 3. Relative path rejected
     assert.throws(

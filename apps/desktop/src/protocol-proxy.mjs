@@ -207,7 +207,6 @@ export async function forwardToLoopbackHost(
 
 export function createDesktopProtocolHandler({
   shellDir,
-  webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
   resolveWorkspaceRootById = null, // async (workspaceId) => string | null
   workbenchDevOrigin = null,
@@ -246,18 +245,6 @@ export function createDesktopProtocolHandler({
 
     const session = getHostSession?.();
     if (session?.baseUrl && session?.cookie) {
-      // Static web assets if separately packaged
-      if (
-        webRootDir &&
-        (parsed.pathname === '/' || parsed.pathname === '/index.html' || parsed.pathname.startsWith('/assets/'))
-      ) {
-        const assetRes = await serveDirectoryAsset(request, webRootDir, {
-          injectBootStub: true,
-          hostBaseUrl: session.baseUrl,
-          workbenchDevOrigin: validatedDevOrigin,
-        });
-        if (assetRes.status !== 404) return assetRes;
-      }
       return forwardToLoopbackHost(request, session.baseUrl, session.cookie, {
         workbenchDevOrigin: validatedDevOrigin,
         fetchFn,

@@ -68,7 +68,6 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
     'emit_composed_report',
     'pin_report',
     'set_shared_filters',
-    'switch_stage_view',
     'focus_entity',
   ]);
   assert.equal(Object.isFrozen(BASE_STAGE_ACTIONS), true);
@@ -562,7 +561,7 @@ test('validateStageViewDef, validateWorkspaceStageConfig, validateAnalysisIndexM
   );
 });
 
-test('validateStageAction supports 3 new base read-only actions and 3 new controlled blocks', () => {
+test('validateStageAction supports set_shared_filters and focus_entity, rejects retired switch_stage_view, and validates 3 controlled blocks', () => {
   const sharedAct = validateStageAction({
     action: 'set_shared_filters',
     filters: { cohort: ['A', 'B'], age: { min: 40, max: 80 } },
@@ -579,8 +578,7 @@ test('validateStageAction supports 3 new base read-only actions and 3 new contro
     stageViewId: 'cohort-overview',
     reason: '切至总览视角',
   });
-  assert.equal(viewAct.ok, true);
-  assert.equal(viewAct.action.stageViewId, 'cohort-overview');
+  assert.equal(viewAct.ok, false);
 
   const focusAct = validateStageAction({
     action: 'focus_entity',

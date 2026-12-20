@@ -186,7 +186,7 @@ async function createDesktopConvergenceHarness(t, { safeMode = false, preseedPre
         return { baseUrl: 'http://127.0.0.1:4188', url: 'http://127.0.0.1:4188/auth?t=conv-tok', port: 4188 };
       },
       async stop() {},
-      async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+      async quitInspection() { return { activeTasks: false, tasks: [] }; },
       async setCuaEnabled(enabled) {
         cuaEnabledCalls.push(enabled);
         return { ok: true, enabled, blockSystemInput: true };

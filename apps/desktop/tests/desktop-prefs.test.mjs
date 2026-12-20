@@ -7,12 +7,12 @@ import {
   DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   DESKTOP_DATA_SCHEMA_VERSION,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import {
+import * as desktopPrefs from '../src/desktop-prefs.mjs';
+const {
   loadDesktopPrefs,
-  resolveColdStartLocale,
   resolveOsLocale,
   saveDesktopPrefs,
-} from '../src/desktop-prefs.mjs';
+} = desktopPrefs;
 import { resolveDesktopPaths } from '../src/paths.mjs';
 
 test('resolveOsLocale maps zh* tags to zh and everything else to en', () => {
@@ -32,9 +32,11 @@ test('desktopPrefsFile persists locale atomically with restrictive permissions a
   const dirs = resolveDesktopPaths({ platform: 'linux', env: { PHYTORY_DATA_DIR: root }, home: root });
   assert.equal(dirs.desktopPrefsFile, join(dirs.dataDir, 'desktop-prefs.json'));
 
-  // Missing file -> OS locale fallback
-  assert.equal(await resolveColdStartLocale({ prefsFile: dirs.desktopPrefsFile, osLocale: 'en-US' }), 'en');
-  assert.equal(await resolveColdStartLocale({ prefsFile: dirs.desktopPrefsFile, osLocale: 'zh-CN' }), 'zh');
+  // Retired resolveColdStartLocale helper is removed
+  assert.equal('resolveColdStartLocale' in desktopPrefs, false);
+
+  // Missing file -> null locale fallback
+  assert.equal((await loadDesktopPrefs(dirs.desktopPrefsFile)).locale, null);
 
   // Atomic save persists schemaVersion + locale with 0o600 permissions
   await saveDesktopPrefs(dirs.desktopPrefsFile, { locale: 'en' });
@@ -46,8 +48,8 @@ test('desktopPrefsFile persists locale atomically with restrictive permissions a
     assert.equal(st.mode & 0o777, 0o600);
   }
 
-  // Persisted locale overrides OS locale on cold start
-  assert.equal(await resolveColdStartLocale({ prefsFile: dirs.desktopPrefsFile, osLocale: 'zh-CN' }), 'en');
+  // Persisted locale loads cleanly
+  assert.equal((await loadDesktopPrefs(dirs.desktopPrefsFile)).locale, 'en');
 
   // Corrupt JSON falls back cleanly without throwing (default-off capabilities + null locale)
   await writeFile(dirs.desktopPrefsFile, '{bad-json');
@@ -55,7 +57,6 @@ test('desktopPrefsFile persists locale atomically with restrictive permissions a
     locale: null,
     ...DEFAULT_DESKTOP_CAPABILITIES_PREFS,
   });
-  assert.equal(await resolveColdStartLocale({ prefsFile: dirs.desktopPrefsFile, osLocale: 'zh-TW' }), 'zh');
 
   // Symlink prefs file is rejected safely on read
   const target = join(root, 'outside.json');

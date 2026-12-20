@@ -11,7 +11,7 @@ import {
   type ResearchMode,
 } from '../lib/structured-research/index.ts';
 import { compositionQuestion, type ResearchComposition } from '../lib/canvas-drafts.ts';
-import { datasetVersion, searchEntities } from '../lib/host-bridge.ts';
+import { searchEntities } from '../lib/host-bridge.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { isImeComposing } from '../lib/a11y.ts';
 
@@ -48,14 +48,10 @@ export function useResearchComposer(initial?: ResearchComposition) {
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersionState] = useState<string | null>(initial?.datasetVersion ?? null);
-  const [versionError, setVersionError] = useState<string | null>(null);
-  const [versionLoading, setVersionLoading] = useState(false);
-  const [liveVersion, setLiveVersion] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const searchEpoch = useRef(0);
   const activeSearch = useRef<number | null>(null);
-  const versionEpoch = useRef(0);
-  useEffect(() => () => { searchEpoch.current += 1; versionEpoch.current += 1; }, []);
+  useEffect(() => () => { searchEpoch.current += 1; }, []);
 
   // Search results belong to an exact query, type, mode and destination slot.
   // Invalidate synchronously so an old response cannot arrive between the
@@ -74,28 +70,10 @@ export function useResearchComposer(initial?: ResearchComposition) {
   const setMode = (value: ResearchMode) => { resetSearch(); setModeState(value); };
   const setSide = (value: Side) => { resetSearch(); setSideState(value); };
   const setVersion = (value: string | null) => {
-    versionEpoch.current += 1;
-    setVersionLoading(false);
-    setVersionError(null);
     resetSearch();
     setVersionState(value);
   };
   const setSelected: typeof setSelectedState = value => { resetSearch(); setSelectedState(value); };
-  const refreshVersion = async (adoptMissing = false) => {
-    const epoch = ++versionEpoch.current;
-    setVersionLoading(true);
-    const value = await datasetVersion();
-    if (epoch !== versionEpoch.current) return;
-    setLiveVersion(value);
-    if (version === null && (initial === undefined || adoptMissing)) setVersion(value);
-    setVersionError(value === null ? '数据集 API 不可用；仍可复制问题，请重新读取版本后搜索。' : null);
-    setVersionLoading(false);
-  };
-  useEffect(() => {
-    void refreshVersion();
-  // The initial draft's dataset stays pinned until the user explicitly updates it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const composition: ResearchComposition = { mode, ...selected, condition, direction, datasetVersion: version };
   const preview = compositionQuestion(composition);
@@ -173,21 +151,19 @@ export function useResearchComposer(initial?: ResearchComposition) {
     chooseSide(target);
   };
 
-  return { mode, setMode, side, setSide, condition, setCondition, direction, setDirection, type, setType, query, setQuery, results, setResults, selected, setSelected, loading, searched, setSearched, error, setError, version, versionError, status, setStatus, preview, search, pick, chooseSide, remove, composition, liveVersion, setVersion, identityIssues, exampleLoading, fillExample, refreshVersion, versionLoading };
+  return { mode, setMode, side, setSide, condition, setCondition, direction, setDirection, type, setType, query, setQuery, results, setResults, selected, setSelected, loading, searched, setSearched, error, setError, version, status, setStatus, preview, search, pick, chooseSide, remove, composition, setVersion, identityIssues, exampleLoading, fillExample };
 }
 
 export function ResearchComposer({ controller }: { controller: ReturnType<typeof useResearchComposer> }) {
   const exampleLabel = getResearchExampleLabel();
-  const { mode, setMode, side, setSide, condition, setCondition, direction, setDirection, type, setType, query, setQuery, results, setResults, selected, loading, searched, error, search, pick, chooseSide, remove, version, versionError, liveVersion, setVersion, identityIssues, exampleLoading, fillExample, refreshVersion, versionLoading } = controller;
+  const { mode, setMode, side, setSide, condition, setCondition, direction, setDirection, type, setType, query, setQuery, results, setResults, selected, loading, searched, error, search, pick, chooseSide, remove, version, identityIssues, exampleLoading, fillExample } = controller;
   return (
         <div className="wb-research-form">
-          <div className="wb-research-note" data-research-dataset="">
-            dataset {version ?? 'not_recorded（尚未读到版本）'}
-            {liveVersion && liveVersion !== version ? <button type="button" className="wb-toolbar-btn" data-research-update-dataset="" onClick={() => setVersion(liveVersion)}>改用当前 dataset {liveVersion}</button> : null}
-            {versionError ? <span role="status">{versionError}</span> : null}
-            {versionError || version === null ? <button type="button" className="wb-toolbar-btn" data-research-retry-version="" disabled={versionLoading}
-              onClick={() => { void refreshVersion(true); }}>{versionLoading ? '读取版本中…' : '重新读取数据集版本'}</button> : null}
-          </div>
+          {version ? (
+            <div className="wb-research-note" data-research-dataset="">
+              dataset {version}
+            </div>
+          ) : null}
           <div className="wb-research-row" role="group" aria-label="查询模式">
             {(['entity', 'pair'] as ResearchMode[]).map((item) => (
               <button

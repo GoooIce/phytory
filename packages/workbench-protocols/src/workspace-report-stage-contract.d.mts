@@ -12,7 +12,6 @@ export declare const BASE_STAGE_ACTIONS: readonly [
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',
-  'switch_stage_view',
   'focus_entity',
 ];
 
@@ -476,12 +475,6 @@ export type ValidatedStageAction =
       filters: Record<string, ReportFilterValue | null>;
       excludeSemanticMissing?: boolean;
       replace?: boolean;
-      reason?: string;
-      readOnly: true;
-    }
-  | {
-      action: 'switch_stage_view';
-      stageViewId: string;
       reason?: string;
       readOnly: true;
     }

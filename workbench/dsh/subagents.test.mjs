@@ -5,38 +5,7 @@ import {
   DEFAULT_FOREGROUND_SUBAGENT_LIMIT,
   DSH_MAX_ACTIVE_SUBAGENTS,
   createSubagentQueueCoordinator,
-  createSubagentsHandler,
 } from './subagents.mjs';
-
-function makeRes() {
-  return {
-    status: 0,
-    headers: {},
-    body: null,
-    writeHead(status, hdrs) {
-      this.status = status;
-      this.headers = hdrs;
-    },
-    end(raw) {
-      this.body = raw ? JSON.parse(raw) : null;
-    },
-  };
-}
-
-function makeReq(method, url, body) {
-  const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
-  return {
-    method,
-    url,
-    headers: {
-      host: 'localhost:3080',
-      ...(method !== 'GET' ? { origin: 'http://localhost:3080' } : {}),
-    },
-    async *[Symbol.asyncIterator]() {
-      if (payload) yield payload;
-    },
-  };
-}
 
 function createDeferred() {
   let resolve;
@@ -185,45 +154,10 @@ test('subagent coordinator requeues cleanly when upstream dsh reports ACTIVATION
   assert.equal(attempts, 2);
 });
 
-test('HTTP /thoughtdag/api/subagents enforces user-only skill guard and exposes dispatch/status/cancel', async () => {
-  const { handler, coordinator } = createSubagentsHandler({}, {
-    runner: async (job) => ({ sessionId: `sess-${job.id}`, cwd: job.cwd }),
-  });
-
-  // Attempting to dispatch a user-only skill via subagent is blocked (403)
-  const blockedRes = makeRes();
-  await handler(
-    makeReq('POST', '/thoughtdag/api/subagents/dispatch', {
-      lane: 'foreground',
-      skill: 'paper-draft',
-      callerSkill: 'implement-spec',
-      prompt: 'draft manuscript',
-    }),
-    blockedRes,
-  );
-  assert.equal(blockedRes.status, 403);
-  assert.equal(blockedRes.body.code, 'USER_ONLY_SKILL_FORBIDDEN');
-
-  // Dispatching a composable skill succeeds
-  const okRes = makeRes();
-  await handler(
-    makeReq('POST', '/thoughtdag/api/subagents/dispatch', {
-      lane: 'foreground',
-      skill: 'flint-charts',
-      callerSkill: 'implement-spec',
-      cwd: '/tmp/run-1',
-      prompt: 'generate summary chart',
-    }),
-    okRes,
-  );
-  assert.equal(okRes.status, 202);
-  assert.ok(okRes.body.job.id);
-  assert.equal(okRes.body.job.cwd, '/tmp/run-1');
-
-  await waitForCoordinatorState(coordinator, () => coordinator.get(okRes.body.job.id)?.status === 'completed');
-  const listRes = makeRes();
-  await handler(makeReq('GET', '/thoughtdag/api/subagents'), listRes);
-  assert.equal(listRes.status, 200);
-  assert.equal(listRes.body.stats.maxActive, 8);
-  assert.equal(coordinator.get(okRes.body.job.id)?.status, 'completed');
+test('subagents module omits unused HTTP route exports while keeping shared coordinator', async () => {
+  const mod = await import('./subagents.mjs');
+  assert.equal('createSubagentsHandler' in mod, false);
+  assert.equal('registerSubagentRoutes' in mod, false);
+  assert.equal(typeof mod.createSubagentQueueCoordinator, 'function');
+  assert.equal(typeof mod.getOrCreateSharedSubagentCoordinator, 'function');
 });

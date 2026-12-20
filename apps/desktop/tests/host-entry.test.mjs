@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyCuaEnabledVolatile,
-  collectHostIndexInjections,
   resolveAuthenticatedEntryUrl,
   revokeAllCuaGrants,
 } from '../src/host-entry.mjs';
@@ -111,46 +110,9 @@ test('resolveAuthenticatedEntryUrl fails closed when neither webserver/entry-url
   );
 });
 
-test('collectHostIndexInjections forwards ctx.connection.browserPeer with webServer receiver and tolerates 0.2.1 undefined peer', () => {
-  const browserPeer = { principal: { id: 'browser-owner', kind: 'browser' } };
-  const received = [];
-
-  const webServer030 = {
-    tag: 'ws-030',
-    collectIndexInjections(peer) {
-      assert.equal(this, webServer030);
-      received.push(peer);
-      // Mirrors dsh 0.3.0 listeners that unconditionally read peer.principal
-      return [{ kind: 'global', name: '__PRINCIPAL__', value: peer.principal.id }];
-    },
-  };
-
-  assert.deepEqual(
-    collectHostIndexInjections({ webServer: webServer030, connection: { browserPeer } }),
-    [{ kind: 'global', name: '__PRINCIPAL__', value: 'browser-owner' }],
-  );
-  assert.deepEqual(received, [browserPeer]);
-
-  // dsh 0.2.1: browserPeer is undefined and collectIndexInjections ignores extra arguments
-  const legacyArgs = [];
-  const webServer021 = {
-    collectIndexInjections(...args) {
-      legacyArgs.push(args);
-      return [{ kind: 'global', name: '__LEGACY__', value: true }];
-    },
-  };
-  assert.deepEqual(
-    collectHostIndexInjections({ webServer: webServer021, connection: {} }),
-    [{ kind: 'global', name: '__LEGACY__', value: true }],
-  );
-  assert.deepEqual(legacyArgs, [[undefined]]);
-
-  // Missing or non-array return falls back to []
-  assert.deepEqual(collectHostIndexInjections({ webServer: {} }), []);
-  assert.deepEqual(
-    collectHostIndexInjections({ webServer: { collectIndexInjections: () => null } }),
-    [],
-  );
+test('host-entry retires unused collectHostIndexInjections export', async () => {
+  const hostEntry = await import('../src/host-entry.mjs');
+  assert.equal('collectHostIndexInjections' in hostEntry, false);
 });
 
 test('applyCuaEnabledVolatile hot-toggles ui-cua via volatile entry.update while hard-locking blockSystemInput: true', async () => {

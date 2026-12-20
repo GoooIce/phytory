@@ -459,7 +459,6 @@ test('run_forma active task flows through active-tasks-registry into valid quit-
         type: 'quit-inspection',
         requestId: 7,
         activeTasks: snap.tasks.length > 0,
-        scheduledTasks: false,
         tasks: snap.tasks,
       };
       return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '', timedOut: false, signal: null };

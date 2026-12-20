@@ -7,10 +7,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNELS = {
-  APP_INFO: 'phytory:app:info',
   RELEASE_INFO: 'phytory:release:info',
   RELEASE_OPEN_PAGE: 'phytory:release:open-page',
-  RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   RECOVERY_STATUS: 'phytory:recovery:status',
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
@@ -60,13 +58,9 @@ function subscribe(channel, listener) {
 }
 
 contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
-  appInfo: () => ipcRenderer.invoke(CHANNELS.APP_INFO),
   releaseInfo: Object.freeze({
     get: async () => Object.freeze(await ipcRenderer.invoke(CHANNELS.RELEASE_INFO)),
     openReleasesPage: () => ipcRenderer.invoke(CHANNELS.RELEASE_OPEN_PAGE, 'https://github.com/GoooIce/phytory/releases'),
-  }),
-  runtime: Object.freeze({
-    pythonInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_PYTHON_INFO),
   }),
   recovery: Object.freeze({
     status: () => ipcRenderer.invoke(CHANNELS.RECOVERY_STATUS),

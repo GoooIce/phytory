@@ -3,7 +3,7 @@
  *
  * Allows the Session Mode assistant to emit strictly read-only, validated
  * Workspace Report Stage actions (`focus_report`, `emit_composed_report`,
- * `pin_report`, `set_shared_filters`, `switch_stage_view`, `focus_entity`).
+ * `pin_report`, `set_shared_filters`, `focus_entity`).
  * Never mutates files, databases, work items, or ledgers.
  */
 import {
@@ -51,14 +51,6 @@ export function buildStageActionTool() {
         replace: {
           type: 'boolean',
           description: 'When true, replaces existing sharedFilters instead of merging (set_shared_filters).',
-        },
-        stageViewId: {
-          type: 'string',
-          description: 'Target workspace stage view ID for switch_stage_view.',
-        },
-        viewId: {
-          type: 'string',
-          description: 'Alias for stageViewId in switch_stage_view.',
         },
         entity: {
           type: ['object', 'null'],

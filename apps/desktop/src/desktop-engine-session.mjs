@@ -458,17 +458,16 @@ export function createDesktopEngineSession({
 
   async function inspectActiveTasks(timeoutMs) {
     if (!hostSupervisor?.isRunning || typeof hostSupervisor.quitInspection !== 'function') {
-      return { activeTasks: false, scheduledTasks: false, tasks: [] };
+      return { activeTasks: false, tasks: [] };
     }
     try {
       const inspectRes = await hostSupervisor.quitInspection(timeoutMs);
       return {
         activeTasks: Boolean(inspectRes?.activeTasks),
-        scheduledTasks: Boolean(inspectRes?.scheduledTasks),
         tasks: Array.isArray(inspectRes?.tasks) ? inspectRes.tasks : [],
       };
     } catch {
-      return { activeTasks: false, scheduledTasks: false, tasks: [] };
+      return { activeTasks: false, tasks: [] };
     }
   }
 
@@ -550,13 +549,11 @@ export function createDesktopEngineSession({
 
   function createProtocolHandler({
     shellDir: overrideShellDir = effectiveShellDir,
-    webRootDir = null,
     workbenchDevOrigin = resolvedWorkbenchDevOrigin,
     fetchFn: overrideFetchFn = fetchFn,
   } = {}) {
     return createDesktopProtocolHandler({
       shellDir: overrideShellDir,
-      webRootDir,
       getHostSession: () => hostSession,
       resolveWorkspaceRootById,
       workbenchDevOrigin,
@@ -602,7 +599,6 @@ export function createDesktopEngineSession({
         userCoreDir: dirs.userCoreDir,
         dataDir: dirs.dataDir,
         timelineMemoryDir: dirs.timelineMemoryDir,
-        packagesDir: dirs.packagesDir,
         logsDir: dirs.logsDir,
       },
     };

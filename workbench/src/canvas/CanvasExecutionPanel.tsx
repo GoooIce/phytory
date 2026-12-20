@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, supportsBranchFollowUp } from '../lib/canvas-drafts.ts';
-import { fetchAndApplyDraftDatasetVersion, openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
+import { openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { cancelBranchSend, requestBranchSend } from '../lib/canvas-turn/index.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { answerCanvasApproval, cancelCanvasTask, dispatchCanvasRequest, executionKey, refreshCanvasExecution, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
@@ -73,8 +73,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const execution = view?.execution ?? node?.data.canvasExecution;
   const attemptId = execution?.attemptId ?? null;
   const [failure, setFailure] = useState<{ attemptId: string | null; message: string } | null>(null);
-  const [fetchingVersion, setFetchingVersion] = useState(false);
-  const [versionFetchError, setVersionFetchError] = useState<string | null>(null);
   const error = failure && failure.attemptId === attemptId ? failure.message : null;
   const busy = useRef<{ attemptId: string | null } | null>(null);
   const mounted = useRef(false);
@@ -165,7 +163,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     criterionCard: criterion,
     verificationInterrupted,
     investigationStoppedBeforeRead,
-    hasLedgerScope,
     scopeLabel,
     canCancel,
   } = structured;
@@ -215,44 +212,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     openNativeSession: openPreviewSession,
     restore: matchedLocatorRestore,
   } : undefined;
-  const canFetchVersionInPlace = Boolean(versionIssue && !readOnly && !hasLedgerScope && !revision?.verification);
-  const fetchVersionAndContinue = async () => {
-    if (!ownsAttempt() || busy.current?.attemptId === attemptId || fetchingVersion || readOnly || !canFetchVersionInPlace) return;
-    const operation = { attemptId };
-    busy.current = operation;
-    setFetchingVersion(true);
-    setVersionFetchError(null);
-    setError(null);
-    try {
-      const result = await fetchAndApplyDraftDatasetVersion(node.id);
-      if (!ownsAttempt()) return;
-      if (!result.ok) {
-        setVersionFetchError(result.error);
-        return;
-      }
-      if ((parentWaiting && !branchSend) || revisionIssue) return;
-      const latest = useWorkbench.getState();
-      const postCheck = inspectCanvasDraft(result.draft, {
-        projectId,
-        requestId: node.id,
-        nodes: latest.nodes,
-        edges: latest.edges,
-      });
-      if (!branchSend && postCheck.blockingIssues.length > 0) return;
-      if (branchSend) {
-        await requestBranchSend(node.id);
-        return;
-      }
-      const sending = dispatchCanvasRequest(node.id, result.draft.contextText, result.draft);
-      operation.attemptId = currentAttempt();
-      await sending;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught), operation.attemptId);
-    } finally {
-      if (mounted.current) setFetchingVersion(false);
-      if (busy.current === operation) busy.current = null;
-    }
-  };
   const send = async () => {
     const canQueueBranch = branchSend && parentWaiting && !queuedWaiting && !queuedDispatching;
     if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || versionIssue || revisionIssue || !branchSend && inspection.blockingIssues.length) return;
@@ -411,17 +370,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
           <pre data-canvas-execution-preview="">{criterionIssue || replayIssue ? draft.contextText : inspection.compilation.text}</pre></details>
         {upstreamStale ? <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={node.id}>上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。</p> : null}
         {inspection.blockingIssues.map((item, i) => <p role="alert" key={i}>{item}</p>)}
-        {versionIssue ? <div className="wb-canvas-version-recovery" data-canvas-version-recovery="">
-          <p role="status" data-canvas-version-issue="">{versionIssue}</p>
-          {canFetchVersionInPlace ? <button
-            type="button"
-            className="wb-toolbar-btn wb-toolbar-btn--primary"
-            disabled={fetchingVersion || readOnly || (!branchSend && inspection.blockingIssues.length > 0) || Boolean(revisionIssue)}
-            data-canvas-fetch-version-and-send=""
-            onClick={() => void fetchVersionAndContinue()}
-          >{fetchingVersion ? '正在读取数据版本…' : '读取当前版本并继续发送'}</button> : null}
-          {versionFetchError ? <p role="alert" data-canvas-version-error="">{versionFetchError}</p> : null}
-        </div> : null}
+        {versionIssue ? <p role="status" data-canvas-version-issue="">{versionIssue}</p> : null}
         {inspection.blockingIssues.length > 0 && !readOnly ? <button type="button" className="wb-toolbar-btn" data-canvas-identity-reselect="" onClick={() => compose({ draftId: node.id })}>编辑草稿并修正来源</button> : null}
         {revision ? <section data-research-revision-of={revision.taskId}><p>新修订来源：{revision.taskId} · 原请求 {revision.requestId}</p>
           {revisionIssue ? <p role="status">{revisionIssue}</p> : <p>已读取原任务停止回合；新任务按本次预算单独开始。</p>}

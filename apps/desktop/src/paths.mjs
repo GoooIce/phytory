@@ -2,7 +2,7 @@
  * ADR 0039 desktop directory isolation & optional data directory redirection.
  * Never reads or writes ~/.dsh or ~/.genieyumi.
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { DESKTOP_APP_NAME } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
@@ -54,40 +54,8 @@ export function resolveDefaultRootDir({
   return join(xdgData, DESKTOP_APP_NAME);
 }
 
-function readBootstrapConfig(defaultRootDir) {
-  const bootstrapPath = join(defaultRootDir, 'bootstrap.json');
-  let raw;
-  try {
-    const st = lstatSync(bootstrapPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error(`bootstrap.json must be a regular non-symlink file: ${bootstrapPath}`);
-    }
-    raw = readFileSync(bootstrapPath, 'utf8');
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(`Invalid JSON in ${bootstrapPath}`);
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`bootstrap.json must be a JSON object: ${bootstrapPath}`);
-  }
-  return {
-    dataDir: typeof parsed.dataDir === 'string' && parsed.dataDir.trim()
-      ? assertSafeConfiguredDir(parsed.dataDir, 'bootstrap.json dataDir')
-      : null,
-    packagesDir: typeof parsed.packagesDir === 'string' && parsed.packagesDir.trim()
-      ? assertSafeConfiguredDir(parsed.packagesDir, 'bootstrap.json packagesDir')
-      : null,
-  };
-}
-
 /**
- * Resolve all four ADR 0039 directory classes cleanly.
+ * Resolve desktop directory classes cleanly.
  */
 export function resolveDesktopPaths({
   platform = process.platform,
@@ -95,31 +63,23 @@ export function resolveDesktopPaths({
   home = homedir(),
   resourcesPath,
   appPath,
-  tempBaseDir = env.TMPDIR || env.TEMP || env.TMP || '/tmp',
 } = {}) {
   const defaultRootDir = resolveDefaultRootDir({ platform, env, home });
-  const bootstrap = readBootstrapConfig(defaultRootDir);
 
   const envDataDir = typeof env.PHYTORY_DATA_DIR === 'string' && env.PHYTORY_DATA_DIR.trim()
     ? assertSafeConfiguredDir(env.PHYTORY_DATA_DIR, 'PHYTORY_DATA_DIR')
     : null;
 
-  const userCoreDir = envDataDir || bootstrap?.dataDir || defaultRootDir;
-  const packagesDir = bootstrap?.packagesDir || join(userCoreDir, 'packages');
+  const userCoreDir = envDataDir || defaultRootDir;
 
-  let cacheDir;
   let logsDir;
   if (envDataDir) {
-    cacheDir = join(userCoreDir, 'cache');
     logsDir = join(userCoreDir, 'logs');
   } else if (platform === 'darwin') {
-    cacheDir = join(home, 'Library', 'Caches', DESKTOP_APP_NAME);
     logsDir = join(home, 'Library', 'Logs', DESKTOP_APP_NAME);
   } else if (platform === 'win32') {
-    cacheDir = join(defaultRootDir, 'cache');
     logsDir = join(defaultRootDir, 'logs');
   } else {
-    cacheDir = join(env.XDG_CACHE_HOME || join(home, '.cache'), DESKTOP_APP_NAME);
     logsDir = join(env.XDG_STATE_HOME || join(home, '.local', 'state'), DESKTOP_APP_NAME, 'logs');
   }
 
@@ -138,13 +98,9 @@ export function resolveDesktopPaths({
     dshHomeDir,
     dataDir,
     timelineMemoryDir: join(userCoreDir, 'timeline-memory'),
-    stagingMaterialsDir: join(dataDir, 'staging-materials'),
-    packagesDir,
-    cacheDir,
     logsDir,
-    tempDir: join(resolve(tempBaseDir), 'phytory-runtime'),
     windowStateFile: join(dataDir, 'window-state.json'),
     desktopPrefsFile: join(dataDir, 'desktop-prefs.json'),
-    redirectsSource: envDataDir ? 'env' : bootstrap?.dataDir ? 'bootstrap' : 'default',
+    redirectsSource: envDataDir ? 'env' : 'default',
   };
 }

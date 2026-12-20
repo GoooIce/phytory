@@ -203,7 +203,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   if (!taskMode) delete candidate.branchQuestionText;
   if (exampleNative) {
     candidate.exampleVersionRequired = true;
-    const confirmed = confirmedExampleVersion(candidate, composer.liveVersion, !needsExampleVersion ? original?.exampleConfirmedDatasetVersion : undefined);
+    const confirmed = confirmedExampleVersion(candidate, null, !needsExampleVersion ? original?.exampleConfirmedDatasetVersion : undefined);
     if (confirmed && confirmed === candidate.composition.datasetVersion) candidate.exampleConfirmedDatasetVersion = confirmed;
     else delete candidate.exampleConfirmedDatasetVersion;
   }
@@ -340,20 +340,14 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       <label className="wb-research-field"><span>你想弄清什么？</span>
         <textarea data-research-goal="" value={goal} maxLength={hypothesisScope ? 24000 - hypothesisScopedGoal(hypothesisScope, '').length : 24000} rows={5} onChange={event => { setGoal(event.target.value); setInputChanged(true); onGoalChange?.(event.target.value); }}
           placeholder="例如：梳理当前研究目标下的关键线索与实体关系；遇到影响查询范围的歧义请先问我。" /></label>
-      <p>查询当前已加载领域数据集中的实体与关系；名称由 Agent 检索。</p>
+      <p>检索当前工作区中的线索与实体关系；具体名称由 Agent 检索。</p>
       {researchRevision ? <p data-research-revision-source="">新修订来源任务 {researchRevision.taskId}。原目标与回执仍保留；新任务使用本次独立预算，确认原任务停止后才可明确开始。</p> : null}
       {!verification && !hypothesisScope ? <label><input type="checkbox" data-research-investigation="" checked={investigation} onChange={event => { setInvestigation(event.target.checked); if (!event.target.checked) setCompareExplanations(false); setInputChanged(true); }} />允许根据结果继续调查</label> : null}
       {investigation ? <p>当前支持先检索关联实体，再从返回候选中选择一项读取已有结构化证据。Agent 会先提出具体范围供你确认；各项产物分别校验，共用下方预算。</p> : null}
       {investigation ? <label><input type="checkbox" data-research-compare-explanations="" checked={compareExplanations}
         onChange={event => { setCompareExplanations(event.target.checked); setInputChanged(true); }} />比较已有调整结果的不同解释</label> : null}
       {investigation && compareExplanations ? <p>有实际关联后，Agent 可提出两种待检验的解释供你选择，再读取同一实体对已有的混杂分析。缺少分析时如实保留未知；不会新增计算。提问与比较也消耗下方预算，请核对调用上限。</p> : null}
-      <div className="wb-research-goal-dataset"><span>当前草稿 dataset {composer.version ?? 'not_recorded'}</span>
-        <button type="button" className="wb-toolbar-btn" disabled={composer.versionLoading} data-research-goal-refresh-version="" onClick={() => void composer.refreshVersion(!hypothesisScope)}>重新读取版本</button>
-        {composer.liveVersion && composer.liveVersion !== composer.version ? verification || hypothesisScope
-          ? <span role="status">{hypothesisScope ? '冻结版本与当前数据版本不同，请核对执行范围；不会自动替换版本。' : '来源版本与当前数据版本不同，请核对执行范围。'}</span>
-          : <button type="button" className="wb-toolbar-btn" onClick={() => composer.setVersion(composer.liveVersion)}>改用 {composer.liveVersion}</button> : null}
-      </div>
-      {composer.versionError ? <p role="alert">数据版本读取失败；目标输入已保留，请重新读取。</p> : null}
+      {composer.version ? <div className="wb-research-goal-dataset"><span>当前草稿 dataset {composer.version}</span></div> : null}
       {exampleNative && !candidate.exampleConfirmedDatasetVersion ? <p role="status" data-example-version-required="">实际研究需要重新读取并确认数据版本；示例的占位版本不会用于发送。</p> : null}
       {missingInvestigationVersion ? <p role="alert">多步调查需要实际数据版本；请重新读取版本。</p> : null}
       <p>上限：{limits.maxCalls} 次工具调用 · {Math.round(limits.deadlineMs / 1000)} 秒，包含模型运行和等待回复。可能消耗模型额度。</p>

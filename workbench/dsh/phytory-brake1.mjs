@@ -611,7 +611,6 @@ export async function runBrake1Guardrails({
   workspaceChecksEnabled = true,
   domainValidators = [],
   extraValidators = [],
-  workflowHooks = null,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   execFileFn = execFileAsync,
 } = {}) {
@@ -676,20 +675,9 @@ export async function runBrake1Guardrails({
     }
   }
 
-  // 4. Pluggable read-only validators (registered + declarative `brake1Validators` #44/#51 seam)
-  const explicitIds = new Set(
-    [
-      ...(Array.isArray(domainValidators) ? domainValidators : []),
-      ...(Array.isArray(extraValidators) ? extraValidators : []),
-    ].map((v) => v?.id).filter(Boolean),
-  );
-  const runtimeDomainValidators = workflowHooks && typeof workflowHooks.buildBrake1Validators === 'function'
-    ? workflowHooks.buildBrake1Validators().filter((v) => !explicitIds.has(v.id))
-    : [];
-
+  // 4. Pluggable read-only validators (registered + explicit validators #44 seam)
   const allValidators = [
     ...listRegisteredBrake1Validators(),
-    ...runtimeDomainValidators,
     ...(Array.isArray(domainValidators) ? domainValidators : []),
     ...(Array.isArray(extraValidators) ? extraValidators : []),
   ];

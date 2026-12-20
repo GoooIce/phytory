@@ -1061,8 +1061,6 @@ export function createSessionStageStore(
             refresh: followUp.refresh,
             debounceMs: 0,
           });
-        } else if (followUp.kind === 'switch_stage_view') {
-          get().setActiveStageView(workspaceId, followUp.stageViewId, { byAgent: true });
         } else if (followUp.kind === 'focus_entity') {
           void get().setFocusedEntity(workspaceId, followUp.entity, {
             byAgent: true,

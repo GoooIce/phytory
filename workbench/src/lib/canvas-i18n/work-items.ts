@@ -387,7 +387,7 @@ export function getWorkItemCardCopy(locale: WorkbenchLocale = 'zh') {
       diskTruthTooltip: en ? 'Local truth path on disk (dragging node coordinates never alters this file)' : '磁盘真源路径（拖拽坐标不会改动此文件）',
       claimedPill: (owner: string) => (en ? `Claimed: ${owner}` : `认领：${owner}`),
       leasePill: (runId: string) => (en ? `Lease: ${runId}` : `租约：${runId}`),
-      extPackPill: (packId: string) => (en ? `Pack: ${packId}` : `扩展：${packId}`),
+      extPackPill: (packId: string) => (en ? `Extension: ${packId}` : `扩展：${packId}`),
       blockersPrefix: en ? 'Blocked by: ' : '前置未结案：',
       blockersSep: en ? ', ' : '、',
       pinToCanvas: en ? 'Pin to canvas' : '钉到画布',
@@ -530,7 +530,6 @@ export function getDiagnosticLoopCopy(locale: WorkbenchLocale = 'zh') {
     p1Locked: en
       ? 'Phase 1 hard gate: record at least 1 real failing reproduction output before entering Phase 2 / Phase 3.'
       : 'Phase 1 硬门禁：未录得至少 1 条实跑变红复现输出前，禁止进入 Phase 2 / Phase 3。',
-    p1DomainProbesTitle: en ? 'Domain Pack Phase 1 read-only repro templates' : '领域包 Phase 1 只读复现模板',
     applyTemplateBtn: en ? 'Apply template' : '填入模板',
     reproKindAria: en ? 'Reproduction script kind' : '复现脚本类型',
     reproExitAria: en ? 'Exit code (non-zero)' : '退出码（非 0）',
@@ -578,7 +577,6 @@ export function getDiagnosticLoopCopy(locale: WorkbenchLocale = 'zh') {
     p4EmptyAfter: en
       ? ' so Phase 6 can remove every probe cleanly.'
       : ' 标记，方便 Phase 6 一次性清干净。',
-    p4DomainProbesTitle: en ? 'Domain Pack Phase 4 read-only probes' : '领域包 Phase 4 只读单变量探针',
     applyProbeBtn: en ? 'Apply probe' : '填入探针',
     probeVerdictAria: en ? 'Falsification verdict' : '证伪结论',
     probeHypAria: en ? 'Linked hypothesis' : '关联假说',

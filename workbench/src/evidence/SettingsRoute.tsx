@@ -85,8 +85,8 @@ const THEME_CARD_OPTIONS: ReadonlyArray<{
     nameEn: 'Command Dark',
     desc: '深海蓝黑 · 高对比投影',
     descEn: 'Deep navy · High-contrast projection',
-    badge: '演示推荐',
-    badgeEn: 'Presenter',
+    badge: '高对比',
+    badgeEn: 'High contrast',
   },
 ];
 

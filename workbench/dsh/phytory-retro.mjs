@@ -116,7 +116,7 @@ async function collectHostSessionLogsForRedaction(ctx, explicitLogs = []) {
 /**
  * List persisted `.phytory/artifacts/retros/*.md` reports and discovered `.phytory/checks/`.
  */
-export async function listRetroReports(workspaceRoot, { workflowHooks = null } = {}) {
+export async function listRetroReports(workspaceRoot) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
   const retrosDir = join(workspaceReal, '.phytory', 'artifacts', 'retros')
   const reports = []
@@ -138,9 +138,6 @@ export async function listRetroReports(workspaceRoot, { workflowHooks = null } =
     reports,
     checks,
     isGitRepo: Boolean(gitInfo?.isGitRepo),
-    workflowHooks: workflowHooks && typeof workflowHooks.summary === 'function'
-      ? workflowHooks.summary()
-      : [],
   }
 }
 
@@ -373,10 +370,10 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
 }
 
 /**
- * Dry-run Brake 1 read-only sandbox checks (`.phytory/checks/` + domain pack `brake1Validators`)
+ * Dry-run Brake 1 read-only sandbox checks (`.phytory/checks/`)
  * so users can immediately verify newly persisted guardrails.
  */
-export async function verifyWorkspaceBrake1Guardrails(workspaceRoot, { workflowHooks = null } = {}) {
+export async function verifyWorkspaceBrake1Guardrails(workspaceRoot) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
   return runBrake1Guardrails({
     workspaceRoot: workspaceReal,
@@ -384,18 +381,16 @@ export async function verifyWorkspaceBrake1Guardrails(workspaceRoot, { workflowH
     profile: 'code',
     codeChecks: [],
     workspaceChecksEnabled: true,
-    workflowHooks,
   })
 }
 
 function buildPhytoryRetroTransportOptions(ctx, config = {}) {
   const prefix = phytoryRetroBasePath(config.mountPrefix)
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? null
 
   const listHandler = async ({ searchParams }) => {
     const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
-    const result = await listRetroReports(workspacePath, { workflowHooks })
+    const result = await listRetroReports(workspacePath)
     return { workspaceId, ...result }
   }
 
@@ -433,7 +428,7 @@ function buildPhytoryRetroTransportOptions(ctx, config = {}) {
       async handle({ readBody }) {
         const body = await readBody()
         const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
-        const result = await verifyWorkspaceBrake1Guardrails(workspacePath, { workflowHooks })
+        const result = await verifyWorkspaceBrake1Guardrails(workspacePath)
         return { workspaceId, ...result }
       },
     },

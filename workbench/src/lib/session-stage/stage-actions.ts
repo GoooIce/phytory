@@ -14,7 +14,6 @@ import {
   validateGenerativeLayoutPayload,
 } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import {
-  BASE_STAGE_VIEWS,
   STAGE_ACTION_TOOL_NAME,
   buildComposedReportArtifactCard,
   extractSessionStageOutputs,
@@ -451,8 +450,6 @@ export function summarizeStageAction(
       }
       return `更新共享筛选${parts.length > 0 ? `（${parts.join(' · ')}）` : ''}`;
     }
-    case 'switch_stage_view':
-      return `切换视角「${details.stageViewTitle || details.stageViewId || ''}」`;
     case 'focus_entity':
       return details.entity
         ? `聚焦实体「${details.entity.label || `${details.entity.key}=${details.entity.value}`}」`
@@ -523,10 +520,6 @@ export type StageActionFollowUp =
       excludeSemanticMissing?: boolean;
       refresh: boolean;
       deferRefresh?: boolean;
-    }
-  | {
-      kind: 'switch_stage_view';
-      stageViewId: string;
     }
   | {
       kind: 'focus_entity';
@@ -730,67 +723,6 @@ export function evaluateStageAction(
         refresh: options.autoRefresh !== false && options.deferQueries !== true,
         ...(options.autoRefresh !== false && options.deferQueries === true ? { deferRefresh: true } : {}),
       },
-    };
-  }
-
-  if (validated.action === 'switch_stage_view') {
-    const isBaseCategory = (BASE_STAGE_VIEWS as readonly string[]).includes(validated.stageViewId);
-    const matchedView = slice.stageViews.find((v) => v.id === validated.stageViewId);
-    if (slice.loadedOnce && slice.stageViews.length > 0 && !isBaseCategory && !matchedView) {
-      const fallbackNotice = `未找到声明的工作区视图「${validated.stageViewId}」，已忽略视图切换。`;
-      const logEntry: StageActionLogEntry = {
-        id: options.eventId ?? nextStageId('stage-view-miss'),
-        action: validated.action,
-        applied: false,
-        summary: `未找到视角「${validated.stageViewId}」`,
-        fallbackNotice,
-        ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
-        ...(options.seq !== undefined ? { seq: options.seq } : {}),
-        at: now,
-      };
-      return {
-        result: { applied: false, action: validated.action, fallbackNotice, logEntry },
-        applySlice: (prev) => ({
-          ...prev,
-          actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
-          fallbackNotices: [
-            ...prev.fallbackNotices,
-            { id: logEntry.id, message: fallbackNotice, action: validated.action, at: now },
-          ].slice(-MAX_FALLBACK_NOTICES),
-          ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
-        }),
-      };
-    }
-
-    const logEntry: StageActionLogEntry = {
-      id: options.eventId ?? nextStageId('stage-view'),
-      action: validated.action,
-      applied: true,
-      summary: summarizeStageAction(validated.action, {
-        stageViewId: validated.stageViewId,
-        stageViewTitle: matchedView?.title,
-      }),
-      ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
-      ...(options.seq !== undefined ? { seq: options.seq } : {}),
-      at: now,
-      params: { stageViewId: validated.stageViewId },
-    };
-    return {
-      result: {
-        applied: true,
-        action: validated.action,
-        logEntry,
-      },
-      runFollowUpBeforeSlice: true,
-      followUp: {
-        kind: 'switch_stage_view',
-        stageViewId: validated.stageViewId,
-      },
-      applySlice: (prev) => ({
-        ...prev,
-        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
-        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
-      }),
     };
   }
 

@@ -6,30 +6,13 @@
  *   - Background loops & factory runs share an independent cap <= 2
  *   - Excess dispatches queue cleanly (FIFO per lane) instead of failing with ACTIVATION_LIMIT_REACHED
  *   - Enforces the `user-only` skill guard before accepting any subagent dispatch
- *
- * Exposes `/thoughtdag/api/subagents/*`:
- *   - GET  /thoughtdag/api/subagents
- *   - POST /thoughtdag/api/subagents/dispatch
- *   - GET  /thoughtdag/api/subagents/:id
- *   - POST /thoughtdag/api/subagents/:id/cancel
  */
 import { randomUUID } from 'node:crypto'
-import { assertSkillInvocationAllowed } from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
-import {
-  HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
-} from './host-utils.mjs'
+import { safeService } from './host-utils.mjs'
 
 export const DSH_MAX_ACTIVE_SUBAGENTS = 8
 export const DEFAULT_FOREGROUND_SUBAGENT_LIMIT = 3
 export const DEFAULT_BACKGROUND_SUBAGENT_LIMIT = 2
-
-const MAX_BODY = 512 * 1024
 
 function isActivationLimitError(error) {
   if (!error) return false
@@ -300,11 +283,6 @@ export function createSubagentQueueCoordinator(options = {}) {
   }
 }
 
-const readJsonBody = req => readHostJsonBody(req, {
-  maxBytes: MAX_BODY,
-  messages: { invalidJson: '请求体不是合法 JSON' },
-})
-
 const SHARED_COORDINATORS = new WeakMap()
 
 export function getOrCreateSharedSubagentCoordinator(ctx, config = {}) {
@@ -328,91 +306,4 @@ export function getOrCreateSharedSubagentCoordinator(ctx, config = {}) {
     SHARED_COORDINATORS.set(ctx, coordinator)
   }
   return coordinator
-}
-
-export function createSubagentsHandler(ctx, config = {}) {
-  const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '') + '/api/subagents'
-  const trusted = trustedHostSet(config.trustedHosts)
-  const coordinator = getOrCreateSharedSubagentCoordinator(ctx, config)
-
-  const handler = async function handleSubagents(req, res) {
-    try {
-      fence(req, trusted, { requireOriginForNonGet: true })
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-
-      if (req.method === 'GET' && (subpath === '/' || subpath === '')) {
-        return send(res, 200, {
-          jobs: coordinator.list(),
-          stats: coordinator.stats(),
-        })
-      }
-
-      if (req.method === 'POST' && subpath === '/dispatch') {
-        const body = await readJsonBody(req)
-        if (typeof body.skill === 'string' && body.skill.trim()) {
-          const check = assertSkillInvocationAllowed({
-            targetSkill: body.skill,
-            callerSkill: body.callerSkill ?? null,
-            invokedBy: 'subagent',
-          })
-          if (!check.allowed) {
-            return send(res, 403, { error: check.message, code: check.code })
-          }
-        }
-        const job = coordinator.enqueue(body)
-        return send(res, 202, { job, stats: coordinator.stats() })
-      }
-
-      const cancelMatch = /^\/([^/]+)\/cancel$/.exec(subpath)
-      if (req.method === 'POST' && cancelMatch) {
-        const jobId = decodeURIComponent(cancelMatch[1])
-        const result = await coordinator.cancel(jobId)
-        if (!result.ok) fail(404, result.error)
-        return send(res, 200, { ...result, stats: coordinator.stats() })
-      }
-
-      const getMatch = /^\/([^/]+)$/.exec(subpath)
-      if (req.method === 'GET' && getMatch) {
-        const jobId = decodeURIComponent(getMatch[1])
-        const job = coordinator.get(jobId)
-        if (!job) fail(404, '未找到对应的子代理任务')
-        return send(res, 200, { job, stats: coordinator.stats() })
-      }
-
-      fail(404, '未找到子代理控制接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          { error: error.message, ...(error.code ? { code: error.code } : {}) },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: error instanceof Error ? error.message : '子代理队列调度失败' })
-    }
-  }
-
-  return { handler, coordinator }
-}
-
-export function registerSubagentRoutes(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
-  if (!webServer || typeof webServer.register !== 'function') {
-    return () => {}
-  }
-  const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '') + '/api/subagents'
-  const { handler, coordinator } = createSubagentsHandler(ctx, config)
-  const mount = () => {
-    const unregister = webServer.register({ kind: 'prefix', path: prefix, handler })
-    return () => {
-      coordinator.dispose()
-      if (typeof unregister === 'function') unregister()
-    }
-  }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'workbench subagents queue coordinator')
-  }
-  return mount()
 }

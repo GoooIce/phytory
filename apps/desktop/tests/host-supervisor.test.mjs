@@ -31,8 +31,6 @@ function makeReadyMessage(overrides = {}) {
     port: 41234,
     hmrLoaded: false,
     loaderHasInternal: true,
-    injections: ['<script></script>'],
-    runtimeProbe: { ok: true },
     ...overrides,
   };
 }
@@ -195,7 +193,6 @@ test('DesktopHostSupervisor handles correlated RPC (quitInspection with active t
             type: 'quit-inspection',
             requestId: msg.requestId,
             activeTasks: true,
-            scheduledTasks: false,
             tasks: [
               { id: 'agent-1', kind: 'research_turn', label: 'Literature run', status: 'running' },
             ],
@@ -404,7 +401,6 @@ test('DesktopHostSupervisor injects PHYTORY_FORMA_BIN without mutating PATH and 
             type: 'quit-inspection',
             requestId: msg.requestId,
             activeTasks: true,
-            scheduledTasks: false,
             tasks: [
               { id: 'forma-task-1', kind: 'forma_tool', label: 'forma render', status: 'running' },
             ],

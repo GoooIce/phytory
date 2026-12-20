@@ -5,7 +5,7 @@
  *
  * Single source of truth shared across:
  *   - Desktop supervisor & managed Python runtime (`apps/desktop/src/`)
- *   - `dsh` host workers, active-task env builder & Domain Pack MCP (`workbench/dsh/`)
+ *   - `dsh` host workers & active-task env builder (`workbench/dsh/`)
  *   - Verification orchestrator, preview runner & test harnesses (`scripts/`, `tests/`)
  *
  * All functions are `local-substitutable`: callers and unit tests may inject `env`,
@@ -160,7 +160,7 @@ export function isSecretEnvKey(name) {
 /**
  * Scrub secret environment variables (and optionally ambient `DSH_*` variables) from
  * `baseEnv`, merge non-secret `extraEnv`, and finally apply trusted write-only
- * `explicitCredentials` (such as ADR-0019 Domain Pack MCP `optionalCredentials`).
+ * `explicitCredentials` for explicitly authorized child integrations.
  */
 export function scrubSubprocessEnv({
   baseEnv = process.env,

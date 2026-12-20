@@ -75,7 +75,7 @@ function makeStubSupervisor({
     },
     async quitInspection() {
       if (quitInspectionError) throw quitInspectionError;
-      return { activeTasks, scheduledTasks: false, tasks: activeTasks ? [{ id: 'turn-1' }] : [] };
+      return { activeTasks, tasks: activeTasks ? [{ id: 'turn-1' }] : [] };
     },
   };
 }
@@ -212,6 +212,7 @@ test('createDesktopEngineSession executes exact boot order, ignores legacy secre
   assert.equal(appInfo.hostContractVersion, DESKTOP_HOST_CONTRACT_VERSION);
   assert.equal(appInfo.pythonMinor, DESKTOP_PYTHON_MINOR);
   assert.equal('safeMode' in appInfo, false);
+  assert.equal('packagesDir' in appInfo.dirs, false);
   assert.equal('safeMode' in engine, false);
   assert.equal('quarantineAndRestore' in engine, false);
   assert.equal('ensureBackupsDir' in engine, false);
@@ -654,7 +655,7 @@ test('inspectActiveTasks handles active, idle, and failed probes cleanly', async
       },
       async quitInspection() {
         if (mode === 'error') throw new Error('IPC timeout');
-        return { activeTasks: mode === 'active', scheduledTasks: false, tasks: [] };
+        return { activeTasks: mode === 'active', tasks: [] };
       },
       async stop() {
         this.isRunning = false;
