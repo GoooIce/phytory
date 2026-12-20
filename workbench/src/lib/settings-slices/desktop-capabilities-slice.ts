@@ -42,8 +42,7 @@ export interface DesktopCapabilitiesController {
 export function createDefaultDesktopCapabilitiesSnapshot(): DesktopCapabilitiesSnapshot {
   return Object.freeze({
     prefs: DEFAULT_DESKTOP_CAPABILITIES_PREFS,
-    effective: resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS, { safeMode: false }),
-    safeMode: false,
+    effective: resolveEffectiveDesktopCapabilities(DEFAULT_DESKTOP_CAPABILITIES_PREFS),
     blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
     restartRequired: false,
   });

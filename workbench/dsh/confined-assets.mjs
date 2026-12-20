@@ -23,9 +23,6 @@ export { CONFINED_ASSET_ROUTE_CONTRACT_VERSION }
 export function createConfinedAssetsHandler(ctx, config = {}) {
   const trusted = trustedHostSet(config.trustedHosts)
   const resolver = createConfinedAssetResolver({
-    isSafeMode: typeof config.isSafeMode === 'function'
-      ? config.isSafeMode
-      : () => Boolean(config.safeMode),
     lookupWorkspaceRoot: async (workspaceId) => {
       if (typeof config.resolveArtifactScopeRoot === 'function') {
         const resolvedScope = await config.resolveArtifactScopeRoot(workspaceId)

@@ -205,7 +205,6 @@ export function buildTimelineMemoryGetFrameTool(controller, ctx) {
 }
 
 export function createTimelineMemoryHostService(ctx, config = {}) {
-  const safeMode = Boolean(config?.safeMode)
   const timelineMemoryDir = typeof config?.timelineMemoryDir === 'string' && config.timelineMemoryDir.trim()
     ? config.timelineMemoryDir.trim()
     : null
@@ -225,7 +224,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     timelineMaxBytes: initialTimelineCfg.maxBytes ?? DEFAULT_TIMELINE_MAX_BYTES,
   })
 
-  let enabled = !safeMode && Boolean(
+  let enabled = Boolean(
     initialTimelineCfg.enabled ?? config?.desktopCapabilities?.timelineMemoryEnabled ?? false,
   )
   let paused = false
@@ -251,7 +250,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
   }
 
   function startQuotaTimerIfNeeded() {
-    if (!autoStartPolling || !enabled || paused || safeMode || disposed || !storeInstance || quotaTimer) return
+    if (!autoStartPolling || !enabled || paused || disposed || !storeInstance || quotaTimer) return
     quotaTimer = setInterval(() => {
       if (storeInstance && !disposed) {
         void storeInstance.enforceQuota().catch(() => {})
@@ -290,10 +289,9 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
           nowFn,
           enabled,
           paused,
-          safeMode,
           whitelist,
         })
-        if (autoStartPolling && enabled && !paused && !safeMode) {
+        if (autoStartPolling && enabled && !paused) {
           scheduler.start()
         }
         startQuotaTimerIfNeeded()
@@ -319,7 +317,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
   }
 
   function syncTools() {
-    const shouldExpose = !disposed && !safeMode && enabled && !paused && Boolean(timelineMemoryDir)
+    const shouldExpose = !disposed && enabled && !paused && Boolean(timelineMemoryDir)
     if (!shouldExpose) {
       withdrawTools()
       return
@@ -348,10 +346,9 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     const store = await getExistingStoreOrNull()
     const stats = store ? await store.getStats() : buildEmptyStats(retentionDays, maxBytes)
     return {
-      enabled: Boolean(enabled && !safeMode),
+      enabled: Boolean(enabled),
       paused: Boolean(paused),
-      safeMode,
-      capturing: Boolean(enabled && !paused && !safeMode && whitelist.length > 0 && timelineMemoryDir),
+      capturing: Boolean(enabled && !paused && whitelist.length > 0 && timelineMemoryDir),
       timelineMemoryDirConfigured: Boolean(timelineMemoryDir),
       platform: adapter?.platform ?? process.platform,
       whitelist: [...whitelist],
@@ -394,7 +391,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
       fail(400, 'Timeline memory config payload must be an object')
     }
     if (typeof rawPatch.enabled === 'boolean') {
-      enabled = !safeMode && rawPatch.enabled
+      enabled = rawPatch.enabled
       if (enabled && rawPatch.paused === undefined) {
         paused = false
       }
@@ -429,14 +426,14 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
     }
     if (scheduler) {
       scheduler.updateConfig({ enabled, paused, whitelist })
-      if (autoStartPolling && enabled && !paused && !safeMode) {
+      if (autoStartPolling && enabled && !paused) {
         scheduler.start()
         startQuotaTimerIfNeeded()
       } else {
         scheduler.stop()
         stopQuotaTimer()
       }
-    } else if (!enabled || paused || safeMode) {
+    } else if (!enabled || paused) {
       stopQuotaTimer()
     }
 
@@ -509,7 +506,7 @@ export function createTimelineMemoryHostService(ctx, config = {}) {
 
   // Initial tool sync & optional eager store boot when already enabled
   syncTools()
-  if (enabled && !paused && !safeMode && timelineMemoryDir) {
+  if (enabled && !paused && timelineMemoryDir) {
     void ensureStore().catch(() => {})
   }
 

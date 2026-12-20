@@ -56,7 +56,6 @@ export interface TimelineMemoryStats {
 export interface TimelineMemoryStatusSnapshot {
   readonly enabled: boolean;
   readonly paused: boolean;
-  readonly safeMode: boolean;
   readonly capturing: boolean;
   readonly timelineMemoryDirConfigured: boolean;
   readonly platform: string;

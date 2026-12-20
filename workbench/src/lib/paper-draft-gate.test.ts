@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement } from 'react';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { evaluateCanvasPaperDraftIsolation, isPaperDraftCanvasNode, checkPaperDraftGateApi } from './paper-draft-gate.ts';
 import { makeTestNode } from './test-adapters.ts';
-import { enableTsxSsrEnvironment, renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 
 function makeNode(id: string, x: number, y: number, overrides: Partial<WorkbenchNode['data']> = {}): WorkbenchNode {
   return makeTestNode(
@@ -72,40 +70,6 @@ test('host gate client posts to the independent route and reports host errors', 
   assert.deepEqual(await checkPaperDraftGateApi(input), result);
   fetchMock.mock.mockImplementation(async () => Response.json({ error: '未找到本地工作区' }, { status: 404 }));
   await assert.rejects(checkPaperDraftGateApi(input), /未找到本地工作区/);
-});
-
-test('paper draft banner shows missing evidence without any upstream context and hides once allowed', async () => {
-  const restore = enableTsxSsrEnvironment();
-  try {
-    const { PaperDraftGateBanner } = await import('../canvas/PaperDraftGateBanner.tsx');
-    const paper = makeNode('paper', 0, 0, { question: '/paper-draft Results' });
-    const context = makeNode('context', 0, 0);
-    const edge: WorkbenchEdge = { id: 'in', source: context.id, target: paper.id, data: {} };
-    for (const edges of [[], [edge]]) {
-      const html = await renderTsxToStaticMarkup(
-        createElement(PaperDraftGateBanner, { nodeId: paper.id, data: paper.data, nodes: [paper, context], edges }),
-      );
-      assert.match(html, /缺少权威证据源/);
-      assert.match(html, /data-paper-draft-gate-code="MISSING_AUTHORITATIVE_EVIDENCE"/);
-      assert.equal((html.match(/data-paper-draft-gate-item=/g) ?? []).length, 4);
-      assert.doesNotMatch(html, /已拦截/);
-    }
-    context.data.workspacePath = 'research/paper-audits/study-1.md';
-    assert.equal(
-      await renderTsxToStaticMarkup(
-        createElement(PaperDraftGateBanner, { nodeId: paper.id, data: paper.data, nodes: [paper, context], edges: [edge] }),
-      ),
-      '',
-    );
-    assert.equal(
-      await renderTsxToStaticMarkup(
-        createElement(PaperDraftGateBanner, { nodeId: context.id, data: context.data, nodes: [context], edges: [] }),
-      ),
-      '',
-    );
-  } finally {
-    restore();
-  }
 });
 
 test('paper draft detection accepts explicit skill, command question and command topic', () => {

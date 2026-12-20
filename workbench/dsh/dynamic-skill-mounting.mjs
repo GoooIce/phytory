@@ -1,83 +1,45 @@
 /**
- * Unified Host Pre-Turn Router: Dual-Driver Dynamic Skill Mounting + System One
- * `<turn_ui_hint>` UI Routing, shared one-shot turn injection staging, unbound
- * session artifact sandbox provisioning, and HTTP routes
- * (`POST /thoughtdag/api/domain-skills/mount`,
- * `GET /thoughtdag/api/domain-skills/models`) across built-in execution presets
- * (`standard`, `ptc`, `minimal`, `cordis`) (ADR-0018 / ADR-0019 / ADR-0034 / ADR-0037).
+ * Unified Host Pre-Turn Router: Silent Local Magpie Exploration Stage
+ * `<turn_ui_hint>` Routing, unbound session artifact sandbox provisioning,
+ * and HTTP routes (`POST /thoughtdag/api/domain-skills/mount`,
+ * `GET /thoughtdag/api/domain-skills/models`) (ADR-0034 / ADR-0037 / ADR-0043).
  *
  * Strict invariants:
- *   - Discovers candidate skills from workspace/user `.dsh/skills/`, native Cordis
- *     `ctx.skills` providers, and optional `config.dynamicSkills` without requiring any
- *     `.phytorypack` or `Domain Mode` preset gate.
- *   - Routing precedence:
- *       1. Greeting / ultra-short acknowledgment -> 0ms local skip (zero external calls)
- *       2. Explicit `/<kebab-name>` -> 0ms local load (or 0ms passthrough for methodology slash workflows)
- *       3. Substantive free-form prompt -> single shared `<= 2,500ms` named parallel batch
- *          (`stage1:<batchIndex>` + `turn_ui`, zero positional array indexing) ->
- *          optional Top-5 Stage-2 full description refinement (0–3 skills, 2,000ms),
- *          hard 4,500ms total budget
- *   - Reuses shared dual-driver client (`./dual-driver-decision.mjs`) with strict fail-open.
- *   - Single outcome finalizer, shared staging store, and single `agent/pre-step` hook
- *     injecting `<skill_content>` (`source.kind: 'skill-invocation'`) and transient
- *     `<turn_ui_hint>` (`source.kind: 'phytory-turn-ui-hint'`) without mutating user prompt
- *     text, Output Citation truth source, static `ctx.systemPrompt` (KV-cache invariant),
- *     or calling `ctx.skills.invalidate()`.
+ *   - Pre-turn dynamic skill scanning, multi-stage filtering, explicit `/<skill>`
+ *     pre-loading, and `<skill_content>` / `skill-invocation` injection are retired;
+ *     regular `/<skill>` and on-demand skill loading belong exclusively to native
+ *     `@deepseek-ai/dsh-tool-skill`. Never calls `ctx.skills`.
+ *   - Turn UI routing (`<turn_ui_hint>`) runs silently ONLY when a local Magpie
+ *     fast decision model is available (`strategy: 'magpie_only'`). Zero fallback
+ *     calls to `ctx.llm`, and retired `customEndpoint` / `fallbackModelOverride`
+ *     overrides are ignored.
+ *   - When local Magpie is unavailable (or on greetings / methodology `/<skill>`
+ *     commands), skips in 0ms with zero external calls while still provisioning
+ *     unbound session / uninitialized external workspace artifact sandboxes and
+ *     preserving backward-compatible response shape (`mountedSkills: []`, `phase: 'skipped'`).
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
-  DYNAMIC_SKILL_MAX_MOUNTED,
   DYNAMIC_SKILL_MODELS_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
-  DYNAMIC_SKILL_NAME_RE,
-  DYNAMIC_SKILL_STAGE1_BATCH_SIZE,
-  DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
-  DYNAMIC_SKILL_STAGE1_TIMEOUT_MS,
-  DYNAMIC_SKILL_STAGE1_TOP_K,
-  DYNAMIC_SKILL_STAGE2_MAX_INPUT_BYTES,
-  DYNAMIC_SKILL_STAGE2_TIMEOUT_MS,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
-  aggregateStage1Candidates,
-  buildStage1DecisionsRequest,
-  buildStage1LlmPrompt,
-  buildStage1SystemOneRequest,
-  buildStage2DecisionsRequest,
-  buildStage2LlmPrompt,
-  buildStage2SystemOneRequest,
   extractExplicitSlashSkillNames,
   isGreetingOrUltraShortAck,
-  parseStage1DecisionResponse,
-  parseStage1LlmResponse,
-  parseStage2DecisionResponse,
-  parseStage2LlmResponse,
-  partitionSkillCatalogIntoBatches,
-  renderDynamicSkillContent,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
 import {
   buildSessionArtifactScopeId,
   parseSessionArtifactScopeId,
 } from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
-import {
-  SYMLINK_POLICIES,
-  readConfinedFile,
-} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
-import {
-  EXCLUDED_UPSTREAM_MISC_SKILLS,
-  RETIRED_SKILL_NAMES,
-  getPhytorySkillMetadata,
-} from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
+import { getPhytorySkillMetadata } from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
 import {
   TURN_UI_HINT_SOURCE_KIND,
   TURN_UI_ROUTING_MAX_INPUT_BYTES,
   TURN_UI_ROUTING_TIMEOUT_MS,
   buildTurnUiDecisionsRequest,
-  buildTurnUiLlmPrompt,
-  buildTurnUiSystemOneRequest,
   normalizeActiveStageViews,
   parseTurnUiDecisionResponse,
-  parseTurnUiLlmResponse,
   renderTurnUiHint,
 } from '../../packages/workbench-protocols/src/turn-ui-routing-contract.mjs'
 import {
@@ -87,9 +49,7 @@ import {
 } from './dual-driver-decision.mjs'
 import {
   createDualTransportHandlers,
-  detectGitWorkspaceSignals,
   failHostRoute as fail,
-  inferSkillSource,
   isPlainObject,
   mountDualTransportRoutes,
   resolveWorkspaceCwd,
@@ -110,16 +70,10 @@ const DEFAULT_MAX_STAGED_ENTRIES = 512
 const DEFAULT_MAX_CONCURRENT = 8
 const DEFAULT_MAX_OUTPUT_TOKENS = 384
 
-const TURN_UI_BATCH_KEY = 'turn_ui'
 const EMPTY_TURN_UI_OUTCOME = Object.freeze({
   turnUiHint: null,
   renderedTurnUiHint: null,
 })
-
-const EXCLUDED_SKILL_NAMES = new Set([
-  ...EXCLUDED_UPSTREAM_MISC_SKILLS,
-  ...RETIRED_SKILL_NAMES,
-])
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -151,15 +105,6 @@ function hashPrompt(prompt) {
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
 }
 
-function stripYamlFrontmatter(rawText) {
-  if (typeof rawText !== 'string') return ''
-  const normalized = rawText.replace(/\r\n/g, '\n')
-  if (!normalized.startsWith('---\n')) return normalized.trim()
-  const closeIdx = normalized.indexOf('\n---\n', 4)
-  if (closeIdx === -1) return normalized.trim()
-  return normalized.slice(closeIdx + 5).trim()
-}
-
 function extractTextFromUserMessages(userMessages) {
   const parts = []
   for (const msg of userMessages) {
@@ -177,35 +122,6 @@ function extractTextFromUserMessages(userMessages) {
     }
   }
   return parts.join('\n').trim()
-}
-
-function matchesWorkspaceSignals(requiredSignals, availableSignals) {
-  if (!Array.isArray(requiredSignals) || requiredSignals.length === 0) return true
-  const available = new Set(
-    (Array.isArray(availableSignals) ? availableSignals : [])
-      .map((s) => String(s).trim().toLowerCase())
-      .filter(Boolean),
-  )
-  return requiredSignals.every((req) => available.has(String(req).trim().toLowerCase()))
-}
-
-function toMountedSkillSummary(skill) {
-  const subdomain = (typeof skill.groupLabel === 'string' && skill.groupLabel.trim())
-    ? skill.groupLabel.trim()
-    : (typeof skill.group === 'string' && skill.group.trim()
-        ? skill.group.trim()
-        : (typeof skill.category === 'string' && skill.category.trim() ? skill.category.trim() : ''))
-  const summary = (typeof skill.routeSummary === 'string' && skill.routeSummary.trim())
-    ? skill.routeSummary.trim()
-    : (typeof skill.description === 'string' ? skill.description.trim().slice(0, 240) : '')
-  return {
-    id: skill.name,
-    subdomain,
-    ...(typeof skill.source === 'string' && skill.source.trim() ? { source: skill.source.trim() } : {}),
-    summary,
-    ...(typeof skill.group === 'string' && skill.group.trim() ? { group: skill.group.trim() } : {}),
-    ...(typeof skill.titleZh === 'string' && skill.titleZh.trim() ? { titleZh: skill.titleZh.trim() } : {}),
-  }
 }
 
 function resolveAgentPreset(ctx, agent) {
@@ -257,64 +173,7 @@ function resolveBoundWorkspaceId(ctx, { workspaceId = null, sessionId = null } =
   return null
 }
 
-/**
- * Execute a named collection of dual-driver decision requests in one parallel batch
- * and correlate responses strictly by string `key` (zero positional offset indexing).
- */
-async function executeNamedDecisionBatch(
-  decisionClient,
-  namedEntries,
-  {
-    totalTimeoutMs,
-    callTimeoutMs,
-    maxConcurrent,
-    signal,
-    warmDiscovery = true,
-  },
-) {
-  const activeEntries = []
-  const seenKeys = new Set()
-  for (const entry of namedEntries) {
-    if (!entry || typeof entry.key !== 'string' || !entry.key || !entry.request) continue
-    if (seenKeys.has(entry.key)) {
-      throw new Error(`Duplicate pre-turn batch key: ${entry.key}`)
-    }
-    seenKeys.add(entry.key)
-    activeEntries.push(entry)
-  }
-
-  if (activeEntries.length === 0) {
-    return {
-      timedOut: false,
-      aborted: false,
-      responsesByKey: new Map(),
-    }
-  }
-
-  const batchRes = await decisionClient.decideBatch(
-    activeEntries.map((entry) => entry.request),
-    {
-      totalTimeoutMs,
-      callTimeoutMs,
-      concurrency: Math.min(activeEntries.length, maxConcurrent),
-      signal,
-      warmDiscovery,
-    },
-  )
-
-  const responsesByKey = new Map()
-  for (let idx = 0; idx < activeEntries.length; idx += 1) {
-    responsesByKey.set(activeEntries[idx].key, batchRes.results[idx] ?? null)
-  }
-
-  return {
-    timedOut: Boolean(batchRes.timedOut),
-    aborted: Boolean(batchRes.aborted),
-    responsesByKey,
-  }
-}
-
-// --- One-shot bounded staging store for pre-routed turns ---
+// --- One-shot bounded staging store for pre-routed `<turn_ui_hint>` turns ---
 
 function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAULT_MAX_STAGED_ENTRIES } = {}) {
   const entries = new Map()
@@ -358,7 +217,7 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
 
   return {
     size: () => entries.size,
-    stage({ presetId, sessionId, turnKey, promptHash, renderedSkills, renderedTurnUiHint = null, result }) {
+    stage({ presetId, sessionId, turnKey, promptHash, renderedTurnUiHint = null, result }) {
       const now = Date.now()
       prune(now)
       const token = randomUUID()
@@ -368,7 +227,6 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
         sessionId: sessionId || null,
         turnKey: turnKey || null,
         promptHash,
-        renderedSkills,
         renderedTurnUiHint: typeof renderedTurnUiHint === 'string' && renderedTurnUiHint ? renderedTurnUiHint : null,
         result,
         createdAt: now,
@@ -404,25 +262,17 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
 // --- Unified Host Pre-Turn Router Service Factory ---
 
 export function createDynamicSkillMountingService(ctx, config = {}) {
-  const stage1BatchSize = toPositiveInt(config.stage1BatchSize, DYNAMIC_SKILL_STAGE1_BATCH_SIZE, 500)
-  const stage1TopK = toPositiveInt(config.stage1TopK, DYNAMIC_SKILL_STAGE1_TOP_K, 20)
-  const stage1TimeoutMs = toPositiveInt(config.stage1TimeoutMs, DYNAMIC_SKILL_STAGE1_TIMEOUT_MS, 30_000)
-  const stage2TimeoutMs = toPositiveInt(config.stage2TimeoutMs, DYNAMIC_SKILL_STAGE2_TIMEOUT_MS, 30_000)
   const totalTimeoutMs = toPositiveInt(config.totalTimeoutMs, DYNAMIC_SKILL_TOTAL_TIMEOUT_MS, 60_000)
   const turnUiTimeoutMs = toPositiveInt(
     config.turnUiTimeoutMs,
-    Math.min(TURN_UI_ROUTING_TIMEOUT_MS, stage1TimeoutMs),
+    TURN_UI_ROUTING_TIMEOUT_MS,
     TURN_UI_ROUTING_TIMEOUT_MS,
   )
   const turnUiEnabled = config.enableTurnUiRouting !== false
   const maxConcurrent = toPositiveInt(config.maxConcurrent, DEFAULT_MAX_CONCURRENT, 32)
   const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 1024)
   const stagingTtlMs = toPositiveInt(config.stagingTtlMs, DEFAULT_STAGING_TTL_MS, 600_000)
-  const discoveryTimeoutMs = toPositiveInt(config.discoveryTimeoutMs, Math.min(2000, stage1TimeoutMs), 60_000)
-  const defaultStrategy = typeof config.strategy === 'string' && config.strategy.trim() ? config.strategy.trim() : 'auto'
-  const renderSkillFn = typeof config.renderSkillContent === 'function'
-    ? config.renderSkillContent
-    : renderDynamicSkillContent
+  const discoveryTimeoutMs = toPositiveInt(config.discoveryTimeoutMs, Math.min(2000, turnUiTimeoutMs), 60_000)
   const renderTurnUiHintFn = typeof config.renderTurnUiHint === 'function'
     ? config.renderTurnUiHint
     : renderTurnUiHint
@@ -431,10 +281,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     : defaultCreateUserMessage
 
   const decisionClient = config.decisionClient ?? createDualDriverDecisionClient(ctx, {
-    maxInputBytes: DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
+    maxInputBytes: TURN_UI_ROUTING_MAX_INPUT_BYTES,
     maxOutputTokens,
-    timeoutMs: totalTimeoutMs,
-    callTimeoutMs: stage1TimeoutMs,
+    timeoutMs: Math.min(turnUiTimeoutMs, totalTimeoutMs),
+    callTimeoutMs: Math.min(turnUiTimeoutMs, totalTimeoutMs),
     discoveryTimeoutMs,
     maxConcurrent,
     concurrencyPolicy: 'queue',
@@ -548,68 +398,20 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
   }
 
-  function buildTurnUiDecisionRequest({
-    prompt,
-    turnUiContext,
-    strategy,
-    decisionModel,
-    customEndpoint,
-    fallbackModelOverride,
-    budgetMs,
-  }) {
-    if (!turnUiEnabled) return null
-    const effectiveBudgetMs = Math.min(turnUiTimeoutMs, budgetMs, TURN_UI_ROUTING_TIMEOUT_MS)
-    if (effectiveBudgetMs <= 0) return null
-    const normalizedStageViews = turnUiContext?.normalizedStageViews ?? []
-    const focusedStageViewId = turnUiContext?.focusedStageViewId ?? null
-    const citedStageViewId = turnUiContext?.citedStageViewId ?? null
-
-    return {
-      strategy,
-      ...(decisionModel ? { decisionModel } : {}),
-      ...(customEndpoint ? { customEndpoint } : {}),
-      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
-      totalTimeoutMs: effectiveBudgetMs,
-      callTimeoutMs: effectiveBudgetMs,
-      maxInputBytes: TURN_UI_ROUTING_MAX_INPUT_BYTES,
-      maxOutputTokens,
-      decisions: {
-        buildRequest: ({ model, maxInputBytes }) => buildTurnUiDecisionsRequest({
-          model,
-          prompt,
-          activeStageViews: normalizedStageViews,
-          focusedStageViewId,
-          citedStageViewId,
-          maxInputBytes,
-        }),
-        validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
-      },
-      systemone: {
-        buildRequest: ({ model, maxInputBytes }) => buildTurnUiSystemOneRequest({
-          model,
-          prompt,
-          activeStageViews: normalizedStageViews,
-          focusedStageViewId,
-          citedStageViewId,
-          maxInputBytes,
-        }),
-        validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
-      },
-      llm: {
-        buildPrompt: ({ maxInputBytes }) => buildTurnUiLlmPrompt({
-          prompt,
-          activeStageViews: normalizedStageViews,
-          focusedStageViewId,
-          citedStageViewId,
-          maxInputBytes,
-        }),
-        validate: (parsedObj) => parseTurnUiLlmResponse(parsedObj, normalizedStageViews),
-      },
+  async function isLocalMagpieAvailable() {
+    if (typeof decisionClient?.resolveMagpieProfile !== 'function') {
+      return true
+    }
+    try {
+      const profile = await decisionClient.resolveMagpieProfile()
+      return Boolean(profile)
+    } catch {
+      return false
     }
   }
 
   function resolveTurnUiOutcome(turnUiRes, turnUiContext) {
-    if (!turnUiRes || !turnUiRes.ok || !turnUiRes.value) {
+    if (!turnUiRes || !turnUiRes.ok || turnUiRes.driver !== 'decisions' || !turnUiRes.value) {
       return EMPTY_TURN_UI_OUTCOME
     }
     const decision = turnUiRes.value
@@ -636,388 +438,108 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
   }
 
-  function resolveSkillRegistry(sessionId = null) {
-    if (config.skillRegistry) return config.skillRegistry
-    const agents = safeService(ctx, 'agents')
-    const presets = safeService(ctx, 'agentPresets')
-    const live = sessionId && typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
-    if (live && typeof presets?.serviceFor === 'function') {
-      const scoped = presets.serviceFor(live, 'skills')
-      if (scoped) return scoped
-    }
-    return safeService(ctx, 'skills') ?? null
-  }
-
-  function resolveEffectiveCwd(request = {}) {
-    if (typeof request.cwd === 'string' && request.cwd.trim()) {
-      return request.cwd.trim()
-    }
-    return resolveWorkspaceCwd(ctx, {
-      sessionId: request.sessionId,
-      workspaceId: request.workspaceId,
-      defaultCwd: config.defaultCwd,
-      fallbackToProcessCwd: false,
-    })
-  }
-
-  function resolveEffectiveSignals(request, cwd) {
-    if (Array.isArray(request.workspaceSignals)) {
-      return request.workspaceSignals.map((s) => String(s).trim()).filter(Boolean)
-    }
-    if (typeof config.detectWorkspaceSignals === 'function') {
-      return config.detectWorkspaceSignals(cwd) ?? []
-    }
-    return detectGitWorkspaceSignals(cwd)
-  }
-
-  async function discoverCandidateSkills({ presetId, sessionId, cwd, workspaceSignals, signal }) {
-    const rawItems = []
-
-    const configuredDynamic = typeof config.dynamicSkills === 'function'
-      ? await config.dynamicSkills({ presetId, sessionId, cwd, workspaceSignals, signal })
-      : config.dynamicSkills
-    if (Array.isArray(configuredDynamic)) {
-      for (const item of configuredDynamic) {
-        if (item && typeof item === 'object') {
-          rawItems.push({ ...item, _fromExplicitDynamicConfig: true })
-        }
-      }
-    }
-
-    const registry = resolveSkillRegistry(sessionId)
-    if (registry && typeof registry.list === 'function') {
-      try {
-        const listOpts = {
-          ...(cwd ? { cwd } : {}),
-          ...(signal ? { signal } : {}),
-        }
-        const listed = await registry.list(listOpts)
-        const entries = Array.isArray(listed)
-          ? listed
-          : (Array.isArray(listed?.skills) ? listed.skills : [])
-        for (const item of entries) {
-          if (item && typeof item === 'object') {
-            rawItems.push(item)
-          }
-        }
-      } catch { /* fail open when registry listing fails */ }
-    }
-
-    const slashEligibleMap = new Map()
-    const discoveredRoleByName = new Map()
-    const routableSkills = []
-    const seen = new Set()
-
-    for (const raw of rawItems) {
-      const name = typeof raw.name === 'string' ? raw.name.trim() : ''
-      if (!name || !DYNAMIC_SKILL_NAME_RE.test(name) || seen.has(name)) continue
-      if (EXCLUDED_SKILL_NAMES.has(name)) continue
-      if (raw.disabled === true) continue
-
-      const isExplicitDynamic = raw._fromExplicitDynamicConfig === true
-        || raw.skillMounting === 'dynamic'
-        || raw.metadata?.skillMounting === 'dynamic'
-
-      if (!isExplicitDynamic && (raw.userInvocable === false || raw.invocation?.userInvocable === false)) {
-        continue
-      }
-
-      const baseMeta = getPhytorySkillMetadata(name)
-      const requiredSignals = Array.isArray(raw.workspaceSignals)
-        ? raw.workspaceSignals
-        : (Array.isArray(baseMeta?.workspaceSignals) ? baseMeta.workspaceSignals : null)
-      if (!matchesWorkspaceSignals(requiredSignals, workspaceSignals)) {
-        continue
-      }
-
-      seen.add(name)
-
-      const role = typeof raw.role === 'string' && raw.role.trim()
-        ? raw.role.trim()
-        : (baseMeta?.role ?? 'research-action')
-      discoveredRoleByName.set(name, role)
-      const isUserOnly = baseMeta?.invocationPolicy === 'user-only'
-        || raw.invocationPolicy === 'user-only'
-        || raw.disableModelInvocation === true
-        || (!isExplicitDynamic && (raw.invocation?.modelInvocable === false || raw.modelInvocable === false))
-
-      const rawPath = typeof raw.path === 'string' && raw.path.trim()
-        ? raw.path.trim()
-        : (raw.resourceBase?.kind === 'directory' && typeof raw.resourceBase.path === 'string'
-            ? raw.resourceBase.path.trim()
-            : undefined)
-      const source = typeof raw.source === 'string' && raw.source.trim()
-        ? raw.source.trim()
-        : (typeof raw.provider === 'string' && raw.provider.trim()
-            ? raw.provider.trim()
-            : inferSkillSource(rawPath))
-
-      const normalized = {
-        name,
-        role,
-        description: (typeof raw.description === 'string' && raw.description.trim())
-          ? raw.description.trim()
-          : (baseMeta?.description ?? ''),
-        routeSummary: (typeof raw.routeSummary === 'string' && raw.routeSummary.trim())
-          ? raw.routeSummary.trim()
-          : (typeof raw.metadata?.routeSummary === 'string' && raw.metadata.routeSummary.trim()
-              ? raw.metadata.routeSummary.trim()
-              : undefined),
-        group: (typeof raw.group === 'string' && raw.group.trim())
-          ? raw.group.trim()
-          : (typeof raw.metadata?.group === 'string' && raw.metadata.group.trim()
-              ? raw.metadata.group.trim()
-              : baseMeta?.category),
-        groupLabel: (typeof raw.groupLabel === 'string' && raw.groupLabel.trim())
-          ? raw.groupLabel.trim()
-          : (typeof raw.metadata?.groupLabel === 'string' && raw.metadata.groupLabel.trim()
-              ? raw.metadata.groupLabel.trim()
-              : undefined),
-        category: baseMeta?.category ?? raw.category,
-        titleZh: (typeof raw.titleZh === 'string' && raw.titleZh.trim())
-          ? raw.titleZh.trim()
-          : baseMeta?.titleZh,
-        invocationPolicy: isUserOnly ? 'user-only' : 'composable',
-        disableModelInvocation: isUserOnly,
-        source,
-        provider: typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : 'skills',
-        ...(rawPath ? { path: rawPath } : {}),
-        ...(typeof raw.rootDir === 'string' && raw.rootDir.trim() ? { rootDir: raw.rootDir.trim() } : {}),
-        ...(raw.resourceBase ? { resourceBase: raw.resourceBase } : {}),
-        ...(typeof raw.content === 'string' ? { content: raw.content } : {}),
-        ...(typeof raw.body === 'string' ? { body: raw.body } : {}),
-        isExplicitDynamic,
-      }
-
-      // Base methodology skills (/triage, /wayfinder, /grill-me, etc.) are workflow commands
-      // handled directly by dsh-tool-skill rather than dynamic research-action skill mounting.
-      if (role !== 'methodology' || isExplicitDynamic) {
-        slashEligibleMap.set(name, normalized)
-      }
-
-      if (role !== 'methodology' && !isUserOnly) {
-        routableSkills.push(normalized)
-      }
-    }
-
-    return { registry, slashEligibleMap, routableSkills, discoveredRoleByName }
-  }
-
-  async function loadSingleSkillPayload(indexed, { registry, cwd, signal }) {
-    if (typeof indexed.content === 'string' || typeof indexed.body === 'string') {
-      const content = stripYamlFrontmatter(indexed.content ?? indexed.body)
-      const resourceBase = indexed.resourceBase
-        ?? (typeof indexed.rootDir === 'string' && typeof indexed.path === 'string'
-          ? { kind: 'directory', path: dirname(resolve(indexed.rootDir, indexed.path)) }
-          : (typeof indexed.path === 'string' && isAbsolute(indexed.path)
-              ? { kind: 'directory', path: dirname(indexed.path) }
-              : undefined))
+  async function runMagpieTurnUiRouting({ prompt, turnUiContext, decisionModel, parentSignal }) {
+    const effectiveBudgetMs = Math.min(turnUiTimeoutMs, totalTimeoutMs, TURN_UI_ROUTING_TIMEOUT_MS)
+    if (effectiveBudgetMs <= 0) {
       return {
-        name: indexed.name,
-        description: indexed.description,
-        provider: indexed.provider || 'skills',
-        ...(resourceBase ? { resourceBase } : {}),
-        ...(indexed.path ? { path: indexed.path } : {}),
-        content,
+        driver: 'local',
+        reasonCode: 'turn_ui_disabled',
+        forceZeroDuration: true,
+        didAttemptMagpie: false,
+        turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
       }
     }
 
-    if (indexed.rootDir && indexed.path && !isAbsolute(indexed.path)) {
-      const confined = await readConfinedFile({
-        rootDir: indexed.rootDir,
-        relativePath: indexed.path,
-        symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    const turnUiBudget = createDecisionBudget(effectiveBudgetMs, parentSignal)
+    try {
+      const budgetMs = turnUiBudget.remainingMs()
+      if (turnUiBudget.signal.aborted || budgetMs <= 0) {
+        return {
+          driver: 'fallback',
+          reasonCode: 'timeout',
+          forceZeroDuration: false,
+          didAttemptMagpie: true,
+          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
+        }
+      }
+
+      const normalizedStageViews = turnUiContext?.normalizedStageViews ?? []
+      const focusedStageViewId = turnUiContext?.focusedStageViewId ?? null
+      const citedStageViewId = turnUiContext?.citedStageViewId ?? null
+
+      // Local Magpie `/v1/decisions` only: never pass `customEndpoint`, `fallbackModelOverride`,
+      // `systemone`, or `llm` fallback specs.
+      const turnUiRes = await decisionClient.decide({
+        strategy: 'magpie_only',
+        ...(decisionModel ? { decisionModel } : {}),
+        totalTimeoutMs: budgetMs,
+        callTimeoutMs: budgetMs,
+        maxInputBytes: TURN_UI_ROUTING_MAX_INPUT_BYTES,
+        maxOutputTokens,
+        signal: turnUiBudget.signal,
+        decisions: {
+          buildRequest: ({ model, maxInputBytes }) => buildTurnUiDecisionsRequest({
+            model,
+            prompt,
+            activeStageViews: normalizedStageViews,
+            focusedStageViewId,
+            citedStageViewId,
+            maxInputBytes,
+          }),
+          validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
+        },
       })
-      if (!confined.ok || !confined.body) return null
-      const targetPath = confined.target || confined.targetReal || resolve(indexed.rootDir, indexed.path)
+
+      const turnUiOutcome = resolveTurnUiOutcome(turnUiRes, turnUiContext)
+      const succeeded = Boolean(turnUiRes?.ok && turnUiRes.driver === 'decisions')
       return {
-        name: indexed.name,
-        description: indexed.description,
-        provider: indexed.provider || 'skills',
-        resourceBase: { kind: 'directory', path: dirname(targetPath) },
-        path: targetPath,
-        content: stripYamlFrontmatter(confined.body.toString('utf8')),
+        driver: succeeded ? 'decisions' : 'fallback',
+        reasonCode: succeeded
+          ? 'ok'
+          : sanitizeReasonCode(turnUiRes?.reason_code, 'magpie_unavailable'),
+        forceZeroDuration: false,
+        didAttemptMagpie: true,
+        turnUiOutcome,
       }
-    }
-
-    if (registry && typeof registry.get === 'function') {
-      try {
-        const getOpts = {
-          ...(cwd ? { cwd } : {}),
-          ...(signal ? { signal } : {}),
-        }
-        const loaded = await registry.get(indexed.name, getOpts)
-        if (loaded && typeof loaded.content === 'string') {
-          return {
-            name: loaded.name || indexed.name,
-            description: loaded.description || indexed.description,
-            provider: loaded.provider || indexed.provider || 'skills',
-            ...(loaded.resourceBase ? { resourceBase: loaded.resourceBase } : {}),
-            ...(loaded.path ? { path: loaded.path } : {}),
-            content: loaded.content,
-          }
-        }
-      } catch { /* fall through to confined file check */ }
-    }
-
-    if (typeof indexed.path === 'string' && isAbsolute(indexed.path)) {
-      const absFile = indexed.path.endsWith('.md') ? indexed.path : resolve(indexed.path, 'SKILL.md')
-      const confined = await readConfinedFile({
-        rootDir: dirname(absFile),
-        relativePath: basename(absFile),
-        symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
-      })
-      if (!confined.ok || !confined.body) return null
-      const targetPath = confined.targetReal || absFile
+    } catch {
       return {
-        name: indexed.name,
-        description: indexed.description,
-        provider: indexed.provider || 'skills',
-        resourceBase: { kind: 'directory', path: dirname(targetPath) },
-        path: targetPath,
-        content: stripYamlFrontmatter(confined.body.toString('utf8')),
+        driver: 'fallback',
+        reasonCode: turnUiBudget.isTimedOut() ? 'timeout' : 'internal_error',
+        forceZeroDuration: false,
+        didAttemptMagpie: true,
+        turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
       }
-    }
-
-    return null
-  }
-
-  async function loadRenderedSkills(selectedNames, candidateMap, { registry, cwd, signal }) {
-    const renderedSkills = []
-    const mountedSummaries = []
-    const seen = new Set()
-
-    for (const rawName of selectedNames) {
-      if (typeof rawName !== 'string') continue
-      const name = rawName.trim()
-      if (!name || seen.has(name)) continue
-      const indexed = candidateMap.get(name)
-      if (!indexed) continue
-      seen.add(name)
-
-      let loaded
-      try {
-        loaded = await loadSingleSkillPayload(indexed, { registry, cwd, signal })
-      } catch {
-        loaded = null
-      }
-      if (!loaded) continue
-
-      const rendered = renderSkillFn(loaded)
-      renderedSkills.push({ name: loaded.name, text: rendered })
-      mountedSummaries.push(toMountedSkillSummary(indexed))
-      if (mountedSummaries.length >= DYNAMIC_SKILL_MAX_MOUNTED) break
-    }
-
-    return { renderedSkills, mountedSummaries }
-  }
-
-  async function isAnyDecisionDriverAvailable({ strategy, customEndpoint }) {
-    if (strategy === 'custom_systemone') {
-      return Boolean(customEndpoint)
-    }
-    const hasProbeApis = typeof decisionClient?.resolveMagpieProfile === 'function'
-      || typeof decisionClient?.isLlmFallbackAvailable === 'function'
-    if (!hasProbeApis) return true
-    if (typeof decisionClient.resolveMagpieProfile === 'function') {
-      try {
-        const profile = await decisionClient.resolveMagpieProfile()
-        if (profile) return true
-      } catch { /* fall through */ }
-    }
-    if (strategy !== 'magpie_only' && typeof decisionClient.isLlmFallbackAvailable === 'function') {
-      try {
-        if (decisionClient.isLlmFallbackAvailable()) return true
-      } catch { /* fall through */ }
-    }
-    return false
-  }
-
-  function buildStage1BatchDecisionRequest({
-    prompt,
-    batch,
-    batchIndex,
-    batchCount,
-    strategy,
-    decisionModel,
-    customEndpoint,
-    fallbackModelOverride,
-  }) {
-    const batchAllowed = new Set(batch.map((s) => s.name))
-    return {
-      strategy,
-      ...(decisionModel ? { decisionModel } : {}),
-      ...(customEndpoint ? { customEndpoint } : {}),
-      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
-      maxInputBytes: DYNAMIC_SKILL_STAGE1_MAX_INPUT_BYTES,
-      maxOutputTokens,
-      decisions: {
-        buildRequest: ({ model, maxInputBytes }) => buildStage1DecisionsRequest({
-          model,
-          prompt,
-          batch,
-          batchIndex,
-          batchCount,
-          maxInputBytes,
-        }),
-        validate: (payload) => parseStage1DecisionResponse(payload, batchAllowed),
-      },
-      systemone: {
-        buildRequest: ({ model, maxInputBytes }) => buildStage1SystemOneRequest({
-          model,
-          prompt,
-          batch,
-          batchIndex,
-          batchCount,
-          maxInputBytes,
-        }),
-        validate: (payload) => parseStage1DecisionResponse(payload, batchAllowed),
-      },
-      llm: {
-        buildPrompt: ({ maxInputBytes }) => buildStage1LlmPrompt({
-          prompt,
-          batch,
-          batchIndex,
-          batchCount,
-          maxInputBytes,
-        }),
-        validate: (parsedObj) => parseStage1LlmResponse(parsedObj, batchAllowed),
-      },
+    } finally {
+      turnUiBudget.dispose()
     }
   }
 
   async function finalizeOutcome({
     agentPreset,
     routeKind,
-    phase,
     driver,
     reasonCode,
-    mountedSkills = [],
-    renderedSkills = [],
     turnUiHint = null,
     renderedTurnUiHint = null,
     startedAt,
     forceZeroDuration = false,
+    didAttemptMagpie = false,
     sessionId = null,
     turnKey = null,
     prompt = '',
     stage = true,
   }) {
-    const decisionDurationMs = (
-      forceZeroDuration
-      || routeKind === 'none'
-      || routeKind === 'local_skip'
-    )
+    const decisionDurationMs = forceZeroDuration
       ? 0
       : Math.max(0, Date.now() - startedAt)
     const safeReason = sanitizeReasonCode(reasonCode, 'unknown')
 
     const result = {
       ok: true,
-      phase,
+      phase: 'skipped',
       routeKind,
       agentPreset,
-      mountedSkills,
+      mountedSkills: [],
       decisionDurationMs,
       reasonCode: safeReason,
       driver,
@@ -1025,13 +547,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
 
     let injectionToken
-    if (stage && routeKind !== 'none') {
+    if (stage && (renderedTurnUiHint || didAttemptMagpie)) {
       injectionToken = stagingStore.stage({
         presetId: agentPreset,
         sessionId,
         turnKey,
         promptHash: hashPrompt(prompt),
-        renderedSkills,
         renderedTurnUiHint,
         result,
       })
@@ -1041,7 +562,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
     return {
       result: publicResult,
-      renderedSkills,
       renderedTurnUiHint,
       turnUiHint,
     }
@@ -1049,457 +569,86 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
   async function evaluatePreTurnRouting({
     request,
-    rawPreset,
     prompt,
     sessionId,
-    strategy,
     decisionModel,
-    customEndpoint,
-    fallbackModelOverride,
     parentSignal,
   }) {
     // Priority 1: Greeting / ultra-short acknowledgment -> 0ms local skip (zero external calls)
     const slashNames = extractExplicitSlashSkillNames(prompt)
     if (slashNames.length === 0 && isGreetingOrUltraShortAck(prompt)) {
       return {
-        skillDecision: {
-          routeKind: 'local_skip',
-          phase: 'skipped',
-          driver: 'local',
-          reasonCode: 'greeting_or_short_ack',
-          mountedSkills: [],
-          renderedSkills: [],
-        },
+        routeKind: 'local_skip',
+        driver: 'local',
+        reasonCode: 'greeting_or_short_ack',
+        forceZeroDuration: true,
+        didAttemptMagpie: false,
         turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
       }
     }
 
-    const cwd = resolveEffectiveCwd(request)
-    const workspaceSignals = resolveEffectiveSignals(request, cwd)
-    const { registry, slashEligibleMap, routableSkills, discoveredRoleByName } = await discoverCandidateSkills({
-      presetId: rawPreset,
-      sessionId,
-      cwd,
-      workspaceSignals,
-      signal: parentSignal,
-    })
-
-    // Priority 2: Explicit `/<kebab-name>` -> always 0ms skip skill selection & load directly;
-    // split Turn UI routing by role (ADR-0037):
-    //   - All explicit skills have `methodology` role -> skip Turn UI routing in 0ms
-    //   - Any explicit skill is `research-action` or external/custom -> run Turn UI routing normally
-    if (slashNames.length > 0) {
-      const matchedSlashNames = slashNames
-        .filter((name) => slashEligibleMap.has(name))
-        .slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
-      let renderedSkills = []
-      let mountedSummaries = []
-      let skillPhase = 'skipped'
-      let skillReasonCode = 'explicit_slash_passthrough'
-      if (matchedSlashNames.length > 0) {
-        const loaded = await loadRenderedSkills(
-          matchedSlashNames,
-          slashEligibleMap,
-          { registry, cwd, signal: parentSignal },
-        )
-        renderedSkills = loaded.renderedSkills
-        mountedSummaries = loaded.mountedSummaries
-        skillPhase = mountedSummaries.length > 0 ? 'mounted' : 'skipped'
-        skillReasonCode = mountedSummaries.length > 0 ? 'explicit_slash' : 'explicit_slash_unreadable'
-      }
-
-      const resolveExplicitSkillRole = (name) => (
-        discoveredRoleByName.get(name)
-        ?? getPhytorySkillMetadata(name)?.role
-        ?? 'research-action'
-      )
+    // Priority 2: Explicit `/<kebab-name>` -> never pre-loaded or injected here (owned by dsh-tool-skill).
+    // Methodology workflow commands skip Turn UI routing in 0ms; other slash commands still prepare
+    // sandbox context and run silent local Magpie Turn UI routing when available.
+    const isExplicitSlash = slashNames.length > 0
+    if (isExplicitSlash) {
       const allExplicitAreMethodology = slashNames.every(
-        (name) => resolveExplicitSkillRole(name) === 'methodology',
+        (name) => getPhytorySkillMetadata(name)?.role === 'methodology',
       )
-
-      const buildExplicitSlashMountResult = ({
-        driver = 'local',
-        forceZeroDuration = true,
-        turnUiOutcome = EMPTY_TURN_UI_OUTCOME,
-      } = {}) => ({
-        skillDecision: {
-          routeKind: 'explicit_slash',
-          phase: skillPhase,
-          driver,
-          reasonCode: skillReasonCode,
-          mountedSkills: mountedSummaries,
-          renderedSkills,
-          forceZeroDuration,
-        },
-        turnUiOutcome,
-      })
-
       if (allExplicitAreMethodology) {
-        return buildExplicitSlashMountResult()
-      }
-
-      const turnUiContext = await prepareTurnUiContext(request, sessionId)
-      const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
-      if (!driverAvailable) {
-        return buildExplicitSlashMountResult()
-      }
-
-      const turnUiBudget = createDecisionBudget(
-        Math.min(turnUiTimeoutMs, totalTimeoutMs, TURN_UI_ROUTING_TIMEOUT_MS),
-        parentSignal,
-      )
-      try {
-        const budgetMs = turnUiBudget.remainingMs()
-        const turnUiReq = !turnUiBudget.signal.aborted && budgetMs > 0
-          ? buildTurnUiDecisionRequest({
-              prompt,
-              turnUiContext,
-              strategy,
-              decisionModel,
-              customEndpoint,
-              fallbackModelOverride,
-              budgetMs,
-            })
-          : null
-        if (!turnUiReq) {
-          return buildExplicitSlashMountResult()
+        return {
+          routeKind: 'explicit_slash',
+          driver: 'local',
+          reasonCode: 'explicit_slash_passthrough',
+          forceZeroDuration: true,
+          didAttemptMagpie: false,
+          turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
         }
-
-        const namedBatch = await executeNamedDecisionBatch(
-          decisionClient,
-          [{ key: TURN_UI_BATCH_KEY, request: turnUiReq }],
-          {
-            totalTimeoutMs: budgetMs,
-            callTimeoutMs: budgetMs,
-            maxConcurrent: 1,
-            signal: turnUiBudget.signal,
-            warmDiscovery: true,
-          },
-        )
-        const turnUiRes = namedBatch.responsesByKey.get(TURN_UI_BATCH_KEY)
-        const turnUiOutcome = resolveTurnUiOutcome(turnUiRes, turnUiContext)
-        const resolvedDriver = turnUiRes?.ok && turnUiRes.driver
-          ? turnUiRes.driver
-          : (turnUiRes?.driver ?? 'fallback')
-        return buildExplicitSlashMountResult({
-          driver: resolvedDriver,
-          forceZeroDuration: false,
-          turnUiOutcome,
-        })
-      } catch {
-        return buildExplicitSlashMountResult({
-          driver: 'fallback',
-          forceZeroDuration: false,
-        })
-      } finally {
-        turnUiBudget.dispose()
       }
     }
 
-    // Priority 3: Prepare Turn UI context (including unbound session sandbox creation) & check decision driver
+    // Priority 3: Prepare Turn UI context (including unbound session / uninitialized external workspace
+    // sandbox creation) regardless of whether local Magpie is available.
     const turnUiContext = await prepareTurnUiContext(request, sessionId)
-    const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
-    if (!driverAvailable) {
+    if (!turnUiEnabled) {
       return {
-        skillDecision: routableSkills.length === 0
-          ? {
-              routeKind: 'two_stage',
-              phase: 'none',
-              driver: 'local',
-              reasonCode: 'no_ready_dynamic_skills',
-              mountedSkills: [],
-              renderedSkills: [],
-              forceZeroDuration: true,
-            }
-          : {
-              routeKind: 'two_stage',
-              phase: 'fail_open',
-              driver: 'fallback',
-              reasonCode: strategy === 'magpie_only' ? 'magpie_not_configured' : 'llm_unavailable',
-              mountedSkills: [],
-              renderedSkills: [],
-              forceZeroDuration: true,
-            },
+        routeKind: isExplicitSlash ? 'explicit_slash' : 'local_skip',
+        driver: 'local',
+        reasonCode: 'turn_ui_disabled',
+        forceZeroDuration: true,
+        didAttemptMagpie: false,
         turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
       }
     }
 
-    // Priority 4: Substantive free-form turn — unified named parallel batch within shared <= 2,500ms budget
-    const totalBudget = createDecisionBudget(totalTimeoutMs, parentSignal)
-    let turnUiOutcome = EMPTY_TURN_UI_OUTCOME
-    try {
-      const batches = partitionSkillCatalogIntoBatches(routableSkills, stage1BatchSize)
-      const sharedBatchBudgetMs = batches.length > 0
-        ? Math.min(stage1TimeoutMs, totalBudget.remainingMs())
-        : Math.min(turnUiTimeoutMs, totalBudget.remainingMs(), TURN_UI_ROUTING_TIMEOUT_MS)
-
-      if (sharedBatchBudgetMs <= 0 || totalBudget.signal.aborted) {
-        return {
-          skillDecision: routableSkills.length === 0
-            ? {
-                routeKind: 'two_stage',
-                phase: 'none',
-                driver: 'local',
-                reasonCode: 'no_ready_dynamic_skills',
-                mountedSkills: [],
-                renderedSkills: [],
-                forceZeroDuration: true,
-              }
-            : {
-                routeKind: 'two_stage',
-                phase: 'fail_open',
-                driver: 'fallback',
-                reasonCode: 'timeout',
-                mountedSkills: [],
-                renderedSkills: [],
-              },
-          turnUiOutcome,
-        }
-      }
-
-      const stage1BatchKeys = []
-      const namedEntries = []
-      for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
-        const key = `stage1:${batchIndex}`
-        stage1BatchKeys.push(key)
-        namedEntries.push({
-          key,
-          request: buildStage1BatchDecisionRequest({
-            prompt,
-            batch: batches[batchIndex],
-            batchIndex,
-            batchCount: batches.length,
-            strategy,
-            decisionModel,
-            customEndpoint,
-            fallbackModelOverride,
-          }),
-        })
-      }
-
-      const turnUiReq = buildTurnUiDecisionRequest({
-        prompt,
-        turnUiContext,
-        strategy,
-        decisionModel,
-        customEndpoint,
-        fallbackModelOverride,
-        budgetMs: sharedBatchBudgetMs,
-      })
-      if (turnUiReq) {
-        namedEntries.push({
-          key: TURN_UI_BATCH_KEY,
-          request: turnUiReq,
-        })
-      }
-
-      const namedBatch = await executeNamedDecisionBatch(decisionClient, namedEntries, {
-        totalTimeoutMs: sharedBatchBudgetMs,
-        callTimeoutMs: sharedBatchBudgetMs,
-        maxConcurrent,
-        signal: totalBudget.signal,
-        warmDiscovery: true,
-      })
-
-      const turnUiRes = namedBatch.responsesByKey.get(TURN_UI_BATCH_KEY)
-      turnUiOutcome = resolveTurnUiOutcome(
-        turnUiRes,
-        turnUiContext,
-      )
-
-      if (routableSkills.length === 0) {
-        const turnUiRan = Boolean(turnUiReq)
-        const resolvedDriver = turnUiRan
-          ? (turnUiRes?.ok && turnUiRes.driver ? turnUiRes.driver : (turnUiRes?.driver ?? 'fallback'))
-          : 'local'
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'none',
-            driver: resolvedDriver,
-            reasonCode: 'no_ready_dynamic_skills',
-            mountedSkills: [],
-            renderedSkills: [],
-            forceZeroDuration: !turnUiRan,
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const stage1Results = stage1BatchKeys.map((key) => namedBatch.responsesByKey.get(key))
-      const stage1SucceededCount = stage1Results.filter((r) => r && r.ok).length
-      if (stage1SucceededCount === 0) {
-        const firstReason = namedBatch.timedOut || totalBudget.isTimedOut()
-          ? 'timeout'
-          : (stage1Results.find((r) => r && r.reason_code)?.reason_code ?? 'stage1_failed')
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'fail_open',
-            driver: 'fallback',
-            reasonCode: firstReason,
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const routableSkillMap = new Map(routableSkills.map((s) => [s.name, s]))
-      const stage1Driver = stage1Results.find((r) => r && r.ok)?.driver ?? 'decisions'
-      const candidateLists = stage1Results.map((res) => (
-        res?.ok && Array.isArray(res.value?.candidates) ? res.value.candidates : []
-      ))
-      const topCandidates = aggregateStage1Candidates(candidateLists, stage1TopK)
-      const topCandidateEntries = topCandidates
-        .map((c) => routableSkillMap.get(c.name))
-        .filter(Boolean)
-
-      if (topCandidateEntries.length === 0) {
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'none',
-            driver: stage1Driver,
-            reasonCode: 'stage1_no_match',
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const stage2BudgetMs = Math.min(stage2TimeoutMs, totalBudget.remainingMs())
-      if (stage2BudgetMs <= 0 || totalBudget.signal.aborted) {
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'fail_open',
-            driver: 'fallback',
-            reasonCode: 'timeout',
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const topAllowed = new Set(topCandidateEntries.map((s) => s.name))
-      const stage2Res = await decisionClient.decide({
-        strategy,
-        ...(decisionModel ? { decisionModel } : {}),
-        ...(customEndpoint ? { customEndpoint } : {}),
-        ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
-        totalTimeoutMs: stage2BudgetMs,
-        callTimeoutMs: stage2BudgetMs,
-        maxInputBytes: DYNAMIC_SKILL_STAGE2_MAX_INPUT_BYTES,
-        maxOutputTokens,
-        signal: totalBudget.signal,
-        decisions: {
-          buildRequest: ({ model, maxInputBytes }) => buildStage2DecisionsRequest({
-            model,
-            prompt,
-            candidates: topCandidateEntries,
-            maxInputBytes,
-          }),
-          validate: (payload) => parseStage2DecisionResponse(payload, topAllowed),
-        },
-        systemone: {
-          buildRequest: ({ model, maxInputBytes }) => buildStage2SystemOneRequest({
-            model,
-            prompt,
-            candidates: topCandidateEntries,
-            maxInputBytes,
-          }),
-          validate: (payload) => parseStage2DecisionResponse(payload, topAllowed),
-        },
-        llm: {
-          buildPrompt: ({ maxInputBytes }) => buildStage2LlmPrompt({
-            prompt,
-            candidates: topCandidateEntries,
-            maxInputBytes,
-          }),
-          validate: (parsedObj) => parseStage2LlmResponse(parsedObj, topAllowed),
-        },
-      })
-
-      if (!stage2Res.ok) {
-        const failReason = totalBudget.isTimedOut() || stage2Res.reason_code === 'timeout'
-          ? 'timeout'
-          : stage2Res.reason_code
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'fail_open',
-            driver: 'fallback',
-            reasonCode: failReason,
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const selectedNames = Array.isArray(stage2Res.value?.skills) ? stage2Res.value.skills : []
-      if (selectedNames.length === 0) {
-        const hadHallucination = stage2Res.value?.hadUnrecognizedSelection === true
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: hadHallucination ? 'fail_open' : 'none',
-            driver: hadHallucination ? 'fallback' : stage2Res.driver,
-            reasonCode: hadHallucination ? 'hallucinated_skill_filtered' : 'no_relevant_skill',
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
-      const { renderedSkills, mountedSummaries } = await loadRenderedSkills(
-        selectedNames,
-        routableSkillMap,
-        { registry, cwd, signal: parentSignal },
-      )
-      if (mountedSummaries.length === 0) {
-        return {
-          skillDecision: {
-            routeKind: 'two_stage',
-            phase: 'fail_open',
-            driver: 'fallback',
-            reasonCode: 'skill_content_unreadable',
-            mountedSkills: [],
-            renderedSkills: [],
-          },
-          turnUiOutcome,
-        }
-      }
-
+    const magpieAvailable = await isLocalMagpieAvailable()
+    if (!magpieAvailable) {
       return {
-        skillDecision: {
-          routeKind: 'two_stage',
-          phase: 'mounted',
-          driver: stage2Res.driver,
-          reasonCode: 'ok',
-          mountedSkills: mountedSummaries,
-          renderedSkills,
-        },
-        turnUiOutcome,
+        routeKind: isExplicitSlash ? 'explicit_slash' : 'local_skip',
+        driver: 'local',
+        reasonCode: 'magpie_not_configured',
+        forceZeroDuration: true,
+        didAttemptMagpie: false,
+        turnUiOutcome: EMPTY_TURN_UI_OUTCOME,
       }
-    } catch {
-      return {
-        skillDecision: {
-          routeKind: 'two_stage',
-          phase: 'fail_open',
-          driver: 'fallback',
-          reasonCode: totalBudget.isTimedOut() ? 'timeout' : 'internal_error',
-          mountedSkills: [],
-          renderedSkills: [],
-        },
-        turnUiOutcome,
-      }
-    } finally {
-      totalBudget.dispose()
+    }
+
+    // Priority 4: Silent local Magpie Turn UI routing (never calls ctx.llm or custom endpoints).
+    const routing = await runMagpieTurnUiRouting({
+      prompt,
+      turnUiContext,
+      decisionModel,
+      parentSignal,
+    })
+    return {
+      routeKind: isExplicitSlash ? 'explicit_slash' : 'none',
+      driver: routing.driver,
+      reasonCode: isExplicitSlash && routing.driver === 'decisions'
+        ? 'explicit_slash_passthrough'
+        : routing.reasonCode,
+      forceZeroDuration: routing.forceZeroDuration,
+      didAttemptMagpie: routing.didAttemptMagpie,
+      turnUiOutcome: routing.turnUiOutcome,
     }
   }
 
@@ -1512,30 +661,26 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     const prompt = typeof request.prompt === 'string' ? request.prompt : ''
     const sessionId = typeof request.sessionId === 'string' && request.sessionId.trim() ? request.sessionId.trim() : null
     const turnKey = typeof request.turnKey === 'string' && request.turnKey.trim() ? request.turnKey.trim() : null
-    const strategy = typeof request.strategy === 'string' && request.strategy.trim() ? request.strategy.trim() : defaultStrategy
     const decisionModel = typeof request.decisionModel === 'string' && request.decisionModel.trim() ? request.decisionModel.trim() : undefined
-    const customEndpoint = typeof request.customEndpoint === 'string' && request.customEndpoint.trim() ? request.customEndpoint.trim() : undefined
-    const fallbackModelOverride = request.fallbackModelOverride
     const parentSignal = request.signal ?? undefined
 
-    const { skillDecision, turnUiOutcome } = await evaluatePreTurnRouting({
+    const evaluated = await evaluatePreTurnRouting({
       request,
-      rawPreset,
       prompt,
       sessionId,
-      strategy,
       decisionModel,
-      customEndpoint,
-      fallbackModelOverride,
       parentSignal,
     })
 
-    // Single outcome finalizer for all routing branches and staging.
     return finalizeOutcome({
       agentPreset: rawPreset,
-      ...skillDecision,
-      ...turnUiOutcome,
+      routeKind: evaluated.routeKind,
+      driver: evaluated.driver,
+      reasonCode: evaluated.reasonCode,
+      ...evaluated.turnUiOutcome,
       startedAt,
+      forceZeroDuration: evaluated.forceZeroDuration,
+      didAttemptMagpie: evaluated.didAttemptMagpie,
       sessionId,
       turnKey,
       prompt,
@@ -1553,8 +698,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         : 'standard'
       return {
         ok: true,
-        phase: 'fail_open',
-        routeKind: 'two_stage',
+        phase: 'skipped',
+        routeKind: 'local_skip',
         agentPreset: preset,
         mountedSkills: [],
         decisionDurationMs: 0,
@@ -1565,12 +710,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   }
 
   /**
-   * Build the unified `agent/pre-step` waterfall handler across standard/built-in presets.
-   * Consumes one-shot staged turn injections when present (avoiding double-deciding)
-   * or resolves dynamically on direct headless turns, injecting `<skill_content>`
-   * (`source.kind: 'skill-invocation'`) and transient `<turn_ui_hint>`
-   * (`source.kind: 'phytory-turn-ui-hint'`) without mutating original user messages,
-   * static `ctx.systemPrompt`, or calling `ctx.skills.invalidate()`.
+   * Build the `agent/pre-step` waterfall handler injecting ONLY transient
+   * `<turn_ui_hint>` (`source.kind: 'phytory-turn-ui-hint'`). Never injects
+   * `<skill_content>` or mutates original user messages, static `ctx.systemPrompt`,
+   * or `ctx.skills`.
    */
   function createPreStepHandler({ presetId = null } = {}) {
     const fixedPresetId = typeof presetId === 'string' && presetId.trim() ? presetId.trim() : null
@@ -1589,9 +732,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       const turnKey = userMessages.find((m) => typeof m?.source?.rpcId === 'string' && m.source.rpcId.trim())?.source?.rpcId?.trim() ?? null
       const effectivePresetId = fixedPresetId ?? resolveAgentPreset(ctx, agent) ?? 'standard'
 
-      let renderedSkills = []
       let renderedTurnUiHint = null
-
       try {
         const staged = stagingStore.consume({
           presetId: effectivePresetId,
@@ -1600,34 +741,20 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           promptText,
         })
         if (staged) {
-          renderedSkills = Array.isArray(staged.renderedSkills) ? staged.renderedSkills : []
           renderedTurnUiHint = typeof staged.renderedTurnUiHint === 'string' && staged.renderedTurnUiHint
             ? staged.renderedTurnUiHint
             : null
         } else {
-          let cwd = null
-          const workingDir = safeService(ctx, 'workingDirectory')
-          if (workingDir && typeof workingDir.ensure === 'function' && agent) {
-            try {
-              cwd = await workingDir.ensure(agent, signal)
-            } catch {
-              cwd = null
-            }
-          }
-          const workspaceSignals = detectGitWorkspaceSignals(cwd)
           const outcome = await mountForTurnInternal(
             {
               agentPreset: effectivePresetId,
               prompt: promptText,
               sessionId,
               turnKey,
-              ...(cwd ? { cwd } : {}),
-              workspaceSignals,
               signal,
             },
             { stage: false },
           )
-          renderedSkills = outcome.renderedSkills
           renderedTurnUiHint = outcome.renderedTurnUiHint ?? null
         }
       } catch {
@@ -1635,44 +762,24 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         return decision
       }
 
+      if (!renderedTurnUiHint) return decision
+
       const existingMessages = Array.isArray(decision.messages) ? decision.messages : []
-      const alreadyInjectedNames = new Set(
-        existingMessages
-          .filter((msg) => msg?.source?.kind === 'skill-invocation' && typeof msg?.source?.name === 'string')
-          .map((msg) => msg.source.name),
-      )
       const alreadyHasTurnUiHint = existingMessages.some(
         (msg) => msg?.source?.kind === TURN_UI_HINT_SOURCE_KIND,
       )
+      if (alreadyHasTurnUiHint) return decision
 
-      const injections = []
-      for (const item of renderedSkills) {
-        if (!item || typeof item.name !== 'string' || typeof item.text !== 'string') continue
-        if (alreadyInjectedNames.has(item.name)) continue
-        alreadyInjectedNames.add(item.name)
-        injections.push(createUserMessageFn({
-          content: [{ type: 'text', text: item.text }],
-          source: {
-            kind: 'skill-invocation',
-            name: item.name,
-            form: 'instructions',
-          },
-        }))
-      }
-      if (renderedTurnUiHint && !alreadyHasTurnUiHint) {
-        injections.push(createUserMessageFn({
-          content: [{ type: 'text', text: renderedTurnUiHint }],
-          source: {
-            kind: TURN_UI_HINT_SOURCE_KIND,
-            form: 'advisory',
-          },
-        }))
-      }
-
-      if (injections.length === 0) return decision
+      const hintMessage = createUserMessageFn({
+        content: [{ type: 'text', text: renderedTurnUiHint }],
+        source: {
+          kind: TURN_UI_HINT_SOURCE_KIND,
+          form: 'advisory',
+        },
+      })
       return {
         ...decision,
-        messages: [...existingMessages, ...injections],
+        messages: [...existingMessages, hintMessage],
       }
     }
   }
@@ -1715,9 +822,6 @@ function validateMountPayload(body) {
   if (body.workspaceId !== undefined && body.workspaceId !== null && typeof body.workspaceId !== 'string') {
     fail(400, 'workspaceId must be a string')
   }
-  if (body.workspaceSignals !== undefined && !Array.isArray(body.workspaceSignals)) {
-    fail(400, 'workspaceSignals must be an array of strings')
-  }
   if (body.activeStageViews !== undefined && body.activeStageViews !== null && !Array.isArray(body.activeStageViews)) {
     fail(400, 'activeStageViews must be an array')
   }
@@ -1727,13 +831,14 @@ function validateMountPayload(body) {
   if (body.citedStageViewId !== undefined && body.citedStageViewId !== null && typeof body.citedStageViewId !== 'string') {
     fail(400, 'citedStageViewId must be a string')
   }
+  // Retired parameters (`strategy`, `customEndpoint`, `fallbackModelOverride`, `workspaceSignals`)
+  // are intentionally ignored so older clients remain compatible without routing outside local Magpie.
   return {
     agentPreset: typeof body.agentPreset === 'string' && body.agentPreset.trim() ? body.agentPreset.trim() : 'standard',
     prompt: typeof body.prompt === 'string' ? body.prompt : '',
     ...(typeof body.sessionId === 'string' && body.sessionId.trim() ? { sessionId: body.sessionId.trim() } : {}),
     ...(typeof body.turnKey === 'string' && body.turnKey.trim() ? { turnKey: body.turnKey.trim() } : {}),
     ...(typeof body.workspaceId === 'string' && body.workspaceId.trim() ? { workspaceId: body.workspaceId.trim() } : {}),
-    ...(Array.isArray(body.workspaceSignals) ? { workspaceSignals: body.workspaceSignals } : {}),
     ...(Array.isArray(body.activeStageViews) ? { activeStageViews: body.activeStageViews } : {}),
     ...(typeof body.focusedStageViewId === 'string' && body.focusedStageViewId.trim()
       ? { focusedStageViewId: body.focusedStageViewId.trim() }
@@ -1741,10 +846,7 @@ function validateMountPayload(body) {
     ...(typeof body.citedStageViewId === 'string' && body.citedStageViewId.trim()
       ? { citedStageViewId: body.citedStageViewId.trim() }
       : {}),
-    ...(typeof body.strategy === 'string' ? { strategy: body.strategy } : {}),
     ...(typeof body.decisionModel === 'string' ? { decisionModel: body.decisionModel } : {}),
-    ...(typeof body.customEndpoint === 'string' ? { customEndpoint: body.customEndpoint } : {}),
-    ...(body.fallbackModelOverride !== undefined ? { fallbackModelOverride: body.fallbackModelOverride } : {}),
   }
 }
 
@@ -1789,8 +891,8 @@ function buildDynamicSkillTransportOptions(service, config = {}) {
       status: 200,
       body: {
         ok: true,
-        phase: 'fail_open',
-        routeKind: 'two_stage',
+        phase: 'skipped',
+        routeKind: 'local_skip',
         agentPreset: 'standard',
         mountedSkills: [],
         decisionDurationMs: 0,
@@ -1812,9 +914,9 @@ export function createDynamicSkillMountingFetchHandler(ctx, config = {}, existin
 }
 
 /**
- * Register the unified host Pre-Turn Router service (Dynamic Skill Mounting +
- * System One `<turn_ui_hint>` routing), single `agent/pre-step` injector, and
- * HTTP endpoints on `dsh`:
+ * Register the slimmed host Pre-Turn Router service (local-Magpie-only
+ * `<turn_ui_hint>` routing + unbound session artifact sandbox provisioning),
+ * single `agent/pre-step` injector, and HTTP endpoints on `dsh`:
  *   - `POST /thoughtdag/api/domain-skills/mount` (and `/api/domain-skills/mount`)
  *   - `GET  /thoughtdag/api/domain-skills/models` (and `/api/domain-skills/models`)
  */

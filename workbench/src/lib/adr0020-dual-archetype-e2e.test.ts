@@ -704,10 +704,10 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   assert.match(ctxSnap.prefix, /SUBJ-001/);
   assert.match(ctxSnap.prefix, /composite_index/);
   assert.doesNotMatch(ctxSnap.prefix, /9999\.0/); // never dumps raw data table rows
-  stage.dismissStageContextForTurn(wsId);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, true);
-  stage.restoreStageContextForTurn(wsId);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
+  stage.setStageContextEnabled(wsId, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, false);
+  stage.setStageContextEnabled(wsId, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, true);
 
   // 4. Send trajectory card snapshot to Canvas -> frozen Composed View Node with CanvasReplayContext
   const sliceBeforeSend = stageStore.getState().getWorkspaceSlice(wsId);

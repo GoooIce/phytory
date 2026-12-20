@@ -417,7 +417,7 @@ test('main.mjs re-exports resolveDesktopBootstrapOptions consistently', () => {
     isPackaged: false,
     appPath: '/tmp/app',
   });
-  assert.equal(opts.safeModeFlag, true);
+  assert.equal('safeModeFlag' in opts, false);
   assert.equal(opts.devHmrEnabled, true);
   assert.equal(opts.workbenchDevOrigin, 'http://127.0.0.1:5173');
 });
@@ -606,6 +606,9 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR,
   ]) {
     await assert.rejects(
       fixture.invokeUntrusted(guardedChannel, {}),
@@ -1095,86 +1098,89 @@ test('unified restart backend engine gate checks active tasks across Troubleshoo
   assert.equal(fixture.stopCalls, 2);
 });
 
-test('unified Safe Mode restart gate always prompts on app surface (with active-task warning when running) and skips prompt on recovery.html', async (t) => {
-  // 1. On phytory-app://app/ with activeTasks = false -> always prompts Domain Pack suspension notice
-  let hasActiveTasks = false;
-  let dialogReply = 0;
-  const appFixture = await electronShellFixture(t, {
-    osLocale: 'zh-CN',
-    platform: 'darwin',
-    activeTasks: () => hasActiveTasks,
-    dialogResponse: () => dialogReply,
-  });
-  await appFixture.start();
+test('recovery page and IPC expose only retryBoot, sanitizeAndRetry, and openLogsDir with sender checks and real dsh-app-boot sanitizeProfile', async (t) => {
+  const { readFile: readShellFile } = await import('node:fs/promises');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, resolve } = await import('node:path');
+  const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const recoveryHtml = await readShellFile(join(appRoot, 'shell', 'recovery.html'), 'utf8');
+  assert.doesNotMatch(recoveryHtml, /安全模式|禁用全部领域包|隔离异常目录并恢复迁移前快照|打开备份目录|restartSafeMode|quarantineAndRestore|openBackupDir/);
+  assert.match(recoveryHtml, /重新尝试启动/);
+  assert.match(recoveryHtml, /重置配置补丁并重启/);
+  assert.match(recoveryHtml, /打开日志目录/);
+  assert.equal((recoveryHtml.match(/<button\b/g) ?? []).length, 3);
 
-  // Untrusted IPC sender rejected
-  await assert.rejects(
-    appFixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE),
-    /Unauthorized IPC sender/,
-  );
-
-  // Menu trigger while idle -> prompts extension suspension notice without active-task warning; cancel aborts
-  findMenuItemById(appFixture.latestMenu, 'restart-safe-mode').click();
-  await waitFor(() => appFixture.dialogCalls.length === 1);
-  await flushMicrotasks();
-  assert.equal(appFixture.dialogCalls.length, 1);
-  assert.equal(appFixture.dialogCalls[0].type, 'warning');
-  assert.match(appFixture.dialogCalls[0].detail, /自定义扩展与补丁/);
-  assert.doesNotMatch(appFixture.dialogCalls[0].detail, /中断/);
-  assert.equal(appFixture.relaunchCalls.length, 0);
-  assert.equal(appFixture.quitCount, 0);
-  assert.equal(appFixture.stopCalls, 0);
-
-  // IPC trigger while activeTasks = true in English -> appends active-task interruption warning; cancel returns false
-  await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
-    ...DEFAULT_DESKTOP_MENU_STATE,
-    locale: 'en',
-  });
-  hasActiveTasks = true;
-  const canceledSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(canceledSafe, false);
-  assert.equal(appFixture.dialogCalls.length, 2);
-  assert.match(appFixture.dialogCalls[1].detail, /custom extensions and patches/i);
-  assert.match(appFixture.dialogCalls[1].detail, /still running|interrupted/i);
-  assert.equal(appFixture.relaunchCalls.length, 0);
-  assert.equal(appFixture.quitCount, 0);
-
-  // Confirm -> stops engine, relaunches with --safe-mode, and quits
-  dialogReply = 1;
-  const confirmedSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(confirmedSafe, true);
-  assert.equal(appFixture.stopCalls, 1);
-  assert.equal(appFixture.relaunchCalls.length, 1);
-  assert.deepEqual(appFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
-  assert.equal(appFixture.quitCount, 1);
-
-  // 2. On phytory-app://shell/recovery.html -> skips confirmation and relaunches directly into --safe-mode
   const recoveryFixture = await electronShellFixture(t, {
     osLocale: 'zh-CN',
     platform: 'darwin',
-    safeModeArg: true, // verify --safe-mode is not duplicated
   });
+  const futureSchemaPath = join(recoveryFixture.dirs.dataDir, 'future-schema.json');
   await mkdir(recoveryFixture.dirs.dataDir, { recursive: true });
-  await writeFile(join(recoveryFixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
+  await writeFile(futureSchemaPath, JSON.stringify({
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
   }));
   await recoveryFixture.start();
   assert.equal(recoveryFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+  assert.equal(findMenuItemById(recoveryFixture.latestMenu, 'restart-safe-mode'), null);
+  assert.equal(findMenuItemById(recoveryFixture.latestMenu, 'open-backups-dir'), null);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:restart-safe-mode'), false);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:open-backup-dir'), false);
+  assert.equal(recoveryFixture.handlers.has('phytory:recovery:quarantine-and-restore'), false);
 
-  // Via IPC button on recovery.html
-  const recIpcRes = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
-  assert.equal(recIpcRes, true);
-  assert.equal(recoveryFixture.dialogCalls.length, 0, 'recovery.html must relaunch directly without confirmation');
-  assert.equal(recoveryFixture.relaunchCalls.length, 1);
-  assert.deepEqual(recoveryFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
-  assert.equal(recoveryFixture.quitCount, 1);
+  // Untrusted IPC senders rejected on new recovery channels
+  for (const ch of [
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR,
+  ]) {
+    await assert.rejects(
+      recoveryFixture.invokeUntrusted(ch),
+      /Unauthorized IPC sender/,
+    );
+  }
 
-  // Via Troubleshooting menu item while on recovery.html
-  findMenuItemById(recoveryFixture.latestMenu, 'restart-safe-mode').click();
-  await waitFor(() => recoveryFixture.quitCount === 2);
-  assert.equal(recoveryFixture.dialogCalls.length, 0, 'Troubleshooting menu on recovery.html must also skip confirmation');
-  assert.equal(recoveryFixture.relaunchCalls.length, 2);
-  assert.equal(recoveryFixture.quitCount, 2);
+  // Action 3: Open logs directory
+  assert.equal(await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_LOGS_DIR), true);
+  assert.equal(recoveryFixture.openedPaths.includes(recoveryFixture.dirs.logsDir), true);
+
+  // Action 1: Retry boot fails cleanly while blocker remains, then succeeds once blocker is gone
+  const failedRetry = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT);
+  assert.equal(failedRetry.ok, false);
+  assert.equal(recoveryFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+
+  await rm(futureSchemaPath, { force: true });
+  const okRetry = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RETRY_BOOT);
+  assert.equal(okRetry.ok, true);
+  assert.equal(recoveryFixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // Action 2: Sanitize profile and restart backs up corrupted patch via real dsh-app-boot sanitizeProfile and preserves user files
+  const { readdir, readFile } = await import('node:fs/promises');
+  const realDshDir = resolve(appRoot, '..', '..', '.build', 'dsh-runtime', 'node_modules');
+  const sanitizeFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    platform: 'darwin',
+    extraEnv: { PHYTORY_DSH_NODE_MODULES: realDshDir },
+  });
+  const profDir = join(sanitizeFixture.dirs.dshHomeDir, 'desktop-profile');
+  await mkdir(profDir, { recursive: true });
+  await mkdir(sanitizeFixture.dirs.dataDir, { recursive: true });
+  await writeFile(join(sanitizeFixture.dirs.dataDir, 'canvas.json'), '{"keep":true}\n');
+  await writeFile(join(sanitizeFixture.dirs.dshHomeDir, 'cordis.patch.yml'), '- id: user\n  disabled: true\n');
+  await writeFile(join(profDir, 'cordis.patch.yml'), 'bad: [yaml::');
+  await writeFile(join(profDir, 'package.json'), JSON.stringify({
+    name: 'phytory-desktop-profile',
+    private: true,
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'bad-bundle'] } },
+  }));
+  await sanitizeFixture.start();
+  const sanitizeRes = await sanitizeFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_SANITIZE_AND_RETRY);
+  assert.equal(sanitizeRes.ok, true);
+  assert.match(sanitizeRes.backupPath, /cordis\.patch\.yml\.bak-\d+/);
+  assert.equal(sanitizeFixture.url, `${DESKTOP_APP_ORIGIN}/`);
+  assert.equal(await readFile(join(sanitizeFixture.dirs.dataDir, 'canvas.json'), 'utf8'), '{"keep":true}\n');
+  assert.equal(await readFile(join(sanitizeFixture.dirs.dshHomeDir, 'cordis.patch.yml'), 'utf8'), '- id: user\n  disabled: true\n');
+  const entries = await readdir(profDir);
+  assert.ok(entries.some((e) => e.startsWith('cordis.patch.yml.bak-')));
 });
 
 test('enhanced native About dialog works on app and recovery shell pages in zh/en, copies sanitized diagnostics, and opens allowlisted Releases URL', async (t) => {
@@ -1206,7 +1212,7 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
   assert.equal(zhAbout.message, '禾络（Phytory） v0.2.0');
   assert.deepEqual(zhAbout.buttons, ['确定', '复制诊断信息', '打开 GitHub Releases']);
   assert.match(zhAbout.detail, /hostContractVersion 2\.0\.0/);
-  assert.match(zhAbout.detail, /常规模式/);
+  assert.doesNotMatch(zhAbout.detail, /常规模式|安全模式|运行模式/);
   assert.match(zhAbout.detail, /Python.*3\.13\.1/);
   assert.match(zhAbout.detail, /Forma CLI.*0\.4\.6/);
   assert.match(zhAbout.detail, /MIT/);
@@ -1241,11 +1247,10 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
   await waitFor(() => fixture.externalUrls.length === 1);
   assert.deepEqual(fixture.externalUrls, ['https://github.com/GoooIce/phytory/releases']);
 
-  // 4. Works zero-dependency on recovery.html shell page in Safe Mode
+  // 4. Works zero-dependency on recovery.html shell page with no run mode line
   const recFixture = await electronShellFixture(t, {
     platform: 'win32',
     osLocale: 'zh-CN',
-    safeMode: true,
     dialogResponse: 1,
   });
   await mkdir(recFixture.dirs.dataDir, { recursive: true });
@@ -1257,10 +1262,10 @@ test('enhanced native About dialog works on app and recovery shell pages in zh/e
 
   findMenuItemById(recFixture.latestMenu, 'about').click();
   await waitFor(() => recFixture.clipboardWrites.length === 1);
-  assert.match(recFixture.dialogCalls[0].detail, /安全模式/);
+  assert.doesNotMatch(recFixture.dialogCalls[0].detail, /安全模式|常规模式|运行模式/);
   assert.match(recFixture.dialogCalls[0].detail, /Python 3\.13/);
   assert.match(recFixture.dialogCalls[0].detail, /Forma CLI/);
-  assert.match(recFixture.clipboardWrites[0], /Run Mode: safe-mode/i);
+  assert.doesNotMatch(recFixture.clipboardWrites[0], /Run Mode/i);
   assert.equal(recFixture.clipboardWrites[0].includes(recFixture.root), false);
 });
 
@@ -1674,25 +1679,26 @@ test('Electron media permission security matrix enforces 4-factor audio-only whi
   });
   assert.equal(guideWin.isVisible(), false);
 
-  // 9. SafeMode forces media permission denied even if persisted prefs have voiceListeningEnabled = true
-  const safeFixture = await electronShellFixture(t, {
+  // 9. --safe-mode / PHYTORY_SAFE_MODE=1 no longer suppress media permission when voiceListeningEnabled = true
+  const legacySafeFixture = await electronShellFixture(t, {
     platform: 'darwin',
     safeMode: true,
+    safeModeArg: true,
     extraEnv: { PHYTORY_DATA_DIR: fixture.root },
   });
   const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
-  await saveDesktopPrefs(safeFixture.dirs.desktopPrefsFile, {
+  await saveDesktopPrefs(legacySafeFixture.dirs.desktopPrefsFile, {
     experimentalDesktopCapabilitiesEnabled: true,
     voiceListeningEnabled: true,
   });
-  await safeFixture.start();
+  await legacySafeFixture.start();
   assert.equal(
-    safeFixture.requestPermission(safeFixture.window.webContents, 'media', {
+    legacySafeFixture.requestPermission(legacySafeFixture.window.webContents, 'media', {
       mediaTypes: ['audio'],
       requestingUrl: `${DESKTOP_APP_ORIGIN}/`,
       isMainFrame: true,
     }),
-    false,
+    true,
   );
 });
 

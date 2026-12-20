@@ -67,7 +67,6 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly pythonArgs?: readonly string[] | null;
   readonly formaRuntime?: DshFormaRuntimeSpec | null;
   readonly formaBin?: string | null;
-  readonly safeMode?: boolean;
   readonly devHmr?: boolean;
   readonly experimentalDesktopCapabilitiesEnabled?: boolean;
   readonly cuaEnabled?: boolean;
@@ -80,7 +79,6 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly voiceModelDirectory?: string | null;
   readonly voiceVadModelPath?: string | null;
   readonly cuaMacosHelperPath?: string | null;
-  readonly extraPatches?: readonly Record<string, unknown>[];
 }
 
 export declare function resolvePhytoryMacosCuaHelperPath(

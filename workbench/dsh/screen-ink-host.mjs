@@ -158,7 +158,6 @@ export function buildScreenInkClearTool(controller) {
 }
 
 export function registerScreenInkHost(ctx, config = {}) {
-  const safeMode = Boolean(config?.safeMode)
   const nowFn = typeof config?.nowFn === 'function' ? config.nowFn : () => Date.now()
   const dispatchOverlay = typeof config?.dispatchOverlay === 'function'
     ? config.dispatchOverlay
@@ -167,7 +166,7 @@ export function registerScreenInkHost(ctx, config = {}) {
     ?? config?.policySeams?.readPolicy
     ?? DEFAULT_READ_POLICY_HOOK
 
-  let enabled = !safeMode && Boolean(
+  let enabled = Boolean(
     config?.experimentalDesktopCapabilitiesEnabled
     ?? config?.desktopCapabilities?.experimentalDesktopCapabilitiesEnabled
     ?? false,
@@ -200,9 +199,6 @@ export function registerScreenInkHost(ctx, config = {}) {
   }
 
   const annotate = (rawArgs = {}) => {
-    if (safeMode) {
-      return { ok: false, error: 'Screen Ink annotations are disabled in Safe Mode' }
-    }
     if (!enabled) {
       return { ok: false, error: 'Screen Ink annotations require Experimental Desktop Capabilities to be enabled' }
     }
@@ -258,7 +254,7 @@ export function registerScreenInkHost(ctx, config = {}) {
 
   const tools = safeService(ctx, 'tools')
   const syncTools = () => {
-    const shouldExpose = !safeMode && enabled
+    const shouldExpose = enabled
     if (!shouldExpose) {
       withdrawTools()
       return
@@ -272,7 +268,7 @@ export function registerScreenInkHost(ctx, config = {}) {
   }
 
   const setEnabled = (nextEnabled) => {
-    const normalized = !safeMode && Boolean(nextEnabled)
+    const normalized = Boolean(nextEnabled)
     const changed = normalized !== enabled
     enabled = normalized
     if (!enabled) {
@@ -293,7 +289,7 @@ export function registerScreenInkHost(ctx, config = {}) {
     clear,
   }
 
-  // Register Agent visual guidance tools ONLY when experimentalDesktopCapabilitiesEnabled is active (skipped in Safe Mode)
+  // Register Agent visual guidance tools ONLY when experimentalDesktopCapabilitiesEnabled is active
   syncTools()
   disposers.push(withdrawTools)
 

@@ -17,7 +17,6 @@ interface PerceptionTopBarHarness {
     popoverOpenAllActiveZh: string;
     popoverOpenTimelineOnlyZh: string;
     popoverOpenEn: string;
-    popoverOpenSafeModeZh: string;
     headerCuaSingleApproval: string;
     headerCuaMenuOpen: string;
   };
@@ -180,32 +179,6 @@ const harnessPromise = (async () => {
               ),
             );
 
-            const capSafe = createInMemoryDesktopCapabilitiesBridge({
-              safeMode: true,
-              initialPrefs: {
-                experimentalDesktopCapabilitiesEnabled: true,
-                voiceListeningEnabled: true,
-                timelineMemoryEnabled: true,
-                cuaEnabled: true,
-              },
-            });
-            const envSafe = createInMemoryHostEnvironmentPort({
-              desktop: { capabilities: capSafe.bridge },
-            });
-            const popoverOpenSafeModeZh = withHostEnvironmentPort(envSafe, () =>
-              renderToStaticMarkup(
-                React.createElement(PerceptionControlPopover, {
-                  locale: 'zh',
-                  route: 'canvas',
-                  readOnly: false,
-                  bindingTargetLabel: '当前画布',
-                  env: envSafe,
-                  initialCapabilitiesSnapshot: capSafe.getSnapshotSync(),
-                  initialOpen: true,
-                }),
-              ),
-            );
-
             // CUA single pending approval (cua-app-access) + running app in WorkbenchApp activity pill
             cuaActivityStore.seedSnapshot({
               available: true,
@@ -266,7 +239,6 @@ const harnessPromise = (async () => {
               popoverOpenAllActiveZh,
               popoverOpenTimelineOnlyZh,
               popoverOpenEn,
-              popoverOpenSafeModeZh,
               headerCuaSingleApproval,
               headerCuaMenuOpen,
             };
@@ -333,9 +305,6 @@ test('ADR-0029 #311: top bar keeps 3-column anchors, 52px height, single compact
   assert.match(out.popoverOpenEn, /Controlled Desktop CUA/);
   assert.match(out.popoverOpenEn, /Physical input locked/);
   assert.doesNotMatch(out.popoverOpenEn, /blockSystemInput/);
-
-  // Safe mode locks switches and shows safe-mode notice
-  assert.match(out.popoverOpenSafeModeZh, /data-perception-safe-mode-notice=""/);
 
   // CUA pending approval appears in unified activity pill with attention priority and opens dropdown with revoke-all action
   assert.match(out.headerCuaSingleApproval, /data-agent-activity-pill=""/);

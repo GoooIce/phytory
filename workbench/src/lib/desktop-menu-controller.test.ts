@@ -950,7 +950,6 @@ test('pause-all-perception delegates to desktop capabilities bridge pauseAll and
               cuaEnabled: false,
               blockSystemInput: true,
             },
-            safeMode: false,
             blockSystemInput: true,
             restartRequired: false,
           };
@@ -1014,7 +1013,6 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
             cuaEnabled: false,
             blockSystemInput: true,
           },
-          safeMode: false,
           blockSystemInput: true,
           restartRequired: false,
         }),

@@ -72,7 +72,6 @@ export function createDefaultTimelineMemoryStatus(): TimelineMemoryStatusSnapsho
   return Object.freeze({
     enabled: false,
     paused: false,
-    safeMode: false,
     capturing: false,
     timelineMemoryDirConfigured: false,
     platform: 'unknown',
@@ -185,7 +184,6 @@ export function createTimelineMemoryController(
         ...(capSnap
           ? {
               enabled: capSnap.effective.timelineMemoryEnabled,
-              safeMode: capSnap.safeMode,
               whitelist: [...capSnap.prefs.timelineAppWhitelist],
               retentionDays: capSnap.prefs.timelineRetentionDays,
               maxBytes: capSnap.prefs.timelineMaxBytes,
@@ -351,7 +349,6 @@ export function createTimelineMemoryController(
             status: {
               ...snapshot.status,
               enabled: nextCap.effective.timelineMemoryEnabled,
-              safeMode: nextCap.safeMode,
               whitelist: [...nextCap.prefs.timelineAppWhitelist],
               retentionDays: nextCap.prefs.timelineRetentionDays,
               maxBytes: nextCap.prefs.timelineMaxBytes,
