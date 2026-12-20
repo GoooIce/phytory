@@ -3,7 +3,6 @@ import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { PhytoryInitConfirmDialog } from './canvas/PhytoryInitConfirmDialog.tsx';
-import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
 import { PerceptionControlPopover } from './components/PerceptionControlPopover.tsx';
 import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
@@ -662,7 +661,6 @@ export function WorkbenchApp({
         </RouteBoundary>
         )}
       </main>
-      <WorkspaceInitDialog />
       <PhytoryInitConfirmDialog />
       <FeedbackLayer />
     </div>

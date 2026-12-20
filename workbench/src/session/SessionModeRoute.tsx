@@ -15,6 +15,7 @@ import {
   type IsolatedPanelCanvasHandoffResult,
 } from '../lib/isolated-panel-coordinator.ts';
 import { sendSessionTurnToCanvas } from '../lib/session-canvas-handoff.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import {
   clampSessionChatWidth,
   computeSessionChatWidthBounds,
@@ -57,7 +58,6 @@ export function SessionModeRoute({
   const focusNode = useWorkbench((state) => state.focusNode);
   const select = useWorkbench((state) => state.select);
   const setSessionModeSession = useWorkbench((state) => state.setSessionModeSession);
-  const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const notify = useWorkbench((state) => state.notify);
   const locale = useWorkbench((state) => state.locale);
   const canSendToCanvas = useWorkbench((state) => canWriteGraph(state, 'graph-edit').ok);
@@ -285,14 +285,8 @@ export function SessionModeRoute({
   ]);
 
   const handleBindWorkspace = useCallback(() => {
-    openWorkspaceInitPrompt({
-      mode: 'onboarding',
-      command: 'workspace-onboarding',
-      reason: isEn
-        ? 'Select or create a local workspace directory to use the Exploration Stage and local datasets in Session Mode.'
-        : '选择或建立本地工作区目录，以在会话模式使用探索舞台与本地数据概览。',
-    });
-  }, [openWorkspaceInitPrompt, isEn]);
+    void addLocalWorkspaceViaNativePicker({ preserveActiveCanvasBinding: true });
+  }, []);
 
   const activeHandoffBanner = lastCanvasHandoff?.nodeId
     && canvasNodes.some((node) => node.id === lastCanvasHandoff.nodeId && !node.data.archived)

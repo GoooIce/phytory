@@ -3104,7 +3104,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       import { TriageCreateDialog } from '../canvas/TriageCreateDialog.tsx';
       import { WorkItemPromotionDialog } from '../canvas/WorkItemPromotionDialog.tsx';
       import { PhytoryWizardDrawer } from '../canvas/PhytoryWizardDrawer.tsx';
-      import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
       import { WorkspaceConventionDialog } from '../canvas/WorkspaceConventionDialog.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { useSessionStageStore } from '../lib/session-stage-store.ts';
@@ -3288,7 +3287,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
             viewport: { x: 0, y: 0, zoom: 1 },
             triageCreatePromptOpen: true,
             promotionPrompt: { sourceNodeId: 'n-prom' },
-            workspaceInitPrompt: { command: 'init', reason: '需要绑定工作区' },
             reading: { session: { id: 'sess-ssr' } },
             sessionModeWorkspaceId: 'ws-s2',
             sessionModeSessionId: 'sess-ssr',
@@ -3324,7 +3322,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
 
             if (!c.archived) {
               triageHtml[c.key] = renderToString(React.createElement(TriageCreateDialog));
-              initHtml[c.key] = renderToString(React.createElement(WorkspaceInitDialog));
+              initHtml[c.key] = '';
               convHtml[c.key] = renderToString(React.createElement(WorkspaceConventionDialog, {
                 open: true,
                 workspaceId: 'ws-s2',
@@ -3442,7 +3440,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     assert.match(out.triageHtml.writable, /data-triage-create-interactive=""/);
     assert.match(out.promoHtml.writable, /data-promote-submit=""/);
     assert.match(out.wizardHtml.writable, /data-wizard-drawer=""/);
-    assert.match(out.initHtml.writable, /data-workspace-init-confirm=""/);
     assert.doesNotMatch(out.convHtml.writable, /\breadonly\b/i);
     assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?![^>]*\bdisabled\b)/);
     assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-chat-send-canvas="0")(?![^>]*\bdisabled\b)/);
@@ -3456,7 +3453,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
 
     for (const mode of ['readOnly', 'switchingProject'] as const) {
       assert.doesNotMatch(out.triageHtml[mode], /data-triage-create-interactive|data-triage-create-manual/, `${mode}: TriageCreateDialog leaked`);
-      assert.doesNotMatch(out.initHtml[mode], /data-workspace-init-confirm|data-workspace-init-cancel/, `${mode}: WorkspaceInitDialog leaked`);
       assert.match(out.convHtml[mode], /<textarea\b(?=[^>]*data-workspace-convention-textarea="")(?=[^>]*\breadonly\b)/i, `${mode}: WorkspaceConventionDialog textarea must be readonly`);
       assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-report-card-send-canvas must be disabled`);
       assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-chat-send-canvas="0")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-chat-send-canvas must be disabled`);
@@ -4062,7 +4058,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
                 relocateSourceNodeId: null,
                 promotionPrompt: null,
                 triageCreatePromptOpen: false,
-                workspaceInitPrompt: null,
                 history: {
                   undoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
                   redoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
@@ -4115,7 +4110,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             wb.openSourceRelocateDialog('n-f');
             wb.openPromotionPrompt('n-t');
             wb.openTriageCreatePrompt();
-            wb.openWorkspaceInitPrompt({ command: 'init', reason: 'test', sourceNodeId: 'n-t' });
             const createdId = wb.createRequestNode('Blocked');
             const batchIds = wb.createRequestBatch([{ question: 'B1' }]);
             const syncRes = wb.syncSessionTurns('sess-1', [{ index: 0, turn: 1, question: 'Q2', response: 'A2', itemIds: [], tools: [] }]);
@@ -4131,7 +4125,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
               && after.relocateSourceNodeId === null
               && after.promotionPrompt === null
               && after.triageCreatePromptOpen === false
-              && after.workspaceInitPrompt === null
               && !after.hiddenWorkItemIds.includes('WI-1')
               && after.hiddenWorkItemIds.includes('WI-H')
               && createdId === ''
@@ -4204,7 +4197,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             selectedId: null,
             selectedIds: [],
             promotionPrompt: null,
-            workspaceInitPrompt: null,
           });
           usePhytoryCollabUi.getState().closeWizardDrawer();
 
@@ -4217,7 +4209,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
           wb.setNodeKind('n-arch', 'note');
           wb.rememberSourceReaderState('n-file-arch', { pages: { '__root__': 5 } }, true);
           wb.openPromotionPrompt('n-arch');
-          wb.openWorkspaceInitPrompt({ command: 'init', reason: 'test', sourceNodeId: 'n-arch' });
           wb.pinArtifactToCanvas({ id: 'art-1', category: 'deliveries', packId: null, title: 'B', relativePath: '.phytory/artifacts/deliveries/b.md', workItemIds: [], mtimeMs: 1 }, 'n-arch');
           wb.pinArtifactToCanvas({ id: 'art-2', category: 'deliveries', packId: null, title: 'T', relativePath: '.phytory/artifacts/deliveries/arch-target.md', workItemIds: [], mtimeMs: 1 });
           openPhytoryWizardDrawer({ workItemId: 'WI-1', workItemTitle: '归档' });
@@ -4243,7 +4234,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             setKindBlocked: nArch.data.kind === 'thought',
             readerPersistBlocked: nFileArch.data.reader === undefined,
             promoPromptBlocked: afterArch.promotionPrompt === null,
-            initPromptBlocked: afterArch.workspaceInitPrompt === null,
             pinBlocked: afterArch.nodes.length === 7 && afterArch.selectedId === null,
             wizardBlocked: usePhytoryCollabUi.getState().wizardTarget === null,
             truthBlocked: archTruth.ok === false && archTruth.error === '已归档工作项只读',

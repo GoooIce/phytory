@@ -56,6 +56,7 @@ import {
   type ZoomTier,
 } from '../lib/zoom.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import {
   formatWorkspaceDisplayTitle,
   readHostWorkspacesState,
@@ -1571,10 +1572,12 @@ function CanvasSurface() {
               data-ungrouped-add-workspace=""
               disabled={assigningWorkspaceId !== null}
               onClick={() => {
-                useWorkbench.getState().openWorkspaceInitPrompt({
-                  mode: 'onboarding',
-                  command: 'workspace-onboarding',
-                  reason: copy.ungrouped.addWorkspaceReason,
+                void addLocalWorkspaceViaNativePicker({
+                  skipNotify: true,
+                  onAdded: async (ws) => {
+                    const wsTitle = formatWorkspaceDisplayTitle(ws, locale) || ws.title || ws.workspaceId;
+                    await handleAssignUngroupedWorkspace(ws.workspaceId, wsTitle);
+                  },
                 });
               }}
             >

@@ -68,23 +68,7 @@ export type ContentConflictRetryHandler = (
 export interface CoordinatorStoreSlice extends GraphTransactionStateSlice {
   route: WorkbenchRoute;
   bindingEpoch: number;
-  workspaceInitPrompt: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  } | null;
   notify: (kind: 'info' | 'success' | 'error', text: string) => void;
-  openWorkspaceInitPrompt: (req: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  }) => void;
   setPhytoryWorkspaceId: (workspaceId: string | null) => void;
   transactGraph: <TResult = void>(
     intent: 'graph-edit' | 'projection-refresh',

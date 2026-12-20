@@ -4,22 +4,18 @@ import {
   formatWorkspaceDisplayTitle,
   readHostWorkspacesState,
   type HostWorkspaceSummary,
+  type NativeWorkspaceAddHost,
 } from '../lib/canvas-workspace-selection.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
-import type { WorkbenchLocale } from '../lib/settings.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceListPopover } from '../components/WorkspaceListPopover.tsx';
 
-export function openSessionWorkspaceCreatePrompt(locale: WorkbenchLocale): void {
-  const isEn = locale === 'en';
-  useWorkbench.getState().openWorkspaceInitPrompt({
-    mode: 'onboarding',
-    command: 'workspace-onboarding',
+export function openSessionWorkspaceCreatePrompt(host?: NativeWorkspaceAddHost) {
+  return addLocalWorkspaceViaNativePicker({
     preserveActiveCanvasBinding: true,
-    reason: isEn
-      ? 'Create a local workspace directory or select an existing one to use the Exploration Stage and local datasets in Session Mode.'
-      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式使用探索舞台与本地数据概览。',
+    host,
   });
 }
 
@@ -163,7 +159,7 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
               if (next) setSessionModeWorkspace(next);
             }}
             onCreate={() => {
-              openSessionWorkspaceCreatePrompt(locale);
+              void openSessionWorkspaceCreatePrompt();
             }}
             onClose={handleClose}
           />

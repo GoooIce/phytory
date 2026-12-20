@@ -628,7 +628,7 @@ test('workspace group tree replaces top Workspace Scope switcher: light layering
   assert.ok(withFlow.calls.some(c => c.kind === 'createWorkspace' && c.input?.path === '/Users/dev/adopted-repo'))
   assert.equal(flowOwnerProps?.open, false)
 
-  // 11. Header "Add workspace" falls back to openWorkspaceInitDialog when host lacks directoryFlow and pickDirectory
+  // 11. Header "Add workspace" never falls back to openWorkspaceInitDialog when host lacks directoryFlow and pickDirectory; shows alert note (#326)
   const fallbackAdd = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
@@ -638,7 +638,34 @@ test('workspace group tree replaces top Workspace Scope switcher: light layering
   })
   findOne(fallbackAdd.tree(), n => 'data-td-workspace-add' in n.props).props.onClick()
   await fallbackAdd.flush()
-  assert.equal(fallbackAdd.calls.filter(c => c.kind === 'openWorkspaceInitDialog').length, 1)
+  assert.equal(fallbackAdd.calls.filter(c => c.kind === 'openWorkspaceInitDialog').length, 0)
+  assert.ok(findOne(fallbackAdd.tree(), n => 'data-td-workspace-note' in n.props && n.props.role === 'alert'))
+
+  // 12b. Workbench caller invoking hostApi.researchMaterials.addWorkspace() routes through directoryFlow slot and settles on pick/cancel (#326)
+  let flowProps2 = null
+  const withFlowBridge = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: 'default-workspace', path: '/tmp/default-workspace', sessionIds: [] }],
+    directoryFlow: (owner) => {
+      flowProps2 = owner
+      return null
+    },
+  })
+  const pickPromise = withFlowBridge.win.__dshThoughtDagHost.researchMaterials.addWorkspace()
+  await withFlowBridge.flush()
+  assert.equal(flowProps2?.open, true)
+  flowProps2.onPicked('/Users/dev/via-bridge')
+  const pickedWs = await pickPromise
+  assert.equal(pickedWs?.path, '/Users/dev/via-bridge')
+  assert.equal(withFlowBridge.calls.some(c => c.kind === 'createWorkspace' && c.input?.path === '/Users/dev/via-bridge'), true)
+
+  const cancelPromise = withFlowBridge.win.__dshThoughtDagHost.researchMaterials.addWorkspace()
+  await withFlowBridge.flush()
+  assert.equal(flowProps2?.open, true)
+  flowProps2.onCancel()
+  assert.equal(await cancelPromise, null)
 
   // 12. Collapsed 56px rail keeps the 6 settled slots and mode-aware quick new
   const rail = await mountSidebarDirect(t, {
@@ -1227,7 +1254,6 @@ test('per-subgroup 5-item watermarks, Show more / Show less, auto-raise for acti
     activePanel: WORKBENCH_PANEL_ID,
     collapsed: false,
     disablePickDirectory: true,
-    disableWorkspaceInitDialog: true,
     workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
   })
   findOne(errWs.tree(), n => 'data-td-workspace-add' in n.props).props.onClick()

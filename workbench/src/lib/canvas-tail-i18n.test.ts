@@ -828,7 +828,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
   const { SmartZoneBadge } = await import('../canvas/SmartZoneBadge.tsx');
   const { WorkspacePathRelocatePicker, WorkspacePathRelocateDialog } = await import('../canvas/WorkspacePathRelocateDialog.tsx');
   const { WorkspaceConventionDialog } = await import('../canvas/WorkspaceConventionDialog.tsx');
-  const { WorkspaceInitDialog } = await import('../canvas/WorkspaceInitDialog.tsx');
   const { usePhytoryCollabUi } = await import('./phytory-collab-ui-store.ts');
   const { smartZoneHeaderLabel } = await import('./smart-zone.ts');
   const { summarizeDecidedRound } = await import('./session-qa-rounds.ts');
@@ -1046,11 +1045,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
       nodes: graph.nodes,
       edges: graph.edges,
       relocateSourceNodeId: 'n-file',
-      workspaceInitPrompt: {
-        mode: 'onboarding',
-        command: '/triage',
-        reason: 'Bind a local workspace directory to persist work items.',
-      },
     } as never);
 
     const wizardEn = renderToStaticMarkup(createElement(PhytoryWizardDrawer));
@@ -1068,7 +1062,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
     const relocateUnboundEn = renderToStaticMarkup(createElement(WorkspacePathRelocatePicker, { node: graph.nodes[2], workspaceId: null, projectId: 'p-s4', onCancel: () => {} }));
     const relocateDlgEn = renderToStaticMarkup(createElement(WorkspacePathRelocateDialog, { workspaceId: 'ws-s4' }));
     const conventionDlgEn = renderToStaticMarkup(createElement(WorkspaceConventionDialog, { open: true, workspaceId: 'ws-s4', workspaceTitle: 'Drought Lab', projectId: 'p-s4', portalTarget: null, onClose: () => {} }));
-    const initSetupEn = renderToStaticMarkup(createElement(WorkspaceInitDialog));
 
     for (const [label, html] of [
       ['PhytoryWizardDrawer', wizardEn],
@@ -1086,7 +1079,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
       ['WorkspacePathRelocatePicker unbound', relocateUnboundEn],
       ['WorkspacePathRelocateDialog', relocateDlgEn],
       ['WorkspaceConventionDialog', conventionDlgEn],
-      ['WorkspaceInitDialog', initSetupEn],
     ] as const) {
       assert.doesNotMatch(html, CJK_RE, `${label} in EN must not leak Chinese characters:\n${html}`);
     }
@@ -1099,7 +1091,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
     assert.match(retroWorkEn, /Fresh read-only retro/);
     assert.match(handoffEn, /Handoff Packet/);
     assert.match(smartOverEn, /Over zone|Over/i);
-    assert.match(initSetupEn, /workspace/i);
 
     // ZH parity
     syncWorkbenchSsrState({
@@ -1110,11 +1101,6 @@ test('Tail #223 Seam 4: wizard, retro, handoff, wait-what, router, domain receip
       nodes: graph.nodes,
       edges: graph.edges,
       relocateSourceNodeId: 'n-file',
-      workspaceInitPrompt: {
-        mode: 'onboarding',
-        command: '/triage',
-        reason: '绑定本地工作区目录。',
-      },
     } as never);
     assert.match(renderToStaticMarkup(createElement(PhytoryWizardDrawer)), /人工向导（\/wizard）/);
     assert.match(renderToStaticMarkup(createElement(HandoffPanel, { nodeId: 'n-qa', packet: handoffPacket as never, workspaceId: 'ws-s4', onClose: () => {} })), /便携交接包（\/handoff）/);

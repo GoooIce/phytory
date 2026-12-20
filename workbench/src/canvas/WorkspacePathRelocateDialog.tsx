@@ -15,6 +15,7 @@ import {
 } from '../lib/materials/workspace-reference.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import { getWorkspaceDialogCopy } from '../lib/canvas-specialty-i18n.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export interface WorkspacePathRelocatePickerProps {
@@ -44,7 +45,6 @@ export function WorkspacePathRelocatePicker({
   const locale = useWorkbench((state) => state.locale);
   const copy = getWorkspaceDialogCopy(locale).relocate;
   const notify = useWorkbench((state) => state.notify);
-  const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const storeNodeArchived = useWorkbench((state) => Boolean(state.nodes.find((item) => item.id === node.id)?.data.archived));
   const effectiveReadOnly = Boolean(readOnly || storeBlocked || node.data.archived || storeNodeArchived);
@@ -207,11 +207,7 @@ export function WorkspacePathRelocatePicker({
             onClick={() => {
               if (effectiveReadOnly) return;
               onCancel?.();
-              openWorkspaceInitPrompt({
-                mode: 'bind',
-                command: 'relocate-source',
-                reason: copy.bindReason,
-              });
+              void addLocalWorkspaceViaNativePicker();
             }}
           >
             {copy.bindWorkspaceBtn}

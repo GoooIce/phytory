@@ -456,14 +456,6 @@ export async function mountSidebarDirect(t, options = {}) {
       notifyMode()
       return { ok: true, changed: true, projectId, workspaceId: targetWorkspaceId }
     },
-    ...(options.disableWorkspaceInitDialog
-      ? {}
-      : {
-        openWorkspaceInitDialog(dialogOpts) {
-          calls.push({ kind: 'openWorkspaceInitDialog', options: dialogOpts ?? null })
-          return options.openWorkspaceInitDialogResult ?? true
-        },
-      }),
     async deleteProject(id) {
       calls.push({ kind: 'deleteProject', id })
       projectRows = projectRows.filter(p => p.id !== id)
@@ -791,22 +783,7 @@ export async function mountSidebarDirect(t, options = {}) {
     cssText: clientCssText,
     hasDshDesktop: false,
     importWorkbench,
-    fetchImpl: async (url, fetchOptions) => {
-      if (url === '/thoughtdag/api/workbench/state/workspace-onboarding') {
-        if (fetchOptions?.method === 'PUT') {
-          const body = JSON.parse(fetchOptions.body)
-          calls.push({ kind: 'putOnboarding', url, body })
-          if (options.failOnboardingPutStatus) {
-            return { ok: false, status: options.failOnboardingPutStatus, async json() { return { error: 'forbidden' } } }
-          }
-          defaultWorkspaceId = body.defaultWorkspaceId ?? null
-          return { ok: true, status: 200, async json() { return body } }
-        }
-        calls.push({ kind: 'getOnboarding', url })
-        return { ok: true, status: 200, async json() { return { defaultWorkspaceId } } }
-      }
-      return { ok: true, status: 200, async json() { return { extensions: [] } } }
-    },
+    fetchImpl: async () => ({ ok: true, status: 200, async json() { return { extensions: [] } } }),
   })
 
   plugin.apply(ctx)
@@ -909,6 +886,7 @@ export async function mountSidebarDirect(t, options = {}) {
       return mounted.rerender()
     },
     storage,
+    win,
     async advanceTimers(ms) {
       await mounted.flush()
       virtualNow += ms

@@ -1,6 +1,7 @@
 import { Icon } from '../../canvas/icons.tsx';
 import { isImeComposing } from '../../lib/a11y.ts';
 import type { HostEnvironmentPort } from '../../lib/host-environment-port.ts';
+import { addLocalWorkspaceViaNativePicker } from '../../lib/sidebar-bridge.ts';
 import type { WorkbenchLocale } from '../../lib/settings.ts';
 import { useWorkspaceConventionsController } from '../../lib/settings-slices/workspace-conventions-slice.ts';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
@@ -50,14 +51,13 @@ export function WorkspaceConventionsSettingsCard({
               data-settings-convention-create=""
               disabled={canvasBlocked}
               onClick={() => {
-                const live = useWorkbench.getState();
-                if (!canWriteGraph(live, 'graph-edit').ok) return;
-                live.openWorkspaceInitPrompt({
-                  mode: 'onboarding',
-                  command: 'workspace-onboarding',
-                  reason: isEn
-                    ? 'Create a new local workspace folder or select an existing one, and optionally set it as default.'
-                    : '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
+                void addLocalWorkspaceViaNativePicker({
+                  preserveActiveCanvasBinding: true,
+                }).then((res) => {
+                  if (res.status === 'added') {
+                    controller.refreshWorkspaces();
+                    controller.selectWorkspace(res.workspaceId);
+                  }
                 });
               }}
             >

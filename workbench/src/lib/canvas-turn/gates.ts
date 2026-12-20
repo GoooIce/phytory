@@ -14,7 +14,11 @@ import {
   type CanvasQuestionDraft,
 } from '../canvas-drafts.ts';
 import { slashSkillInvocationError } from '../canvas-slash-skills.ts';
-import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
+import {
+  addWorkspaceViaNativePicker,
+  inheritedCanvasWorkspace,
+  rememberCanvasWorkspace,
+} from '../canvas-workspace-selection.ts';
 import { inspectorSelection } from '../evidence/inspector.ts';
 import { datasetVersion } from '../host-bridge.ts';
 import {
@@ -93,7 +97,7 @@ export async function executeDraftSubmitWithGates(
   const node = wbState.nodes.find(item => item.id === nodeId)!;
   const draft = node.data.questionDraft;
 
-  const effectiveWsId = input.effectiveWorkspaceId
+  let effectiveWsId = input.effectiveWorkspaceId
     ?? draft?.workspaceId
     ?? (draft ? inheritedCanvasWorkspace(projectId, draft.sourceNodeIds, wbState.nodes) : undefined)
     ?? (wbState.phytoryWorkspaceId || undefined);
@@ -110,13 +114,17 @@ export async function executeDraftSubmitWithGates(
   if (referenceGate.hasBlocking) {
     const localPreviewIssue = referenceGate.blocking.find(issue => issue.reason === 'local-preview');
     if (localPreviewIssue && !effectiveWsId) {
-      wbState.openWorkspaceInitPrompt({
-        mode: 'bind',
-        command: 'reference-source-bind',
-        reason: localPreviewIssue.message,
-        pendingText: text,
-        sourceNodeId: nodeId,
+      const added = await addWorkspaceViaNativePicker({
+        host: deps.materials,
+        locale: wbState.locale,
       });
+      if (added.status === 'added') {
+        rememberCanvasWorkspace(projectId, added.workspaceId);
+        deps.store.store.getState().setPhytoryWorkspaceId(added.workspaceId);
+        deps.store.store.getState().setSessionModeWorkspace(added.workspaceId);
+      } else if (added.status === 'error' || added.status === 'unavailable') {
+        deps.store.store.getState().notify('error', added.error);
+      }
     }
     return {
       status: 'blocked-reference',
@@ -157,17 +165,25 @@ export async function executeDraftSubmitWithGates(
   // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
   if (directCmd?.command === 'handoff') {
     if (!effectiveWsId) {
-      const handoffInitGate = detectWorkspaceInitGateTrigger(text, undefined, false);
-      wbState.openWorkspaceInitPrompt({
-        command: handoffInitGate.command ?? 'handoff',
-        reason: handoffInitGate.reason ?? '/handoff 需要先选择所属工作区目录。',
-        pendingText: text,
-        sourceNodeId: nodeId,
+      const added = await addWorkspaceViaNativePicker({
+        host: deps.materials,
+        locale: wbState.locale,
       });
-      return { status: 'blocked-workspace' };
+      if (added.status !== 'added') {
+        if (added.status === 'error' || added.status === 'unavailable') {
+          deps.store.store.getState().notify('error', added.error);
+        }
+        return { status: 'blocked-workspace' };
+      }
+      rememberCanvasWorkspace(projectId, added.workspaceId);
+      const afterBind = deps.store.store.getState();
+      afterBind.setPhytoryWorkspaceId(added.workspaceId);
+      afterBind.setSessionModeWorkspace(added.workspaceId);
+      effectiveWsId = added.workspaceId;
     }
-    const isWsInitialized = wbState.phytorySnapshot?.initialized === true
-      && wbState.phytorySnapshot.workspaceId === effectiveWsId;
+    const postBindState = deps.store.store.getState();
+    const isWsInitialized = postBindState.phytorySnapshot?.initialized === true
+      && postBindState.phytorySnapshot.workspaceId === effectiveWsId;
     if (!isWsInitialized) {
       const initGate = await ensureWorkspacePhytoryInitialized({
         workspaceId: effectiveWsId,

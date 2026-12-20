@@ -28,11 +28,14 @@ import { readSessionAssociationViews, referenceCanvasSession,
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import {
+  addWorkspaceViaNativePicker,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
   resolveCanvasWorkspaceBinding,
   resolveCreationWorkspaceId,
   resolveOrInitializeCreationWorkspaceId,
+  type AddWorkspaceViaNativePickerResult,
+  type NativeWorkspaceAddHost,
 } from './canvas-workspace-selection.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
@@ -63,10 +66,12 @@ export interface SidebarProjectsSnapshot {
   projects: SidebarProject[];
 }
 
-export interface OpenWorkspaceInitDialogOptions {
-  mode?: 'onboarding' | 'bind';
-  reason?: string;
+export interface AddLocalWorkspaceOptions {
   preserveActiveCanvasBinding?: boolean;
+  sourceNodeId?: string;
+  skipNotify?: boolean;
+  host?: NativeWorkspaceAddHost;
+  onAdded?: (workspace: { workspaceId: string; path?: string; title?: string; existed?: boolean }) => void | Promise<void>;
 }
 
 export interface WorkbenchModeSnapshot {
@@ -201,23 +206,60 @@ function readStageFullscreenActive(state: ReturnType<typeof useWorkbench.getStat
   });
 }
 
-/** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
-export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
+/**
+ * Single workbench entry point to add a local workspace via `dsh`'s native directory picker
+ * with zero upfront `.phytory/` disk writes (ADR-0038 / ADR-0043 #326).
+ */
+export async function addLocalWorkspaceViaNativePicker(
+  options?: AddLocalWorkspaceOptions,
+): Promise<AddWorkspaceViaNativePickerResult | { status: 'blocked' }> {
   const state = useWorkbench.getState();
-  if (!canWriteGraph(state, 'graph-edit', { allowUngrouped: true }).ok) return false;
-  const mode = options?.mode ?? 'onboarding';
-  const defaultReason = state.locale === 'en'
-    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and the exploration stage.'
-    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与探索舞台。';
-  state.openWorkspaceInitPrompt({
-    mode,
-    command: 'workspace-onboarding',
-    reason: typeof options?.reason === 'string' && options.reason.trim() !== ''
-      ? options.reason.trim()
-      : defaultReason,
-    preserveActiveCanvasBinding: options?.preserveActiveCanvasBinding ?? true,
+  if (!canWriteGraph(state, 'graph-edit', {
+    allowUngrouped: true,
+    ...(options?.sourceNodeId ? { targetNodeIds: [options.sourceNodeId] } : {}),
+  }).ok) {
+    return { status: 'blocked' };
+  }
+  const result = await addWorkspaceViaNativePicker({
+    host: options?.host,
+    locale: state.locale,
   });
-  return useWorkbench.getState().workspaceInitPrompt !== null;
+  if (result.status === 'cancelled') {
+    return result;
+  }
+  if (result.status !== 'added') {
+    useWorkbench.getState().notify('error', result.error);
+    return result;
+  }
+  const live = useWorkbench.getState();
+  const displayTitle = result.title || result.path?.replaceAll('\\', '/').replace(/\/+$/, '').split('/').pop() || result.workspaceId;
+  if (options?.onAdded) {
+    await options.onAdded({
+      workspaceId: result.workspaceId,
+      path: result.path,
+      title: result.title,
+      existed: result.existed,
+    });
+  } else if (options?.preserveActiveCanvasBinding) {
+    live.setSessionModeWorkspace(result.workspaceId);
+  } else {
+    if (live.projectId) {
+      defaultWorkspaceBindingCoordinator.bindProjectWorkspace(live.projectId, result.workspaceId);
+    }
+    live.setSessionModeWorkspace(result.workspaceId);
+    if (useWorkbench.getState().phytoryWorkspaceId !== result.workspaceId) {
+      live.setPhytoryWorkspaceId(result.workspaceId);
+    }
+  }
+  if (!options?.skipNotify) {
+    useWorkbench.getState().notify(
+      'success',
+      live.locale === 'en'
+        ? `Added workspace "${displayTitle}".`
+        : `已添加工作区「${displayTitle}」。`,
+    );
+  }
+  return result;
 }
 
 /** Navigate inside native-workbench to a specific Settings section (e.g. `'models'`). */
@@ -561,7 +603,6 @@ export const sidebarBridge = {
   openCanvas: openSidebarCanvas,
   openSessionMode: openSidebarSessionMode,
   createSessionInMode,
-  openWorkspaceInitDialog,
   openSettingsSection,
   focusSidebarSearch,
   subscribeSidebarSearchFocus,
