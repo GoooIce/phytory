@@ -15,6 +15,9 @@ export declare const DESKTOP_PROFILE_BUNDLES: readonly string[];
 export declare const VOICE_INPUT_PROFILE_BUNDLE: '@deepseek-ai/dsh-experimental-voice-input-bundle';
 export declare const CUA_LOCKED_PROVIDER_IDS: readonly ('cua-macos' | 'cua-windows')[];
 export declare const CUA_DEFAULT_AGENT_PRESET: 'ptc';
+export declare const PHYTORY_CUA_MACOS_APP_NAME: 'Phytory Computer Use.app';
+export declare const PHYTORY_CUA_MACOS_DISPLAY_NAME: 'Phytory Computer Use';
+export declare const PHYTORY_CUA_MACOS_BUNDLE_ID: 'org.phytory.computer-use';
 export declare const VOICE_DEFAULT_AUTO_ORDER: readonly string[];
 export declare const ALWAYS_DISABLED_PLUGIN_IDS: readonly string[];
 export declare const HMR_PLUGIN_IDS: readonly string[];
@@ -76,8 +79,14 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly voiceAsrProvider?: 'auto' | 'sensevoice-local' | 'deepseek-asr' | null;
   readonly voiceModelDirectory?: string | null;
   readonly voiceVadModelPath?: string | null;
+  readonly cuaMacosHelperPath?: string | null;
   readonly extraPatches?: readonly Record<string, unknown>[];
 }
+
+export declare function resolvePhytoryMacosCuaHelperPath(
+  dshNodeModulesDir: string | null | undefined,
+  options?: { platform?: string; arch?: string },
+): string | null;
 
 export type DshOverlayEntry = Record<string, unknown>;
 

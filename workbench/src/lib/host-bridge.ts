@@ -363,6 +363,7 @@ export type HostCuaSystemPermissionState =
       readonly platform: 'darwin';
       readonly accessibility: boolean;
       readonly screenRecording: boolean;
+      readonly launchApplication?: { readonly name?: string; readonly path?: string; readonly icon?: string };
       readonly helper?: { readonly pid?: number; readonly path?: string; readonly name?: string };
       readonly parent?: { readonly pid?: number; readonly path?: string; readonly name?: string };
     }

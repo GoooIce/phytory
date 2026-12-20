@@ -10,9 +10,11 @@ import {
   DESKTOP_PROFILE_BUNDLES,
   DSH_RUNTIME_MODES,
   HMR_PLUGIN_IDS,
+  PHYTORY_CUA_MACOS_APP_NAME,
   PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS,
   buildDshRuntimeOverlay,
   parseDefaultModelSpec,
+  resolvePhytoryMacosCuaHelperPath,
   writeDesktopRuntimeConfig,
 } from '../src/dsh-runtime-overlay.mjs';
 
@@ -394,4 +396,40 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off, hard-locks blockSystemInp
     retentionDays: 7,
     maxBytes: 2 * 1024 * 1024 * 1024,
   });
+});
+
+test('resolvePhytoryMacosCuaHelperPath and buildDshRuntimeOverlay wire rebranded Phytory Computer Use.app helperPath on macOS', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-overlay-cua-helper-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const bundleKey = 'b'.repeat(64);
+  const archDir = process.arch === 'x64' ? 'darwin-x64' : 'darwin-arm64';
+  const binDir = join(root, '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', archDir);
+  const helperBin = join(binDir, bundleKey, PHYTORY_CUA_MACOS_APP_NAME, 'Contents', 'MacOS', 'dsh-cua-native');
+  await mkdir(dirname(helperBin), { recursive: true });
+  await writeFile(join(binDir, 'current.json'), JSON.stringify({ bundle: bundleKey }), 'utf8');
+  await writeFile(helperBin, 'bin', 'utf8');
+
+  assert.equal(resolvePhytoryMacosCuaHelperPath(root, { platform: 'darwin' }), helperBin);
+  assert.equal(resolvePhytoryMacosCuaHelperPath(root, { platform: 'win32' }), null);
+
+  if (process.platform === 'darwin') {
+    const overlay = buildDshRuntimeOverlay({
+      mode: DSH_RUNTIME_MODES.DESKTOP,
+      repoRoot: REPO_ROOT,
+      dataDir: join(root, 'data'),
+      dshNodeModulesDir: root,
+      cuaEnabled: true,
+    });
+    const cuaMacos = overlay.filter((entry) => entry.id === 'cua-macos').at(-1);
+    assert.deepEqual(cuaMacos, {
+      id: 'cua-macos',
+      config: {
+        agentPreset: 'ptc',
+        blockSystemInput: true,
+        offerSkill: true,
+        helperPath: helperBin,
+      },
+    });
+  }
 });

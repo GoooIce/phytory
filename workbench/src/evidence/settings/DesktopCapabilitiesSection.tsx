@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { validateScreenInkShortcut } from '../../../../packages/workbench-protocols/src/screen-ink-contract.mjs';
 import {
   cuaActivityStore,
@@ -62,6 +62,8 @@ export function DesktopCapabilitiesSection({
   const [pausingAll, setPausingAll] = useState(false);
   const [shortcutDraft, setShortcutDraft] = useState<string>(initialSnapshot?.prefs.screenInkShortcut ?? '');
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const permPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const permPollTargetRef = useRef<'accessibility' | 'screen' | null>(null);
 
   const isEn = locale === 'en';
   const { capabilities, hasCapabilitiesBridge, saving, error } = snapshot;
@@ -111,6 +113,11 @@ export function DesktopCapabilitiesSection({
       cancelled = true;
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('focus', refreshOnFocus);
+      }
+      if (permPollTimerRef.current !== null) {
+        clearInterval(permPollTimerRef.current);
+        permPollTimerRef.current = null;
+        permPollTargetRef.current = null;
       }
     };
   }, [env, cuaStore, effective.cuaEnabled]);
@@ -177,6 +184,44 @@ export function DesktopCapabilitiesSection({
     : (mediaPermStatus?.screen === 'granted' ? true : mediaPermStatus?.screen === 'denied' ? false : null);
   const accBadge = formatPermissionBadge(darwinAccessibility, isEn);
   const screenBadge = formatPermissionBadge(darwinScreenRecording, isEn);
+  const permissionTargetAppName = sysStatus?.platform === 'darwin'
+    ? (sysStatus.launchApplication?.name || 'Phytory Computer Use.app')
+    : (cuaSnap.available ? 'Phytory Computer Use.app' : 'Phytory.app');
+
+  useEffect(() => {
+    const watched = permPollTargetRef.current;
+    if (!watched || permPollTimerRef.current === null) return;
+    const isNowGranted = watched === 'accessibility'
+      ? darwinAccessibility === true
+      : darwinScreenRecording === true;
+    if (isNowGranted) {
+      clearInterval(permPollTimerRef.current);
+      permPollTimerRef.current = null;
+      permPollTargetRef.current = null;
+    }
+  }, [darwinAccessibility, darwinScreenRecording]);
+
+  const startLivePermissionWatch = (target: 'accessibility' | 'screen') => {
+    if (typeof window === 'undefined') return;
+    if (permPollTimerRef.current !== null) {
+      clearInterval(permPollTimerRef.current);
+      permPollTimerRef.current = null;
+    }
+    permPollTargetRef.current = target;
+    let ticks = 0;
+    permPollTimerRef.current = setInterval(() => {
+      ticks += 1;
+      if (ticks > 60) {
+        if (permPollTimerRef.current !== null) {
+          clearInterval(permPollTimerRef.current);
+          permPollTimerRef.current = null;
+          permPollTargetRef.current = null;
+        }
+        return;
+      }
+      void handleRefreshCuaPermissions();
+    }, 1500);
+  };
 
   const handleOpenSystemSettings = async (target: 'accessibility' | 'screen') => {
     const alreadyGranted = target === 'accessibility'
@@ -191,6 +236,9 @@ export function DesktopCapabilitiesSection({
       env,
       cuaStore,
     });
+    if (!alreadyGranted) {
+      startLivePermissionWatch(target);
+    }
   };
 
   const handlePauseAll = async () => {
@@ -502,8 +550,8 @@ export function DesktopCapabilitiesSection({
         {!isWindowsCua ? (
           <p className="wb-settings-note" data-cua-drag-guide-hint="">
             {isEn
-              ? 'On macOS, opening an unauthorized pane also shows a floating Phytory.app icon card beside System Settings so you can drag it directly into the list.'
-              : '在 macOS 上打开未授权项时，系统设置面板旁会同步浮现可拖拽的 Phytory.app 图标卡片，直接拖入列表即可授权。'}
+              ? `On macOS, opening an unauthorized pane also shows a floating ${permissionTargetAppName} icon card beside System Settings so you can drag it directly into the list.`
+              : `在 macOS 上打开未授权项时，系统设置面板旁会同步浮现可拖拽的 ${permissionTargetAppName} 图标卡片，直接拖入列表即可授权。`}
           </p>
         ) : null}
 

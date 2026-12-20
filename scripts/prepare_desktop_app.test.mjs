@@ -8,6 +8,7 @@ import { setTreeReadOnly, setTreeWritable } from './build_python_runtime.mjs';
 import {
   ensureManagedRuntimes,
   pruneNonTargetNativeDirs,
+  rebrandMacosCuaHelperBundle,
   shouldCopyDesktopAsset,
 } from './prepare_desktop_app.mjs';
 
@@ -305,4 +306,62 @@ test('pruneNonTargetNativeDirs removes foreign platform/arch native dirs and opt
   for (const rel of keptFiles) {
     assert.equal(existsSync(join(root, rel)), true, `expected kept file to remain: ${rel}`);
   }
+});
+
+test('rebrandMacosCuaHelperBundle renames DSH Computer Use.app to Phytory Computer Use.app, updates Info.plist, and strips stale signatures', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-rebrand-cua-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bundleKey = 'a'.repeat(64);
+  const binDir = join(root, 'node_modules', '@deepseek-ai', 'dsh-cua-macos', 'native', 'bin', 'darwin-arm64');
+  const upstreamApp = join(binDir, bundleKey, 'DSH Computer Use.app');
+  mkdirSync(join(upstreamApp, 'Contents', 'MacOS'), { recursive: true });
+  mkdirSync(join(upstreamApp, 'Contents', 'Resources'), { recursive: true });
+  mkdirSync(join(upstreamApp, 'Contents', '_CodeSignature'), { recursive: true });
+
+  writeFileSync(join(binDir, 'current.json'), JSON.stringify({ bundle: bundleKey }), 'utf8');
+  writeFileSync(join(upstreamApp, 'Contents', 'MacOS', 'dsh-cua-native'), 'bin', 'utf8');
+  writeFileSync(join(upstreamApp, 'Contents', 'CodeResources'), 'stale-ticket', 'utf8');
+  writeFileSync(join(upstreamApp, 'Contents', '_CodeSignature', 'CodeResources'), 'stale-sig', 'utf8');
+  writeFileSync(join(upstreamApp, 'Contents', 'Resources', 'DSHComputerUse.icns'), 'icns', 'utf8');
+  writeFileSync(
+    join(upstreamApp, 'Contents', 'Info.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.deepseek.harness.computer-use</string>
+  <key>CFBundleExecutable</key><string>dsh-cua-native</string>
+  <key>CFBundleName</key><string>DSH Computer Use</string>
+  <key>CFBundleDisplayName</key><string>DSH Computer Use</string>
+  <key>CFBundleIconFile</key><string>DSHComputerUse.icns</string>
+</dict></plist>`,
+    'utf8',
+  );
+
+  const res = rebrandMacosCuaHelperBundle(root, {
+    target: 'darwin-arm64',
+    iconPngPath: join(root, 'nonexistent.png'),
+  });
+  assert.equal(res.rebranded, true);
+  assert.equal(res.bundleId, 'org.phytory.computer-use');
+  assert.equal(res.displayName, 'Phytory Computer Use');
+
+  const phytoryApp = join(binDir, bundleKey, 'Phytory Computer Use.app');
+  assert.equal(existsSync(upstreamApp), false);
+  assert.equal(existsSync(phytoryApp), true);
+  assert.equal(existsSync(join(phytoryApp, 'Contents', 'MacOS', 'dsh-cua-native')), true);
+  assert.equal(existsSync(join(phytoryApp, 'Contents', '_CodeSignature')), false);
+  assert.equal(existsSync(join(phytoryApp, 'Contents', 'CodeResources')), false);
+
+  const plist = readFileSync(join(phytoryApp, 'Contents', 'Info.plist'), 'utf8');
+  assert.match(plist, /<key>CFBundleIdentifier<\/key>\s*<string>org\.phytory\.computer-use<\/string>/);
+  assert.match(plist, /<key>CFBundleName<\/key>\s*<string>Phytory Computer Use<\/string>/);
+  assert.match(plist, /<key>CFBundleDisplayName<\/key>\s*<string>Phytory Computer Use<\/string>/);
+  assert.match(plist, /<key>CFBundleExecutable<\/key>\s*<string>dsh-cua-native<\/string>/);
+
+  // Idempotent on second call
+  const second = rebrandMacosCuaHelperBundle(root, {
+    target: 'darwin-arm64',
+    iconPngPath: join(root, 'nonexistent.png'),
+  });
+  assert.equal(second.rebranded, true);
 });

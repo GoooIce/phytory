@@ -17,7 +17,7 @@
  * IMPORTANT: Node-only module (`node:fs`, `node:path`, `node:url`, `hardened-local-fs.mjs`).
  * Do NOT import from browser-bundled `workbench/src/` UI code.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -45,6 +45,9 @@ export const DESKTOP_PROFILE_BUNDLES = Object.freeze([
 export const VOICE_INPUT_PROFILE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
 export const CUA_LOCKED_PROVIDER_IDS = Object.freeze(['cua-macos', 'cua-windows']);
 export const CUA_DEFAULT_AGENT_PRESET = 'ptc';
+export const PHYTORY_CUA_MACOS_APP_NAME = 'Phytory Computer Use.app';
+export const PHYTORY_CUA_MACOS_DISPLAY_NAME = 'Phytory Computer Use';
+export const PHYTORY_CUA_MACOS_BUNDLE_ID = 'org.phytory.computer-use';
 export const VOICE_DEFAULT_AUTO_ORDER = Object.freeze(['deepseek-asr', 'sensevoice-local']);
 const ALLOWED_VOICE_ASR_PROVIDERS = new Set(['auto', 'sensevoice-local', 'deepseek-asr']);
 export const ALWAYS_DISABLED_PLUGIN_IDS = Object.freeze([
@@ -125,6 +128,48 @@ function resolveAbsolutePath(value) {
 }
 
 /**
+ * Resolve the rebranded `Phytory Computer Use.app/Contents/MacOS/dsh-cua-native`
+ * executable inside `dshNodeModulesDir` when present on macOS so `@deepseek-ai/dsh-cua-macos`
+ * launches Phytory's branded helper instead of upstream `DSH Computer Use.app`.
+ */
+export function resolvePhytoryMacosCuaHelperPath(
+  dshNodeModulesDir,
+  { platform = process.platform, arch = process.arch } = {},
+) {
+  if (platform !== 'darwin') return null;
+  const resolvedModules = resolveAbsolutePath(dshNodeModulesDir);
+  if (!resolvedModules) return null;
+  const archDir = arch === 'x64' ? 'darwin-x64' : 'darwin-arm64';
+  const binDir = join(
+    resolvedModules,
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    archDir,
+  );
+  const receiptPath = join(binDir, 'current.json');
+  if (!existsSync(receiptPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (typeof parsed?.bundle !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.bundle)) {
+      return null;
+    }
+    const candidate = join(
+      binDir,
+      parsed.bundle,
+      PHYTORY_CUA_MACOS_APP_NAME,
+      'Contents',
+      'MacOS',
+      'dsh-cua-native',
+    );
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Pure builder for Phytory Desktop `dsh` runtime overlays.
  */
 export function buildDshRuntimeOverlay({
@@ -161,6 +206,7 @@ export function buildDshRuntimeOverlay({
   voiceAsrProvider = null,
   voiceModelDirectory = null,
   voiceVadModelPath = null,
+  cuaMacosHelperPath = null,
   extraPatches = [],
 } = {}) {
   normalizeMode(mode);
@@ -304,6 +350,10 @@ export function buildDshRuntimeOverlay({
       blockSystemInput: true,
     },
   });
+  const resolvedCuaMacosHelperPath =
+    resolveAbsolutePath(cuaMacosHelperPath)
+    ?? resolvePhytoryMacosCuaHelperPath(resolvedDshNodeModulesDir);
+
   for (const providerId of CUA_LOCKED_PROVIDER_IDS) {
     overlay.push({
       id: providerId,
@@ -311,6 +361,9 @@ export function buildDshRuntimeOverlay({
         agentPreset: CUA_DEFAULT_AGENT_PRESET,
         blockSystemInput: true,
         offerSkill: effectiveCuaEnabled,
+        ...(providerId === 'cua-macos' && resolvedCuaMacosHelperPath
+          ? { helperPath: resolvedCuaMacosHelperPath }
+          : {}),
       },
     });
   }
@@ -370,6 +423,7 @@ export async function writeDesktopRuntimeConfig({
   voiceAsrProvider = null,
   voiceModelDirectory = null,
   voiceVadModelPath = null,
+  cuaMacosHelperPath = null,
   extraPatches = [],
 } = {}) {
   if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
@@ -435,6 +489,7 @@ export async function writeDesktopRuntimeConfig({
     voiceAsrProvider,
     voiceModelDirectory,
     voiceVadModelPath,
+    cuaMacosHelperPath,
     extraPatches,
   });
 

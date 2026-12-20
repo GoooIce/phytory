@@ -280,7 +280,7 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   assert.match(htmlZh, /data-cua-open-settings="accessibility"/);
   assert.match(htmlZh, /data-cua-open-settings="screen"/);
   assert.match(htmlZh, /data-cua-drag-guide-hint=""/);
-  assert.match(htmlZh, /Phytory\.app/);
+  assert.match(htmlZh, /Phytory Computer Use\.app/);
   assert.match(htmlZh, /data-desktop-cap-cua-apps=""/);
   assert.match(htmlZh, /Zotero/);
   assert.match(htmlZh, /Microsoft Excel/);
