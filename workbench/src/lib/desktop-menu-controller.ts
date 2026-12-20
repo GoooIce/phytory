@@ -304,17 +304,6 @@ export function createDesktopMenuController(
           return false;
         }
         const current = await capBridge.get();
-        if (!current.prefs.experimentalDesktopCapabilitiesEnabled) {
-          openWorkbench();
-          store.getState().openSettingsSection('desktop-capabilities');
-          store.getState().notify(
-            'info',
-            state.locale === 'en'
-              ? 'Enable experimental desktop capabilities in Settings before starting Live Voice Listening.'
-              : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再启用实时语音监听。',
-          );
-          return true;
-        }
         if (hasExplicitVoiceController || voiceController.isMounted()) {
           const currentlyActive = voiceController.isCapturing();
           const nextEnabled = !currentlyActive;
@@ -347,14 +336,19 @@ export function createDesktopMenuController(
         const capBridge = env.getDesktopBridge()?.capabilities;
         if (capBridge && typeof capBridge.get === 'function') {
           const current = await capBridge.get();
-          if (!current.prefs.experimentalDesktopCapabilitiesEnabled) {
+          const anyCapOn = Boolean(
+            current.effective.voiceListeningEnabled
+            || current.effective.timelineMemoryEnabled
+            || current.effective.cuaEnabled,
+          );
+          if (!anyCapOn) {
             openWorkbench();
             store.getState().openSettingsSection('desktop-capabilities');
             store.getState().notify(
               'info',
               state.locale === 'en'
-                ? 'Enable experimental desktop capabilities in Settings before using Screen Ink.'
-                : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再使用屏幕标注。',
+                ? 'Enable at least one desktop capability in Settings before using Screen Ink.'
+                : '请先在「设置 → 桌面感知与受控操控」中启用至少一项桌面能力后再使用屏幕标注。',
             );
             return true;
           }

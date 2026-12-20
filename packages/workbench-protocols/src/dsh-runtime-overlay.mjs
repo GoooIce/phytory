@@ -195,7 +195,6 @@ export function buildDshRuntimeOverlay({
   formaRuntime = null,
   formaBin,
   devHmr = false,
-  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -237,12 +236,6 @@ export function buildDshRuntimeOverlay({
   const effectiveCuaEnabled = Boolean(cuaEnabled);
   const effectiveVoiceListeningEnabled = Boolean(voiceListeningEnabled);
   const effectiveTimelineMemoryEnabled = Boolean(timelineMemoryEnabled);
-  const effectiveExperimentalDesktopCapabilitiesEnabled = (
-    Boolean(experimentalDesktopCapabilitiesEnabled)
-    || effectiveCuaEnabled
-    || effectiveVoiceListeningEnabled
-    || effectiveTimelineMemoryEnabled
-  );
   const resolvedStateDir = stateDir !== undefined ? stateDir : dataDir;
   const resolvedDshHomeDir = resolveAbsolutePath(dshHomeDir);
   const resolvedTimelineMemoryDir = resolveNonEmptyString(timelineMemoryDir);
@@ -288,7 +281,6 @@ export function buildDshRuntimeOverlay({
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
-    experimentalDesktopCapabilitiesEnabled: effectiveExperimentalDesktopCapabilitiesEnabled,
     desktopCapabilities: {
       voiceListeningEnabled: effectiveVoiceListeningEnabled,
       timelineMemoryEnabled: effectiveTimelineMemoryEnabled,
@@ -352,7 +344,9 @@ export function buildDshRuntimeOverlay({
       config: {
         agentPreset: CUA_DEFAULT_AGENT_PRESET,
         blockSystemInput: true,
-        offerSkill: effectiveCuaEnabled,
+        // `cua-macos` / `cua-windows` only mount inside ComputerUseGroup while `cuaEnabled` is true,
+        // so keeping `offerSkill: true` enables live `volatile()` hot-toggle of the `computer-use` skill.
+        offerSkill: true,
         ...(providerId === 'cua-macos' && resolvedCuaMacosHelperPath
           ? { helperPath: resolvedCuaMacosHelperPath }
           : {}),
@@ -404,7 +398,6 @@ export async function writeDesktopRuntimeConfig({
   formaRuntime = null,
   formaBin,
   devHmr = false,
-  experimentalDesktopCapabilitiesEnabled = false,
   cuaEnabled = false,
   voiceListeningEnabled = false,
   timelineMemoryEnabled = false,
@@ -468,7 +461,6 @@ export async function writeDesktopRuntimeConfig({
     formaRuntime,
     formaBin,
     devHmr,
-    experimentalDesktopCapabilitiesEnabled,
     cuaEnabled,
     voiceListeningEnabled,
     timelineMemoryEnabled,

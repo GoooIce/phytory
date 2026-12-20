@@ -259,13 +259,14 @@ test('ADR-0040 overlay defaults ui-cua/offerSkill off and hard-locks blockSystem
   });
   assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-macos'), {
     id: 'cua-macos',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
   assert.deepEqual(lastPatchForId(defaultOut.overlay, 'cua-windows'), {
     id: 'cua-windows',
-    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: false },
+    config: { agentPreset: 'ptc', blockSystemInput: true, offerSkill: true },
   });
   const defaultTd = findInserted(defaultOut.overlay, 'thoughtdag');
+  assert.equal('experimentalDesktopCapabilitiesEnabled' in defaultTd.config, false);
   assert.deepEqual(defaultTd.config.desktopCapabilities, {
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,

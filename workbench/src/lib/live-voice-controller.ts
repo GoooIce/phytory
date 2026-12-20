@@ -63,7 +63,6 @@ export interface CreateLiveVoiceControllerOptions {
 export interface LiveVoiceControllerStartResult {
   readonly ok: boolean;
   readonly code?:
-    | 'EXPERIMENTAL_DISABLED'
     | 'CAPABILITY_DISABLED'
     | 'MICROPHONE_PERMISSION_DENIED'
     | 'MODEL_NOT_PREPARED'
@@ -266,14 +265,6 @@ export function createLiveVoiceController(
         if (cap?.prefs?.voiceAsrProvider) {
           provider = cap.prefs.voiceAsrProvider;
           patch({ configuredProvider: provider });
-        }
-        if (cap && !cap.prefs.experimentalDesktopCapabilitiesEnabled) {
-          const msg = isEn
-            ? 'Enable experimental desktop capabilities in Settings before starting Live Voice Listening.'
-            : '请先在「设置 → 桌面感知与受控操控」中开启实验总开关后再启用实时语音监听。';
-          orchestrator.setError(msg);
-          patch({ starting: false, capturing: false, lastError: msg });
-          return { ok: false, code: 'EXPERIMENTAL_DISABLED', message: msg };
         }
         if (cap && !cap.effective.voiceListeningEnabled) {
           if (startOptions.enablePrefIfNeeded && typeof capBridge.update === 'function') {

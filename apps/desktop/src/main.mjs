@@ -23,10 +23,6 @@ import {
   sanitizeDesktopCapabilitiesPatch,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
-  isPermissionGuideTarget,
-  normalizePermissionSettingsOpenRequest,
-} from '../../../packages/workbench-protocols/src/permission-guide-contract.mjs';
-import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
   sanitizeRecoveryDetail,
@@ -40,7 +36,6 @@ import {
   extractCanonicalOrigin,
   isRecoveryShellUrl,
 } from './menu-shell-controller.mjs';
-import { createPermissionGuideController } from './permission-guide-controller.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { createScreenInkOverlayController } from './screen-ink-overlay-controller.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
@@ -144,7 +139,6 @@ export function startDesktopApp({
   argv = process.argv,
   env = process.env,
   platform = process.platform,
-  execPath = process.execPath,
   resourcesPath = process.resourcesPath,
   isPackaged,
   repoRoot = REPO_ROOT,
@@ -152,7 +146,6 @@ export function startDesktopApp({
   createHostSupervisor,
   hostSupervisorFactory,
   createCredentialVault,
-  findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
   const {
@@ -216,12 +209,19 @@ export function startDesktopApp({
 
   const { dirs } = engine;
 
+  function anyDesktopCapabilityEnabled(effective) {
+    return Boolean(
+      effective?.voiceListeningEnabled
+      || effective?.timelineMemoryEnabled
+      || effective?.cuaEnabled,
+    );
+  }
+
   function buildCapabilitiesSnapshot() {
     const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
     const booted = engine.getBootedCapabilities();
-    const restartRequired =
-      effective.cuaEnabled !== booted.cuaEnabled
-      || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
+    // CUA hot-toggles live via dsh-cua volatile(); only voice plugin mounting still requires restart (#336).
+    const restartRequired = effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
     return Object.freeze({
       prefs: currentCapabilitiesPrefs,
       effective,
@@ -287,18 +287,6 @@ export function startDesktopApp({
     }
   }
 
-  const permissionGuide = createPermissionGuideController({
-    electron,
-    platform,
-    execPath,
-    resolveIconPath: () => resolveDesktopIconPath({ preferIco: false, resourcesPath }),
-    readPermissionStatus: (target) => (
-      target === 'accessibility' ? readAccessibilityStatus() : readMediaAccessStatus(target)
-    ),
-    ...(findSystemSettingsBounds ? { findSystemSettingsBounds } : {}),
-    onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
-  });
-
   const screenInkOverlay = createScreenInkOverlayController({
     electron,
     platform,
@@ -311,7 +299,7 @@ export function startDesktopApp({
     onMainEvent: broadcastSubtitleBarEvent,
     onStartScreenInk: (opts) => {
       const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-      return !effective.experimentalDesktopCapabilitiesEnabled
+      return !anyDesktopCapabilityEnabled(effective)
         ? false
         : screenInkOverlay.startCapture(opts);
     },
@@ -320,7 +308,7 @@ export function startDesktopApp({
 
   engine.onScreenInkCommand((command) => {
     const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-    if (!effective.experimentalDesktopCapabilitiesEnabled && command?.action !== 'clear') return;
+    if (!anyDesktopCapabilityEnabled(effective) && command?.action !== 'clear') return;
     void screenInkOverlay.dispatch(command).catch(() => {});
   });
 
@@ -329,7 +317,7 @@ export function startDesktopApp({
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
     screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
-      disabled: !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+      disabled: !anyDesktopCapabilityEnabled(snapshot.effective),
     });
     floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
@@ -342,7 +330,7 @@ export function startDesktopApp({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          experimentalDesktopCapabilitiesEnabled: snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+          enabled: anyDesktopCapabilityEnabled(snapshot.effective),
         }),
       });
     } catch {
@@ -377,16 +365,22 @@ export function startDesktopApp({
         const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
         currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
       }
-      const snapshot = buildCapabilitiesSnapshot();
-      screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
-        disabled: !snapshot.effective.experimentalDesktopCapabilitiesEnabled,
+      const cuaPatched = Object.hasOwn(sanitized, 'cuaEnabled');
+      const nextEffective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
+      const anyCapOn = anyDesktopCapabilityEnabled(nextEffective);
+      screenInkOverlay.syncShortcut(currentCapabilitiesPrefs.screenInkShortcut, {
+        disabled: !anyCapOn,
       });
-      if (!snapshot.effective.experimentalDesktopCapabilitiesEnabled) {
-        screenInkOverlay.clear({ reason: 'experimental-disabled' });
+      if (!anyCapOn) {
+        screenInkOverlay.clear({ reason: 'capabilities-disabled' });
       }
-      if (!snapshot.effective.voiceListeningEnabled) {
+      if (!nextEffective.voiceListeningEnabled) {
         liveVoiceListeningActive = false;
       }
+      if (cuaPatched && engine.getHostSession()) {
+        await engine.setCuaEnabled(nextEffective.cuaEnabled);
+      }
+      const snapshot = buildCapabilitiesSnapshot();
       floatingSubtitle.syncCapabilities(snapshot);
       await Promise.all([
         syncTimelineMemoryHostConfig(snapshot),
@@ -441,30 +435,26 @@ export function startDesktopApp({
   async function pauseAllPerceptionAndControl(reason = 'pause-all-perception') {
     liveVoiceListeningActive = false;
     screenInkOverlay.clear({ reason });
-    const [, , , , snapshot] = await Promise.all([
+    // Revoke active CUA grants before volatile toggle unmounts `cuaAccess`.
+    await Promise.all([
       floatingSubtitle.emergencyHide(reason),
       engine.fetchHost('/thoughtdag/api/voice/stop-all', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ reason }),
       }).catch(() => {}),
-      engine.fetchHost('/thoughtdag/api/cua/revoke', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ all: true }),
-      }).catch(() => {}),
+      engine.revokeAllCua().catch(() => {}),
       engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ reason }),
       }).catch(() => {}),
-      applyCapabilitiesPatch({
-        voiceListeningEnabled: false,
-        timelineMemoryEnabled: false,
-        cuaEnabled: false,
-      }),
     ]);
-    return snapshot;
+    return applyCapabilitiesPatch({
+      voiceListeningEnabled: false,
+      timelineMemoryEnabled: false,
+      cuaEnabled: false,
+    });
   }
 
   const menuShell = createDesktopMenuShellController({
@@ -510,7 +500,6 @@ export function startDesktopApp({
       if (rawState?.locale === 'zh' || rawState?.locale === 'en') {
         screenInkOverlay.syncPresentation({ locale: rawState.locale });
         floatingSubtitle.syncPresentation({ locale: rawState.locale });
-        permissionGuide.syncPresentation({ locale: rawState.locale });
       }
       return menuShell.syncMenuState(rawState);
     });
@@ -544,24 +533,16 @@ export function startDesktopApp({
       });
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, rawTarget, rawOptions) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, async (event, rawTarget) => {
       assertTrustedAppSender(event);
-      const request = normalizePermissionSettingsOpenRequest(rawTarget, rawOptions);
-      if (!request || !isValidDesktopPermissionSettingsTarget(request.target)) return false;
+      const target = typeof rawTarget === 'string'
+        ? rawTarget
+        : (rawTarget && typeof rawTarget === 'object' ? rawTarget.target : null);
+      if (!isValidDesktopPermissionSettingsTarget(target)) return false;
       const platformUrls = SYSTEM_PERMISSION_SETTINGS_URLS[platform];
-      const settingsUrl = platformUrls?.[request.target];
+      const settingsUrl = platformUrls?.[target];
       if (!settingsUrl) return false;
       await shell.openExternal(settingsUrl);
-      if (
-        platform === 'darwin'
-        && request.showDragGuide
-        && isPermissionGuideTarget(request.target)
-      ) {
-        void permissionGuide.showForTarget(request.target, {
-          ...(request.locale ? { locale: request.locale } : {}),
-          ...(request.theme ? { theme: request.theme } : {}),
-        }).catch(() => {});
-      }
       return true;
     });
 
@@ -580,19 +561,17 @@ export function startDesktopApp({
       assertTrustedAppSender(event);
       const isAlwaysAllowedAction = payload?.action === 'clear' || payload?.action === 'sync-presentation';
       const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
-      if (!effective.experimentalDesktopCapabilitiesEnabled && !isAlwaysAllowedAction) {
+      if (!anyDesktopCapabilityEnabled(effective) && !isAlwaysAllowedAction) {
         return false;
       }
       if (payload?.action === 'sync-presentation') {
         floatingSubtitle.syncPresentation(payload);
-        permissionGuide.syncPresentation(payload);
       }
       return screenInkOverlay.dispatch(payload);
     });
 
     screenInkOverlay.registerIpcHandlers();
     floatingSubtitle.registerIpcHandlers();
-    permissionGuide.registerIpcHandlers();
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -797,7 +776,6 @@ export function startDesktopApp({
     }
 
     quitting = true;
-    permissionGuide.dispose();
     floatingSubtitle.dispose();
     screenInkOverlay.dispose();
     await engine.stop();

@@ -68,7 +68,6 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly formaRuntime?: DshFormaRuntimeSpec | null;
   readonly formaBin?: string | null;
   readonly devHmr?: boolean;
-  readonly experimentalDesktopCapabilitiesEnabled?: boolean;
   readonly cuaEnabled?: boolean;
   readonly voiceListeningEnabled?: boolean;
   readonly timelineMemoryEnabled?: boolean;

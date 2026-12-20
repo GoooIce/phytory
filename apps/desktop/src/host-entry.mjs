@@ -56,6 +56,61 @@ function send(msg) {
   });
 }
 
+export async function applyCuaEnabledVolatile(ctx, enabled) {
+  const entries = typeof ctx?.loader?.entries === 'function' ? [...ctx.loader.entries()] : [];
+  const entry = entries.find((candidate) => candidate?.options?.id === 'ui-cua');
+  if (!entry || typeof entry.update !== 'function') {
+    return { ok: false, reason: 'ui-cua-unavailable' };
+  }
+  const currentConfig = entry.options?.config && typeof entry.options.config === 'object'
+    ? entry.options.config
+    : {};
+  const nextEnabled = Boolean(enabled);
+  await entry.update({
+    ...entry.options,
+    config: {
+      ...currentConfig,
+      enabled: nextEnabled,
+      blockSystemInput: true,
+    },
+  });
+  return {
+    ok: true,
+    enabled: nextEnabled,
+    blockSystemInput: true,
+  };
+}
+
+export async function revokeAllCuaGrants(ctx) {
+  const cuaAccess = typeof ctx?.get === 'function' ? ctx.get('cuaAccess') : null;
+  if (
+    !cuaAccess
+    || typeof cuaAccess.applications !== 'function'
+    || typeof cuaAccess.revoke !== 'function'
+  ) {
+    return { ok: true, revokedIds: [], failedIds: [] };
+  }
+  const state = await cuaAccess.applications();
+  const allowedApps = Array.isArray(state?.allowedApps) ? state.allowedApps : [];
+  const revokedIds = [];
+  const failedIds = [];
+  for (const app of allowedApps) {
+    const id = typeof app?.id === 'string' ? app.id.trim() : '';
+    if (!id) continue;
+    try {
+      await cuaAccess.revoke(id);
+      revokedIds.push(id);
+    } catch {
+      failedIds.push(id);
+    }
+  }
+  return {
+    ok: failedIds.length === 0,
+    revokedIds,
+    failedIds,
+  };
+}
+
 function collectCordisActiveTasks(ctx) {
   const tasks = [];
   try {
@@ -156,6 +211,28 @@ async function main() {
         scheduledTasks: false,
         tasks: allTasks,
       });
+      return;
+    }
+    if (msg.type === 'set-cua-enabled' && Number.isSafeInteger(msg.requestId)) {
+      void applyCuaEnabledVolatile(bootedCtx, msg.enabled)
+        .then((res) => send({ type: 'set-cua-enabled-result', requestId: msg.requestId, ...res }))
+        .catch((error) => send({
+          type: 'set-cua-enabled-result',
+          requestId: msg.requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      return;
+    }
+    if (msg.type === 'revoke-all-cua' && Number.isSafeInteger(msg.requestId)) {
+      void revokeAllCuaGrants(bootedCtx)
+        .then((res) => send({ type: 'revoke-all-cua-result', requestId: msg.requestId, ...res }))
+        .catch((error) => send({
+          type: 'revoke-all-cua-result',
+          requestId: msg.requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }));
     }
   });
 
