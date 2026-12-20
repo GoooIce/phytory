@@ -109,7 +109,6 @@ export function useResearchComposer(initial?: ResearchComposition) {
       setError('至少输入 2 个字符');
       return;
     }
-    if (version === null) { setError('尚未读到数据集版本；请稍后重试，原选择保持不变。'); return; }
     setLoading(true);
     setResults([]);
     setSearched(true);
@@ -117,7 +116,7 @@ export function useResearchComposer(initial?: ResearchComposition) {
     const epoch = ++searchEpoch.current;
     activeSearch.current = epoch;
     try {
-      const items = await searchEntities(type, text, 8, version);
+      const items = await searchEntities(type, text, 8, version ?? undefined);
       if (epoch === searchEpoch.current) setResults(items);
     } catch (caught) {
       if (epoch === searchEpoch.current) setError(caught instanceof Error ? caught.message : String(caught));
@@ -275,7 +274,7 @@ export function ResearchComposer({ controller }: { controller: ReturnType<typeof
                 type="button"
                 className="wb-toolbar-btn"
                 data-research-example=""
-                disabled={exampleLoading || loading || version === null}
+                disabled={exampleLoading || loading}
                 onClick={() => { void fillExample(); }}
               >
                 {exampleLoading ? '核对示例实体…' : exampleLabel}

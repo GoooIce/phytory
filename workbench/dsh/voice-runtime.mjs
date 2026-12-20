@@ -403,6 +403,7 @@ export function createVoiceRuntime(ctx, config = {}) {
     : DEFAULT_SSE_KEEPALIVE_MS;
 
   let configuredProvider = ALLOWED_PROVIDERS.has(config.voiceAsrProvider) ? config.voiceAsrProvider : 'auto';
+  let voiceListeningEnabled = config.desktopCapabilities?.voiceListeningEnabled !== false;
   let configuredLanguage = typeof config.language === 'string' && config.language.trim() ? config.language.trim() : 'auto';
   let offlineModelDirectory = typeof config.voiceModelDirectory === 'string' && config.voiceModelDirectory.trim()
     ? resolve(config.voiceModelDirectory.trim())
@@ -632,7 +633,7 @@ export function createVoiceRuntime(ctx, config = {}) {
     }
 
     return {
-      enabled: config.desktopCapabilities?.voiceListeningEnabled !== false,
+      enabled: voiceListeningEnabled,
       activeProvider: resolvedProvider,
       configuredProvider,
       language: configuredLanguage,
@@ -980,7 +981,15 @@ export function createVoiceRuntime(ctx, config = {}) {
         if (Object.hasOwn(body, 'downloadSource')) {
           nextDownloadSource = validateAllowedDownloadSource(body.downloadSource);
         }
+        let nextEnabled = voiceListeningEnabled;
+        if (Object.hasOwn(body, 'enabled')) {
+          if (typeof body.enabled !== 'boolean') {
+            failHostRoute(400, 'enabled must be a boolean');
+          }
+          nextEnabled = body.enabled;
+        }
 
+        voiceListeningEnabled = nextEnabled;
         configuredProvider = nextProvider;
         configuredLanguage = nextLanguage;
         offlineModelDirectory = nextModelDir;

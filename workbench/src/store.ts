@@ -490,7 +490,6 @@ export interface WorkbenchState {
     title: string | null,
     options?: { source?: TitleSource; locked?: boolean; record?: boolean; force?: boolean },
   ) => void;
-  setNodeTitleLocked: (id: string, locked: boolean) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
   setNodeKind: (id: string, kind: WorkbenchNodeData['kind']) => void;
   createNoteNode: (
@@ -540,7 +539,6 @@ export interface WorkbenchState {
   ) => Promise<string | null>;
   renameCanvas: (projectId: string, name: string, options?: RenameWorkbenchProjectOptions) => Promise<boolean>;
   setCanvasTitleMetadata: (projectId: string, patch: UpdateWorkbenchProjectTitleMetaPatch) => Promise<boolean>;
-  unlockCanvasTitle: (projectId: string) => Promise<boolean>;
   regenerateCanvasTitle: (projectId: string) => Promise<boolean>;
   regenerateNodeTitle: (nodeId: string) => Promise<boolean>;
   suggestFrameTitle: (frameId: string) => Promise<boolean>;
@@ -1670,21 +1668,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
           else delete nextData.titleLocked;
           return { ...node, data: nextData };
         }),
-      };
-    });
-  },
-  setNodeTitleLocked: (id, locked) => {
-    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
-      const target = state.nodes.find((node) => node.id === id);
-      if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return null;
-      if (target.data.titleLocked === locked) return null;
-      return {
-        recordHistory: true,
-        nodes: state.nodes.map((node) => (
-          node.id === id
-            ? { ...node, data: { ...node.data, titleLocked: locked, modifiedAt: new Date().toISOString() } }
-            : node
-        )),
       };
     });
   },
@@ -3050,13 +3033,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       set({ saveError: `更新画布标题状态失败：${error instanceof Error ? error.message : String(error)}` });
       return false;
     }
-  },
-  unlockCanvasTitle: async (projectId) => {
-    const ok = await get().setCanvasTitleMetadata(projectId, { titleLocked: false });
-    if (ok) {
-      get().notify('info', '已解锁画布自动命名');
-    }
-    return ok;
   },
   regenerateCanvasTitle: async (projectId) => {
     const state = get();

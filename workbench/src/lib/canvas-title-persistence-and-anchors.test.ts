@@ -451,7 +451,7 @@ test('updating title metadata in place on a completed Thought Node does not muta
     useWorkbench.getState().nodes.find(n => n.id === 'up-completed')?.data.displayTitle,
     '复核：人工定稿方差校正',
   );
-  useWorkbench.getState().setNodeTitleLocked('up-completed', false);
+  useWorkbench.getState().updateNodeData('up-completed', { titleLocked: false });
   useWorkbench.getState().setNodeDisplayTitle('up-completed', '分析：解锁后重新生成', { source: 'auto', locked: false });
   assert.equal(
     useWorkbench.getState().nodes.find(n => n.id === 'up-completed')?.data.displayTitle,

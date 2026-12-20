@@ -44,6 +44,7 @@ export interface WorkspaceConventionsController {
   subscribe(listener: () => void): () => void;
   start(): () => void;
   setProjectId(projectId: string | null): void;
+  setLocale(locale: WorkbenchLocale): void;
   refreshWorkspaces(): void;
   selectWorkspace(workspaceId: string): void;
   updateText(nextText: string): void;
@@ -112,7 +113,8 @@ export function createWorkspaceConventionsController(
   options: WorkspaceConventionsControllerOptions,
 ): WorkspaceConventionsController {
   const env = options.env ?? getDefaultHostEnvironmentPort();
-  const isEn = options.locale === 'en';
+  let currentLocale: WorkbenchLocale = options.locale ?? 'zh';
+  const isEn = () => currentLocale === 'en';
   const readConvention = options.readConvention ?? readWorkspaceConvention;
   const saveConvention = options.saveConvention ?? saveWorkspaceConvention;
   const listeners = new Set<() => void>();
@@ -267,7 +269,7 @@ export function createWorkspaceConventionsController(
       text: nextText,
       error: ok
         ? ''
-        : (isEn
+        : (isEn()
             ? 'Draft could not be saved in this browser. Save conventions before leaving.'
             : '草稿无法保存在本浏览器，请先保存约定再离开'),
     });
@@ -344,6 +346,9 @@ export function createWorkspaceConventionsController(
     },
     start,
     setProjectId,
+    setLocale(nextLocale) {
+      currentLocale = nextLocale;
+    },
     refreshWorkspaces,
     selectWorkspace,
     updateText,
@@ -362,16 +367,19 @@ export function useWorkspaceConventionsController(input: {
   const env = input.env ?? getDefaultHostEnvironmentPort();
   const locale = input.locale ?? 'zh';
   const controller = useMemo(
-    () => createWorkspaceConventionsController({ projectId: input.projectId, locale, env }),
-    // Re-create only on env/locale change; projectId updates flow cleanly via setProjectId
+    () => createWorkspaceConventionsController({ projectId: input.projectId, env }),
+    // Re-create only on env change; projectId/locale updates flow via setters
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [env, locale],
+    [env],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
+  useEffect(() => {
+    controller.setLocale(locale);
+  }, [controller, locale]);
   useEffect(() => {
     controller.setProjectId(input.projectId);
   }, [controller, input.projectId]);

@@ -48,7 +48,6 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly mode?: DshRuntimeMode;
   readonly repoRoot?: string;
   readonly dshPluginPath?: string;
-  readonly credentialsPluginPath?: string;
   readonly requireHostEntry?: boolean;
   readonly dshNodeModulesDir?: string | null;
   readonly dshHomeDir?: string | null;

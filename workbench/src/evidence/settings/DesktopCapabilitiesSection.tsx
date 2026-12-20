@@ -43,7 +43,6 @@ function formatPermissionBadge(
 export function DesktopCapabilitiesSection({
   focused = false,
   locale = 'zh',
-  theme,
   env: providedEnv,
   cuaStore = cuaActivityStore,
   initialSnapshot,
@@ -236,7 +235,6 @@ export function DesktopCapabilitiesSection({
       alreadyGranted,
       cuaAvailable: cuaSnap.available,
       locale,
-      theme,
       env,
       cuaStore,
     });
@@ -495,11 +493,11 @@ export function DesktopCapabilitiesSection({
           <p className="wb-settings-note" data-cua-drag-guide-hint="">
             {cuaSnap.available
               ? (isEn
-                ? `On macOS, opening an unauthorized pane launches the native ${permissionTargetAppName} drag guide via dsh-cua-macos so you can drag it directly into System Settings.`
-                : `在 macOS 上打开未授权项时，将由 dsh-cua-macos 原生弹出 ${permissionTargetAppName} 拖拽权限引导，直接拖入系统设置列表即可授权。`)
+                ? `On macOS, opening an unauthorized pane launches the native ${permissionTargetAppName} drag guide prompted natively by the desktop helper so you can drag it directly into System Settings.`
+                : `在 macOS 上打开未授权项时，将由桌面协助引擎原生弹出 ${permissionTargetAppName} 拖拽权限引导，直接拖入系统设置列表即可授权。`)
               : (isEn
                 ? `Enable Controlled Desktop CUA first to activate the native macOS ${permissionTargetAppName} drag guide.`
-                : `启用受控桌面操控后，可在请求权限时触发 dsh-cua-macos 原生的 ${permissionTargetAppName} 拖拽权限引导。`)}
+                : `启用受控桌面操控后，可在请求权限时触发由桌面协助引擎原生弹出的 ${permissionTargetAppName} 拖拽权限引导。`)}
           </p>
         ) : null}
 
@@ -630,8 +628,8 @@ export function DesktopCapabilitiesSection({
         </strong>
         <p className="wb-settings-note">
           {isEn
-            ? 'Model API keys and OAuth tokens are stored write-only inside the isolated dsh-home private credentials file (0o600 owner-only, never read back in plaintext and never injected into Agent environment variables). Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/).'
-            : '模型密钥与账号令牌经宿主只写通道保存在桌面端隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读，不回读明文、不注入 Agent 环境变量）；桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
+            ? 'Model API keys and OAuth tokens are stored write-only inside the isolated local data directory’s private credentials file (0o600 owner-only, never read back in plaintext and never injected into Agent environment variables). Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/).'
+            : '模型密钥与账号令牌经宿主只写通道保存在本机隔离配置目录的私有凭据文件（0o600 仅属主可读，不回读明文、不注入 Agent 环境变量）；桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
         </p>
         <p className="wb-settings-note">
           {isEn

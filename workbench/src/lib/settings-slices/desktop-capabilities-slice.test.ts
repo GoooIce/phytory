@@ -220,16 +220,16 @@ test('DesktopCapabilitiesSection renders 3 independent default-off switches, sta
   assert.match(zhHtml, /data-desktop-cap-block-system-input-locked="true"/);
   assert.match(zhHtml, /禁止接管物理鼠标和键盘/);
   assert.doesNotMatch(zhHtml, /blockSystemInput/);
-  // ADR-0041 / ADR-0042 disclosure: plaintext private dir + execution channel context flow + isolated dsh-home 0o600 credentials file (no OS Keychain / DPAPI / safeStorage / CredentialVault)
+  // ADR-0041 / ADR-0042 disclosure: plaintext private dir + execution channel context flow + isolated local 0o600 credentials file (no OS Keychain / DPAPI / safeStorage / CredentialVault / raw dsh-home)
   assert.match(zhHtml, /data-desktop-cap-adr0041-disclosure=""/);
   assert.match(zhHtml, /明文/);
   assert.match(zhHtml, /执行通道/);
   assert.match(zhHtml, /实读回执/);
   assert.match(zhHtml, /\.phytory\//);
-  assert.match(zhHtml, /dsh-home/);
+  assert.match(zhHtml, /本机隔离配置目录/);
   assert.match(zhHtml, /0o600/);
   assert.match(zhHtml, /私有凭据文件/);
-  assert.doesNotMatch(zhHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS 加密/);
+  assert.doesNotMatch(zhHtml, /dsh-home|dsh-cua-macos|CredentialVault|safeStorage|OS Keychain|DPAPI|OS 加密/);
 
   const enHtml = harness.renderSection({ locale: 'en' });
   assert.match(enHtml, /Desktop Perception &amp; Controlled CUA/);
@@ -237,9 +237,9 @@ test('DesktopCapabilitiesSection renders 3 independent default-off switches, sta
   assert.match(enHtml, /Block physical mouse &amp; keyboard takeover/);
   assert.doesNotMatch(enHtml, /blockSystemInput/);
   assert.match(enHtml, /plaintext/i);
-  assert.match(enHtml, /dsh-home/);
+  assert.match(enHtml, /isolated local data directory/i);
   assert.match(enHtml, /0o600/);
-  assert.doesNotMatch(enHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS-encrypted/i);
+  assert.doesNotMatch(enHtml, /dsh-home|dsh-cua-macos|CredentialVault|safeStorage|OS Keychain|DPAPI|OS-encrypted/i);
   assert.match(enHtml, /Tool-Read Receipt/i);
 
   // Appears inside SettingsRoute under the Advanced tab
@@ -322,17 +322,17 @@ test('#311: DesktopCapabilitiesSection renders Controlled CUA authorized app lis
   assert.doesNotMatch(htmlEn, /data-cua-drag-guide-hint=""/);
 });
 
-test('openDesktopPermissionSettings triggers CUA native drag guide when unauthorized, avoids guide when granted, and falls back to Electron drag guide with locale/theme', async () => {
+test('openDesktopPermissionSettings triggers CUA native drag guide when unauthorized, avoids guide when granted, and falls back to Electron permissions bridge', async () => {
   const cuaRequests: Array<[string, string]> = [];
   const cuaSettingsOpens: Array<[string, string]> = [];
-  const bridgeOpens: Array<{ target: string; options?: unknown }> = [];
+  const bridgeOpens: string[] = [];
 
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
       permissions: {
         getMediaStatus: async () => ({ microphone: 'not-determined', screen: 'denied', accessibility: 'denied' }),
-        openSystemSettings: async (target, options) => {
-          bridgeOpens.push({ target, options });
+        openSystemSettings: async (target) => {
+          bridgeOpens.push(target);
           return true;
         },
       },
@@ -357,7 +357,6 @@ test('openDesktopPermissionSettings triggers CUA native drag guide when unauthor
       alreadyGranted: false,
       cuaAvailable: true,
       locale: 'zh',
-      theme: 'precision-dark',
       env,
       cuaStore: cuaStoreOk,
     }),
@@ -373,7 +372,6 @@ test('openDesktopPermissionSettings triggers CUA native drag guide when unauthor
       alreadyGranted: true,
       cuaAvailable: true,
       locale: 'en',
-      theme: 'archival-light',
       env,
       cuaStore: cuaStoreOk,
     }),
@@ -382,22 +380,19 @@ test('openDesktopPermissionSettings triggers CUA native drag guide when unauthor
   assert.deepEqual(cuaSettingsOpens, [['screenRecording', 'en']]);
   assert.equal(bridgeOpens.length, 0);
 
-  // 3. CUA unavailable -> routes to Electron permissions bridge with locale & theme
+  // 3. CUA unavailable -> routes to Electron permissions bridge with target only
   assert.equal(
     await openDesktopPermissionSettings({
       target: 'accessibility',
       alreadyGranted: false,
       cuaAvailable: false,
       locale: 'zh',
-      theme: 'command-dark',
       env,
       cuaStore: cuaStoreOk,
     }),
     'desktop-bridge',
   );
-  assert.deepEqual(bridgeOpens, [
-    { target: 'accessibility', options: { locale: 'zh', theme: 'command-dark' } },
-  ]);
+  assert.deepEqual(bridgeOpens, ['accessibility']);
 
   // 4. CUA available but requestSystemPermission returns null -> falls back to Electron bridge
   const cuaStoreNull = {
@@ -410,14 +405,10 @@ test('openDesktopPermissionSettings triggers CUA native drag guide when unauthor
       alreadyGranted: false,
       cuaAvailable: true,
       locale: 'en',
-      theme: 'precision-dark',
       env,
       cuaStore: cuaStoreNull,
     }),
     'desktop-bridge',
   );
-  assert.deepEqual(bridgeOpens[1], {
-    target: 'screen',
-    options: { locale: 'en', theme: 'precision-dark' },
-  });
+  assert.equal(bridgeOpens[1], 'screen');
 });

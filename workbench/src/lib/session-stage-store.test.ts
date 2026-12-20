@@ -513,7 +513,7 @@ test('shared filters, semantic missing toggle, focus entity, and stage view swit
   assert.equal(afterReset.sharedFilters.site, 'all');
 });
 
-test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw table rows, and honor turn/workspace dismissal', () => {
+test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw table rows, and honor turn/workspace dismissal', async () => {
   useSessionStageStore.getState().reset();
   const wsId = 'ws-ctx';
   const hugeRows = Array.from({ length: 120 }, (_, idx) => ({
@@ -618,6 +618,29 @@ test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw tabl
   assert.equal(decodedBoth.citedCount, 1);
   assert.deepEqual(decodedBoth.citedTitles, ['队列概览']);
   assert.equal(decodedBoth.body, '请对比异常受试者走势');
+
+  // UI display formatting strips internal IDs (stageViewId, analysisIndexFingerprint, card IDs) and localizes EN labels (#328)
+  const { formatStageContextDisplay } = await import('./session-stage/stage-context.ts');
+  const enDisplay = formatStageContextDisplay(
+    {
+      summaryLine: 'raw',
+      view: 'Cohort Overview (cohort_overview_v2)',
+      missingMode: '已排除',
+      sharedFilters: 'cohort=all',
+      focusedEntity: 'subj-1',
+      selectedVariable: 'BMI (Body Mass Index; missing codes: -99)',
+      activeReport: 'rep-internal-99',
+      visibleCards: 'rep-a, rep-b',
+      indexFingerprint: 'sha256:abcdef',
+      rawLines: ['视角：Cohort Overview (cohort_overview_v2)', '活跃卡片：rep-internal-99', '索引指纹：sha256:abcdef'],
+    },
+    'en',
+  );
+  const joinedEn = [enDisplay.summaryLine, ...enDisplay.lines].join('\n');
+  assert.doesNotMatch(joinedEn, /cohort_overview_v2|rep-internal-99|rep-a|rep-b|sha256:abcdef|活跃卡片|可见卡片/);
+  assert.match(joinedEn, /View: Cohort Overview/);
+  assert.match(joinedEn, /Missing values: Semantic missing excluded/);
+  assert.match(joinedEn, /Variable: BMI/);
 
   // Persistent off/on toggle suppresses Stage Context until explicitly re-enabled
   useSessionStageStore.getState().setStageContextEnabled(wsId, false);

@@ -375,7 +375,7 @@ export function renderWizardTemplateSh(definition) {
         lines.push('unset SECRET_INPUT');
         lines.push(`echo ${shellSingleQuote(`已通过 gh secret set 写入 ${key}。`)}`);
       } else {
-        lines.push(`echo ${shellSingleQuote(`请在 Phytory 向导抽屉中通过宿主本机私有凭据文件（dsh-credentials-local，0o600）写入 ${key}（本脚本不落盘明文）。`)}`);
+        lines.push(`echo ${shellSingleQuote(`请在 Phytory 向导抽屉中通过本机私有凭据服务（0o600 私有文件）写入 ${key}（本脚本不落盘明文）。`)}`);
       }
     } else if (step.kind === 'param' && step.paramField) {
       const { key, label, defaultValue = '' } = step.paramField;

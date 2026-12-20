@@ -401,12 +401,11 @@ test('Slice 3: commitComposerDraft supports save-only (仅存草稿) and single-
   const missingVerRes = await commitComposerDraft({
     candidate: missingVerCandidate,
     mode: 'save-and-execute',
-    fetchVersion: async () => 'v-live-auto',
   });
   assert.equal(missingVerRes.dispatched, true);
-  assert.equal(missingVerRes.draft.composition.datasetVersion, 'v-live-auto');
+  assert.equal(missingVerRes.draft.composition.datasetVersion, null);
   assert.equal(submittedPrompts.length, 2);
-  assert.match(submittedPrompts[1], /v-live-auto/);
+  assert.match(submittedPrompts[1], /自动补齐版本并单步执行/);
 
   // 4) 「保存并执行」 on branch evidence draft dispatches via branch flow in one step
   const branchCandidate = prepareCanvasDraft({
@@ -543,7 +542,6 @@ test('Finding 3: Enter/Send on panel-initiated revision and investigation inline
 
   const revOutcome = await submitInlineCanvasDraft(revId, {
     text: '修订后的调查目标：重点排查低氮样本',
-    fetchVersion: async () => 'v-live-rev-2026',
   });
   assert.equal(revOutcome.status, 'sent');
   const revNodeAfter = useWorkbench.getState().nodes.find(n => n.id === revId)!;
@@ -552,7 +550,7 @@ test('Finding 3: Enter/Send on panel-initiated revision and investigation inline
   assert.equal(revNodeAfter.data.questionDraft.researchGoal?.protocol, 'investigation.v1');
   assert.equal(revNodeAfter.data.questionDraft.researchGoal?.maxCalls, 9);
   assert.equal(revNodeAfter.data.questionDraft.researchGoal?.deadlineMs, 75_000);
-  assert.equal(revNodeAfter.data.questionDraft.composition.datasetVersion, 'v-live-rev-2026');
+  assert.equal(revNodeAfter.data.questionDraft.composition.datasetVersion, null);
   assert.equal(revNodeAfter.data.canvasExecution?.task?.protocol, 'investigation.v1');
   assert.equal(revNodeAfter.data.canvasExecution?.task?.maxCalls, 9);
   assert.equal(revNodeAfter.data.canvasExecution?.task?.deadlineMs, 75_000);
@@ -569,13 +567,12 @@ test('Finding 3: Enter/Send on panel-initiated revision and investigation inline
   });
   const evOutcome = await submitInlineCanvasDraft(evBranchId, {
     text: '等待父轮结束后再执行的证据核对',
-    fetchVersion: async () => 'v-live-branch-1',
   });
   assert.equal(evOutcome.status, 'waiting');
   const evNodeAfter = useWorkbench.getState().nodes.find(n => n.id === evBranchId)!;
   assert.equal(evNodeAfter.data.questionDraft?.branchSendIntent?.state, 'waiting');
   assert.equal(evNodeAfter.data.questionDraft?.branchSendIntent?.dispatchMode, 'branch');
   assert.equal(evNodeAfter.data.questionDraft?.researchGoal?.maxCalls, 6);
-  assert.equal(evNodeAfter.data.questionDraft?.composition.datasetVersion, 'v-live-branch-1');
+  assert.equal(evNodeAfter.data.questionDraft?.composition.datasetVersion, null);
   assert.equal(submittedPrompts.length, 1, 'queued structured branch must not dispatch while parent is running');
 });

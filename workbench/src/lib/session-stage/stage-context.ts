@@ -429,11 +429,17 @@ export function buildStageContextSnapshot(
     : null;
 
   const selectedVariableLabel = payload.selectedVariable
-    ? `${payload.selectedVariable.name}（${payload.selectedVariable.label}${
-        payload.selectedVariable.missingCodes && payload.selectedVariable.missingCodes.length > 0
-          ? `；缺失码：${payload.selectedVariable.missingCodes.slice(0, 6).join(', ')}`
-          : ''
-      }）`
+    ? (isEn
+        ? `${payload.selectedVariable.name} (${payload.selectedVariable.label}${
+            payload.selectedVariable.missingCodes && payload.selectedVariable.missingCodes.length > 0
+              ? `; missing codes: ${payload.selectedVariable.missingCodes.slice(0, 6).join(', ')}`
+              : ''
+          })`
+        : `${payload.selectedVariable.name}（${payload.selectedVariable.label}${
+            payload.selectedVariable.missingCodes && payload.selectedVariable.missingCodes.length > 0
+              ? `；缺失码：${payload.selectedVariable.missingCodes.slice(0, 6).join(', ')}`
+              : ''
+          }）`)
     : null;
 
   const visibleCardIds = resolveVisibleStageCards(slice)
@@ -568,6 +574,50 @@ export function parseStageContextBlock(block: string): ParsedStageContextHeader 
   ].filter(Boolean);
   header.summaryLine = summaryParts.join(' · ') || header.rawLines[0] || '舞台上下文';
   return header;
+}
+
+/**
+ * Format a parsed Stage Context header into clean, localized UI summary lines,
+ * omitting internal identifiers (`stageViewId`, `analysisIndexFingerprint`, and
+ * internal card IDs) from the rendered `<details>` block.
+ */
+export function formatStageContextDisplay(
+  header: ParsedStageContextHeader,
+  locale: 'zh' | 'en' = 'zh',
+): { summaryLine: string; lines: string[] } {
+  const isEn = locale === 'en';
+  const cleanView = header.view
+    ? header.view.replace(/\s*\([a-z0-9][a-z0-9_.:/-]*\)\s*$/i, '').trim()
+    : '';
+  const missingDisplay = header.missingMode
+    ? (header.missingMode.includes('排除')
+        ? (isEn ? 'Semantic missing excluded' : '已排除语义缺失码')
+        : (isEn ? 'Raw missing included' : '含原始语义缺失码'))
+    : '';
+  const summaryParts = [
+    cleanView,
+    header.sharedFilters,
+    missingDisplay
+      ? (header.missingMode?.includes('排除')
+          ? (isEn ? 'missing excluded' : '排除缺失码')
+          : (isEn ? 'missing included' : '含缺失码'))
+      : undefined,
+    header.focusedEntity
+      ? (isEn ? `Focus: ${header.focusedEntity}` : `聚焦 ${header.focusedEntity}`)
+      : undefined,
+  ].filter(Boolean);
+
+  const lines: string[] = [];
+  if (cleanView) lines.push(isEn ? `View: ${cleanView}` : `视角：${cleanView}`);
+  if (missingDisplay) lines.push(isEn ? `Missing values: ${missingDisplay}` : `语义缺失码：${missingDisplay}`);
+  if (header.sharedFilters) lines.push(isEn ? `Shared filters: ${header.sharedFilters}` : `共享筛选：${header.sharedFilters}`);
+  if (header.focusedEntity) lines.push(isEn ? `Focused entity: ${header.focusedEntity}` : `聚焦实体：${header.focusedEntity}`);
+  if (header.selectedVariable) lines.push(isEn ? `Variable: ${header.selectedVariable}` : `当前变量：${header.selectedVariable}`);
+
+  return {
+    summaryLine: summaryParts.join(' · ') || (isEn ? 'Stage context' : '舞台上下文'),
+    lines,
+  };
 }
 
 /**

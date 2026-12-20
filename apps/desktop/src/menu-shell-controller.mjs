@@ -50,6 +50,20 @@ export function classifyDesktopSurface(rawUrl) {
   return extractCanonicalOrigin(rawUrl) === DESKTOP_APP_ORIGIN ? 'app' : 'shell';
 }
 
+const ALLOWED_LOADING_THEMES = new Set(['archival-light', 'precision-dark', 'command-dark']);
+
+export function buildLoadingShellUrl({ locale, theme, shouldUseDarkColors = false } = {}) {
+  const url = new URL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+  if (locale === 'zh' || locale === 'en') {
+    url.searchParams.set('locale', locale);
+  }
+  const resolvedTheme = ALLOWED_LOADING_THEMES.has(theme)
+    ? theme
+    : (shouldUseDarkColors ? 'precision-dark' : 'archival-light');
+  url.searchParams.set('theme', resolvedTheme);
+  return url.toString();
+}
+
 export function isRecoveryShellUrl(rawUrl) {
   const parsed = parseCanonicalUrl(rawUrl);
   return parsed !== null && parsed.origin === DESKTOP_SHELL_ORIGIN && parsed.pathname === '/recovery.html';
@@ -62,6 +76,7 @@ export function createDesktopMenuShellController({
   dialog,
   Menu,
   nativeImage,
+  nativeTheme,
   shell,
   Tray,
   platform = process.platform,
@@ -222,6 +237,18 @@ export function createDesktopMenuShellController({
     }
   }
 
+  function dispatchWithPauseAll(commandId) {
+    if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
+      void Promise.resolve(onPauseAllPerception())
+        .catch(() => {})
+        .finally(() => {
+          dispatchMenuCommand(commandId);
+        });
+      return;
+    }
+    dispatchMenuCommand(commandId);
+  }
+
   function rebuildTrayMenu() {
     if (!tray) return;
     const presentation = formatDesktopTrayPresentation({
@@ -247,15 +274,7 @@ export function createDesktopMenuShellController({
         if (!BACKGROUND_TRAY_COMMANDS.has(commandId)) {
           showAndFocusMainWindow();
         }
-        if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
-          void Promise.resolve(onPauseAllPerception())
-            .catch(() => {})
-            .finally(() => {
-              dispatchMenuCommand(commandId);
-            });
-          return;
-        }
-        dispatchMenuCommand(commandId);
+        dispatchWithPauseAll(commandId);
       },
       onRestartEngine: () => {
         triggerRestartBackendEngine();
@@ -290,15 +309,7 @@ export function createDesktopMenuShellController({
       menuState: currentMenuState,
       capabilitiesState: currentCapabilitiesState,
       onCommand: (commandId) => {
-        if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
-          void Promise.resolve(onPauseAllPerception())
-            .catch(() => {})
-            .finally(() => {
-              dispatchMenuCommand(commandId);
-            });
-          return;
-        }
-        dispatchMenuCommand(commandId);
+        dispatchWithPauseAll(commandId);
       },
       onAbout: () => {
         void showAboutDialog().catch(() => {});
@@ -397,7 +408,10 @@ export function createDesktopMenuShellController({
       if (response !== 1) return { ok: false, canceled: true };
     }
     if (getActiveMainWindow()) {
-      await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+      await loadMainWindowUrl(buildLoadingShellUrl({
+        locale: currentLocale,
+        shouldUseDarkColors: Boolean(nativeTheme?.shouldUseDarkColors),
+      }));
     }
     await engine.restart();
     if (getActiveMainWindow()) {

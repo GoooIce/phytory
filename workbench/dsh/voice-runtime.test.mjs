@@ -824,3 +824,34 @@ test('voice runtime integrates directly with real @deepseek-ai/dsh-experimental-
   assert.ok(fetchedUrls.some((r) => r.url.startsWith('https://hf-mirror.com/')));
   assert.ok(fetchedUrls.every((r) => r.url.startsWith('https://hf-mirror.com/')), 'explicit mirror must bypass fallback');
 });
+
+test('voice runtime POST /api/voice/configure hot-toggles enabled status on GET /api/voice/status without restart (#336)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-voice-hot-toggle-'));
+  registerLifoAfter(t, () => rm(root, { recursive: true, force: true }));
+  const dataRoot = join(root, 'voice-data');
+  const fake = createFakeSpeechHostContext({ dataRoot });
+  const runtime = createVoiceRuntime(fake.ctx, {
+    dataRoot,
+    desktopCapabilities: { voiceListeningEnabled: true },
+  });
+  registerLifoAfter(t, () => runtime.dispose());
+  const host = createInMemoryHost(runtime.nodeHandler, { prefix: '/thoughtdag' });
+
+  const initial = await host.get('/api/voice/status');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.enabled, true);
+
+  const badToggle = await host.post('/api/voice/configure', { enabled: 'nope' });
+  assert.equal(badToggle.status, 400);
+  assert.equal((await host.get('/api/voice/status')).body.enabled, true);
+
+  const disabled = await host.post('/api/voice/configure', { enabled: false });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.status.enabled, false);
+  assert.equal((await host.get('/api/voice/status')).body.enabled, false);
+
+  const reenabled = await host.post('/api/voice/configure', { enabled: true });
+  assert.equal(reenabled.status, 200);
+  assert.equal(reenabled.body.status.enabled, true);
+  assert.equal((await host.get('/api/voice/status')).body.enabled, true);
+});

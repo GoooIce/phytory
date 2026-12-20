@@ -173,7 +173,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const queuedWaiting = !execution && draft.branchSendIntent?.state === 'waiting';
   const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
   const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
-  const versionIssue = canvasDraftVersionIssue(draft);
   if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || draft.draftOrigin === 'thought')) return null;
   const pending = canvasApprovalCard(view);
   const question = canvasQuestionCard(view);
@@ -214,7 +213,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   } : undefined;
   const send = async () => {
     const canQueueBranch = branchSend && parentWaiting && !queuedWaiting && !queuedDispatching;
-    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || versionIssue || revisionIssue || !branchSend && inspection.blockingIssues.length) return;
+    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || revisionIssue || !branchSend && inspection.blockingIssues.length) return;
     const operation = { attemptId };
     busy.current = operation; setError(null);
     try {
@@ -370,7 +369,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
           <pre data-canvas-execution-preview="">{criterionIssue || replayIssue ? draft.contextText : inspection.compilation.text}</pre></details>
         {upstreamStale ? <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={node.id}>上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。</p> : null}
         {inspection.blockingIssues.map((item, i) => <p role="alert" key={i}>{item}</p>)}
-        {versionIssue ? <p role="status" data-canvas-version-issue="">{versionIssue}</p> : null}
         {inspection.blockingIssues.length > 0 && !readOnly ? <button type="button" className="wb-toolbar-btn" data-canvas-identity-reselect="" onClick={() => compose({ draftId: node.id })}>编辑草稿并修正来源</button> : null}
         {revision ? <section data-research-revision-of={revision.taskId}><p>新修订来源：{revision.taskId} · 原请求 {revision.requestId}</p>
           {revisionIssue ? <p role="status">{revisionIssue}</p> : <p>已读取原任务停止回合；新任务按本次预算单独开始。</p>}
@@ -388,7 +386,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
           <button
             type="button"
             className={`wb-toolbar-btn ${branchSend && parentWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
-            disabled={readOnly || queuedDispatching || (parentWaiting && !branchSend) || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)}
+            disabled={readOnly || queuedDispatching || (parentWaiting && !branchSend) || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue)}
             data-canvas-execute=""
             data-queue-submit={branchSend && parentWaiting ? node.id : undefined}
             onClick={() => void send()}

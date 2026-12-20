@@ -147,7 +147,6 @@ export function resolveDesktopBootstrapOptions({
 }
 
 export function createDesktopEngineSession({
-  argv = process.argv,
   env = process.env,
   resourcesPath = process.resourcesPath,
   isPackaged = false,
@@ -186,7 +185,6 @@ export function createDesktopEngineSession({
 } = {}) {
   const packaged = Boolean(isPackaged);
   const bootstrap = resolveDesktopBootstrapOptions({
-    argv,
     env,
     resourcesPath,
     isPackaged: packaged,

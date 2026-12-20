@@ -644,7 +644,7 @@ test('First newly projected core work item names an unnamed canvas; unlocking a 
     assert.equal(calls.canvas.length, 1, 'locked canvas must block background auto-naming');
 
     // Unlock -> next structural event resumes auto-naming cleanly
-    await useWorkbench.getState().unlockCanvasTitle(projectId);
+    await useWorkbench.getState().setCanvasTitleMetadata(projectId, { titleLocked: false });
     const unlockedFrame = buildNode('frame-unlocked', { stepKind: 'frame', question: '解锁后新增实验区' }, { width: 480, height: 320 });
     useWorkbench.setState((state) => ({ nodes: [...state.nodes, unlockedFrame] }));
     await orchestrator.waitForIdle();

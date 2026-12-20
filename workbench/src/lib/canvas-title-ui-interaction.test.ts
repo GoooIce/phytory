@@ -7,7 +7,6 @@ import {
   createSidebarCanvas,
   readSidebarProjects,
   renameSidebarCanvas,
-  unlockSidebarCanvasTitle,
 } from './sidebar-bridge.ts';
 import {
   buildDeterministicCanvasTitleFallback,
@@ -53,22 +52,21 @@ function buildNode(id: string, data: Record<string, unknown>, extra: Record<stri
   return decoded.nodes[0];
 }
 
-test('sidebar-bridge & store synchronize canvas title inline rename, default non-lock, Title Lock, unlock, and regeneration hooks', async () => {
+test('sidebar-bridge & store synchronize canvas title inline rename, default non-lock, Title Lock, and regeneration hooks', async () => {
   // 1. Creating default '未命名画布' does NOT lock
   const defaultId = await createSidebarCanvas();
   assert.ok(defaultId);
   let snap = await readSidebarProjects();
   assert.equal(snap.projects.find((p) => p.id === defaultId)?.name, DEFAULT_CANVAS_TITLE);
-  assert.equal(snap.projects.find((p) => p.id === defaultId)?.titleLocked, false);
+  assert.equal(useWorkbench.getState().projectTitleLocked, false);
 
-  // 2. Creating with explicit custom name immediately sets user source & Title Lock
+  // 2. Creating with explicit custom name immediately sets user source
   const customId = await createSidebarCanvas('耐盐队列｜批次效应校正');
   assert.ok(customId);
   snap = await readSidebarProjects();
   const customRow = snap.projects.find((p) => p.id === customId);
   assert.equal(customRow?.name, '耐盐队列｜批次效应校正');
   assert.equal(customRow?.titleSource, 'user');
-  assert.equal(customRow?.titleLocked, true);
 
   // 3. Hydrate store onto defaultId and test live bidirectional sync with top header state
   useWorkbench.setState({
@@ -86,7 +84,7 @@ test('sidebar-bridge & store synchronize canvas title inline rename, default non
       archived: p.archived,
       updatedAt: p.updatedAt,
       ...(p.titleSource ? { titleSource: p.titleSource } : {}),
-      titleLocked: p.titleLocked,
+      titleLocked: p.id === customId,
     })),
     nodes: [
       buildNode('t1', {
@@ -109,19 +107,16 @@ test('sidebar-bridge & store synchronize canvas title inline rename, default non
   snap = await readSidebarProjects();
   assert.equal(snap.activeName, '单细胞队列｜批次校正方案');
   assert.equal(snap.activeTitleSource, 'user');
-  assert.equal(snap.activeTitleLocked, true);
 
   // Empty rename is rejected and retains previous title
   const emptyOk = await useWorkbench.getState().renameCanvas(defaultId, '   ');
   assert.equal(emptyOk, false);
   assert.equal(useWorkbench.getState().projectName, '单细胞队列｜批次校正方案');
 
-  // Unlocking via sidebar bridge updates both catalog and reactive store state
-  const unlocked = await unlockSidebarCanvasTitle(defaultId);
+  // Persisted title metadata updates still work cleanly when regenerating/unlocking legacy projects
+  const unlocked = await useWorkbench.getState().setCanvasTitleMetadata(defaultId, { titleLocked: false });
   assert.equal(unlocked, true);
   assert.equal(useWorkbench.getState().projectTitleLocked, false);
-  snap = await readSidebarProjects();
-  assert.equal(snap.activeTitleLocked, false);
 
   // Deterministic regeneration fallback updates title and keeps unlocked
   const regenOk = await useWorkbench.getState().regenerateCanvasTitle(defaultId);
@@ -518,7 +513,9 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
     assert.match(out.headerUnlocked, /data-canvas-title-editable="true"/);
     assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-locked=/);
     assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-lock-indicator/);
-    assert.doesNotMatch(out.headerUnlocked, /重新生成标题/, 'no permanent refresh button in header pill');
+    assert.doesNotMatch(out.headerUnlocked, /data-canvas-title-menu-trigger/);
+    assert.doesNotMatch(out.headerUnlocked, /role="menu"/);
+    assert.match(out.headerUnlocked, /data-canvas-title-action="regenerate"/);
 
     assert.match(out.headerLocked, /data-canvas-title-editable="true"/);
     assert.doesNotMatch(out.headerLocked, /data-canvas-title-locked=/);

@@ -157,6 +157,7 @@ export {
   hasActiveStageContextMetadata,
   hasWorkspaceSemanticMissingDefinition,
   parseStageContextBlock,
+  formatStageContextDisplay,
   resolveFocusedStageViewId,
   resolvePrimaryCitedStageViewId,
   splitUserCitedPrefix,

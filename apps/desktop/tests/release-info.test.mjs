@@ -153,7 +153,7 @@ test('preload exposes frozen ADR-0040 capabilities, permissions, and overlays br
   await bridge.capabilities.pauseAll();
   await bridge.permissions.getMediaStatus();
   await bridge.permissions.openSystemSettings('microphone');
-  await bridge.permissions.openSystemSettings('accessibility', { locale: 'zh', theme: 'precision-dark' });
+  await bridge.permissions.openSystemSettings('accessibility');
   await bridge.overlays.syncSubtitleBar({ visible: false });
   await bridge.overlays.dispatchScreenInk({ action: 'clear' });
 
@@ -165,7 +165,7 @@ test('preload exposes frozen ADR-0040 capabilities, permissions, and overlays br
     { channel: DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, args: ['microphone'] },
     {
       channel: DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS,
-      args: ['accessibility', { locale: 'zh', theme: 'precision-dark' }],
+      args: ['accessibility'],
     },
     { channel: DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, args: [{ visible: false }] },
     { channel: DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, args: [{ action: 'clear' }] },
