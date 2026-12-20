@@ -66,7 +66,9 @@ import {
 } from './model.ts';
 import { buildPromotionDraftFromNode } from './phytory-writeback.ts';
 import { resolveFastDecisionEngineConfig } from './pre-turn-routing.ts';
+import { screenInkStore, type PendingScreenInkSnapshot, type ScreenInkStore } from './screen-ink-store.ts';
 import { sessionTurnRegistry } from './session-turn-registry.ts';
+import type { HostEnvironmentPort } from './host-environment-port.ts';
 import type { WorkbenchLocale } from './settings.ts';
 import type {
   VoiceCanvasApprovalCheck,
@@ -113,6 +115,8 @@ export interface CanvasVoiceRouterDeps {
   stopTurn?: typeof stopCanvasTurnForDeletion;
   onInterruptNotice?: (sessionId: string | null) => void;
   approvalInspector?: () => VoiceCanvasApprovalCheck;
+  inkStore?: ScreenInkStore;
+  env?: HostEnvironmentPort;
 }
 
 export interface ExecuteCanvasVoiceActionResult {
@@ -386,27 +390,37 @@ export function cleanVoiceNoteText(utterance: string, modelNoteText?: string): s
   return stripped || utterance.trim();
 }
 
-function makeTimeoutSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal | undefined {
-  if (typeof AbortController !== 'function') return externalSignal;
+function makeTimeoutSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { signal: AbortSignal | undefined; cleanup: () => void } {
+  if (typeof AbortController !== 'function') {
+    return { signal: externalSignal, cleanup: () => {} };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort(new DOMException('Canvas voice routing timed out', 'TimeoutError'));
   }, timeoutMs);
   (timer as { unref?: () => void }).unref?.();
 
+  const onExternalAbort = () => {
+    clearTimeout(timer);
+    controller.abort(externalSignal?.reason);
+  };
   if (externalSignal) {
     if (externalSignal.aborted) {
       clearTimeout(timer);
       controller.abort(externalSignal.reason);
-      return controller.signal;
+      return { signal: controller.signal, cleanup: () => {} };
     }
-    externalSignal.addEventListener('abort', () => {
-      clearTimeout(timer);
-      controller.abort(externalSignal.reason);
-    }, { once: true });
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
-  return controller.signal;
+  const cleanup = () => {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  };
+  controller.signal.addEventListener('abort', cleanup, { once: true });
+  return { signal: controller.signal, cleanup };
 }
 
 /**
@@ -447,8 +461,8 @@ export async function routeCanvasVoiceUtterance(
   let reasonCode = 'host_unavailable';
 
   if (typeof fetchFn === 'function') {
+    const { signal, cleanup } = makeTimeoutSignal(timeoutMs, input.signal);
     try {
-      const signal = makeTimeoutSignal(timeoutMs, input.signal);
       const response = await fetchFn(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
@@ -493,6 +507,8 @@ export async function routeCanvasVoiceUtterance(
       }
     } catch {
       reasonCode = 'host_unreachable';
+    } finally {
+      cleanup();
     }
   }
 
@@ -641,6 +657,18 @@ export async function executeCanvasVoiceAction(
     ...(deps.materials ? { materials: deps.materials } : {}),
     ...(deps.executionJournal ? { executionJournal: deps.executionJournal } : {}),
   };
+  const activeInkStore = deps.inkStore ?? screenInkStore;
+  let consumedInkSnapshots: readonly PendingScreenInkSnapshot[] = [];
+  const consumeInkForVoiceTurn = (): readonly PendingScreenInkSnapshot[] => {
+    consumedInkSnapshots = activeInkStore.consumePendingSnapshots();
+    return consumedInkSnapshots;
+  };
+  const finalizeConsumedInk = () => {
+    if (consumedInkSnapshots.length > 0) {
+      consumedInkSnapshots = [];
+      void activeInkStore.clearOverlay('voice-submitted', deps.env);
+    }
+  };
 
   try {
     // 1 & 2. `followup_node` & `queue_followup`
@@ -651,6 +679,9 @@ export async function executeCanvasVoiceAction(
       if (!target) {
         return { ok: false, command, error: isEn ? 'Target node not found.' : '未找到目标节点。' };
       }
+
+      const pendingInk = consumeInkForVoiceTurn();
+      const inkOpts = pendingInk.length > 0 ? { screenInkAttachments: pendingInk } : {};
 
       // Trace Composed View Node back to its underlying source node
       let effectiveSourceId = target.id;
@@ -666,7 +697,8 @@ export async function executeCanvasVoiceAction(
             store: wb,
           });
           wb.store.getState().addProvenanceEdge(target.id, draftId);
-          await submitInlineCanvasDraft(draftId, { text: action.text, ...turnDeps });
+          await submitInlineCanvasDraft(draftId, { text: action.text, ...inkOpts, ...turnDeps });
+          finalizeConsumedInk();
           return { ok: true, command, createdNodeId: draftId, targetNodeId: target.id };
         }
       }
@@ -683,14 +715,17 @@ export async function executeCanvasVoiceAction(
       if (sourceRunning) {
         await requestBranchSend(draftId, {
           dispatchMode: 'dsh',
+          ...inkOpts,
           ...turnDeps,
         });
       } else {
         await submitInlineCanvasDraft(draftId, {
           text: action.text,
+          ...inkOpts,
           ...turnDeps,
         });
       }
+      finalizeConsumedInk();
       return { ok: true, command, createdNodeId: draftId, targetNodeId: effectiveSourceId };
     }
 
@@ -731,6 +766,8 @@ export async function executeCanvasVoiceAction(
 
     // 4. `create_thought`
     if (command === 'create_thought') {
+      const pendingInk = consumeInkForVoiceTurn();
+      const inkOpts = pendingInk.length > 0 ? { screenInkAttachments: pendingInk } : {};
       const position = deps.resolveViewportAnchor?.();
       const draftId = openThoughtDraft({
         initialText: action.text,
@@ -739,8 +776,10 @@ export async function executeCanvasVoiceAction(
       });
       await submitInlineCanvasDraft(draftId, {
         text: action.text,
+        ...inkOpts,
         ...turnDeps,
       });
+      finalizeConsumedInk();
       return { ok: true, command, createdNodeId: draftId, targetNodeId: null };
     }
 
@@ -892,10 +931,112 @@ export async function executeCanvasVoiceAction(
 
     return { ok: false, command, error: isEn ? 'Unsupported canvas voice command.' : '不支持的画布语音命令。' };
   } catch (error) {
+    if (consumedInkSnapshots.length > 0) {
+      activeInkStore.restorePendingSnapshots(consumedInkSnapshots);
+      consumedInkSnapshots = [];
+    }
     const message = error instanceof Error ? error.message : String(error);
     wb.store.getState().notify('error', message);
     return { ok: false, command, error: message };
   }
+}
+
+/**
+ * Shared Canvas Mode 1.2 s countdown target override helper used by both
+ * `CanvasRoute` (InlineVoiceBar) and `floatingSubtitleBridge` (Floating Subtitle Bar).
+ */
+export function overrideCanvasVoiceCountdownTarget(
+  orchestrator: VoiceOrchestrator,
+  wb: WorkbenchStoreInstance,
+  nextNodeId: string,
+): boolean {
+  const live = wb.store.getState();
+  const catalog = buildCanvasVoiceCatalog(live);
+  const nextNode = catalog.find((item) => item.nodeId === nextNodeId);
+  const current = orchestrator.getSnapshot().countdownAction;
+  if (!nextNode || !current) return false;
+  const currentPayload = (current.payload ?? {}) as { decision?: Record<string, unknown>; expect?: unknown };
+  const prevCommand = typeof currentPayload.decision?.command === 'string'
+    ? currentPayload.decision.command
+    : current.kind;
+  const effectiveCommand = (prevCommand === 'create_thought'
+    ? (nextNode.running ? 'queue_followup' : 'followup_node')
+    : (prevCommand === 'followup_node' && nextNode.running ? 'queue_followup' : prevCommand)) as CanvasVoiceCommandKind;
+  const nextDecision: CanvasVoiceRoutingDecision = {
+    ...(currentPayload.decision as Partial<CanvasVoiceRoutingDecision> | undefined),
+    command: effectiveCommand,
+    targetNodeId: nextNode.nodeId,
+    highImpact: isHighImpactCanvasVoiceCommand(effectiveCommand),
+    reasonCode: 'user_override_target',
+  };
+  orchestrator.overrideCountdownAction({
+    kind: effectiveCommand,
+    label: formatCanvasVoiceActionLabel(nextDecision, nextNode, live.locale),
+    targetLabel: nextNode.title,
+    targetNodeId: nextNode.nodeId,
+    highImpact: nextDecision.highImpact,
+    payload: {
+      ...currentPayload,
+      decision: nextDecision,
+    },
+  });
+  return true;
+}
+
+export function overrideCanvasVoiceCountdownToThought(
+  orchestrator: VoiceOrchestrator,
+  wb: WorkbenchStoreInstance,
+): boolean {
+  const live = wb.store.getState();
+  const current = orchestrator.getSnapshot().countdownAction;
+  if (!current) return false;
+  const currentPayload = (current.payload ?? {}) as { expect?: unknown };
+  const nextDecision: CanvasVoiceRoutingDecision = {
+    command: 'create_thought',
+    targetNodeId: null,
+    highImpact: false,
+    reasonCode: 'user_override_create_thought',
+  };
+  orchestrator.overrideCountdownAction({
+    kind: 'create_thought',
+    label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
+    targetLabel: null,
+    targetNodeId: null,
+    highImpact: false,
+    payload: {
+      ...currentPayload,
+      decision: nextDecision,
+    },
+  });
+  return true;
+}
+
+export function overrideCanvasVoiceCountdownToNote(
+  orchestrator: VoiceOrchestrator,
+  wb: WorkbenchStoreInstance,
+): boolean {
+  const live = wb.store.getState();
+  const current = orchestrator.getSnapshot().countdownAction;
+  if (!current) return false;
+  const currentPayload = (current.payload ?? {}) as { expect?: unknown };
+  const nextDecision: CanvasVoiceRoutingDecision = {
+    command: 'create_note',
+    targetNodeId: current.targetNodeId ?? null,
+    highImpact: false,
+    reasonCode: 'user_override_create_note',
+  };
+  orchestrator.overrideCountdownAction({
+    kind: 'create_note',
+    label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
+    targetLabel: current.targetLabel,
+    targetNodeId: current.targetNodeId ?? null,
+    highImpact: false,
+    payload: {
+      ...currentPayload,
+      decision: nextDecision,
+    },
+  });
+  return true;
 }
 
 /**

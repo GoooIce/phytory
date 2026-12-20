@@ -20,6 +20,7 @@ export interface InlineVoiceBarProps {
   canvasTargets?: readonly VoiceCanvasTargetOption[];
   micPermissionDenied?: boolean;
   disabled?: boolean;
+  suppressedByFloatingBar?: boolean;
   onToggleListening: () => void;
   onSwitchBoundSession?: (sessionId: string | null) => void;
   onCancelCountdown: () => void;
@@ -40,6 +41,7 @@ export function InlineVoiceBar({
   canvasTargets = [],
   micPermissionDenied = false,
   disabled = false,
+  suppressedByFloatingBar = false,
   onToggleListening,
   onSwitchBoundSession,
   onCancelCountdown,
@@ -63,7 +65,7 @@ export function InlineVoiceBar({
     || Boolean(snapshot.error)
     || micPermissionDenied;
 
-  if (!showBar) return null;
+  if (!showBar || suppressedByFloatingBar) return null;
 
   const isCountdown = snapshot.phase === 'countdown_pending' && snapshot.countdownAction !== null;
   const isCanvasMode = snapshot.mode === 'canvas';

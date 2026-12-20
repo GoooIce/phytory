@@ -17,6 +17,7 @@ interface InlineVoiceBarHarness {
     interruptNotice?: boolean;
     approvalBlocked?: { count: number; includesCuaAppAccess: boolean } | null;
     micDenied?: boolean;
+    suppressedByFloatingBar?: boolean;
   }) => string;
   renderSessionChatPaneWithVoice: () => string;
   renderCanvasVoiceBar: (opts: {
@@ -60,6 +61,7 @@ const harnessPromise = (async () => {
         interruptNotice?: boolean;
         approvalBlocked?: { count: number; includesCuaAppAccess: boolean } | null;
         micDenied?: boolean;
+        suppressedByFloatingBar?: boolean;
       }) {
         const snap: VoiceOrchestratorSnapshot = {
           listening: opts.listening ?? true,
@@ -116,6 +118,7 @@ const harnessPromise = (async () => {
               { id: 'sess-beta', title: '对照实验会话' },
             ],
             micPermissionDenied: Boolean(opts.micDenied),
+            suppressedByFloatingBar: Boolean(opts.suppressedByFloatingBar),
             onToggleListening: () => {},
             onSwitchBoundSession: () => {},
             onCancelCountdown: () => {},
@@ -296,6 +299,15 @@ test('InlineVoiceBar renders bilingual live captions, 1.2s countdown actions, so
   assert.match(paneHtml, /data-session-trigger-voice=""/);
   assert.match(paneHtml, /data-inline-voice-bar=""/);
   assert.match(paneHtml, /实时流式字幕预览/);
+
+  // Zero duplicate subtitle bars: when floating subtitle bar is visible on screen, InlineVoiceBar suppresses cleanly
+  const suppressedHtml = ui.renderBar({
+    locale: 'zh',
+    phase: 'listening_partial',
+    partialText: '失焦悬浮中',
+    suppressedByFloatingBar: true,
+  });
+  assert.equal(suppressedHtml, '');
 });
 
 test('Slice 5: InlineVoiceBar Canvas Mode renders semantic title, high-impact warning badge, routing indicator, quick target/action overrides, and FastDecisionEngineSettingsCard covers canvas voice routing', async () => {

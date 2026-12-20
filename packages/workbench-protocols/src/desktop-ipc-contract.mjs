@@ -5,11 +5,20 @@
  */
 
 import {
+  FLOATING_SUBTITLE_ACTION_KINDS,
+  FLOATING_SUBTITLE_OVERLAY_CHANNELS,
+} from './floating-subtitle-contract.mjs';
+import {
   SCREEN_INK_OVERLAY_CHANNELS,
   validateScreenInkShortcut,
 } from './screen-ink-contract.mjs';
 
-export { SCREEN_INK_OVERLAY_CHANNELS, validateScreenInkShortcut };
+export {
+  FLOATING_SUBTITLE_ACTION_KINDS,
+  FLOATING_SUBTITLE_OVERLAY_CHANNELS,
+  SCREEN_INK_OVERLAY_CHANNELS,
+  validateScreenInkShortcut,
+};
 
 export const DESKTOP_HOST_CONTRACT_VERSION = '2.0.0';
 export const DESKTOP_PYTHON_MINOR = '3.13';
@@ -64,6 +73,7 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status',
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
+  SUBTITLE_BAR_ON_EVENT: 'phytory:subtitle-bar:on-event',
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
   SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event',
 });

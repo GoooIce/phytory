@@ -134,8 +134,15 @@ import { InlineVoiceBar } from '../components/InlineVoiceBar.tsx';
 import {
   bindCanvasVoiceToOrchestrator,
   buildCanvasVoiceCatalog,
-  formatCanvasVoiceActionLabel,
+  overrideCanvasVoiceCountdownTarget,
+  overrideCanvasVoiceCountdownToNote,
+  overrideCanvasVoiceCountdownToThought,
 } from '../lib/canvas-voice-router.ts';
+import {
+  floatingSubtitleBridge,
+  useFloatingSubtitleVisible,
+} from '../lib/floating-subtitle-bridge.ts';
+import { defaultWorkbench } from '../store.ts';
 import {
   useVoiceOrchestratorSnapshot,
   voiceOrchestrator,
@@ -1282,6 +1289,7 @@ function CanvasSurface() {
   }, [canvasWritable, resolveViewportCenterPosition]);
 
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
+  const floatingSubtitleVisible = useFloatingSubtitleVisible(floatingSubtitleBridge);
   const canvasVoiceCaptureRef = useRef<LiveVoiceCaptureSession | null>(null);
   const [canvasVoiceMicDenied, setCanvasVoiceMicDenied] = useState(false);
 
@@ -1297,8 +1305,19 @@ function CanvasSurface() {
     const unbind = bindCanvasVoiceToOrchestrator(voiceOrchestrator, {
       resolveViewportAnchor: () => resolveViewportCenterPosition(-NODE_WIDTH / 2, -110),
     });
+    const stopActiveCanvasVoice = async () => {
+      const activeCapture = canvasVoiceCaptureRef.current;
+      canvasVoiceCaptureRef.current = null;
+      if (activeCapture) {
+        await activeCapture.stop();
+      } else if (voiceOrchestrator.getSnapshot().listening) {
+        voiceOrchestrator.stopListening();
+      }
+    };
+    floatingSubtitleBridge.setVoiceStopHandler(stopActiveCanvasVoice);
     return () => {
       unbind();
+      floatingSubtitleBridge.setVoiceStopHandler(null);
       const activeCapture = canvasVoiceCaptureRef.current;
       canvasVoiceCaptureRef.current = null;
       if (activeCapture) {
@@ -1378,87 +1397,15 @@ function CanvasSurface() {
   }, []);
 
   const handleOverrideCanvasVoiceTarget = useCallback((nextNodeId: string) => {
-    const live = useWorkbench.getState();
-    const catalog = buildCanvasVoiceCatalog(live);
-    const nextNode = catalog.find((item) => item.nodeId === nextNodeId);
-    const current = voiceOrchestrator.getSnapshot().countdownAction;
-    if (!nextNode || !current) return;
-    const currentPayload = (current.payload ?? {}) as { decision?: Record<string, unknown>; expect?: unknown };
-    const prevCommand = typeof currentPayload.decision?.command === 'string'
-      ? currentPayload.decision.command
-      : current.kind;
-    const effectiveCommand = prevCommand === 'create_thought'
-      ? (nextNode.running ? 'queue_followup' : 'followup_node')
-      : (prevCommand === 'followup_node' && nextNode.running ? 'queue_followup' : prevCommand);
-    const nextDecision = {
-      ...(currentPayload.decision ?? {}),
-      command: effectiveCommand,
-      targetNodeId: nextNode.nodeId,
-      highImpact: effectiveCommand === 'delete_node'
-        || effectiveCommand === 'toggle_rejection'
-        || effectiveCommand === 'promote_node'
-        || effectiveCommand === 'interrupt_node',
-      reasonCode: 'user_override_target',
-    };
-    voiceOrchestrator.overrideCountdownAction({
-      kind: effectiveCommand,
-      label: formatCanvasVoiceActionLabel(nextDecision as never, nextNode, live.locale),
-      targetLabel: nextNode.title,
-      targetNodeId: nextNode.nodeId,
-      highImpact: nextDecision.highImpact,
-      payload: {
-        ...currentPayload,
-        decision: nextDecision,
-      },
-    });
+    overrideCanvasVoiceCountdownTarget(voiceOrchestrator, defaultWorkbench, nextNodeId);
   }, []);
 
   const handleOverrideCanvasVoiceToThought = useCallback(() => {
-    const live = useWorkbench.getState();
-    const current = voiceOrchestrator.getSnapshot().countdownAction;
-    if (!current) return;
-    const currentPayload = (current.payload ?? {}) as { expect?: unknown };
-    const nextDecision = {
-      command: 'create_thought' as const,
-      targetNodeId: null,
-      highImpact: false,
-      reasonCode: 'user_override_create_thought',
-    };
-    voiceOrchestrator.overrideCountdownAction({
-      kind: 'create_thought',
-      label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
-      targetLabel: null,
-      targetNodeId: null,
-      highImpact: false,
-      payload: {
-        ...currentPayload,
-        decision: nextDecision,
-      },
-    });
+    overrideCanvasVoiceCountdownToThought(voiceOrchestrator, defaultWorkbench);
   }, []);
 
   const handleOverrideCanvasVoiceToNote = useCallback(() => {
-    const live = useWorkbench.getState();
-    const current = voiceOrchestrator.getSnapshot().countdownAction;
-    if (!current) return;
-    const currentPayload = (current.payload ?? {}) as { expect?: unknown };
-    const nextDecision = {
-      command: 'create_note' as const,
-      targetNodeId: current.targetNodeId ?? null,
-      highImpact: false,
-      reasonCode: 'user_override_create_note',
-    };
-    voiceOrchestrator.overrideCountdownAction({
-      kind: 'create_note',
-      label: formatCanvasVoiceActionLabel(nextDecision, null, live.locale),
-      targetLabel: current.targetLabel,
-      targetNodeId: current.targetNodeId ?? null,
-      highImpact: false,
-      payload: {
-        ...currentPayload,
-        decision: nextDecision,
-      },
-    });
+    overrideCanvasVoiceCountdownToNote(voiceOrchestrator, defaultWorkbench);
   }, []);
 
   const createFrameAt = useCallback((position?: { x: number; y: number }) => {
@@ -2049,6 +1996,7 @@ function CanvasSurface() {
               boundSessionTitle={projectName || (locale === 'en' ? 'Active Canvas' : '当前画布')}
               canvasTargets={canvasVoiceTargets}
               micPermissionDenied={canvasVoiceMicDenied}
+              suppressedByFloatingBar={floatingSubtitleVisible}
               onToggleListening={() => { void handleToggleCanvasLiveVoice(); }}
               onCancelCountdown={() => voiceOrchestrator.cancelCountdown()}
               onSendNow={() => { void voiceOrchestrator.commitCountdownNow(); }}

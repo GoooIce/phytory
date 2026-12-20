@@ -365,6 +365,7 @@ test('locks ADR-0040 desktop capability IPC channels, default-off prefs, immutab
   assert.equal(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_MEDIA_STATUS, 'phytory:permissions:media-status');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS, 'phytory:permissions:open-system-settings');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, 'phytory:subtitle-bar:sync');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT, 'phytory:subtitle-bar:on-event');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, 'phytory:screen-ink:dispatch');
   assert.deepEqual(DESKTOP_VOICE_SUBMIT_MODES, ['auto-countdown', 'draft-only']);
   assert.deepEqual(DESKTOP_VOICE_ASR_PROVIDERS, ['auto', 'sensevoice-local', 'deepseek-asr']);

@@ -27,6 +27,7 @@ import {
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
 import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
+import { createFloatingSubtitleController } from './floating-subtitle-controller.mjs';
 import { DESKTOP_RELEASES_URL } from './menu.mjs';
 import {
   classifyDesktopSurface,
@@ -235,7 +236,28 @@ export function startDesktopApp({
     }
   }
 
+  let floatingSubtitle = null;
+
+  function broadcastSubtitleBarEvent(eventPayload) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_ON_EVENT, eventPayload);
+    } catch {
+      /* ignore transient IPC send errors during window teardown */
+    }
+  }
+
   function broadcastScreenInkEvent(eventPayload) {
+    if (eventPayload?.type === 'state-changed') {
+      void floatingSubtitle?.setScreenInkCapturing?.(eventPayload.mode === 'capture');
+    } else if (
+      eventPayload?.type === 'snapshot-captured'
+      || eventPayload?.type === 'cancelled'
+      || eventPayload?.type === 'snapshot-blocked'
+    ) {
+      void floatingSubtitle?.setScreenInkCapturing?.(false);
+    }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return;
     try {
@@ -251,6 +273,14 @@ export function startDesktopApp({
     onMainEvent: broadcastScreenInkEvent,
   });
 
+  floatingSubtitle = createFloatingSubtitleController({
+    electron,
+    platform,
+    onMainEvent: broadcastSubtitleBarEvent,
+    onStartScreenInk: (opts) => (engine.safeMode ? false : screenInkOverlay.startCapture(opts)),
+    onFocusMainWindow: () => menuShell?.showAndFocusMainWindow?.(),
+  });
+
   engine.onScreenInkCommand((command) => {
     if (engine.safeMode) return;
     void screenInkOverlay.dispatch(command).catch(() => {});
@@ -261,6 +291,7 @@ export function startDesktopApp({
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
     screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
+    floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
   }
 
@@ -293,6 +324,7 @@ export function startDesktopApp({
       }
       const snapshot = buildCapabilitiesSnapshot();
       screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, { safeMode: snapshot.safeMode });
+      floatingSubtitle.syncCapabilities(snapshot);
       await syncTimelineMemoryHostConfig(snapshot);
       menuShell?.syncCapabilitiesState(snapshot);
       broadcastCapabilitiesSnapshot(snapshot);
@@ -318,9 +350,12 @@ export function startDesktopApp({
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (classifyDesktopSurface(url) === 'shell') {
       menuShell.updateSurfaceFromUrl(url);
+      floatingSubtitle.setSurface('shell');
     }
     await mainWindow.loadURL(url);
-    menuShell.updateSurfaceFromUrl(mainWindow.webContents.mainFrame?.url || url);
+    const loadedUrl = mainWindow.webContents.mainFrame?.url || url;
+    menuShell.updateSurfaceFromUrl(loadedUrl);
+    floatingSubtitle.setSurface(classifyDesktopSurface(loadedUrl));
   }
 
   const menuShell = createDesktopMenuShellController({
@@ -348,6 +383,7 @@ export function startDesktopApp({
     getCapabilitiesSnapshot: () => buildCapabilitiesSnapshot(),
     onPauseAllPerception: () => {
       screenInkOverlay.clear({ reason: 'pause-all-perception' });
+      void floatingSubtitle.emergencyHide('pause-all-perception');
       void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -381,6 +417,7 @@ export function startDesktopApp({
       assertTrustedAppSender(event);
       if (rawState?.locale === 'zh' || rawState?.locale === 'en') {
         screenInkOverlay.syncPresentation({ locale: rawState.locale });
+        floatingSubtitle.syncPresentation({ locale: rawState.locale });
       }
       return menuShell.syncMenuState(rawState);
     });
@@ -403,6 +440,7 @@ export function startDesktopApp({
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_PAUSE_ALL, async (event) => {
       assertTrustedAppSender(event);
       screenInkOverlay.clear({ reason: 'pause-all-perception' });
+      await floatingSubtitle.emergencyHide('pause-all-perception');
       void engine.fetchHost('/thoughtdag/api/screen-ink/clear', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -433,9 +471,9 @@ export function startDesktopApp({
       return true;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, (event, payload) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC, async (event, payload) => {
       assertTrustedAppSender(event);
-      return Boolean(payload && typeof payload === 'object' && !Array.isArray(payload) && false);
+      return floatingSubtitle.syncState(payload);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH, async (event, payload) => {
@@ -443,10 +481,14 @@ export function startDesktopApp({
       if (engine.safeMode && payload?.action !== 'clear') {
         return false;
       }
+      if (payload?.action === 'sync-presentation') {
+        floatingSubtitle.syncPresentation(payload);
+      }
       return screenInkOverlay.dispatch(payload);
     });
 
     screenInkOverlay.registerIpcHandlers();
+    floatingSubtitle.registerIpcHandlers();
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -591,6 +633,7 @@ export function startDesktopApp({
     });
 
     menuShell.attachWebContentsListeners(win);
+    floatingSubtitle.attachMainWindow(win);
 
     mainWindow = win;
     await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
@@ -619,6 +662,7 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    floatingSubtitle.dispose();
     screenInkOverlay.dispose();
     await engine.stop();
     skipQuitConfirmation = true;

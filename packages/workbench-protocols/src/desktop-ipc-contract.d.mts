@@ -118,6 +118,7 @@ export interface DesktopPermissionsBridge {
 
 export interface DesktopOverlaysBridge {
   readonly syncSubtitleBar: (payload: Record<string, unknown>) => Promise<boolean>;
+  readonly onSubtitleBarEvent?: (listener: (event: Record<string, unknown>) => void) => () => void;
   readonly dispatchScreenInk: (payload: Record<string, unknown>) => Promise<boolean>;
   readonly onScreenInkEvent?: (listener: (event: Record<string, unknown>) => void) => () => void;
 }
@@ -189,9 +190,29 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status';
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings';
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync';
+  SUBTITLE_BAR_ON_EVENT: 'phytory:subtitle-bar:on-event';
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch';
   SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event';
 }>;
+
+export declare const FLOATING_SUBTITLE_OVERLAY_CHANNELS: Readonly<{
+  STATE_PUSH: 'phytory:subtitle-bar-overlay:state';
+  READY: 'phytory:subtitle-bar-overlay:ready';
+  ACTION: 'phytory:subtitle-bar-overlay:action';
+}>;
+
+export declare const FLOATING_SUBTITLE_ACTION_KINDS: readonly (
+  | 'cancel-countdown'
+  | 'send-now'
+  | 'toggle-submit-mode'
+  | 'mute-voice'
+  | 'override-target-node'
+  | 'override-create-thought'
+  | 'override-create-note'
+  | 'start-screen-ink'
+  | 'focus-main-window'
+  | 'dismiss-notices'
+)[];
 
 export declare const SCREEN_INK_OVERLAY_CHANNELS: Readonly<{
   STATE_PUSH: 'phytory:screen-ink-overlay:state';

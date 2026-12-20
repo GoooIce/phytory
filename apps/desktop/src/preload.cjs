@@ -33,6 +33,7 @@ const CHANNELS = {
   PERMISSIONS_MEDIA_STATUS: 'phytory:permissions:media-status',
   PERMISSIONS_OPEN_SYSTEM_SETTINGS: 'phytory:permissions:open-system-settings',
   SUBTITLE_BAR_SYNC: 'phytory:subtitle-bar:sync',
+  SUBTITLE_BAR_ON_EVENT: 'phytory:subtitle-bar:on-event',
   SCREEN_INK_DISPATCH: 'phytory:screen-ink:dispatch',
   SCREEN_INK_ON_EVENT: 'phytory:screen-ink:on-event',
 };
@@ -143,6 +144,7 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   }),
   overlays: Object.freeze({
     syncSubtitleBar: (payload) => ipcRenderer.invoke(CHANNELS.SUBTITLE_BAR_SYNC, payload),
+    onSubtitleBarEvent: (listener) => subscribe(CHANNELS.SUBTITLE_BAR_ON_EVENT, listener),
     dispatchScreenInk: (payload) => ipcRenderer.invoke(CHANNELS.SCREEN_INK_DISPATCH, payload),
     onScreenInkEvent: (listener) => subscribe(CHANNELS.SCREEN_INK_ON_EVENT, listener),
   }),
