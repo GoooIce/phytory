@@ -33,7 +33,7 @@ import {
 } from './desktop-engine-session.mjs';
 import { loadDesktopPrefs, saveDesktopPrefs } from './desktop-prefs.mjs';
 import { createFloatingSubtitleController } from './floating-subtitle-controller.mjs';
-import { DESKTOP_RELEASES_URL } from './menu.mjs';
+import { DESKTOP_RELEASES_URL, hasEnabledDesktopPerception } from './menu.mjs';
 import {
   classifyDesktopSurface,
   createDesktopMenuShellController,
@@ -152,6 +152,8 @@ export function startDesktopApp({
   createHostSupervisor,
   hostSupervisorFactory,
   createCredentialVault,
+  loadDesktopPrefsFn = loadDesktopPrefs,
+  saveDesktopPrefsFn = saveDesktopPrefs,
   findSystemSettingsBounds = null,
   fetchFn = globalThis.fetch,
 } = {}) {
@@ -189,9 +191,9 @@ export function startDesktopApp({
   }
 
   let mainWindow = null;
-  let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
+  let closeDecisionInFlight = false;
   let currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(DEFAULT_DESKTOP_CAPABILITIES_PREFS);
   let capabilitiesSaveChain = Promise.resolve();
 
@@ -211,6 +213,7 @@ export function startDesktopApp({
     ...(hostSupervisorFactory ? { hostSupervisorFactory } : {}),
     ...(createHostSupervisor ? { createHostSupervisor } : {}),
     ...(createCredentialVault ? { createCredentialVault } : {}),
+    loadDesktopPrefsFn,
     fetchFn,
   });
 
@@ -324,8 +327,7 @@ export function startDesktopApp({
     void screenInkOverlay.dispatch(command).catch(() => {});
   });
 
-  async function refreshCapabilitiesPrefsFromDisk() {
-    const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
+  function applyLoadedCapabilitiesPrefs(loaded) {
     currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
     const snapshot = buildCapabilitiesSnapshot();
     screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
@@ -333,6 +335,11 @@ export function startDesktopApp({
     });
     floatingSubtitle.syncCapabilities(snapshot);
     return snapshot;
+  }
+
+  async function refreshCapabilitiesPrefsFromDisk() {
+    const loaded = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+    return applyLoadedCapabilitiesPrefs(loaded);
   }
 
   async function syncScreenInkHostConfig(snapshot) {
@@ -373,9 +380,13 @@ export function startDesktopApp({
     const sanitized = sanitizeDesktopCapabilitiesPatch(rawPatch);
     const task = capabilitiesSaveChain.then(async () => {
       if (Object.keys(sanitized).length > 0) {
-        await saveDesktopPrefs(dirs.desktopPrefsFile, sanitized);
-        const loaded = await loadDesktopPrefs(dirs.desktopPrefsFile);
-        currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs(loaded);
+        const saved = await saveDesktopPrefsFn(dirs.desktopPrefsFile, sanitized);
+        if (saved) {
+          currentCapabilitiesPrefs = normalizeDesktopCapabilitiesPrefs({
+            ...currentCapabilitiesPrefs,
+            ...sanitized,
+          });
+        }
       }
       const snapshot = buildCapabilitiesSnapshot();
       screenInkOverlay.syncShortcut(snapshot.prefs.screenInkShortcut, {
@@ -755,16 +766,34 @@ export function startDesktopApp({
     win.on('close', (event) => {
       if (quitting) return;
       event.preventDefault();
-      win.hide();
-      if (platform === 'win32' && !trayNoticeShown) {
-        trayNoticeShown = true;
-        void dialog.showMessageBox(win, {
-          type: 'info',
-          title: DESKTOP_APP_DISPLAY_NAME_ZH,
-          message: '禾络（Phytory）已最小化到系统托盘',
-          detail: '关闭主窗口不会中断后台研究任务；右键托盘图标可重新打开或退出。',
-        });
+      if (platform === 'darwin') {
+        win.hide();
+        return;
       }
+      if (!menuShell.hasTray()) {
+        app.quit();
+        return;
+      }
+      if (hasEnabledDesktopPerception(resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs))) {
+        win.hide();
+        return;
+      }
+      if (closeDecisionInFlight) return;
+      closeDecisionInFlight = true;
+      void engine.inspectActiveTasks()
+        .catch(() => ({ activeTasks: false }))
+        .then((inspectRes) => {
+          closeDecisionInFlight = false;
+          if (quitting || win.isDestroyed()) return;
+          if (
+            inspectRes?.activeTasks
+            || hasEnabledDesktopPerception(resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs))
+          ) {
+            win.hide();
+          } else {
+            app.quit();
+          }
+        });
     });
 
     menuShell.attachWebContentsListeners(win);
@@ -797,6 +826,7 @@ export function startDesktopApp({
     }
 
     quitting = true;
+    menuShell.dispose?.();
     permissionGuide.dispose();
     floatingSubtitle.dispose();
     screenInkOverlay.dispose();
@@ -813,7 +843,8 @@ export function startDesktopApp({
   });
 
   void app.whenReady().then(async () => {
-    await refreshCapabilitiesPrefsFromDisk().catch(() => {});
+    const initialPrefs = await loadDesktopPrefsFn(dirs.desktopPrefsFile);
+    applyLoadedCapabilitiesPrefs(initialPrefs);
 
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
       const effective = resolveEffectiveDesktopCapabilities(currentCapabilitiesPrefs);
@@ -887,7 +918,7 @@ export function startDesktopApp({
 
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
-    await menuShell.initializeShellControls();
+    await menuShell.initializeShellControls({ initialPrefs });
     menuShell.syncCapabilitiesState(buildCapabilitiesSnapshot());
 
     if (
@@ -907,7 +938,7 @@ export function startDesktopApp({
     await createMainWindow();
 
     try {
-      await engine.boot();
+      await engine.boot({ initialPrefs });
       if (mainWindow && !mainWindow.isDestroyed()) {
         await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
       }

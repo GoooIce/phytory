@@ -400,6 +400,7 @@ export async function ensureManagedRuntimes({
     runtimeDir,
     allowDevFallback: false,
     verifyChecksums: true,
+    strict: true,
   });
   if (verifiedForma?.manifest?.target && verifiedForma.manifest.target !== target) {
     throw new Error(
