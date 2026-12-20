@@ -13,6 +13,7 @@ import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
 } from './host-environment-port.ts';
+import { subscribePerceptionEmergencyStop } from './perception-emergency-stop.ts';
 import type { WorkbenchLocale, WorkbenchTheme } from './settings.ts';
 
 export type ScreenInkActiveMode = 'idle' | 'annotate' | 'capture';
@@ -215,13 +216,31 @@ export function createScreenInkStore(): ScreenInkStore {
   };
 
   const startDesktopBridgeSubscription = (env: HostEnvironmentPort = getDefaultHostEnvironmentPort()): (() => void) => {
+    const cleanups: Array<() => void> = [];
     const overlays = env.getDesktopBridge()?.overlays;
-    if (!overlays || typeof overlays.onScreenInkEvent !== 'function') {
-      return () => {};
+    if (overlays && typeof overlays.onScreenInkEvent === 'function') {
+      cleanups.push(
+        overlays.onScreenInkEvent((event) => {
+          handleDesktopEvent(event);
+        }),
+      );
     }
-    return overlays.onScreenInkEvent((event) => {
-      handleDesktopEvent(event);
-    });
+    cleanups.push(
+      subscribePerceptionEmergencyStop(() => {
+        if (snapshot.activeMode !== 'idle') {
+          patch({ activeMode: 'idle' });
+        }
+      }),
+    );
+    return () => {
+      for (const off of cleanups) {
+        try {
+          off();
+        } catch {
+          /* ignore cleanup errors */
+        }
+      }
+    };
   };
 
   const startCapture = async (

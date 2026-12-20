@@ -256,7 +256,7 @@ export function VoiceModelSettingsSection({
             : '指定本地已有的 SenseVoice 模型目录（含 model.int8.onnx 与 tokens.txt）与 silero_vad.onnx 路径，全程零外部联网请求。'}
         </p>
         <label className="wb-settings-field">
-          <span>{isEn ? 'Local model directory' : '本地模型目录（modelDirectory）'}</span>
+          <span>{isEn ? 'Local model directory' : '本地模型目录'}</span>
           <input
             type="text"
             className="wb-report-filter-input"
@@ -268,7 +268,7 @@ export function VoiceModelSettingsSection({
           />
         </label>
         <label className="wb-settings-field">
-          <span>{isEn ? 'Local Silero VAD file path' : '本地 Silero VAD 模型路径（vadModelPath）'}</span>
+          <span>{isEn ? 'Local Silero VAD file path' : '本地 Silero VAD 模型路径'}</span>
           <input
             type="text"
             className="wb-report-filter-input"

@@ -386,3 +386,75 @@ test('signMacOSRuntimeTrees signs nested-in-nested .app bundles deepest-first wi
     ],
   );
 });
+
+test('ADR-0040: signMacOSRuntimeTrees signs all sherpa-onnx-darwin-arm64 dylibs/node addon alongside nested DSH Computer Use.app', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phytory-sign-adr0040-'));
+  t.after(() => {
+    setTreeWritable(root);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const dshRoot = join(root, 'dsh-runtime');
+  const sherpaDir = join(dshRoot, 'node_modules', 'sherpa-onnx-darwin-arm64');
+  const sherpaBins = [
+    join(sherpaDir, 'libonnxruntime.dylib'),
+    join(sherpaDir, 'libsherpa-onnx-c-api.dylib'),
+    join(sherpaDir, 'libsherpa-onnx-cxx-api.dylib'),
+    join(sherpaDir, 'sherpa-onnx.node'),
+  ];
+  const cuaApp = join(
+    dshRoot,
+    'node_modules',
+    '@deepseek-ai',
+    'dsh-cua-macos',
+    'native',
+    'bin',
+    'darwin-arm64',
+    'rev1',
+    'DSH Computer Use.app',
+  );
+  const cuaHelper = join(cuaApp, 'Contents', 'Helpers', 'dsh-app-cast-helper');
+  const cuaMain = join(cuaApp, 'Contents', 'MacOS', 'dsh-cua-native');
+
+  mkdirSync(sherpaDir, { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents', 'Helpers'), { recursive: true });
+  mkdirSync(join(cuaApp, 'Contents', 'MacOS'), { recursive: true });
+  writeFileSync(join(cuaApp, 'Contents', 'Info.plist'), '<plist>DSH Computer Use</plist>', 'utf8');
+
+  for (const bin of [...sherpaBins, cuaHelper, cuaMain]) {
+    writeFileSync(bin, Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from(bin)]));
+  }
+
+  const calls = [];
+  const res = await signMacOSRuntimeTrees({
+    trees: [dshRoot],
+    identity: 'Developer ID Application: Phytory Test (TEAM123456)',
+    useCache: false,
+    platform: 'darwin',
+    execFileFn: async (cmd, args) => {
+      calls.push({ cmd, args: [...args] });
+      return { stdout: '', stderr: '' };
+    },
+  });
+
+  assert.deepEqual(res, { skipped: false, totalMachO: 6, signed: 6, cacheHits: 0, signedBundles: 1 });
+  const signedPaths = calls.filter((c) => c.args.includes('--sign')).map((c) => c.args.at(-1));
+  for (const bin of sherpaBins) {
+    assert.ok(signedPaths.includes(bin), `Expected sherpa-onnx Mach-O to be signed: ${bin}`);
+  }
+  const helperIdx = signedPaths.indexOf(cuaHelper);
+  const mainIdx = signedPaths.indexOf(cuaMain);
+  const bundleIdx = signedPaths.indexOf(cuaApp);
+  assert.ok(helperIdx >= 0 && mainIdx > helperIdx && bundleIdx > mainIdx, 'nested DSH Computer Use.app must sign inside-out');
+
+  const verifiedStrict = calls
+    .filter((c) => c.args.includes('--verify') && !c.args.includes('--deep'))
+    .map((c) => c.args.at(-1));
+  for (const bin of sherpaBins) {
+    assert.ok(verifiedStrict.includes(bin), `Expected --verify --strict for ${bin}`);
+  }
+  const verifiedDeep = calls
+    .filter((c) => c.args.includes('--verify') && c.args.includes('--deep'))
+    .map((c) => c.args.at(-1));
+  assert.deepEqual(verifiedDeep, [cuaApp]);
+});

@@ -311,6 +311,7 @@ function createCloudAsrStreamAdapter({ speechToText, cloudTranscriber, language,
 }
 
 export function createVoiceRuntime(ctx, config = {}) {
+  const safeMode = Boolean(config?.safeMode);
   const dataRoot = resolveVoiceDataRoot(config);
   const dshNodeModulesDir = typeof config.dshNodeModulesDir === 'string' ? config.dshNodeModulesDir : '';
   const workerFactory = typeof config.workerFactory === 'function' ? config.workerFactory : null;
@@ -375,7 +376,8 @@ export function createVoiceRuntime(ctx, config = {}) {
     }
 
     return {
-      enabled: config.desktopCapabilities?.voiceListeningEnabled !== false,
+      safeMode,
+      enabled: !safeMode && config.desktopCapabilities?.voiceListeningEnabled !== false,
       activeProvider: resolvedProvider,
       configuredProvider,
       language: configuredLanguage,
@@ -562,6 +564,11 @@ export function createVoiceRuntime(ctx, config = {}) {
       path: '/prepare',
       methods: ['POST'],
       handle: async ({ readBody }) => {
+        if (safeMode) {
+          failHostRoute(403, 'Live Voice Listening is disabled in Safe Mode', {
+            code: 'SAFE_MODE_DISABLED',
+          });
+        }
         const body = await readBody();
         const nextModelDir = Object.hasOwn(body, 'modelDirectory')
           ? sanitizeOptionalAbsPath(body.modelDirectory)
@@ -679,6 +686,11 @@ export function createVoiceRuntime(ctx, config = {}) {
       path: '/session/start',
       methods: ['POST'],
       handle: async ({ readBody }) => {
+        if (safeMode) {
+          failHostRoute(403, 'Live Voice Listening is disabled in Safe Mode', {
+            code: 'SAFE_MODE_DISABLED',
+          });
+        }
         const body = await readBody();
         const language = typeof body.language === 'string' && body.language.trim()
           ? body.language.trim()
@@ -742,6 +754,19 @@ export function createVoiceRuntime(ctx, config = {}) {
         if (!record) failHostRoute(404, 'Voice streaming session not found');
         await Promise.resolve(record.adapter.flush());
         return { ok: true };
+      },
+    },
+    {
+      path: '/stop-all',
+      methods: ['POST'],
+      handle: async () => {
+        const stoppedCount = streams.size;
+        await modelManager.cancel();
+        await terminateAllActiveStreams();
+        return {
+          ok: true,
+          stoppedCount,
+        };
       },
     },
     {

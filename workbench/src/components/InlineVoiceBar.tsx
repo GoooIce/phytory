@@ -215,10 +215,10 @@ export function InlineVoiceBar({
             {snapshot.approvalBlockedNotice.includesCuaAppAccess
               ? (isEn
                   ? 'Pending Runtime Host Approval (including app access consent): verbal approval is disabled. Use explicit click or keyboard to decide.'
-                  : '当前会话存在待处理的运行时宿主审批（含外部应用授权）：严禁语音口头放行，请显式点击或按键处理审批。')
+                  : '当前会话存在待处理的运行时宿主审批（含外部应用授权）：严禁语音口头批准，请显式点击或按键处理审批。')
               : (isEn
                   ? 'Pending Runtime Host Approval: verbal approval ("allow/approve/confirm") is strictly blocked. Confirm by explicit click or keyboard.'
-                  : '当前会话存在待处理的运行时宿主审批：严禁语音口头放行，请通过显式点击或按键处理审批。')}
+                  : '当前会话存在待处理的运行时宿主审批：严禁语音口头批准，请通过显式点击或按键处理审批。')}
           </span>
           <button
             type="button"
