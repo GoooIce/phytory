@@ -283,13 +283,11 @@ export interface WorkbenchNodeData {
   toolReadReceipt?: TurnToolReadReceipt;
   /** Spec #158 / Ticket #165: ADR-0018/0019 per-turn Domain Mode dynamic skill mounting metadata (read-only). */
   dynamicSkillMount?: DynamicSkillMountRecord;
-  /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
+  /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards and multi-turn Q&A history. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
   domainDocReceipts?: DomainDocReceipt[];
   domainDocConflict?: DomainDocConflictBlockState | null;
-  phaseBoundaryReady?: boolean;
-  phaseBoundaryDismissed?: boolean;
   /** Spec #33 / Ticket #48: zero-disk `/wait-what` and redacted `/handoff` state. */
   waitWhatResult?: WaitWhatExplanationResult;
   handoffPacket?: HandoffPacket;
@@ -804,8 +802,6 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(text(data.answeredByNodeId) === null ? {} : { answeredByNodeId: text(data.answeredByNodeId) as string }),
     ...(Array.isArray(data.phytoryRouteCards) ? { phytoryRouteCards: data.phytoryRouteCards as PhytoryRouteCardPayload[] } : {}),
     ...(Array.isArray(data.sessionQaRounds) ? { sessionQaRounds: data.sessionQaRounds as SessionQaRound[] } : {}),
-    ...(typeof data.phaseBoundaryReady === 'boolean' ? { phaseBoundaryReady: data.phaseBoundaryReady } : {}),
-    ...(typeof data.phaseBoundaryDismissed === 'boolean' ? { phaseBoundaryDismissed: data.phaseBoundaryDismissed } : {}),
     ...(asRecord(data.waitWhatResult) !== null ? { waitWhatResult: data.waitWhatResult as unknown as WaitWhatExplanationResult } : {}),
     ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
     ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),

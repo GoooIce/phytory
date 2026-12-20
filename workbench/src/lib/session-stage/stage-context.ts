@@ -406,8 +406,7 @@ export function buildStageContextSnapshot(
 
   const isEn = locale === 'en';
   const activeView = resolveActiveStageView(slice);
-  const explicitStageViewId = activeView?.id ?? resolveNonCategoryStageViewId(slice.activeStageViewId);
-  const activeViewLabel = activeView?.title ?? (explicitStageViewId ?? '');
+  const activeViewLabel = activeView?.title?.trim() ?? '';
   const filterDefs = resolveEffectiveSharedFilterDefs(slice);
 
   const filterParts = Object.entries(payload.sharedFilters)
@@ -516,13 +515,13 @@ export function buildStageContextSnapshot(
 
 /**
  * Format active lightweight Stage Context metadata into a bounded (`<= 1 KiB`) prompt prefix.
- * Returns `''` when disabled at workspace level, dismissed for the current turn, or unbound.
+ * Returns `''` when disabled or unbound.
  */
 export function buildStageContextPrefix(
   workspaceId: string | null | undefined,
   slice: WorkspaceStageSlice,
 ): string {
-  if (!slice.stageContextEnabled || slice.stageContextDismissedForTurn) return '';
+  if (!slice.stageContextEnabled) return '';
   return buildStageContextSnapshot(workspaceId, slice)?.prefix ?? '';
 }
 
