@@ -68,7 +68,6 @@ import { CompactCitationResponse } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
-import { DynamicSkillMountStrip } from '../../components/DynamicSkillMountStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { smartZoneHeaderLabel } from '../../lib/smart-zone.ts';
 import { resolveThoughtNodeSemanticTitle } from '../../lib/title-actions.ts';
@@ -214,7 +213,6 @@ export function ThoughtNodeCard({
     () => resolveAnswerRequestAnchorNode(data, nodes),
     [data, nodes],
   );
-  const effectiveDynamicSkillMount = data.dynamicSkillMount ?? requestAnchorNode?.data.dynamicSkillMount;
   const carriedAncestors = useCarriedSessionAncestors(id);
   const {
     effectiveToolReadReceipt,
@@ -732,13 +730,6 @@ export function ThoughtNodeCard({
               )}
               {!example && evidence !== null && question !== '' ? (
                 <div className="wb-question" data-node-question="">{question}</div>
-              ) : null}
-              {effectiveDynamicSkillMount ? (
-                <DynamicSkillMountStrip
-                  state={effectiveDynamicSkillMount}
-                  surface="canvas"
-                  locale={locale}
-                />
               ) : null}
               {response !== '' ? (() => {
                 const compactResponseContent = data.response.includes('[') || data.response.includes('@') ? (
@@ -1347,13 +1338,6 @@ export function ThoughtNodeCard({
             <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="fullscreen" readOnly={!canMutate} />
           ) : null}
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
-          {effectiveDynamicSkillMount ? (
-            <DynamicSkillMountStrip
-              state={effectiveDynamicSkillMount}
-              surface="canvas"
-              locale={locale}
-            />
-          ) : null}
           {data.response ? (
             <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
               <SafeMarkdownView

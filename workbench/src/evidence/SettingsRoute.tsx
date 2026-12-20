@@ -25,7 +25,6 @@ import { DesktopCapabilitiesSection } from './settings/DesktopCapabilitiesSectio
 import { DesktopTimelineMemorySection } from './settings/DesktopTimelineMemorySection.tsx';
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { VoiceModelSettingsSection } from './settings/VoiceModelSettingsSection.tsx';
-import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
 import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
 
@@ -34,7 +33,6 @@ export {
   DesktopCapabilitiesSection,
   DesktopTimelineMemorySection,
   DesktopReleaseSection,
-  FastDecisionEngineSettingsCard,
   VoiceModelSettingsSection,
 };
 
@@ -64,6 +62,10 @@ const DESKTOP_ONLY_SETTINGS_SECTIONS = new Set([
   'desktop-capabilities',
   'desktop-timeline-memory',
   'voice-model',
+]);
+
+const RETIRED_SETTINGS_SECTIONS = new Set([
+  'fast-decision-engine',
 ]);
 
 function SettingsHostDriftNotice() {
@@ -128,7 +130,10 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
 
   useEffect(() => {
     if (!settingsFocusSection) return undefined;
-    if (!hasDesktopCapabilities && DESKTOP_ONLY_SETTINGS_SECTIONS.has(settingsFocusSection)) {
+    if (
+      RETIRED_SETTINGS_SECTIONS.has(settingsFocusSection)
+      || (!hasDesktopCapabilities && DESKTOP_ONLY_SETTINGS_SECTIONS.has(settingsFocusSection))
+    ) {
       setFocusedSection(null);
       clearSettingsFocusSection();
       return undefined;
@@ -231,22 +236,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           resolvedHostDefault={modelViewModel.resolvedHostDefault}
           modelsLoading={modelSnapshot.loading}
           locale={locale}
-        />
-      ),
-    });
-  }
-  if (showSection('fast-decision-engine')) {
-    visibleCards.push({
-      id: 'fast-decision-engine',
-      node: (
-        <FastDecisionEngineSettingsCard
-          key="fast-decision-engine"
-          modelCatalog={modelViewModel.modelCatalog}
-          resolvedHostDefault={modelViewModel.resolvedHostDefault}
-          modelsLoading={modelSnapshot.loading}
-          locale={locale}
-          focused={focusedSection === 'fast-decision-engine'}
-          env={activeEnv}
         />
       ),
     });

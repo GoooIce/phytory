@@ -25,7 +25,6 @@ interface InlineVoiceBarHarness {
     phase?: 'idle' | 'listening_partial' | 'routing' | 'countdown_pending' | 'executing';
     highImpact?: boolean;
   }) => string;
-  renderFastDecisionEngineCard: (locale: 'zh' | 'en') => string;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -42,7 +41,6 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { InlineVoiceBar } from './InlineVoiceBar.tsx';
-      import { FastDecisionEngineSettingsCard } from '../evidence/settings/FastDecisionEngineSection.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { emptyHistory } from '../lib/history.ts';
       import {
@@ -239,22 +237,6 @@ const harnessPromise = (async () => {
           }),
         );
       }
-
-      export function renderFastDecisionEngineCard(locale: 'zh' | 'en') {
-        resetWorkbenchStore({ locale });
-        try {
-          return renderToStaticMarkup(
-            React.createElement(FastDecisionEngineSettingsCard, {
-              modelCatalog: { models: [], defaultModel: null, loading: false, error: null } as never,
-              resolvedHostDefault: { id: 'deepseek/deepseek-chat', label: 'DeepSeek Chat', provider: 'deepseek', reasoningEfforts: [] } as never,
-              modelsLoading: false,
-              locale,
-            }),
-          );
-        } finally {
-          resetWorkbenchStore();
-        }
-      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -321,7 +303,7 @@ test('InlineVoiceBar renders bilingual live captions, 1.2s countdown actions, so
   assert.equal(suppressedHtml, '');
 });
 
-test('Slice 5: InlineVoiceBar Canvas Mode renders semantic title, high-impact warning badge, routing indicator, quick target/action overrides, and FastDecisionEngineSettingsCard covers canvas voice routing', async () => {
+test('Slice 5: InlineVoiceBar Canvas Mode renders semantic title, high-impact warning badge, routing indicator, and quick target/action overrides', async () => {
   const ui = await harnessPromise;
 
   const canvasHighImpactZh = ui.renderCanvasVoiceBar({ locale: 'zh', phase: 'countdown_pending', highImpact: true });
@@ -341,9 +323,4 @@ test('Slice 5: InlineVoiceBar Canvas Mode renders semantic title, high-impact wa
   const canvasRoutingEn = ui.renderCanvasVoiceBar({ locale: 'en', phase: 'routing' });
   assert.match(canvasRoutingEn, /data-voice-routing-indicator=""/);
   assert.match(canvasRoutingEn, /Canvas Voice|Fast Decision Engine|Routing canvas/i);
-
-  const settingsZh = ui.renderFastDecisionEngineCard('zh');
-  assert.match(settingsZh, /画布语音意图路由/);
-  const settingsEn = ui.renderFastDecisionEngineCard('en');
-  assert.match(settingsEn, /Canvas Voice Intent Routing/);
 });

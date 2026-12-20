@@ -12,7 +12,6 @@ import {
   classifyLocalPreMount,
   collectActiveStageViewsForTurn,
   isBuiltinPresetId,
-  resolveFastDecisionEngineConfig,
   runDynamicSkillMountForTurn,
   sanitizeDynamicSkillMountRecord,
   sanitizeMountedSkillList,
@@ -50,8 +49,8 @@ test('resolveBuiltinPresetOptions exposes the 4 clean built-in presets (standard
   assert.deepEqual(builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
 });
 
-test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing precedence under built-in presets', () => {
-  // 1. Explicit research-action / workspace / plugin `/skill` -> 0ms direct mounted
+test('classifyLocalPreMount skips greetings and methodology slashes in 0ms and keeps free-form and non-methodology slashes silent without deciding/mounted flashes', () => {
+  // 1. Explicit research-action / workspace / plugin `/skill` -> silent async host routing (no optimistic mounted flash)
   for (const preset of BUILTIN_GENERAL_PRESET_IDS) {
     const explicit = classifyLocalPreMount({
       agentPreset: preset,
@@ -65,13 +64,10 @@ test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing prec
         },
       ],
     });
-    assert.equal(explicit.immediate, true);
-    assert.equal(explicit.turn.phase, 'mounted');
+    assert.equal(explicit.immediate, false);
+    assert.equal(explicit.turn.phase, 'idle');
     assert.equal(explicit.turn.routeKind, 'explicit_slash');
-    assert.equal(explicit.turn.decisionDurationMs, 0);
-    assert.equal(explicit.turn.mountedSkills.length, 1);
-    assert.equal(explicit.turn.mountedSkills[0]?.id, 'batch-qc-audit');
-    assert.equal(explicit.turn.mountedSkills[0]?.subdomain, '质量核查');
+    assert.deepEqual(explicit.turn.mountedSkills, []);
   }
 
   // 2. Explicit methodology workflow `/triage` -> 0ms passthrough (`skipped`, `explicit_slash_passthrough`)
@@ -96,15 +92,16 @@ test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing prec
   assert.equal(greeting.turn.routeKind, 'local_skip');
   assert.equal(greeting.turn.decisionDurationMs, 0);
 
-  // 4. Free-form substantive prompt under built-in preset -> async deciding with two_stage
+  // 4. Free-form substantive prompt under built-in preset -> silent async routing (phase idle, no deciding placeholder)
   for (const preset of BUILTIN_GENERAL_PRESET_IDS) {
     const freeForm = classifyLocalPreMount({
       agentPreset: preset,
       prompt: '比较两组实验在不同温度下的方差齐性与中位数差异',
     });
     assert.equal(freeForm.immediate, false);
-    assert.equal(freeForm.turn.phase, 'deciding');
+    assert.equal(freeForm.turn.phase, 'idle');
     assert.equal(freeForm.turn.routeKind, 'two_stage');
+    assert.equal('expandedSkillId' in freeForm.turn, false);
   }
 });
 
@@ -233,16 +230,10 @@ const RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
 
 interface DomainModeUiHarness {
   renderUiScenarios: () => Promise<{
-    stripIdleHtml: string;
-    stripSkippedHtml: string;
-    stripDecidingHtml: string;
-    stripMountedLongHtml: string;
-    stripExplicitSlashHtml: string;
-    stripNoneCollapsedHtml: string;
-    stripFailOpenCollapsedHtml: string;
     thoughtCardHtml: string;
     canvasDraftUnreadySlashHtml: string;
     sessionUnreadySlashHtml: string;
+    sessionHistoryLegacyMountHtml: string;
   }>;
 }
 
@@ -259,7 +250,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { ReactFlowProvider } from '@xyflow/react';
-    import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
     import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
@@ -366,75 +356,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
       return withSsrEnv(async () => {
         resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
-
-        const stripIdleHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'idle', routeKind: 'none', mountedSkills: [], decisionDurationMs: 0, reasonCode: 'idle' },
-            surface: 'canvas',
-            locale: 'zh',
-          }),
-        );
-
-        const stripSkippedHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'skipped', routeKind: 'local_skip', mountedSkills: [], decisionDurationMs: 0, reasonCode: 'greeting' },
-            surface: 'canvas',
-            locale: 'zh',
-          }),
-        );
-
-        const stripDecidingHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'deciding', routeKind: 'two_stage', mountedSkills: [], decisionDurationMs: null, reasonCode: null },
-            surface: 'canvas',
-            locale: 'zh',
-          }),
-        );
-
-        const stripMountedLongHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: {
-              phase: 'mounted',
-              routeKind: 'two_stage',
-              mountedSkills: LONG_MOUNTED_SKILLS,
-              decisionDurationMs: 148,
-              reasonCode: 'matched',
-            },
-            surface: 'canvas',
-            locale: 'zh',
-            initialExpandedSkillId: LONG_MOUNTED_SKILLS[0].id,
-          }),
-        );
-
-        const stripExplicitSlashHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: {
-              phase: 'mounted',
-              routeKind: 'explicit_slash',
-              mountedSkills: [LONG_MOUNTED_SKILLS[0]],
-              decisionDurationMs: 0,
-              reasonCode: 'explicit_slash',
-            },
-            surface: 'session',
-            locale: 'zh',
-          }),
-        );
-
-        const stripNoneCollapsedHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'none', routeKind: 'two_stage', mountedSkills: [], decisionDurationMs: 92, reasonCode: 'no_match' },
-            surface: 'canvas',
-            locale: 'zh',
-          }),
-        );
-
-        const stripFailOpenCollapsedHtml = renderToStaticMarkup(
-          React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'fail_open', routeKind: 'two_stage', mountedSkills: [], decisionDurationMs: 310, reasonCode: 'timeout' },
-            surface: 'session',
-            locale: 'zh',
-          }),
-        );
 
         const thoughtCardData = {
           kind: 'thought',
@@ -547,7 +468,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         const unreadyEnv = createInMemoryHostEnvironmentPort({
           skills: UNREADY_SKILLS,
         });
-        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostEnvironmentPortAsync(
+        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml, sessionHistoryLegacyMountHtml } = await withHostEnvironmentPortAsync(
           unreadyEnv,
           async () => {
             await unreadyEnv.catalog.loadSkills({ agentPreset: 'standard' });
@@ -584,7 +505,41 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
                 }),
               ));
 
-              return { canvasDraftUnreadySlashHtml: canvasHtml, sessionUnreadySlashHtml: sessionHtml };
+              sessionTurnRegistry.reset();
+              sessionTurnRegistry.seedSessionSnapshot('sess-legacy-mount', {
+                workspaceId: 'ws-neutral',
+                logText: [
+                  { type: 'session', id: 'sess-legacy-mount', cwd: '/ws-neutral', title: 'Legacy mount session', agentPreset: 'standard' },
+                  { type: 'turn/start', seq: 1, data: { turn: 1 } },
+                  { type: 'user/message', seq: 2, data: { id: 'u-legacy', content: '历史提问' } },
+                  { type: 'assistant/message', seq: 3, data: { message: { id: 'a-legacy', content: [{ type: 'text', text: '历史回答正文完整保留。' }] } } },
+                  { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+                ].map((line) => JSON.stringify(line)).join('\\n'),
+                turnMountsByIndex: {
+                  0: {
+                    phase: 'mounted',
+                    routeKind: 'two_stage',
+                    mountedSkills: LONG_MOUNTED_SKILLS,
+                    decisionDurationMs: 148,
+                    reasonCode: 'matched',
+                  },
+                },
+              });
+              const historyHtml = withWorkbenchPatch({}, () => renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-neutral',
+                  sessionId: 'sess-legacy-mount',
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                }),
+              ));
+
+              return {
+                canvasDraftUnreadySlashHtml: canvasHtml,
+                sessionUnreadySlashHtml: sessionHtml,
+                sessionHistoryLegacyMountHtml: historyHtml,
+              };
             } finally {
               sessionTurnRegistry.reset();
               resetSessionComposerDrafts();
@@ -597,16 +552,10 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         resetWorkbenchStore();
 
         return {
-          stripIdleHtml,
-          stripSkippedHtml,
-          stripDecidingHtml,
-          stripMountedLongHtml,
-          stripExplicitSlashHtml,
-          stripNoneCollapsedHtml,
-          stripFailOpenCollapsedHtml,
           thoughtCardHtml,
           canvasDraftUnreadySlashHtml,
           sessionUnreadySlashHtml,
+          sessionHistoryLegacyMountHtml,
         };
       });
     }
@@ -616,7 +565,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
   return loaded.exports;
 });
 
-test('UI SSR verifies retired preset selector absence, three-state 408px skill strip, slash disabled state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
+test('UI SSR verifies retired preset selector and DynamicSkillMountStrip removal, legacy metadata tolerance, slash disabled state, collapsed MCP receipt, and zero brand leaks', async () => {
   const harness = await uiHarnessPromise;
   const htmls = await harness.renderUiScenarios();
 
@@ -632,47 +581,23 @@ test('UI SSR verifies retired preset selector absence, three-state 408px skill s
     );
   }
 
-  // 3. Three-state lab-restraint DynamicSkillMountStrip (idle, skipped, deciding, mounted 3×40+ char pills, explicit slash, collapsed none/fail_open)
-  assert.equal(htmls.stripIdleHtml, '');
-  assert.equal(htmls.stripSkippedHtml, '');
+  // 2. #337: DynamicSkillMountStrip and "正在匹配技能…" are completely removed across Canvas Thought Nodes and Session Mode
+  for (const [key, html] of Object.entries(htmls)) {
+    assert.doesNotMatch(html, /data-skill-mount-strip=/, `${key} must not render DynamicSkillMountStrip`);
+    assert.doesNotMatch(html, /wb-skill-deciding-shimmer|正在匹配技能…|Matching skills…/, `${key} must not render matching jitter strip`);
+  }
 
-  assert.match(htmls.stripDecidingHtml, /data-skill-mount-strip="deciding"/);
-  assert.match(htmls.stripDecidingHtml, /wb-skill-deciding-shimmer/);
-  assert.match(htmls.stripDecidingHtml, /正在匹配技能…/);
-
-  assert.match(htmls.stripMountedLongHtml, /data-skill-mount-strip="mounted"/);
-  assert.match(htmls.stripMountedLongHtml, /已挂载技能 · 3 枚/);
-  assert.match(htmls.stripMountedLongHtml, /148ms/);
-  assert.match(htmls.stripMountedLongHtml, /wb-skill-capsules flex flex-wrap items-center gap-1\.5 min-w-0 w-full/);
-  assert.match(htmls.stripMountedLongHtml, /wb-skill-capsule min-w-0 max-w-full is-animated/);
-  assert.match(htmls.stripMountedLongHtml, /wb-skill-capsule-slug min-w-0 truncate/);
-  assert.match(htmls.stripMountedLongHtml, /ultra-long-statistical-normalization-pipeline-audit-v2/);
-  assert.match(htmls.stripMountedLongHtml, /multi-batch-variance-decomposition-diagnostics-protocol/);
-  assert.match(htmls.stripMountedLongHtml, /high-dimensional-outlier-reconciliation-workflow-guide/);
-  assert.match(htmls.stripMountedLongHtml, /data-skill-detail-card="ultra-long-statistical-normalization-pipeline-audit-v2"/);
-  assert.match(htmls.stripMountedLongHtml, /仅作为本轮执行方法参考挂载，不改写原始提问与输出引用真源/);
-
-  assert.match(htmls.stripExplicitSlashHtml, /已指定技能 · 1 枚/);
-  assert.match(htmls.stripExplicitSlashHtml, /0ms/);
-  assert.match(htmls.stripExplicitSlashHtml, /is-explicit/);
-  assert.doesNotMatch(htmls.stripExplicitSlashHtml, /is-animated/);
-
-  // `none` & `fail_open` collapse to 0px and carry `hidden` to exit the accessibility tree
-  assert.match(htmls.stripNoneCollapsedHtml, /data-skill-mount-strip="none"/);
-  assert.match(htmls.stripNoneCollapsedHtml, /data-skill-mount-collapsed="true"/);
-  assert.match(htmls.stripNoneCollapsedHtml, /\bhidden=""/);
-  assert.match(htmls.stripNoneCollapsedHtml, /aria-hidden="true"/);
-  assert.match(htmls.stripFailOpenCollapsedHtml, /data-skill-mount-strip="fail_open"/);
-  assert.match(htmls.stripFailOpenCollapsedHtml, /\bhidden=""/);
-
-  // 4. ThoughtNodeCard 408px layout + intact prose/citation + collapsed MCP external/not_evidence receipt
-  assert.match(htmls.thoughtCardHtml, /data-skill-mount-strip="mounted"/);
+  // 3. Legacy ThoughtNodeCard metadata is tolerated without losing prose, Output Citations, or collapsed MCP external/not_evidence receipt
   assert.match(htmls.thoughtCardHtml, /核心结论正文完整保留/);
   assert.match(htmls.thoughtCardHtml, /<details class="wb-card-receipt-strip nodrag nopan" data-thought-card-receipt="thought-408">/);
   assert.doesNotMatch(htmls.thoughtCardHtml, /<details[^>]*open[^>]*data-thought-card-receipt/);
   assert.match(htmls.thoughtCardHtml, /实读回执 · 1 次外部查库（非科研存证）/);
   assert.match(htmls.thoughtCardHtml, /external \/ not_evidence/);
   assert.match(htmls.thoughtCardHtml, /mcp__neutral_public__record_lookup/);
+
+  // 4. Legacy Session Mode turnMountsByIndex preserves reply text without strip; idle streamingMount without sending renders no blank streaming article
+  assert.match(htmls.sessionHistoryLegacyMountHtml, /历史回答正文完整保留/);
+  assert.doesNotMatch(htmls.sessionUnreadySlashHtml, /data-session-chat-streaming=""/);
 
   // 5. Both Canvas Draft Card and Session `/` slash menus render disabled skill state with zero Quick Tasks trigger
   for (const [label, slashHtml] of [
@@ -684,7 +609,6 @@ test('UI SSR verifies retired preset selector absence, three-state 408px skill s
     assert.match(slashHtml, /不可用/, `${label} slash menu must display unavailable policy badge`);
     assert.doesNotMatch(slashHtml, /data-quick-tasks-trigger=/, `${label} composer must not render retired quick tasks trigger`);
   }
-  assert.match(htmls.sessionUnreadySlashHtml, /data-skill-mount-strip="deciding"/);
 
   // 6. Strict zero underlying framework / external private brand-word leakage across all rendered HTML
   const FORBIDDEN_UI_BRAND_RE = /\b(?:Clef|Jev|CopilotKit|A2UI|Codar|LangChain)\b/i;
@@ -692,11 +616,9 @@ test('UI SSR verifies retired preset selector absence, three-state 408px skill s
     assert.doesNotMatch(html, FORBIDDEN_UI_BRAND_RE, `Rendered HTML "${key}" leaked forbidden brand keyword`);
   }
 
-  // 7. Lab-restraint motion timing, stagger, collapse, and prefers-reduced-motion CSS contracts
+  // 7. Retired strip CSS rules are removed while shared motion media queries remain
   const css = readFileSync(resolve(RESOLVE_DIR, '../styles/workbench.css'), 'utf8');
-  assert.match(css, /wb-skill-capsule-in 160ms cubic-bezier\(0\.2, 0, 0, 1\)/);
-  assert.match(css, /calc\(var\(--capsule-idx, 0\) \* 35ms\)/);
-  assert.match(css, /wb-skill-strip-collapse 170ms cubic-bezier\(0\.2, 0, 0, 1\)/);
+  assert.doesNotMatch(css, /\.wb-skill-strip-shell|\.wb-skill-deciding-shimmer|wb-skill-capsule-in|wb-skill-strip-collapse/);
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
@@ -736,40 +658,8 @@ test('Slice 3 regression: production host streamTurnFallback forwards agentPrese
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'ptc');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
 });
-test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/model/endpoint/fallback override, collectActiveStageViewsForTurn ranks cited view first, and runDynamicSkillMountForTurn forwards stage views + config on explicit research-action /skill while skipping methodology /skill', async () => {
-  // 1. resolveFastDecisionEngineConfig
-  assert.deepEqual(
-    resolveFastDecisionEngineConfig({
-      cardViewDecisionStrategy: 'custom_systemone',
-      cardViewDecisionModel: '  lan-fast-1  ',
-      cardViewCustomEndpoint: 'http://192.168.1.9:8090/',
-      cardViewFallbackModel: 'harness/agent/deepseek-account/deepseek-chat',
-      autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
-    }),
-    {
-      strategy: 'custom_systemone',
-      decisionModel: 'lan-fast-1',
-      customEndpoint: 'http://192.168.1.9:8090',
-      fallbackModelOverride: { provider: 'deepseek-account', model: 'deepseek-chat' },
-    },
-  );
-  // Non-custom strategy omits stale customEndpoint and falls back to autoTitleModel when cardViewFallbackModel is empty
-  assert.deepEqual(
-    resolveFastDecisionEngineConfig({
-      cardViewDecisionStrategy: 'magpie_only',
-      cardViewDecisionModel: 'router-v1',
-      cardViewCustomEndpoint: 'http://192.168.1.9:8090',
-      cardViewFallbackModel: '',
-      autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
-    }),
-    {
-      strategy: 'magpie_only',
-      decisionModel: 'router-v1',
-      fallbackModelOverride: { provider: 'openai', model: 'gpt-4o-mini' },
-    },
-  );
-
-  // 2. collectActiveStageViewsForTurn prioritizes slice.citedReports and explicit citedStageViewId ahead of focusedReportId
+test('ADR-0037 / ADR-0043 (#337): collectActiveStageViewsForTurn ranks cited view first and runDynamicSkillMountForTurn silently forwards only stage views without user strategy/endpoint/override fields', async () => {
+  // 1. collectActiveStageViewsForTurn prioritizes slice.citedReports and explicit citedStageViewId ahead of focusedReportId
   const slice = createEmptyWorkspaceStageSlice();
   slice.focusedReportId = 'card-focused';
   slice.cards = [
@@ -839,9 +729,6 @@ test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/mode
     activeStageViews: citedSummary.activeStageViews,
     focusedStageViewId: citedSummary.focusedStageViewId,
     citedStageViewId: citedSummary.citedStageViewId,
-    strategy: 'magpie_only',
-    decisionModel: 'router-v2',
-    fallbackModelOverride: { provider: 'openai', model: 'gpt-4o-mini' },
     host: mockHost,
   });
   assert.equal(explicitOutcome.didCallHost, true);
@@ -849,9 +736,11 @@ test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/mode
   assert.equal(capturedCalls[0]?.activeStageViews?.length, 2);
   assert.equal(capturedCalls[0]?.focusedStageViewId, 'focused-view');
   assert.equal(capturedCalls[0]?.citedStageViewId, 'cited-boxplot');
-  assert.equal(capturedCalls[0]?.strategy, 'magpie_only');
-  assert.equal(capturedCalls[0]?.decisionModel, 'router-v2');
-  assert.deepEqual(capturedCalls[0]?.fallbackModelOverride, { provider: 'openai', model: 'gpt-4o-mini' });
+  const rawReq = capturedCalls[0] as unknown as Record<string, unknown>;
+  assert.equal('strategy' in rawReq, false);
+  assert.equal('decisionModel' in rawReq, false);
+  assert.equal('customEndpoint' in rawReq, false);
+  assert.equal('fallbackModelOverride' in rawReq, false);
   assert.equal(explicitOutcome.resolved.decisionDurationMs, 28);
   assert.deepEqual(explicitOutcome.resolved.turnUiHint, {
     modality: 'phytory_ui',
@@ -867,7 +756,6 @@ test('ADR-0037 T1 (#273): resolveFastDecisionEngineConfig resolves strategy/mode
     activeStageViews: citedSummary.activeStageViews,
     focusedStageViewId: citedSummary.focusedStageViewId,
     citedStageViewId: citedSummary.citedStageViewId,
-    strategy: 'magpie_only',
     host: mockHost,
   });
   assert.equal(methodologyOutcome.didCallHost, false);

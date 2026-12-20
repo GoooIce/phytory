@@ -26,10 +26,7 @@ import {
   createDesktopReleaseController,
 } from './desktop-release-slice.ts';
 import {
-  createFastDecisionProbesController,
   createHostDiagnosticsController,
-  deriveFastDecisionRoutingState,
-  validateFastDecisionCustomEndpointInput,
 } from './diagnostics-and-probes-slice.ts';
 import {
   computeModelChannelSelection,
@@ -227,25 +224,13 @@ test('WorkspaceConventionsController loads bound workspace convention, persists 
 
 // ── 4. Fast Decision Engine Probes & Host Diagnostics Slice ──────────────────
 
-test('Diagnostics & Probes controllers load/refresh host diagnostics and Fast Decision Engine model discovery without retired audit ledgers', async () => {
+test('Host Diagnostics controller loads and refreshes host diagnostics without fast decision probes or retired audit ledgers', async () => {
   const env = createInMemoryHostEnvironmentPort({
     readHostDiagnostics: async () => ({
       version: { version: '2.4.0', latest: '2.5.0' },
       sessionCount: 7,
       error: null,
     }),
-    fastDecisionClient: {
-      fetchModels: async () => ({
-        ok: true,
-        data: {
-          ok: true,
-          magpieConnected: true,
-          magpieOrigin: 'http://127.0.0.1:3425',
-          decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
-          llmFallbackAvailable: true,
-        },
-      }),
-    },
   });
 
   const hostDiag = createHostDiagnosticsController(env);
@@ -255,31 +240,7 @@ test('Diagnostics & Probes controllers load/refresh host diagnostics and Fast De
     sessionCount: 7,
     error: null,
   });
-
-  const fastProbe = createFastDecisionProbesController(env);
-  await fastProbe.probeModels(false);
-  const probeSnap = fastProbe.getSnapshot();
-  assert.equal(probeSnap.modelsProbing, false);
-
-  const routing = deriveFastDecisionRoutingState({
-    strategy: 'auto',
-    decisionModel: '',
-    fallbackModel: '',
-    customEndpoint: '',
-    modelsResult: probeSnap.modelsResult,
-    modelCatalog: env.catalog.getModelCatalogSnapshot().catalog,
-    locale: 'zh',
-  });
-  assert.equal(routing.magpieTierState.tone, 'ready');
-  assert.equal(routing.statusPill.tone, 'native');
-  assert.equal(routing.effectiveSelectedDecisionModel, 'clef-flash');
-
-  // Custom endpoint validation rejects credentials & query strings, accepts clean http(s)
-  assert.equal(validateFastDecisionCustomEndpointInput('http://user:pass@127.0.0.1:8094', 'zh').ok, false);
-  assert.equal(validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094?foo=1', 'en').ok, false);
-  const validEp = validateFastDecisionCustomEndpointInput('http://127.0.0.1:8094/', 'zh');
-  assert.equal(validEp.ok, true);
-  if (validEp.ok) assert.equal(validEp.normalized, 'http://127.0.0.1:8094');
+  assert.equal('fastDecisionClient' in env.runtime, false);
 });
 
 // ── 6. Canvas Backup & Export Slice ──────────────────────────────────────────
@@ -547,16 +508,6 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     }),
     canOpenModelConnection: () => true,
     openModelConnection: () => true,
-    initialFastDecisionModels: {
-      ok: true,
-      data: {
-        ok: true,
-        magpieConnected: true,
-        magpieOrigin: 'http://127.0.0.1:3425',
-        decisionModels: [{ id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: [] }],
-        llmFallbackAvailable: true,
-      },
-    },
   });
 
   const patch = {
@@ -601,8 +552,7 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     assert.doesNotMatch(html, /data-settings-section="card-interactive-view"/);
     assert.doesNotMatch(html, /data-auto-title-audit|data-card-view-audit|data-card-view-toggle/);
     assert.match(html, /data-settings-section="auto-titling"/);
-    assert.match(html, /data-settings-section="fast-decision-engine"/);
-    assert.match(html, /原生快决策已激活/);
+    assert.doesNotMatch(html, /data-settings-section="fast-decision-engine"/);
     assert.doesNotMatch(html, /data-settings-section="desktop-domain-packs"/);
     assert.match(html, /data-settings-section="desktop-release"/);
   } finally {

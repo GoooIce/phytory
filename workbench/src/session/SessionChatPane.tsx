@@ -19,7 +19,6 @@ import {
   type MarkdownStageAnchorPolicy,
 } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
-import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import { InlineVoiceBar, type VoiceBoundSessionOption } from '../components/InlineVoiceBar.tsx';
 import { ScreenInkAttachmentChips } from '../components/ScreenInkAttachmentChips.tsx';
 import {
@@ -419,7 +418,6 @@ export function SessionChatPane({
     sendError,
     approvals,
     turnMountsByIndex,
-    streamingMount,
     stageContextPreviewOpen: stageCtxPreviewOpen,
     titleSyncStatus,
     titleSyncError,
@@ -1175,13 +1173,8 @@ export function SessionChatPane({
                 </article>
               ) : null}
 
-              {(turn.response || turnReceipt || turnStageEvents.length > 0 || turnMountsByIndex[turn.index]) ? (
+              {(turn.response || turnReceipt || turnStageEvents.length > 0) ? (
                 <article className="wb-session-msg is-assistant" data-session-msg-role="assistant">
-                  <DynamicSkillMountStrip
-                    state={turnMountsByIndex[turn.index]}
-                    surface="session"
-                    locale={locale}
-                  />
                   {turn.response ? (
                     <div className="wb-session-msg-markdown">
                       <SafeMarkdownView
@@ -1319,13 +1312,8 @@ export function SessionChatPane({
         ))}
 
         {/* Live streaming assistant reply */}
-        {(sending || streamingMount) ? (
+        {sending ? (
           <article className="wb-session-msg is-assistant is-streaming" data-session-chat-streaming="">
-            <DynamicSkillMountStrip
-              state={streamingMount}
-              surface="session"
-              locale={locale}
-            />
             {sending ? <div className="wb-report-linear-bar" aria-hidden="true" /> : null}
             {activeToolHint ? (
               <div className="wb-session-tool-hint">

@@ -1434,14 +1434,10 @@ test('Ticket #260: headless background Session Mode turn projects phytory-ui vie
   assert.doesNotMatch(chatPaneSrc, /extractArtifactTouchPathsFromSessionEvents/);
 });
 
-test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine settings and activeStageViews/citedStageViewId on both free-form and explicit /stat-analysis turns', async () => {
+test('ADR-0037 / ADR-0043 (#337): Session Mode sendTurn silently forwards activeStageViews/citedStageViewId without user strategy, decisionModel, customEndpoint, or fallbackModelOverride', async () => {
   const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
   const prevState = useWorkbench.getState();
   resetWorkbenchStore({
-    cardViewDecisionStrategy: 'custom_systemone',
-    cardViewDecisionModel: 'session-decider-v1',
-    cardViewCustomEndpoint: 'http://192.168.1.44:8090',
-    cardViewFallbackModel: 'harness/agent/deepseek-account/deepseek-chat',
     autoTitleModel: 'harness/agent/openai/gpt-4o-mini',
   });
 
@@ -1501,23 +1497,17 @@ test('ADR-0037 T1 (#273): Session Mode sendTurn forwards Fast Decision Engine se
     assert.equal(res.ok, true);
     assert.equal(host.mountSkillCalls.length, 1);
     const call = host.mountSkillCalls[0]!;
-    assert.equal(call.strategy, 'custom_systemone');
-    assert.equal(call.decisionModel, 'session-decider-v1');
-    assert.equal(call.customEndpoint, 'http://192.168.1.44:8090');
-    assert.deepEqual(call.fallbackModelOverride, {
-      provider: 'deepseek-account',
-      model: 'deepseek-chat',
-    });
+    const rawCall = call as unknown as Record<string, unknown>;
+    assert.equal('strategy' in rawCall, false);
+    assert.equal('decisionModel' in rawCall, false);
+    assert.equal('customEndpoint' in rawCall, false);
+    assert.equal('fallbackModelOverride' in rawCall, false);
     assert.equal(call.citedStageViewId, 'cohort-box');
     assert.equal(call.activeStageViews?.length, 1);
     assert.equal(call.activeStageViews?.[0]?.viewId, 'cohort-box');
     assert.equal(call.activeStageViews?.[0]?.cited, true);
   } finally {
     resetWorkbenchStore({
-      cardViewDecisionStrategy: prevState.cardViewDecisionStrategy,
-      cardViewDecisionModel: prevState.cardViewDecisionModel,
-      cardViewCustomEndpoint: prevState.cardViewCustomEndpoint,
-      cardViewFallbackModel: prevState.cardViewFallbackModel,
       autoTitleModel: prevState.autoTitleModel,
     });
   }
