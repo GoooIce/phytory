@@ -234,6 +234,26 @@ test('createVoiceModelController manages on-demand prepare, cancel, offline impo
   assert.ok(hostCalls.some((c) => c.path.endsWith('/prepare/cancel')));
 });
 
+test('createVoiceModelController performs zero HTTP probes when desktop capabilities bridge is absent (Web mode)', async () => {
+  const requestedUrls: string[] = [];
+  const webEnv = createInMemoryHostEnvironmentPort({
+    fetch: (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch,
+  });
+
+  const controller = createVoiceModelController(webEnv);
+  const stop = controller.start();
+  try {
+    await controller.load();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(requestedUrls, [], 'Web mode must issue 0 voice runtime HTTP probes on start/load');
+  } finally {
+    stop();
+  }
+});
+
 test('VoiceModelSettingsSection renders bilingual model preparation, offline import, macOS mic denied recovery, and sits in Advanced Settings', async () => {
   assert.equal(resolveSettingsSectionCategory('voice-model'), 'advanced');
 

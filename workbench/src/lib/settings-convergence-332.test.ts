@@ -1,0 +1,399 @@
+import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
+
+const LIB_DIR = dirname(fileURLToPath(import.meta.url));
+
+interface ConvergenceHarness {
+  renderSettings: (opts: {
+    locale?: 'zh' | 'en';
+    category?: 'all' | 'models-workspace' | 'appearance' | 'advanced';
+    focusSection?: string | null;
+    withDesktop?: boolean;
+    canOpenModelConnection?: boolean;
+    canOpenDshSettings?: boolean;
+  }) => { html: string; requestedUrls: string[] };
+  testLegacyDeepLink: (opts: {
+    section: 'models' | 'keys';
+    openModelConnectionResult: boolean;
+  }) => {
+    route: string;
+    settingsCategory: string;
+    settingsFocusSection: string | null;
+    openCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined>;
+  };
+  renderInlineChannelAndAutoTitle: () => {
+    settingsHtml: string;
+    pickerHtml: string;
+  };
+  renderDualModeSurfaces: (opts: { withDesktop: boolean }) => {
+    headerHtml: string;
+    canvasHtml: string;
+    sessionHtml: string;
+    settingsAllHtml: string;
+    settingsAdvancedHtml: string;
+    requestedUrls: string[];
+  };
+}
+
+let disposeHarness: (() => Promise<void>) | undefined;
+after(async () => {
+  await disposeHarness?.();
+});
+
+const harnessPromise = (async () => {
+  const harness = await loadTsxHarness<ConvergenceHarness>({
+    resolveDir: LIB_DIR,
+    sourcefile: 'settings-convergence-332-harness.tsx',
+    portalInline: true,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { WorkbenchApp } from '../App.tsx';
+      import { CanvasRoute } from '../canvas/CanvasRoute.tsx';
+      import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
+      import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
+      import { SessionChatPane } from '../session/SessionChatPane.tsx';
+      import { resetWorkbenchStore, useWorkbench } from '../store.ts';
+      import { emptyHistory } from './history.ts';
+      import {
+        createInMemoryDesktopCapabilitiesBridge,
+        createInMemoryHostEnvironmentPort,
+        withHostEnvironmentPort,
+      } from './host-environment-port.ts';
+      import { createInMemoryMaterialsHost } from './materials/host.ts';
+      import { resolveSettingsSectionCategory } from './ui-slice.ts';
+
+      const SAMPLE_CATALOG = {
+        models: [
+          { id: 'harness/agent', name: '宿主默认模型', provider: 'dsh' },
+          {
+            id: 'magpie::gpt-5',
+            name: 'GPT-5',
+            provider: 'magpie',
+            providerName: 'Magpie',
+            reasoning: {
+              defaultEffort: 'medium',
+              efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+            },
+          },
+        ],
+        defaultSelection: { provider: 'magpie', model: 'gpt-5', reasoningEffort: 'medium' },
+      };
+
+      function withWorkbenchPatch<T>(patch: Record<string, unknown>, fn: () => T): T {
+        useWorkbench.setState(patch);
+        const init = useWorkbench.getInitialState() as Record<string, unknown>;
+        const prev: Record<string, unknown> = {};
+        for (const k of Object.keys(patch)) prev[k] = init[k];
+        Object.assign(init, patch);
+        try {
+          return fn();
+        } finally {
+          Object.assign(init, prev);
+          resetWorkbenchStore();
+        }
+      }
+
+      export function renderSettings(opts: {
+        locale?: 'zh' | 'en';
+        category?: 'all' | 'models-workspace' | 'appearance' | 'advanced';
+        focusSection?: string | null;
+        withDesktop?: boolean;
+        canOpenModelConnection?: boolean;
+        canOpenDshSettings?: boolean;
+      }) {
+        const requestedUrls: string[] = [];
+        const cap = opts.withDesktop ? createInMemoryDesktopCapabilitiesBridge() : null;
+        const env = createInMemoryHostEnvironmentPort({
+          ...(cap ? {
+            desktop: {
+              capabilities: cap.bridge,
+              permissions: cap.permissions,
+              overlays: cap.overlays,
+              releaseInfo: {
+                get: async () => ({ currentVersion: '0.3.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
+                openReleasesPage: async () => true,
+              },
+            },
+          } : {}),
+          materialsHost: createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-332', title: 'Lab 332' }],
+          }),
+          initialModelCatalog: SAMPLE_CATALOG,
+          canOpenModelConnection: () => opts.canOpenModelConnection ?? true,
+          openModelConnection: () => opts.canOpenModelConnection ?? true,
+          canOpenDshSettings: () => opts.canOpenDshSettings ?? true,
+          openDshSettings: () => opts.canOpenDshSettings ?? true,
+          fetch: (async (input: RequestInfo | URL) => {
+            requestedUrls.push(String(input));
+            return new Response(JSON.stringify({}), { status: 200 });
+          }) as typeof fetch,
+        });
+
+        const html = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({
+            ready: true,
+            source: 'project',
+            readOnly: false,
+            route: 'aux',
+            locale: opts.locale ?? 'zh',
+            projectId: 'proj-332',
+            projectName: 'Settings 332',
+            settingsCategory: opts.category ?? 'all',
+            settingsFocusSection: opts.focusSection ?? null,
+            nodes: [],
+            edges: [],
+            history: emptyHistory(),
+          }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env }))),
+        );
+        return { html, requestedUrls };
+      }
+
+      export function testLegacyDeepLink(opts: {
+        section: 'models' | 'keys';
+        openModelConnectionResult: boolean;
+      }) {
+        const env = createInMemoryHostEnvironmentPort({
+          openModelConnection: () => opts.openModelConnectionResult,
+          canOpenModelConnection: () => opts.openModelConnectionResult,
+        });
+        resetWorkbenchStore({
+          ready: true,
+          source: 'project',
+          route: 'canvas',
+          projectId: 'proj-332',
+          projectName: 'Settings 332',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        });
+        try {
+          withHostEnvironmentPort(env, () => {
+            useWorkbench.getState().openSettingsSection(opts.section);
+          });
+          const snap = useWorkbench.getState();
+          return {
+            route: snap.route,
+            settingsCategory: snap.settingsCategory,
+            settingsFocusSection: snap.settingsFocusSection,
+            openCalls: env.openModelConnectionCalls,
+          };
+        } finally {
+          resetWorkbenchStore();
+        }
+      }
+
+      export function renderInlineChannelAndAutoTitle() {
+        const env = createInMemoryHostEnvironmentPort({
+          initialModelCatalog: SAMPLE_CATALOG,
+          canOpenModelConnection: () => true,
+          openModelConnection: () => true,
+          canOpenDshSettings: () => true,
+          openDshSettings: () => true,
+        });
+        resetWorkbenchStore({
+          ready: true,
+          source: 'project',
+          route: 'aux',
+          locale: 'zh',
+          projectId: 'proj-332',
+          projectName: 'Settings 332',
+          autoTitleModel: 'harness/agent',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        });
+        try {
+          const settingsHtml = withHostEnvironmentPort(env, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
+          );
+          const pickerHtml = withHostEnvironmentPort(env, () =>
+            renderToStaticMarkup(React.createElement(ExecutionChannelPicker, {
+              catalog: SAMPLE_CATALOG,
+              modelId: 'magpie::gpt-5',
+              reasoningEffort: 'high',
+              locale: 'zh',
+              onSelectModel: () => {},
+              onSelectReasoningEffort: () => {},
+            })),
+          );
+          return { settingsHtml, pickerHtml };
+        } finally {
+          resetWorkbenchStore();
+        }
+      }
+
+      export function renderDualModeSurfaces(opts: { withDesktop: boolean }) {
+        const requestedUrls: string[] = [];
+        const cap = opts.withDesktop ? createInMemoryDesktopCapabilitiesBridge() : null;
+        const env = createInMemoryHostEnvironmentPort({
+          ...(cap ? {
+            desktop: {
+              capabilities: cap.bridge,
+              permissions: cap.permissions,
+              overlays: cap.overlays,
+              releaseInfo: {
+                get: async () => ({ currentVersion: '0.3.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
+                openReleasesPage: async () => true,
+              },
+            },
+          } : {}),
+          initialModelCatalog: SAMPLE_CATALOG,
+          fetch: (async (input: RequestInfo | URL) => {
+            requestedUrls.push(String(input));
+            return new Response(JSON.stringify({}), { status: 200 });
+          }) as typeof fetch,
+        });
+
+        const base = {
+          ready: true,
+          source: 'project',
+          readOnly: false,
+          locale: 'zh',
+          projectId: 'proj-332-mode',
+          projectName: 'Mode 332',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        };
+
+        const headerHtml = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({ ...base, route: 'canvas' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          ),
+        );
+        const canvasHtml = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({ ...base, route: 'canvas' }, () =>
+            renderToStaticMarkup(React.createElement(CanvasRoute)),
+          ),
+        );
+        const sessionHtml = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({ ...base, route: 'session' }, () =>
+            renderToStaticMarkup(React.createElement(SessionChatPane, {
+              workspaceId: 'ws-332',
+              sessionId: 'sess-332',
+              locale: 'zh',
+              onSelectSession: () => {},
+              onSendTurnToCanvas: () => {},
+            })),
+          ),
+        );
+        const settingsAllHtml = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({ ...base, route: 'aux', settingsCategory: 'all', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
+          ),
+        );
+        const settingsAdvancedHtml = withHostEnvironmentPort(env, () =>
+          withWorkbenchPatch({ ...base, route: 'aux', settingsCategory: 'advanced', settingsFocusSection: 'desktop-capabilities' }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
+          ),
+        );
+
+        return { headerHtml, canvasHtml, sessionHtml, settingsAllHtml, settingsAdvancedHtml, requestedUrls };
+      }
+
+      export { resolveSettingsSectionCategory };
+    `,
+  });
+  disposeHarness = harness.dispose;
+  return harness.exports;
+})();
+
+test('#332 SettingsRoute removes duplicate models/keys cards & model refresh button, updates heading/tab labels, and shows single handoff entry', async () => {
+  const h = await harnessPromise;
+  const zh = h.renderSettings({ locale: 'zh', category: 'all', withDesktop: false });
+  assert.doesNotMatch(zh.html, /data-settings-section="models"/);
+  assert.doesNotMatch(zh.html, /data-settings-section="keys"/);
+  assert.doesNotMatch(zh.html, /data-settings-refresh-models=""/);
+  assert.doesNotMatch(zh.html, /data-credential-vault-status=""/);
+  assert.doesNotMatch(zh.html, /<h1>模型、外观与诊断<\/h1>/);
+  assert.match(zh.html, /<h1>外观、工作区与诊断<\/h1>/);
+  assert.match(zh.html, /工作区与命名/);
+  assert.match(zh.html, /data-settings-section="host-settings"/);
+  assert.match(zh.html, /data-settings-open-model-connection=""/);
+  assert.match(zh.html, /data-settings-open-dsh-settings=""/);
+  assert.match(zh.html, /data-settings-section="auto-titling"/);
+  assert.match(zh.html, /data-settings-section="workspace-conventions"/);
+  assert.match(zh.html, /data-settings-section="appearance"/);
+  assert.match(zh.html, /data-settings-section="notifications"/);
+  assert.match(zh.html, /data-settings-section="data"/);
+  assert.match(zh.html, /data-settings-section="diagnostics"/);
+  assert.match(zh.html, /data-settings-section="brand"/);
+
+  // FastDecisionEngineSection stays untouched in #332 (owned by #337)
+  assert.match(zh.html, /data-settings-section="fast-decision-engine"/);
+
+  const en = h.renderSettings({ locale: 'en', category: 'models-workspace', withDesktop: false });
+  assert.match(en.html, /<h1>Appearance, Workspace &amp; Diagnostics<\/h1>/);
+  assert.match(en.html, /Workspace &amp; Naming/);
+  assert.match(en.html, /data-settings-section="host-settings"/);
+  assert.match(en.html, /data-settings-open-model-connection=""/);
+  assert.match(en.html, /data-settings-open-dsh-settings=""/);
+});
+
+test('#332 legacy deep-links for removed models/keys sections open Model Connection or fall back to host-settings safely', async () => {
+  const h = await harnessPromise;
+
+  const openedModels = h.testLegacyDeepLink({ section: 'models', openModelConnectionResult: true });
+  assert.deepEqual(openedModels.openCalls, [{ tab: 'magpie' }]);
+  assert.equal(openedModels.route, 'canvas');
+  assert.equal(openedModels.settingsFocusSection, null);
+
+  const fallbackKeys = h.testLegacyDeepLink({ section: 'keys', openModelConnectionResult: false });
+  assert.deepEqual(fallbackKeys.openCalls, [{ tab: 'magpie' }]);
+  assert.equal(fallbackKeys.route, 'aux');
+  assert.equal(fallbackKeys.settingsCategory, 'models-workspace');
+  assert.equal(fallbackKeys.settingsFocusSection, 'host-settings');
+});
+
+test('#332 inline ExecutionChannelPicker and AutoTitlingSettingsCard model options remain populated after deduplication', async () => {
+  const h = await harnessPromise;
+  const { settingsHtml, pickerHtml } = h.renderInlineChannelAndAutoTitle();
+  assert.match(settingsHtml, /data-settings-section="auto-titling"/);
+  assert.match(settingsHtml, /data-auto-title-model-select=""/);
+  assert.match(settingsHtml, /magpie::gpt-5/);
+  assert.match(pickerHtml, /GPT-5/);
+  assert.match(pickerHtml, /data-execution-channel-trigger|GPT-5/);
+});
+
+test('#332 Web mode (no desktop capabilities bridge) hides perception popover trigger, canvas/session dead voice & screen-ink buttons, and all 3 desktop settings cards with zero probes', async () => {
+  const h = await harnessPromise;
+  const web = h.renderDualModeSurfaces({ withDesktop: false });
+
+  assert.doesNotMatch(web.headerHtml, /data-perception-hub-trigger=/);
+  assert.doesNotMatch(web.canvasHtml, /data-canvas-voice-toggle=/);
+  assert.doesNotMatch(web.sessionHtml, /data-session-trigger-voice=/);
+  assert.doesNotMatch(web.sessionHtml, /data-session-trigger-screen-ink=/);
+  for (const html of [web.settingsAllHtml, web.settingsAdvancedHtml]) {
+    assert.doesNotMatch(html, /data-settings-section="desktop-capabilities"/);
+    assert.doesNotMatch(html, /data-settings-section="desktop-timeline-memory"/);
+    assert.doesNotMatch(html, /data-settings-section="voice-model"/);
+    assert.doesNotMatch(html, /data-settings-section="desktop-release"/);
+  }
+  const desktopProbeHits = web.requestedUrls.filter((u) => /timeline-memory|\/voice\/|\/cua\/|perception/i.test(u));
+  assert.deepEqual(desktopProbeHits, [], 'Web mode must send 0 desktop status HTTP probes');
+
+  for (const deepLink of ['desktop-capabilities', 'desktop-timeline-memory', 'voice-model']) {
+    const dl = h.renderSettings({ category: 'advanced', focusSection: deepLink, withDesktop: false });
+    assert.doesNotMatch(dl.html, new RegExp(`data-settings-section="${deepLink}"`));
+    const dlProbeHits = dl.requestedUrls.filter((u) => /timeline-memory|\/voice\/|\/cua\/|perception/i.test(u));
+    assert.deepEqual(dlProbeHits, [], `Web mode deep-link to ${deepLink} must send 0 probes`);
+  }
+});
+
+test('#332 Desktop mode (desktop capabilities bridge present) keeps perception popover trigger, canvas/session voice & screen-ink buttons, and all 3 desktop settings cards visible', async () => {
+  const h = await harnessPromise;
+  const desk = h.renderDualModeSurfaces({ withDesktop: true });
+
+  assert.match(desk.headerHtml, /data-perception-hub-trigger=/);
+  assert.match(desk.canvasHtml, /data-canvas-voice-toggle=""/);
+  assert.match(desk.sessionHtml, /data-session-trigger-voice=""/);
+  assert.match(desk.sessionHtml, /data-session-trigger-screen-ink=""/);
+  assert.match(desk.settingsAllHtml, /data-settings-section="desktop-capabilities"/);
+  assert.match(desk.settingsAllHtml, /data-settings-section="desktop-timeline-memory"/);
+  assert.match(desk.settingsAllHtml, /data-settings-section="voice-model"/);
+  assert.match(desk.settingsAllHtml, /data-settings-section="desktop-release"/);
+});

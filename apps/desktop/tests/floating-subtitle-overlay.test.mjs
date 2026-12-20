@@ -395,7 +395,6 @@ test('createFloatingSubtitleController enforces strict ADR-0040 §5 visibility, 
 
     // 1. Timeline Memory + CUA enabled WITHOUT Live Voice -> NEVER creates window even when main window hides/blurs
     controller.syncCapabilities({
-      safeMode: false,
       effective: {
         voiceListeningEnabled: false,
         timelineMemoryEnabled: true,
@@ -410,7 +409,6 @@ test('createFloatingSubtitleController enforces strict ADR-0040 §5 visibility, 
     // 2. Enable Live Voice while main window is focused -> still hidden & zero window created
     fake.mainWindow.simulateFocus();
     controller.syncCapabilities({
-      safeMode: false,
       effective: {
         voiceListeningEnabled: true,
         timelineMemoryEnabled: true,
@@ -548,9 +546,8 @@ test('createFloatingSubtitleController enforces strict ADR-0040 §5 visibility, 
     assert.equal(subWin.visible, false);
     assert.equal(fake.mainWindow.bgThrottlingHistory.at(-1), true, 'background throttling restored after stop');
 
-    // 7. SafeMode blocks showing even if main blurred and listening synced
+    // 7. Disabling voice capability hides bar even if main blurred and listening synced
     controller.syncCapabilities({
-      safeMode: true,
       effective: { voiceListeningEnabled: false, timelineMemoryEnabled: false, cuaEnabled: false },
     });
     assert.equal(await controller.syncState({ listening: true }), false);

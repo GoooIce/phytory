@@ -46,6 +46,11 @@ const harnessPromise = (async () => {
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { emptyHistory } from '../lib/history.ts';
       import {
+        createInMemoryDesktopCapabilitiesBridge,
+        createInMemoryHostEnvironmentPort,
+        withHostEnvironmentPort,
+      } from '../lib/host-environment-port.ts';
+      import {
         voiceOrchestrator,
         type VoiceOrchestratorSnapshot,
       } from '../lib/voice-orchestrator-store.ts';
@@ -149,15 +154,21 @@ const harnessPromise = (async () => {
           workspaceId: 'ws-pane-1',
         });
         voiceOrchestrator.handlePartialTranscript('实时流式字幕预览');
+        const cap = createInMemoryDesktopCapabilitiesBridge();
+        const env = createInMemoryHostEnvironmentPort({
+          desktop: { capabilities: cap.bridge },
+        });
         try {
-          return renderToStaticMarkup(
-            React.createElement(SessionChatPane, {
-              workspaceId: 'ws-pane-1',
-              sessionId: 'sess-pane-1',
-              locale: 'zh',
-              onSelectSession: () => {},
-              onSendTurnToCanvas: () => {},
-            }),
+          return withHostEnvironmentPort(env, () =>
+            renderToStaticMarkup(
+              React.createElement(SessionChatPane, {
+                workspaceId: 'ws-pane-1',
+                sessionId: 'sess-pane-1',
+                locale: 'zh',
+                onSelectSession: () => {},
+                onSendTurnToCanvas: () => {},
+              }),
+            ),
           );
         } finally {
           voiceOrchestrator.reset();

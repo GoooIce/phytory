@@ -71,7 +71,6 @@ export function createDefaultTimelineMemoryStatus(): TimelineMemoryStatusSnapsho
   return Object.freeze({
     enabled: false,
     paused: false,
-    safeMode: false,
     capturing: false,
     timelineMemoryDirConfigured: false,
     platform: 'unknown',
@@ -164,13 +163,14 @@ export function createTimelineMemoryController(
   };
 
   const refresh = async (): Promise<void> => {
+    const capBridge = env.getDesktopBridge()?.capabilities;
+    if (!capBridge) return;
     patchSnapshot({ loading: true, error: null });
     try {
-      const capBridge = env.getDesktopBridge()?.capabilities;
       const [statusRes, appsRes, capRes] = await Promise.allSettled([
         fetchJson<TimelineMemoryStatusSnapshot>('/status', { method: 'GET' }),
         fetchJson<{ apps?: TimelineSelectableApp[] }>('/apps', { method: 'GET' }),
-        capBridge ? capBridge.get() : Promise.resolve(null),
+        capBridge.get(),
       ]);
       if (!mounted) return;
 
@@ -181,7 +181,6 @@ export function createTimelineMemoryController(
         ...(capSnap
           ? {
               enabled: capSnap.effective.timelineMemoryEnabled,
-              safeMode: capSnap.safeMode,
               whitelist: [...capSnap.prefs.timelineAppWhitelist],
               retentionDays: capSnap.prefs.timelineRetentionDays,
               maxBytes: capSnap.prefs.timelineMaxBytes,
@@ -339,7 +338,6 @@ export function createTimelineMemoryController(
             status: {
               ...snapshot.status,
               enabled: nextCap.effective.timelineMemoryEnabled,
-              safeMode: nextCap.safeMode,
               whitelist: [...nextCap.prefs.timelineAppWhitelist],
               retentionDays: nextCap.prefs.timelineRetentionDays,
               maxBytes: nextCap.prefs.timelineMaxBytes,
@@ -347,7 +345,7 @@ export function createTimelineMemoryController(
           });
         })
       : null;
-    if (loadOnStart) {
+    if (loadOnStart && capBridge) {
       void refresh();
     }
     return () => {

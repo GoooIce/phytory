@@ -801,6 +801,7 @@ export function createModelConnectionComponents({
     requestAnimationFrameFn = null,
     getColorScheme = () => 'light',
     openExternalWindow = (url, target, features) => win?.open?.(url, target, features) ?? null,
+    bindHostSettings = null,
   } = env
 
   const FloatingPopover = ProvidedFloatingPopover
@@ -1609,6 +1610,14 @@ export function createModelConnectionComponents({
     const [menuOpen, setMenuOpen] = React.useState(false)
     const rootRef = React.useRef(null)
     const triggerRef = React.useRef(null)
+
+    React.useEffect(() => {
+      if (typeof bindHostSettings !== 'function') return undefined
+      bindHostSettings(typeof openSettings === 'function' ? openSettings : null)
+      return () => {
+        bindHostSettings(null)
+      }
+    }, [openSettings])
 
     const anyConnected = mc.magpie.connected || mc.deepseek.signedIn
     const primaryLabel = mc.magpie.connected

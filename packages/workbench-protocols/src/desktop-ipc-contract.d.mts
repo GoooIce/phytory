@@ -94,7 +94,6 @@ export interface EffectiveDesktopCapabilities {
 export interface DesktopCapabilitiesSnapshot {
   readonly prefs: DesktopCapabilitiesPrefs;
   readonly effective: EffectiveDesktopCapabilities;
-  readonly safeMode: boolean;
   readonly blockSystemInput: true;
   readonly restartRequired: boolean;
 }
@@ -182,9 +181,9 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   CREDENTIALS_SET: 'phytory:credentials:set';
   CREDENTIALS_UNSET: 'phytory:credentials:unset';
   RECOVERY_STATUS: 'phytory:recovery:status';
-  RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore';
-  RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir';
-  RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode';
+  RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot';
+  RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry';
+  RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path';
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';
@@ -297,5 +296,4 @@ export declare function normalizeDesktopCapabilitiesPrefs(
 ): DesktopCapabilitiesPrefs;
 export declare function resolveEffectiveDesktopCapabilities(
   rawPrefs: unknown,
-  options?: { safeMode?: boolean },
 ): EffectiveDesktopCapabilities;

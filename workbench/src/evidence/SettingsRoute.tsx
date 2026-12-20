@@ -26,7 +26,6 @@ import { DesktopTimelineMemorySection } from './settings/DesktopTimelineMemorySe
 import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { VoiceModelSettingsSection } from './settings/VoiceModelSettingsSection.tsx';
 import { FastDecisionEngineSettingsCard } from './settings/FastDecisionEngineSection.tsx';
-import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
 
@@ -45,7 +44,7 @@ const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
   en: string;
 }> = [
   { id: 'all', zh: '全部', en: 'All' },
-  { id: 'models-workspace', zh: '模型与工作区', en: 'Models & Workspace' },
+  { id: 'models-workspace', zh: '工作区与命名', en: 'Workspace & Naming' },
   { id: 'appearance', zh: '外观与数据', en: 'Appearance & Data' },
   { id: 'advanced', zh: '高级与诊断', en: 'Advanced & Diagnostics' },
 ];
@@ -60,6 +59,12 @@ const THEME_CARD_OPTIONS: ReadonlyArray<{
   { id: 'precision-dark', name: '精密暗屏', desc: '暗岩哑光 · 翡翠细线', badge: '低眩光' },
   { id: 'command-dark', name: '指挥暗屏', desc: '深海蓝黑 · 高对比投影', badge: '演示推荐' },
 ];
+
+const DESKTOP_ONLY_SETTINGS_SECTIONS = new Set([
+  'desktop-capabilities',
+  'desktop-timeline-memory',
+  'voice-model',
+]);
 
 function SettingsHostDriftNotice() {
   const drift = useSyncExternalStore(subscribeHostDrift, getHostDriftState, getHostDriftState);
@@ -81,6 +86,7 @@ function SettingsHostDriftNotice() {
  */
 export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const activeEnv = env ?? getDefaultHostEnvironmentPort();
+  const hasDesktopCapabilities = Boolean(activeEnv.getDesktopBridge()?.capabilities);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState>(() =>
     activeEnv.runtime.getNotificationPermission(),
   );
@@ -95,8 +101,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
   const locale = useWorkbench((state) => state.locale);
-  const setAgentModel = useWorkbench((state) => state.setAgentModel);
-  const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setPaper = useWorkbench((state) => state.setPaper);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
@@ -112,9 +116,10 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const {
     snapshot: modelSnapshot,
     viewModel: modelViewModel,
-    refreshModels,
     openModelConnection,
   } = useModelChannelSettings({ agentModel, agentReasoningEffort, locale, env: activeEnv });
+  const canOpenDshSettings = Boolean(activeEnv.catalog.canOpenDshSettings?.());
+  const openDshSettings = () => activeEnv.catalog.openDshSettings?.() ?? false;
 
   const {
     snapshot: diagnostics,
@@ -123,8 +128,18 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
 
   useEffect(() => {
     if (!settingsFocusSection) return undefined;
-    setFocusedSection(settingsFocusSection);
-    const targetSection = settingsFocusSection;
+    if (!hasDesktopCapabilities && DESKTOP_ONLY_SETTINGS_SECTIONS.has(settingsFocusSection)) {
+      setFocusedSection(null);
+      clearSettingsFocusSection();
+      return undefined;
+    }
+    const isLegacyModelSection = settingsFocusSection === 'models' || settingsFocusSection === 'keys';
+    if (isLegacyModelSection && openModelConnection({ tab: 'magpie' })) {
+      clearSettingsFocusSection();
+      return undefined;
+    }
+    const targetSection = isLegacyModelSection ? 'host-settings' : settingsFocusSection;
+    setFocusedSection(targetSection);
     const rafId = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
       ? window.requestAnimationFrame(() => {
           const el = settingsRootRef.current?.querySelector<HTMLElement>(
@@ -148,27 +163,61 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [settingsFocusSection, settingsCategory, clearSettingsFocusSection]);
+  }, [settingsFocusSection, settingsCategory, clearSettingsFocusSection, openModelConnection, hasDesktopCapabilities]);
 
   const showSection = (sectionId: string): boolean => (
     settingsCategory === 'all' || resolveSettingsSectionCategory(sectionId) === settingsCategory
   );
 
   const visibleCards: Array<{ id: string; node: ReactNode }> = [];
-  if (showSection('models')) {
+  if (showSection('host-settings')) {
+    const isEn = locale === 'en';
     visibleCards.push({
-      id: 'models',
+      id: 'host-settings',
       node: (
-        <ModelsSettingsSection
-          key="models"
-          snapshot={modelSnapshot}
-          viewModel={modelViewModel}
-          agentReasoningEffort={agentReasoningEffort}
-          locale={locale}
-          focused={focusedSection === 'models'}
-          onSelectModel={setAgentModel}
-          onSelectReasoningEffort={setAgentReasoningEffort}
-        />
+        <section
+          key="host-settings"
+          className="wb-settings-card"
+          data-settings-section="host-settings"
+          data-settings-focused={focusedSection === 'host-settings' ? 'true' : undefined}
+        >
+          <h2>{isEn ? 'Models, Accounts, Plugins & MCP' : '模型、账号、插件与 MCP'}</h2>
+          <p className="wb-settings-note">
+            {isEn
+              ? 'Manage model gateways, account sign-in, plugins, and MCP servers in unified Model Connection or native dsh Settings. Inline Execution Channel pickers in Canvas and Session remain unaffected.'
+              : '模型网关、账号授权、插件与 MCP 服务器统一在「模型接入」或 dsh 原生设置中管理；画布与会话内的执行通道选择器仍可直接使用。'}
+          </p>
+          {(modelSnapshot.canOpenModelConnection || canOpenDshSettings) ? (
+            <div className="wb-settings-actions">
+              {modelSnapshot.canOpenModelConnection ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary"
+                  data-settings-open-model-connection=""
+                  onClick={() => { openModelConnection({ tab: 'magpie' }); }}
+                >
+                  {isEn ? 'Open Model Connection' : '打开模型接入'}
+                </button>
+              ) : null}
+              {canOpenDshSettings ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  data-settings-open-dsh-settings=""
+                  onClick={() => { openDshSettings(); }}
+                >
+                  {isEn ? 'Open dsh Settings' : '打开 dsh 原生设置'}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <p className="wb-settings-note">
+              {isEn
+                ? 'Use the Model Connection / Settings entry at the bottom of the left sidebar.'
+                : '请从左侧栏底部的「模型接入 / 设置」入口打开。'}
+            </p>
+          )}
+        </section>
       ),
     });
   }
@@ -202,7 +251,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       ),
     });
   }
-  if (showSection('desktop-capabilities')) {
+  if (hasDesktopCapabilities && showSection('desktop-capabilities')) {
     visibleCards.push({
       id: 'desktop-capabilities',
       node: (
@@ -216,7 +265,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       ),
     });
   }
-  if (showSection('desktop-timeline-memory')) {
+  if (hasDesktopCapabilities && showSection('desktop-timeline-memory')) {
     visibleCards.push({
       id: 'desktop-timeline-memory',
       node: (
@@ -229,7 +278,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       ),
     });
   }
-  if (showSection('voice-model')) {
+  if (hasDesktopCapabilities && showSection('voice-model')) {
     visibleCards.push({
       id: 'voice-model',
       node: (
@@ -246,19 +295,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
     visibleCards.push({
       id: 'workspace-conventions',
       node: <WorkspaceConventionsSettingsCard key="workspace-conventions" env={activeEnv} />,
-    });
-  }
-  if (showSection('keys')) {
-    visibleCards.push({
-      id: 'keys',
-      node: (
-        <CredentialsVaultSection
-          key="keys"
-          snapshot={modelSnapshot}
-          focused={focusedSection === 'keys'}
-          onOpenModelConnection={() => { openModelConnection({ tab: 'magpie' }); }}
-        />
-      ),
     });
   }
   if (showSection('appearance')) {
@@ -459,17 +495,14 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       <header className="wb-index-head">
         <div>
           <div className="wb-index-kicker">{locale === 'en' ? 'Settings' : '设置'}</div>
-          <h1>{locale === 'en' ? 'Models, Appearance & Diagnostics' : '模型、外观与诊断'}</h1>
+          <h1>{locale === 'en' ? 'Appearance, Workspace & Diagnostics' : '外观、工作区与诊断'}</h1>
           <p>
             {locale === 'en'
-              ? 'API keys and model credentials stay locally on this device and are never written into research evidence.'
-              : '密钥与模型凭证仅保存在本机，不会写入研究存证。'}
+              ? 'Configure Phytory theme, naming, workspace conventions, backups, and diagnostics. Manage models, accounts, plugins, and MCP servers in Model Connection or dsh Settings.'
+              : '配置 Phytory 外观、命名、工作区约定、备份与诊断；模型、账号、插件与 MCP 请在模型接入或 dsh 原生设置中管理。'}
           </p>
         </div>
         <div className="wb-index-actions">
-          <button type="button" className="wb-toolbar-btn" onClick={refreshModels} disabled={modelSnapshot.loading} data-settings-refresh-models="">
-            <Icon name="refresh" />模型
-          </button>
           <button type="button" className="wb-toolbar-btn" onClick={loadDiagnostics} data-settings-refresh-diagnostics="">
             <Icon name="refresh" />诊断
           </button>

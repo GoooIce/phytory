@@ -59,9 +59,9 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   CREDENTIALS_SET: 'phytory:credentials:set',
   CREDENTIALS_UNSET: 'phytory:credentials:unset',
   RECOVERY_STATUS: 'phytory:recovery:status',
-  RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
-  RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
-  RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
+  RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot',
+  RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry',
+  RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
@@ -467,13 +467,13 @@ export function normalizeDesktopCapabilitiesPrefs(raw) {
 }
 
 /**
- * Resolve effective runtime desktop capability switches given persisted prefs and `safeMode`.
- * Enforces opt-in gating behind the experimental master switch, forces all switches off in
- * `safeMode`, and permanently locks `blockSystemInput: true` (ADR-0040 §1).
+ * Resolve effective runtime desktop capability switches given persisted prefs.
+ * Enforces opt-in gating behind the experimental master switch and permanently
+ * locks `blockSystemInput: true` (ADR-0040 §1).
  */
-export function resolveEffectiveDesktopCapabilities(rawPrefs, { safeMode = false } = {}) {
+export function resolveEffectiveDesktopCapabilities(rawPrefs) {
   const normalized = normalizeDesktopCapabilitiesPrefs(rawPrefs);
-  const masterOn = !Boolean(safeMode) && normalized.experimentalDesktopCapabilitiesEnabled === true;
+  const masterOn = normalized.experimentalDesktopCapabilitiesEnabled === true;
   return Object.freeze({
     experimentalDesktopCapabilitiesEnabled: masterOn,
     voiceListeningEnabled: masterOn && normalized.voiceListeningEnabled === true,

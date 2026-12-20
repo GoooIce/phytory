@@ -3,27 +3,25 @@
  *
  * Mounts authenticated dual-transport route `POST /thoughtdag/api/voice/route-canvas`
  * (and `/api/voice/route-canvas`) backed by `dual-driver-decision.mjs`, implementing
- * the strict 3-tier fallback chain:
- *   Tier 1: Fast Decision Engine (Magpie `/v1/decisions` or custom `/v1/systemone` without host creds)
- *   Tier 2: Lightweight `ctx.llm` fallback (zero tools, lowest `reasoningEffort`, honors `fallbackModelOverride`)
- *   Tier 3: Deterministic safe default (`queue_followup` if unique selected running node,
+ * the strict 2-tier chain (ADR-0043):
+ *   Tier 1: Local Magpie Fast Decision Engine (`/v1/decisions` only, `strategy: 'magpie_only'`)
+ *   Tier 2: Deterministic safe default (`queue_followup` if unique selected running node,
  *           `followup_node` if unique selected idle ordinary node, otherwise `create_thought` —
  *           NEVER `delete_node`, `interrupt_node`, `toggle_rejection`, or `promote_node`).
+ * Zero fallback calls to `ctx.llm`; retired `customEndpoint` / `fallbackModelOverride` ignored.
  */
 import {
   CANVAS_VOICE_ROUTE_PATH,
   CANVAS_VOICE_ROUTING_MAX_INPUT_BYTES,
   CANVAS_VOICE_ROUTING_TIMEOUT_MS,
   buildCanvasVoiceDecisionsRequest,
-  buildCanvasVoiceLlmPrompt,
-  buildCanvasVoiceSystemOneRequest,
   computeSafeDefaultCanvasVoiceDecision,
   normalizeCanvasVoiceCatalog,
   parseCanvasVoiceDecisionResponse,
-  parseCanvasVoiceLlmResponse,
 } from '../../packages/workbench-protocols/src/canvas-voice-routing-contract.mjs';
 import {
   createDualDriverDecisionClient,
+  isValidDecisionStrategy,
   sanitizeReasonCode,
   validateDecisionControlParams,
 } from './dual-driver-decision.mjs';
@@ -55,7 +53,14 @@ function validateRouteRequestBody(rawBody) {
     failHostRoute(400, 'utterance must be a non-empty string');
   }
 
-  const control = validateDecisionControlParams(rawBody, { validateOptionalEndpoint: true });
+  const rawStrategy = rawBody.strategy;
+  if (rawStrategy !== undefined && rawStrategy !== null && rawStrategy !== '' && !isValidDecisionStrategy(rawStrategy)) {
+    failHostRoute(400, 'strategy must be auto, magpie_only, or custom_systemone');
+  }
+  const control = validateDecisionControlParams({
+    strategy: 'magpie_only',
+    ...(rawBody.decisionModel !== undefined ? { decisionModel: rawBody.decisionModel } : {}),
+  });
   if (!control.ok) {
     failHostRoute(400, control.error || 'invalid decision parameters');
   }
@@ -81,22 +86,13 @@ function validateRouteRequestBody(rawBody) {
     catalog,
     selectedNodeIds,
     focusedNodeId,
-    strategy: control.strategy,
     decisionModel: control.decisionModel,
-    customEndpoint: control.customEndpoint,
-    fallbackModelOverride: control.fallbackModelOverride,
   };
 }
 
 export function createCanvasVoiceRoutingService(ctx, config = {}) {
   const totalTimeoutMs = toPositiveInt(config.totalTimeoutMs, CANVAS_VOICE_ROUTING_TIMEOUT_MS, 30_000);
-  const defaultSplitCallMs = Math.max(100, Math.floor(totalTimeoutMs * 0.55));
-  const configuredCallMs = toPositiveInt(config.callTimeoutMs, defaultSplitCallMs, totalTimeoutMs);
-  // Keep callTimeoutMs strictly below totalTimeoutMs when totalTimeoutMs > 200ms so Tier 1 timeout
-  // preserves remaining budget for Tier 2 lightweight LLM fallback.
-  const callTimeoutMs = totalTimeoutMs > 200
-    ? Math.min(configuredCallMs, totalTimeoutMs - 100)
-    : configuredCallMs;
+  const callTimeoutMs = toPositiveInt(config.callTimeoutMs, totalTimeoutMs, totalTimeoutMs);
   const maxInputBytes = toPositiveInt(
     config.maxInputBytes,
     CANVAS_VOICE_ROUTING_MAX_INPUT_BYTES,
@@ -117,6 +113,22 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
       : {}),
   });
 
+  function buildSafeDefaultResult({ catalog, utterance, selectedNodeIds, focusedNodeId, model = null, reasonCode, durationMs }) {
+    const safeDecision = computeSafeDefaultCanvasVoiceDecision(catalog, utterance, {
+      selectedNodeIds,
+      focusedNodeId,
+    });
+    return {
+      ok: true,
+      tier: 'safe_default',
+      driver: 'fallback',
+      model,
+      decision: safeDecision,
+      reasonCode: sanitizeReasonCode(reasonCode, 'safe_default'),
+      durationMs,
+    };
+  }
+
   async function routeUtterance(payload, { signal = null } = {}) {
     const startedAt = Date.now();
     const {
@@ -124,17 +136,31 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
       catalog,
       selectedNodeIds,
       focusedNodeId,
-      strategy,
       decisionModel,
-      customEndpoint,
-      fallbackModelOverride,
     } = payload;
 
+    if (typeof decisionClient?.resolveMagpieProfile === 'function') {
+      let profile = null;
+      try {
+        profile = await decisionClient.resolveMagpieProfile();
+      } catch {
+        profile = null;
+      }
+      if (!profile) {
+        return buildSafeDefaultResult({
+          catalog,
+          utterance,
+          selectedNodeIds,
+          focusedNodeId,
+          reasonCode: 'magpie_not_configured',
+          durationMs: 0,
+        });
+      }
+    }
+
     const decisionRes = await decisionClient.decide({
-      strategy,
+      strategy: 'magpie_only',
       ...(decisionModel ? { decisionModel } : {}),
-      ...(customEndpoint ? { customEndpoint } : {}),
-      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
       totalTimeoutMs,
       callTimeoutMs,
       maxInputBytes,
@@ -151,38 +177,13 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
         }),
         validate: (resPayload) => parseCanvasVoiceDecisionResponse(resPayload, catalog),
       },
-      systemone: {
-        buildRequest: ({ model, maxInputBytes: reqMaxBytes }) => buildCanvasVoiceSystemOneRequest({
-          model,
-          utterance,
-          catalog,
-          selectedNodeIds,
-          focusedNodeId,
-          maxInputBytes: reqMaxBytes,
-        }),
-        validate: (resPayload) => parseCanvasVoiceDecisionResponse(resPayload, catalog),
-      },
-      llm: {
-        buildPrompt: ({ maxInputBytes: reqMaxBytes }) => buildCanvasVoiceLlmPrompt({
-          utterance,
-          catalog,
-          selectedNodeIds,
-          focusedNodeId,
-          maxInputBytes: reqMaxBytes,
-        }),
-        validate: (parsedObj) => parseCanvasVoiceLlmResponse(parsedObj, catalog),
-      },
     });
 
-    if (decisionRes?.ok && decisionRes.value) {
-      const driver = decisionRes.driver === 'decisions' || decisionRes.driver === 'systemone'
-        ? decisionRes.driver
-        : 'llm';
-      const tier = driver === 'llm' ? 'llm_fallback' : 'fast_decision';
+    if (decisionRes?.ok && decisionRes.value && decisionRes.driver === 'decisions') {
       return {
         ok: true,
-        tier,
-        driver,
+        tier: 'fast_decision',
+        driver: 'decisions',
         model: decisionRes.model ?? null,
         decision: decisionRes.value,
         reasonCode: 'ok',
@@ -190,20 +191,15 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
       };
     }
 
-    const safeDecision = computeSafeDefaultCanvasVoiceDecision(catalog, utterance, {
+    return buildSafeDefaultResult({
+      catalog,
+      utterance,
       selectedNodeIds,
       focusedNodeId,
-    });
-
-    return {
-      ok: true,
-      tier: 'safe_default',
-      driver: 'fallback',
       model: decisionRes?.model ?? null,
-      decision: safeDecision,
-      reasonCode: sanitizeReasonCode(decisionRes?.reason_code, 'safe_default'),
+      reasonCode: decisionRes?.reason_code,
       durationMs: Number.isFinite(decisionRes?.durationMs) ? decisionRes.durationMs : Math.max(0, Date.now() - startedAt),
-    };
+    });
   }
 
   return {
@@ -212,7 +208,6 @@ export function createCanvasVoiceRoutingService(ctx, config = {}) {
 }
 
 function buildCanvasVoiceTransportOptions(service, config = {}) {
-  const safeMode = Boolean(config?.safeMode);
   return {
     webServerKind: 'exact',
     webServerLabel: 'workbench canvas voice routing',
@@ -224,11 +219,6 @@ function buildCanvasVoiceTransportOptions(service, config = {}) {
         label: 'voice: canvas intent routing',
         webServerLabel: 'workbench canvas voice routing',
         async handle({ readBody, signal }) {
-          if (safeMode) {
-            failHostRoute(403, 'Canvas voice routing is disabled in Safe Mode', {
-              code: 'SAFE_MODE_DISABLED',
-            });
-          }
           const rawBody = await readBody();
           const payload = validateRouteRequestBody(rawBody);
           return service.routeUtterance(payload, { signal });

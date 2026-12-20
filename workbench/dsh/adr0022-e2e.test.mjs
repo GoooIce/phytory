@@ -110,7 +110,6 @@ test('ADR-0022 / ADR-0034 Confined Workspace Asset Routes E2E: serves confined w
   await symlink(outsideSecret, join(wsDir, 'media', 'symlink-escape.png'))
 
   const workspaceId = 'ws-case-01'
-  let safeMode = false
   const resolveWorkspaceRootById = async (id) => (id === workspaceId ? wsDir : null)
 
   const mockCtx = {
@@ -120,13 +119,11 @@ test('ADR-0022 / ADR-0034 Confined Workspace Asset Routes E2E: serves confined w
   }
   const confinedAssetHandler = createConfinedAssetsHandler(mockCtx, {
     resolveWorkspaceRootById,
-    isSafeMode: () => safeMode,
   })
   const protocolHandler = createDesktopProtocolHandler({
     shellDir,
     getHostSession: () => null,
     resolveWorkspaceRootById,
-    isSafeMode: () => safeMode,
   })
 
   async function fetchBoth(pathname, { method = 'GET', origin = 'null', rawUrl = false } = {}) {
@@ -327,21 +324,4 @@ test('ADR-0022 / ADR-0034 Confined Workspace Asset Routes E2E: serves confined w
     }
   }
 
-  // 4. Safe-mode Desktop/Web parity (both return 403 safe_mode_active on GET + empty body on HEAD)
-  safeMode = true
-  for (const method of ['GET', 'HEAD']) {
-    const both = await fetchBoth(
-      `/workspace-assets/${workspaceId}/.phytory/artifacts/micro-app-01/index.html`,
-      { method, origin: 'null' },
-    )
-    assert.equal(both.desktop.status, 403)
-    assert.equal(both.dsh.status, 403)
-    if (method === 'HEAD') {
-      assert.equal(both.desktop.body.length, 0)
-      assert.equal(both.dsh.body.length, 0)
-    } else {
-      assert.deepEqual(JSON.parse(both.desktop.body.toString('utf8')), { error: 'safe_mode_active' })
-      assert.deepEqual(JSON.parse(both.dsh.body.toString('utf8')), { error: 'safe_mode_active' })
-    }
-  }
 })

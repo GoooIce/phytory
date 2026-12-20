@@ -115,7 +115,6 @@ const uiHarnessPromise = (async () => {
               enabled: true,
               capturing: true,
               paused: false,
-              safeMode: false,
               retentionDays: 7,
               maxBytes: 2 * 1024 * 1024 * 1024,
               whitelist: ['Zotero'],

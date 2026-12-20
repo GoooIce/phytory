@@ -421,12 +421,15 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.doesNotMatch(out.allHtml, /data-settings-category-tab="packs"/);
   assert.match(out.allHtml, /data-settings-category-tab="all"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-settings-category-tab="all"/);
   for (const section of [
-    'models', 'auto-titling', 'fast-decision-engine', 'workspace-conventions',
-    'keys', 'notifications', 'appearance',
+    'host-settings', 'auto-titling', 'fast-decision-engine', 'workspace-conventions',
+    'notifications', 'appearance',
     'data', 'diagnostics', 'desktop-release', 'brand',
   ]) {
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
   }
+  assert.doesNotMatch(out.allHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(out.allHtml, /data-settings-section="keys"/);
+  assert.doesNotMatch(out.allHtml, /data-settings-refresh-models=""/);
   assert.doesNotMatch(out.allHtml, /data-settings-section="card-interactive-view"/);
   assert.doesNotMatch(out.allHtml, /data-auto-title-audit|data-card-view-audit|data-card-view-toggle|刷新用量|脱敏决策状态|脱敏状态与/);
   assert.doesNotMatch(out.allHtml, /data-settings-section="desktop-domain-packs"/);
@@ -458,10 +461,11 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   }
 
   // 2. Category filtering isolates expected cards per tab
-  assert.match(out.modelsWorkspaceHtml, /data-settings-section="models"/);
-  assert.match(out.modelsWorkspaceHtml, /data-settings-section="keys"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="host-settings"/);
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="workspace-conventions"/);
   assert.match(out.modelsWorkspaceHtml, /data-settings-section="auto-titling"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="keys"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="roles"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="execution-budget"/);
   assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="appearance"/);

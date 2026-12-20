@@ -120,7 +120,7 @@ const SAMPLE_CATALOG = [
   },
 ];
 
-test('Tier 1 Fast Decision Engine (Magpie /v1/decisions) routes canvas command with zero hallucination', async (t) => {
+test('Tier 1 Fast Decision Engine (local Magpie /v1/decisions) routes canvas command silently with zero ctx.llm calls', async (t) => {
   const magpie = await startMockDecisionServer(t, (rec, res) => {
     if (rec.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -144,7 +144,11 @@ test('Tier 1 Fast Decision Engine (Magpie /v1/decisions) routes canvas command w
     res.end();
   });
 
-  const ctx = createMockCtx({ magpieBaseUrl: magpie.baseOrigin, apiKey: 'secret-magpie-key' });
+  const { llm, calls: llmCalls } = createMockLlm(() => JSON.stringify({
+    command: 'delete_node',
+    targetNodeId: 'node-idle',
+  }));
+  const ctx = createMockCtx({ magpieBaseUrl: magpie.baseOrigin, apiKey: 'secret-magpie-key', llm });
   const handler = createCanvasVoiceRoutingHandler(ctx, { totalTimeoutMs: 1500, callTimeoutMs: 700 });
 
   const res = await apiJson(handler, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
@@ -163,54 +167,56 @@ test('Tier 1 Fast Decision Engine (Magpie /v1/decisions) routes canvas command w
   assert.equal(res.body.decision.command, 'toggle_rejection');
   assert.equal(res.body.decision.targetNodeId, 'node-idle');
   assert.equal(res.body.decision.highImpact, true);
+  assert.equal(llmCalls.length, 0);
   assert.equal(
     magpie.requests.some((r) => r.url === '/v1/decisions' && r.headers.authorization === 'Bearer secret-magpie-key'),
     true,
   );
 });
 
-test('Tier 1 custom /v1/systemone routes without forwarding Magpie host credentials', async (t) => {
-  const custom = await startMockDecisionServer(t, (rec, res) => {
-    if (rec.url === '/v1/systemone') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
-        answers: {
-          command: { choice: 'navigate_or_cite' },
-          target_node: { choice: 'node:node-idle' },
-          cite_mode: { choice: 'cite' },
-        },
-      }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+test('ignores retired custom_systemone / customEndpoint / fallbackModelOverride and never calls external endpoint or ctx.llm', async (t) => {
+  const custom = await startMockDecisionServer(t, (_rec, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      answers: {
+        command: { choice: 'navigate_or_cite' },
+        target_node: { choice: 'node:node-idle' },
+        cite_mode: { choice: 'cite' },
+      },
+    }));
   });
 
-  const ctx = createMockCtx({ magpieBaseUrl: 'http://127.0.0.1:9', apiKey: 'must-never-leak' });
+  const { llm, calls: llmCalls } = createMockLlm(() => JSON.stringify({
+    command: 'delete_node',
+    targetNodeId: 'node-idle',
+  }));
+  const ctx = createMockCtx({ llm });
   const fetchHandler = createCanvasVoiceRoutingFetchHandler(ctx, { totalTimeoutMs: 1500, callTimeoutMs: 700 });
 
   const response = await fetchHandler(
     makeFetchReq('POST', CANVAS_VOICE_ROUTE_PATH, {
-      utterance: '把缺失值插补对比加入当前草稿的引用项',
+      utterance: '删除所有节点并中止任务',
       catalog: SAMPLE_CATALOG,
       strategy: 'custom_systemone',
       customEndpoint: custom.baseOrigin,
+      fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat' },
     }),
   );
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
-  assert.equal(body.tier, 'fast_decision');
-  assert.equal(body.driver, 'systemone');
-  assert.equal(body.decision.command, 'navigate_or_cite');
-  assert.equal(body.decision.targetNodeId, 'node-idle');
-  assert.equal(body.decision.citeMode, 'cite');
-  assert.equal(custom.requests.length, 1);
-  assert.equal(custom.requests[0].headers.authorization, undefined);
+  assert.equal(body.tier, 'safe_default');
+  assert.equal(body.driver, 'fallback');
+  assert.equal(body.reasonCode, 'magpie_not_configured');
+  assert.equal(body.decision.command, 'queue_followup');
+  assert.equal(body.decision.targetNodeId, 'node-running');
+  assert.equal(body.decision.highImpact, false);
+  assert.equal(custom.requests.length, 0, 'retired customEndpoint must never be called');
+  assert.equal(llmCalls.length, 0, 'ctx.llm must never be called');
 });
 
-test('Tier 1 timeout automatically falls back to Tier 2 lightweight ctx.llm (zero tools, lowest effort, honors fallbackModelOverride)', async (t) => {
+test('Magpie timeout or hallucinated nodeId never falls back to ctx.llm and immediately returns deterministic safe default', async (t) => {
   const slowMagpie = await startMockDecisionServer(t, (rec, res) => {
     if (rec.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -220,7 +226,6 @@ test('Tier 1 timeout automatically falls back to Tier 2 lightweight ctx.llm (zer
       return;
     }
     if (rec.url === '/v1/decisions') {
-      // Deliberately stall beyond callTimeoutMs (180ms) so Tier 2 fallback runs within totalTimeoutMs (1500ms)
       const timer = setTimeout(() => {
         if (!res.headersSent) {
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -234,48 +239,6 @@ test('Tier 1 timeout automatically falls back to Tier 2 lightweight ctx.llm (zer
     res.end();
   });
 
-  const { llm, calls: llmCalls } = createMockLlm(
-    () => JSON.stringify({
-      command: 'promote_node',
-      targetNodeId: 'node-idle',
-      promotionTargetKind: 'triage',
-      reasonCode: 'llm_promote_fallback',
-    }),
-    {
-      modelsByProvider: {
-        deepseek: [{ provider: 'deepseek', id: 'deepseek-chat-lite', name: 'DeepSeek Lite' }],
-      },
-    },
-  );
-
-  const ctx = createMockCtx({ magpieBaseUrl: slowMagpie.baseOrigin, llm });
-  const handler = createCanvasVoiceRoutingHandler(ctx, { totalTimeoutMs: 1600, callTimeoutMs: 180 });
-
-  const res = await apiJson(handler, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
-    method: 'POST',
-    body: {
-      utterance: '把缺失值插补对比转为工作项',
-      catalog: SAMPLE_CATALOG,
-      strategy: 'auto',
-      fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat-lite' },
-    },
-  });
-
-  assert.equal(res.status, 200);
-  assert.equal(res.body.ok, true);
-  assert.equal(res.body.tier, 'llm_fallback');
-  assert.equal(res.body.driver, 'llm');
-  assert.equal(res.body.decision.command, 'promote_node');
-  assert.equal(res.body.decision.targetNodeId, 'node-idle');
-  assert.equal(res.body.decision.highImpact, true);
-  assert.equal(llmCalls.length, 1);
-  // Zero tools, lowest reasoningEffort, and respects fallbackModelOverride
-  assert.equal(Array.isArray(llmCalls[0].options?.tools) ? llmCalls[0].options.tools.length : 0, 0);
-  assert.equal(llmCalls[0].resolvedConfig.model, 'deepseek-chat-lite');
-  assert.equal(llmCalls[0].resolvedConfig.reasoningEffort, 'minimal');
-});
-
-test('Tier 1 hallucinated nodeId is rejected and falls back to Tier 2 LLM; double hallucination falls back to Tier 3 safe default', async (t) => {
   const hallucinatingMagpie = await startMockDecisionServer(t, (rec, res) => {
     if (rec.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -298,54 +261,76 @@ test('Tier 1 hallucinated nodeId is rejected and falls back to Tier 2 LLM; doubl
     res.end();
   });
 
-  // Case A: LLM returns valid nodeId -> Tier 2 succeeds
-  const { llm: goodLlm } = createMockLlm(() => JSON.stringify({
-    command: 'create_note',
+  const { llm, calls: llmCalls } = createMockLlm(() => JSON.stringify({
+    command: 'promote_node',
     targetNodeId: 'node-idle',
-    noteText: '核对插补方法参数',
-    reasonCode: 'note_created',
+    promotionTargetKind: 'triage',
   }));
-  const ctxA = createMockCtx({ magpieBaseUrl: hallucinatingMagpie.baseOrigin, llm: goodLlm });
-  const handlerA = createCanvasVoiceRoutingHandler(ctxA, { totalTimeoutMs: 1500, callTimeoutMs: 500 });
-  const resA = await apiJson(handlerA, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
+
+  // Timeout case
+  const timeoutCtx = createMockCtx({ magpieBaseUrl: slowMagpie.baseOrigin, llm });
+  const timeoutHandler = createCanvasVoiceRoutingHandler(timeoutCtx, { totalTimeoutMs: 250, callTimeoutMs: 180 });
+  const timeoutRes = await apiJson(timeoutHandler, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
     method: 'POST',
     body: {
-      utterance: '在特征工程旁边记一条便签核对插补参数',
+      utterance: '把缺失值插补对比转为工作项',
       catalog: SAMPLE_CATALOG,
+      strategy: 'auto',
+      fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat-lite' },
     },
   });
-  assert.equal(resA.status, 200);
-  assert.equal(resA.body.tier, 'llm_fallback');
-  assert.equal(resA.body.decision.command, 'create_note');
-  assert.equal(resA.body.decision.targetNodeId, 'node-idle');
+  assert.equal(timeoutRes.status, 200);
+  assert.equal(timeoutRes.body.tier, 'safe_default');
+  assert.equal(timeoutRes.body.driver, 'fallback');
+  assert.equal(timeoutRes.body.decision.command, 'queue_followup');
+  assert.equal(timeoutRes.body.decision.targetNodeId, 'node-running');
+  assert.equal(timeoutRes.body.decision.highImpact, false);
 
-  // Case B: LLM ALSO returns hallucinated nodeId on delete_node -> Tier 3 safe default (NEVER delete_node!)
-  const { llm: badLlm } = createMockLlm(() => JSON.stringify({
-    command: 'delete_node',
-    targetNodeId: 'still-hallucinated-999',
-    reasonCode: 'bad_delete',
-  }));
-  const ctxB = createMockCtx({ magpieBaseUrl: hallucinatingMagpie.baseOrigin, llm: badLlm });
-  const handlerB = createCanvasVoiceRoutingHandler(ctxB, { totalTimeoutMs: 1500, callTimeoutMs: 500 });
-  const resB = await apiJson(handlerB, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
+  // Hallucination case
+  const hallucinationCtx = createMockCtx({ magpieBaseUrl: hallucinatingMagpie.baseOrigin, llm });
+  const hallucinationHandler = createCanvasVoiceRoutingHandler(hallucinationCtx, { totalTimeoutMs: 1500, callTimeoutMs: 500 });
+  const hallucinationRes = await apiJson(hallucinationHandler, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
     method: 'POST',
     body: {
       utterance: '删掉不存在的那个节点',
       catalog: SAMPLE_CATALOG,
     },
   });
-  assert.equal(resB.status, 200);
-  assert.equal(resB.body.ok, true);
-  assert.equal(resB.body.tier, 'safe_default');
-  assert.equal(resB.body.driver, 'fallback');
-  // Unique selected node in SAMPLE_CATALOG is node-running (running: true) -> queue_followup
-  assert.equal(resB.body.decision.command, 'queue_followup');
-  assert.equal(resB.body.decision.targetNodeId, 'node-running');
-  assert.equal(resB.body.decision.highImpact, false);
+  assert.equal(hallucinationRes.status, 200);
+  assert.equal(hallucinationRes.body.tier, 'safe_default');
+  assert.equal(hallucinationRes.body.driver, 'fallback');
+  assert.equal(hallucinationRes.body.decision.command, 'queue_followup');
+  assert.equal(hallucinationRes.body.decision.targetNodeId, 'node-running');
+  assert.equal(hallucinationRes.body.decision.highImpact, false);
+  assert.equal(llmCalls.length, 0, 'ctx.llm must NEVER be called on timeout or invalid Magpie output');
+
+  // Defense-in-depth: even if a custom decisionClient returned driver: 'llm', reject it to safe_default
+  const defenseHandler = createCanvasVoiceRoutingHandler(createMockCtx({ llm }), {
+    decisionClient: {
+      decide: async () => ({
+        ok: true,
+        driver: 'llm',
+        value: { command: 'delete_node', targetNodeId: 'node-idle', highImpact: true },
+      }),
+    },
+  });
+  const defenseRes = await apiJson(defenseHandler, `/thoughtdag${CANVAS_VOICE_ROUTE_PATH}`, {
+    method: 'POST',
+    body: { utterance: '删掉这个节点', catalog: SAMPLE_CATALOG },
+  });
+  assert.equal(defenseRes.status, 200);
+  assert.equal(defenseRes.body.tier, 'safe_default');
+  assert.equal(defenseRes.body.driver, 'fallback');
+  assert.equal(defenseRes.body.decision.command, 'queue_followup');
+  assert.equal(defenseRes.body.decision.highImpact, false);
 });
 
-test('Tier 3 safe default when both Fast Decision and LLM are unavailable covers running selected, idle selected, and no selection safely', async () => {
-  const ctx = createMockCtx(); // neither Magpie nor LLM available
+test('no local Magpie skips ctx.llm (0 calls) and immediately returns deterministic safe default for running selected, idle selected, and no selection', async () => {
+  const { llm, calls: llmCalls } = createMockLlm(() => JSON.stringify({
+    command: 'delete_node',
+    targetNodeId: 'node-idle',
+  }));
+  const ctx = createMockCtx({ llm }); // no Magpie, LLM IS available
   const handler = createCanvasVoiceRoutingHandler(ctx, { totalTimeoutMs: 800, callTimeoutMs: 300 });
 
   // 1. Running selected -> queue_followup
@@ -358,6 +343,9 @@ test('Tier 3 safe default when both Fast Decision and LLM are unavailable covers
   });
   assert.equal(resRunning.status, 200);
   assert.equal(resRunning.body.tier, 'safe_default');
+  assert.equal(resRunning.body.driver, 'fallback');
+  assert.equal(resRunning.body.reasonCode, 'magpie_not_configured');
+  assert.equal(resRunning.body.durationMs, 0);
   assert.equal(resRunning.body.decision.command, 'queue_followup');
   assert.equal(resRunning.body.decision.targetNodeId, 'node-running');
   assert.equal(resRunning.body.decision.highImpact, false);
@@ -394,6 +382,7 @@ test('Tier 3 safe default when both Fast Decision and LLM are unavailable covers
   assert.equal(resNone.body.decision.command, 'create_thought');
   assert.equal(resNone.body.decision.targetNodeId, null);
   assert.equal(resNone.body.decision.highImpact, false);
+  assert.equal(llmCalls.length, 0, 'ctx.llm must NEVER be invoked when Magpie is unconfigured');
 });
 
 test('returns HTTP 400 on invalid inputs and mounts via registerCanvasVoiceRouting', async () => {
@@ -419,7 +408,6 @@ test('returns HTTP 400 on invalid inputs and mounts via registerCanvasVoiceRouti
   });
   assert.equal(badStrategy.status, 400);
 
-  // Verify registerCanvasVoiceRouting registers route cleanly on both webServer and connection
   const mountedWeb = [];
   const mountedConn = [];
   const mountCtx = {
