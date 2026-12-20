@@ -23,11 +23,25 @@ function hydrateDismissed(): void {
   }
 }
 
-const DRIFT_MESSAGE = '当前页面已热重载新版前端，但运行中的本地后端服务仍是旧实例；重启一次桌面端加载新版配置后即可同步。点击可重检或复制重启命令。';
-const DRIFT_MESSAGE_EN = 'Frontend hot-reloaded, while the local backend service is still on an older instance. Restart once to sync, or click to recheck or copy the restart command.';
+const DRIFT_MESSAGE = '当前界面与运行中的本地后端服务版本不一致；请重启应用后重试，或点击重新检测连接状态。';
+const DRIFT_MESSAGE_EN = 'The interface is out of sync with the running local backend service. Restart the app to sync, or click to check again.';
+const DRIFT_DEV_MESSAGE = '当前页面已热重载新版前端，但运行中的本地后端服务仍是旧实例；重启一次桌面端加载新版配置后即可同步。点击可重检或复制重启命令。';
+const DRIFT_DEV_MESSAGE_EN = 'Frontend hot-reloaded, while the local backend service is still on an older instance. Restart once to sync, or click to recheck or copy the restart command.';
 
-export function formatHostDriftMessage(locale: 'zh' | 'en'): string {
-  return locale === 'en' ? DRIFT_MESSAGE_EN : DRIFT_MESSAGE;
+export function isHostDriftDevMode(options?: { devMode?: boolean }): boolean {
+  if (typeof options?.devMode === 'boolean') return options.devMode;
+  return Boolean(import.meta.env?.DEV);
+}
+
+export function formatHostDriftMessage(
+  locale: 'zh' | 'en',
+  options?: { devMode?: boolean },
+): string {
+  const devMode = isHostDriftDevMode(options);
+  if (locale === 'en') {
+    return devMode ? DRIFT_DEV_MESSAGE_EN : DRIFT_MESSAGE_EN;
+  }
+  return devMode ? DRIFT_DEV_MESSAGE : DRIFT_MESSAGE;
 }
 let cachedSnapshot: HostDriftState | null = null;
 
@@ -38,7 +52,7 @@ function buildSnapshot(): HostDriftState {
     drifted: routes.length > 0,
     dismissed,
     missingRoutes: routes,
-    message: DRIFT_MESSAGE,
+    message: formatHostDriftMessage('zh'),
   };
 }
 
@@ -131,8 +145,9 @@ export async function reprobeHostDrift(): Promise<boolean> {
   return runHostDriftProbe();
 }
 
-/** Build the safe host-side restart command matching the current port/origin. */
-export function buildDshRestartCommand(): string {
+/** Build the dev-only host-side restart command matching the current port/origin, or null outside dev mode. */
+export function buildDshRestartCommand(options?: { devMode?: boolean }): string | null {
+  if (!isHostDriftDevMode(options)) return null;
   const loc = typeof window !== 'undefined' ? window.location : undefined;
   const rawPort = loc?.port && /^\d+$/.test(loc.port) ? loc.port : '3082';
   const host = loc?.hostname ?? '127.0.0.1';

@@ -30,7 +30,6 @@ import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import { DEFAULT_GENERATIVE_EXPLORATION_BADGE_ZH } from './session-stage/stage-badges.ts';
 import {
   collectActiveStageViewsForTurn,
-  resolveFastDecisionEngineConfig,
   type DomainModeTurnMountState,
 } from './pre-turn-routing.ts';
 import {
@@ -1050,7 +1049,6 @@ export function createSessionTurnRegistry(
         phase: 'idle',
         routeKind: 'none',
         mountedSkills: [],
-        expandedSkillId: null,
         decisionDurationMs: 0,
         reasonCode: null,
       };
@@ -1248,7 +1246,6 @@ export function createSessionTurnRegistry(
         if (!isStillActiveTurn()) return;
         const stage = getStageStore().getState();
         stage.clearCitedReports(originWorkspaceId);
-        stage.resetStageContextTurnDismissal(originWorkspaceId);
       };
 
       try {
@@ -1377,7 +1374,6 @@ export function createSessionTurnRegistry(
         };
 
         const runMountForSession = async (targetSid: string | null) => {
-          const fastDecisionConfig = resolveFastDecisionEngineConfig(useWorkbench.getState());
           const outcome = await runDynamicSkillMountForTurn({
             agentPreset: input.agentPreset,
             displayPrompt: input.displayPrompt,
@@ -1388,7 +1384,6 @@ export function createSessionTurnRegistry(
             activeStageViews: stageRoutingSummary.activeStageViews,
             focusedStageViewId: stageRoutingSummary.focusedStageViewId,
             citedStageViewId: stageRoutingSummary.citedStageViewId,
-            ...fastDecisionConfig,
             knownSkills: input.knownSkills,
             signal: abortController.signal,
             host,

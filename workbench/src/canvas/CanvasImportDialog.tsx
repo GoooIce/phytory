@@ -12,6 +12,7 @@ import {
 } from '../lib/host-bridge.ts';
 import { importBatchToCanvas, normalizeImportBatches } from '../lib/materials/import-batch.ts';
 import { ensureWorkspacePhytoryInitialized } from '../lib/phytory-init-gate.ts';
+import { addLocalWorkspaceViaNativePicker } from '../lib/sidebar-bridge.ts';
 import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import {
   mountWorkspaceReferences,
@@ -651,11 +652,7 @@ export function CanvasImportDialog({
   const handleBindWorkspace = () => {
     if (readOnly) return;
     onClose();
-    useWorkbench.getState().openWorkspaceInitPrompt({
-      mode: 'onboarding',
-      command: 'workspace-onboarding',
-      reason: copy.bindWorkspaceReason,
-    });
+    void addLocalWorkspaceViaNativePicker();
   };
 
   return createPortal(

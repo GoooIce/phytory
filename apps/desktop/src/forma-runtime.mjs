@@ -258,52 +258,89 @@ function findFormaOnPath({ env = process.env, platform = process.platform, which
   return null;
 }
 
+function buildUnavailableFormaResult(hint) {
+  return {
+    available: false,
+    mode: 'unavailable',
+    executable: null,
+    runtimeRoot: null,
+    licensePath: null,
+    version: null,
+    commit: null,
+    manifest: null,
+    hint,
+  };
+}
+
 /**
  * Resolve & validate Phytory's standalone Forma CLI Base Managed Runtime.
+ *
+ * Runtime callers default to graceful degradation (`strict: false`) and skip
+ * synchronous main-thread SHA-256 hashing (`verifyChecksums: false`).
+ * Build/packaging/smoke scripts pass `strict: true, verifyChecksums: true`.
  */
 export function resolveManagedFormaRuntime({
   runtimeDir,
   repoRoot,
   env = process.env,
   allowDevFallback = true,
-  verifyChecksums = !allowDevFallback,
+  verifyChecksums = false,
+  strict = false,
   platform = process.platform,
   whichFn = null,
 } = {}) {
   const bundledFormaDir = runtimeDir ? join(resolve(runtimeDir), FORMA_RUNTIME_SUBDIR) : null;
 
   if (!allowDevFallback) {
-    if (!bundledFormaDir) {
-      throw new Error('runtimeDir is required to resolve bundled Forma runtime');
+    try {
+      if (!bundledFormaDir) {
+        throw new Error('runtimeDir is required to resolve bundled Forma runtime');
+      }
+      return verifyBundledFormaRuntime({
+        formaDir: bundledFormaDir,
+        mode: 'bundled',
+        verifyChecksums,
+        allowRootSymlink: false,
+      });
+    } catch (error) {
+      if (strict) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      return buildUnavailableFormaResult(`Optional Forma CLI runtime is unavailable: ${reason}`);
     }
-    return verifyBundledFormaRuntime({
-      formaDir: bundledFormaDir,
-      mode: 'bundled',
-      verifyChecksums,
-      allowRootSymlink: false,
-    });
   }
 
   // Dev Tier 1a: runtimeDir/forma/runtime.json (if present)
   if (bundledFormaDir && existsSync(join(bundledFormaDir, 'runtime.json'))) {
-    return verifyBundledFormaRuntime({
-      formaDir: bundledFormaDir,
-      mode: 'bundled',
-      verifyChecksums,
-      allowRootSymlink: true,
-    });
+    try {
+      return verifyBundledFormaRuntime({
+        formaDir: bundledFormaDir,
+        mode: 'bundled',
+        verifyChecksums,
+        allowRootSymlink: true,
+      });
+    } catch (error) {
+      if (strict) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      return buildUnavailableFormaResult(`Optional Forma CLI runtime is unavailable: ${reason}`);
+    }
   }
 
   // Dev Tier 1b: repoRoot/.build/runtime/forma/runtime.json (if present, including worktree symlinks)
   if (repoRoot) {
     const devBuildFormaDir = join(resolve(repoRoot), '.build', 'runtime', FORMA_RUNTIME_SUBDIR);
     if (existsSync(join(devBuildFormaDir, 'runtime.json'))) {
-      return verifyBundledFormaRuntime({
-        formaDir: devBuildFormaDir,
-        mode: 'dev-bundled',
-        verifyChecksums,
-        allowRootSymlink: true,
-      });
+      try {
+        return verifyBundledFormaRuntime({
+          formaDir: devBuildFormaDir,
+          mode: 'dev-bundled',
+          verifyChecksums,
+          allowRootSymlink: true,
+        });
+      } catch (error) {
+        if (strict) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        return buildUnavailableFormaResult(`Optional Forma CLI runtime is unavailable: ${reason}`);
+      }
     }
   }
 
@@ -346,15 +383,7 @@ export function resolveManagedFormaRuntime({
   }
 
   // Dev Tier 4: offline soft fallback (non-throwing)
-  return {
-    available: false,
-    mode: 'unavailable',
-    executable: null,
-    runtimeRoot: null,
-    licensePath: null,
-    version: null,
-    commit: null,
-    manifest: null,
-    hint: `Forma CLI runtime is unavailable in development mode. Run \`${FORMA_ASSEMBLY_HINT}\` or set PHYTORY_FORMA_BIN to enable run_forma.`,
-  };
+  return buildUnavailableFormaResult(
+    `Forma CLI runtime is unavailable in development mode. Run \`${FORMA_ASSEMBLY_HINT}\` or set PHYTORY_FORMA_BIN to enable run_forma.`,
+  );
 }

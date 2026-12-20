@@ -447,6 +447,73 @@ export function resolveCanvasWorkspaceBinding(
   return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
 }
 
+export type AddWorkspaceViaNativePickerResult =
+  | { status: 'added'; workspaceId: string; path?: string; title?: string; existed?: boolean }
+  | { status: 'cancelled' }
+  | { status: 'unavailable'; error: string }
+  | { status: 'error'; error: string };
+
+export interface NativeWorkspaceAddHost {
+  canPickDirectory(): boolean;
+  pickDirectory(): Promise<string | null>;
+  addWorkspace?(): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean } | null>;
+  canCreateWorkspace(): boolean;
+  createWorkspace(input: string | { path: string; title?: string }): Promise<{
+    workspaceId: string;
+    path?: string;
+    title?: string;
+    existed?: boolean;
+  }>;
+}
+
+const DEFAULT_PICKER_UNAVAILABLE_ERROR = '当前环境不可用原生目录选择器，无法添加本地工作区。';
+
+/**
+ * Single unified `dsh` native directory-picker workspace registration path (ADR-0038 / ADR-0043 #326).
+ * Prefers `host.addWorkspace()` (which opens the `dsh` directoryFlow slot when occupied), otherwise
+ * falls back to `host.pickDirectory()` -> `host.createWorkspace({ path })`. Never writes `.phytory/`.
+ */
+export async function addWorkspaceViaNativePicker(options?: {
+  host?: NativeWorkspaceAddHost;
+  locale?: 'zh' | 'en';
+}): Promise<AddWorkspaceViaNativePickerResult> {
+  const host = options?.host ?? defaultMaterialsHost;
+  const unavailableMsg = options?.locale === 'en'
+    ? 'Native directory picker is unavailable in this environment; cannot add a local workspace.'
+    : DEFAULT_PICKER_UNAVAILABLE_ERROR;
+
+  try {
+    let created: { workspaceId: string; path?: string; title?: string; existed?: boolean } | null = null;
+    if (typeof host.addWorkspace === 'function') {
+      created = await host.addWorkspace();
+    } else if (host.canPickDirectory() && host.canCreateWorkspace()) {
+      const picked = await host.pickDirectory();
+      const trimmed = typeof picked === 'string' ? picked.trim() : '';
+      if (!trimmed) return { status: 'cancelled' };
+      created = await host.createWorkspace({ path: trimmed });
+    } else {
+      return { status: 'unavailable', error: unavailableMsg };
+    }
+    if (!created?.workspaceId) {
+      return { status: 'cancelled' };
+    }
+    return {
+      status: 'added',
+      workspaceId: created.workspaceId,
+      ...(created.path !== undefined ? { path: created.path } : {}),
+      ...(created.title !== undefined ? { title: created.title } : {}),
+      ...(created.existed !== undefined ? { existed: created.existed } : {}),
+    };
+  } catch (caught: unknown) {
+    const code = (caught as { code?: unknown } | null)?.code;
+    const message = caught instanceof Error ? caught.message : String(caught);
+    if (code === 'PICKER_UNAVAILABLE') {
+      return { status: 'unavailable', error: message || unavailableMsg };
+    }
+    return { status: 'error', error: message };
+  }
+}
+
 export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {
   return resolveCanvasWorkspaceBinding(projectId, sourceIds, nodes).workspaceId;
 }

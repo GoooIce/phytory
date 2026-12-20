@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { computePopoverPosition } from './popover-menu.ts';
 import { createStageFullscreenStore, defaultStageFullscreenStore } from './stage-fullscreen-store.ts';
-import { FAST_DECISION_STRATEGY_OPTIONS } from './settings-slices/diagnostics-and-probes-slice.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
@@ -18,7 +17,6 @@ function stripHtmlTags(html: string): string {
 }
 
 interface F7Harness {
-  renderFastDecisionSection: (locale: 'zh' | 'en') => string;
   renderFocusedView: (card: ReportStageCard, locale: 'zh' | 'en') => string;
   renderFeedbackLayer: (options: {
     route: 'canvas' | 'session' | 'aux';
@@ -43,39 +41,11 @@ const harnessPromise = (async () => {
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import { FastDecisionEngineSettingsCard } from '../evidence/settings/FastDecisionEngineSection.tsx';
       import { FeedbackLayer } from '../FeedbackLayer.tsx';
       import { ReportFocusedView } from '../session/ReportFocusedView.tsx';
-      import { createInMemoryHostEnvironmentPort, withHostEnvironmentPort } from './host-environment-port.ts';
       import { createStageFullscreenStore } from './stage-fullscreen-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
-
-      export function renderFastDecisionSection(locale: 'zh' | 'en'): string {
-        const env = createInMemoryHostEnvironmentPort();
-        resetWorkbenchStore({
-          ready: true,
-          source: 'project',
-          route: 'aux',
-          locale,
-          history: emptyHistory(),
-        });
-        try {
-          return withHostEnvironmentPort(env, () =>
-            renderToStaticMarkup(
-              React.createElement(FastDecisionEngineSettingsCard, {
-                modelCatalog: { models: [], defaultSelection: null },
-                resolvedHostDefault: { model: '', effort: '' },
-                modelsLoading: false,
-                locale,
-                env,
-              }),
-            ),
-          );
-        } finally {
-          resetWorkbenchStore();
-        }
-      }
 
       export function renderFocusedView(card: any, locale: 'zh' | 'en'): string {
         const noop = () => {};
@@ -157,26 +127,6 @@ const harnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('F7-1a: Fast Decision Engine strategy options expose GLOSSARY-compliant labels without System One', async () => {
-  const customOpt = FAST_DECISION_STRATEGY_OPTIONS.find((opt) => opt.value === 'custom_systemone');
-  assert.ok(customOpt, 'Underlying custom_systemone strategy enum value must remain unchanged');
-  for (const option of FAST_DECISION_STRATEGY_OPTIONS) {
-    assert.doesNotMatch(option.labelZh, /system\s*one/i, `labelZh must not expose System One: ${option.labelZh}`);
-    assert.doesNotMatch(option.labelEn, /system\s*one/i, `labelEn must not expose System One: ${option.labelEn}`);
-  }
-  assert.equal(customOpt.labelZh, '独立快决策端点');
-  assert.equal(customOpt.labelEn, 'Custom Fast Decision endpoint');
-
-  const h = await harnessPromise;
-  const zhHtml = h.renderFastDecisionSection('zh');
-  const enHtml = h.renderFastDecisionSection('en');
-  assert.match(zhHtml, /data-fast-decision-strategy="custom_systemone"/);
-  assert.doesNotMatch(stripHtmlTags(zhHtml), /system\s*one/i);
-  assert.doesNotMatch(stripHtmlTags(enHtml), /system\s*one/i);
-  assert.match(zhHtml, /独立快决策端点/);
-  assert.match(enHtml, /Custom Fast Decision endpoint/);
-});
-
 test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readable labels and folds fp:viewfp into collapsed details', async () => {
   const h = await harnessPromise;
   const baseCard: ReportStageCard = {
@@ -238,28 +188,6 @@ test('F7-1b: ReportFocusedView provenance footer maps raw source enums to readab
   }
 });
 
-test('F7-2: Fast Decision Engine routing chain binds arrow to fallback tier so wrapping never leaves a trailing arrow', async () => {
-  const h = await harnessPromise;
-  const html = h.renderFastDecisionSection('zh');
-  const chainMatch = html.match(/<div[^>]*data-fast-decision-routing-chain=""[^>]*>([\s\S]*?)<\/div>/);
-  assert.ok(chainMatch, 'Expected [data-fast-decision-routing-chain] container');
-  const chainInner = chainMatch[1];
-
-  // There must be NO standalone arrow span between the primary tier and the fallback tier
-  assert.doesNotMatch(
-    chainInner,
-    /data-fast-decision-tier="magpie"[\s\S]*?<\/span>\s*<span[^>]*class="wb-card-view-chain-arrow"[^>]*>→<\/span>\s*<span[^>]*data-fast-decision-tier="llm"/,
-    'Arrow must not be a standalone sibling flex item between primary and fallback tiers',
-  );
-
-  // Instead, the arrow is bound inside the fallback tier at its start
-  assert.match(
-    chainInner,
-    /<span[^>]*data-fast-decision-tier="llm"[^>]*>\s*<span[^>]*class="wb-card-view-chain-arrow"[^>]*>→<\/span>/,
-    'Arrow must be bound to the start of the fallback tier so it wraps onto line 2 with the fallback tier',
-  );
-});
-
 test('F7-3: .wb-settings-cat-bar renders with 100% opaque surface background', () => {
   const css = readFileSync(WORKBENCH_CSS_PATH, 'utf8');
   const rule = css.match(/\.wb-settings-cat-bar\s*\{[^}]*\}/)?.[0] ?? '';
@@ -301,10 +229,11 @@ test('F7-4: route switches and Stage Fullscreen clear transient toasts and suppr
     useWorkbench.getState().enterCanvasMode();
     assert.equal(useWorkbench.getState().toasts.length, 0, 'enterCanvasMode must clear stale transient toasts');
 
-    // openSettingsSection from another route dismisses transient toast
+    // openSettingsSection from another route dismisses transient toast and degrades retired fast-decision-engine cleanly
     useWorkbench.getState().notify('info', '画布操作完成');
     useWorkbench.getState().openSettingsSection('fast-decision-engine');
     assert.equal(useWorkbench.getState().toasts.length, 0, 'openSettingsSection must clear stale transient toasts');
+    assert.equal(useWorkbench.getState().settingsFocusSection, null, 'retired fast-decision-engine deep-link must not leave stale focus');
 
     // Undoable and error toasts survive plain route switches
     useWorkbench.getState().notify('info', '已删除 1 个节点', { undoable: true });

@@ -159,6 +159,17 @@ export function getDesktopMenuCopy(locale = 'zh') {
   return MENU_COPY[normalizeMenuLocale(locale)];
 }
 
+export function hasEnabledDesktopPerception(raw) {
+  const source = raw && typeof raw === 'object'
+    ? (raw.effective && typeof raw.effective === 'object' ? raw.effective : raw)
+    : {};
+  return (
+    source.voiceListeningEnabled === true
+    || source.timelineMemoryEnabled === true
+    || source.cuaEnabled === true
+  );
+}
+
 function normalizeCapabilitiesMenuState(raw) {
   const source = raw && typeof raw === 'object' ? (raw.effective && typeof raw.effective === 'object' ? raw.effective : raw) : {};
   const voiceCapabilityEnabled = source.voiceListeningEnabled === true;
@@ -314,6 +325,7 @@ export function buildDesktopMenuTemplate({
     ],
   };
 
+  const showPerceptionGroup = hasEnabledDesktopPerception(capabilitiesState);
   const viewMenu = {
     label: copy.viewMenu,
     submenu: [
@@ -332,13 +344,17 @@ export function buildDesktopMenuTemplate({
       { type: 'separator' },
       commandItem('fit-canvas-view', copy.fitCanvasView),
       { type: 'separator' },
-      commandItem(
-        'toggle-voice-listening',
-        capState.voiceListeningEnabled ? copy.pauseVoiceListening : copy.startVoiceListening,
-      ),
-      commandItem('start-screen-ink', copy.startScreenInk),
-      commandItem('pause-all-perception', copy.pauseAllPerception),
-      { type: 'separator' },
+      ...(showPerceptionGroup
+        ? [
+            commandItem(
+              'toggle-voice-listening',
+              capState.voiceListeningEnabled ? copy.pauseVoiceListening : copy.startVoiceListening,
+            ),
+            commandItem('start-screen-ink', copy.startScreenInk),
+            commandItem('pause-all-perception', copy.pauseAllPerception),
+            { type: 'separator' },
+          ]
+        : []),
       { role: 'zoomIn', label: copy.zoomIn, accelerator: 'CommandOrControl+=' },
       { role: 'zoomOut', label: copy.zoomOut, accelerator: 'CommandOrControl+-' },
       { role: 'resetZoom', label: copy.resetZoom, accelerator: 'CommandOrControl+0' },
@@ -357,7 +373,7 @@ export function buildDesktopMenuTemplate({
             { type: 'separator' },
             { role: 'front', label: copy.front },
           ]
-        : [{ role: 'close', label: copy.close }]),
+        : []),
     ],
   };
 

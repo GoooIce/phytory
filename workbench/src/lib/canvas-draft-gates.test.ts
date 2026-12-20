@@ -855,7 +855,6 @@ test('#287: ResearchCanvasDraftInput Send button disables on static/runtime acti
       switchingProject: false,
       projectRecovery: null,
       phytoryWorkspaceId: null,
-      workspaceInitPrompt: null,
       nodes: graph.nodes,
       edges: graph.edges,
       history: emptyHistory(),
@@ -1010,7 +1009,6 @@ test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send but
       edges: graph.edges,
     },
   });
-  env.store.store.setState({ workspaceInitPrompt: null });
   t.after(() => {
     env.dispose();
   });
@@ -1113,7 +1111,6 @@ test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send but
   assert.equal(await triggerShortcut(staticMissingId, 'meta', '/handoff 整理交接'), 'blocked');
   assert.equal(await triggerShortcut(staticMissingId, 'ctrl', '/handoff 整理交接'), 'blocked');
   assert.equal(executeGateCalls, 0, 'static parent-session-missing must block before executeDraftSubmitWithGates');
-  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'static parent-session-missing must never open workspaceInitPrompt');
 
   // Restore p-valid session for subsequent checks
   env.store.store.setState((cur) => ({
@@ -1128,7 +1125,6 @@ test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send but
   assert.equal(await triggerShortcut(staticMismatchId, 'meta', '/handoff 检查旧配置'), 'blocked');
   assert.equal(await triggerShortcut(staticMismatchId, 'ctrl', '/handoff 检查旧配置'), 'blocked');
   assert.equal(executeGateCalls, 0, 'static preset-mismatch must block before executeDraftSubmitWithGates');
-  assert.equal(env.store.store.getState().workspaceInitPrompt, null);
 
   // 2. Runtime activeCarryBlock (fork-failed on a valid session-carry draft)
   const runtimeDraftId = openBranchDraft('p-valid', { initialGoal: '/handoff 继续分析', store: env.store });
@@ -1142,16 +1138,13 @@ test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send but
   assert.equal(await triggerShortcut(runtimeDraftId, 'meta', '/handoff 继续分析'), 'blocked');
   assert.equal(await triggerShortcut(runtimeDraftId, 'ctrl', '/handoff 继续分析'), 'blocked');
   assert.equal(executeGateCalls, 0, 'runtime activeCarryBlock must block before executeDraftSubmitWithGates');
-  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'runtime activeCarryBlock must never open workspaceInitPrompt');
 
   // 3. referenceGate.hasBlocking (local-preview file on unbound workspace)
-  //    Notice: entering executeDraftSubmitWithGates WOULD open workspaceInitPrompt(reference-source-bind).
   const refBlockedDraftId = openBranchDraft('p-valid', { initialGoal: '引用本地未同步 PDF 提问', store: env.store });
   addBranchReference(refBlockedDraftId, 'local-preview-ref', { store: env.store });
   assert.equal(await triggerShortcut(refBlockedDraftId, 'meta', '引用本地未同步 PDF 提问'), 'blocked');
   assert.equal(await triggerShortcut(refBlockedDraftId, 'ctrl', '引用本地未同步 PDF 提问'), 'blocked');
   assert.equal(executeGateCalls, 0, 'referenceGate.hasBlocking must block before executeDraftSubmitWithGates');
-  assert.equal(env.store.store.getState().workspaceInitPrompt, null, 'referenceGate.hasBlocking must not trigger workspaceInitPrompt on Cmd+Enter');
 
   // 4. Explicit Output Citation fallback (forceOutputCitation: true) STILL honors referenceGate.hasBlocking
   addBranchReference(runtimeDraftId, 'local-preview-ref', { store: env.store });
@@ -1185,7 +1178,6 @@ test('#287: Cmd+Enter / Ctrl+Enter share unified pre-dispatch gate with Send but
     });
     assert.equal(dualFallbackStatus, 'blocked', 'Output Citation fallback must still block when referenceGate.hasBlocking is active');
     assert.equal(executeGateCalls, 0);
-    assert.equal(env.store.store.getState().workspaceInitPrompt, null);
   }
 
   // 5. Explicit Output Citation fallback (forceOutputCitation: true) bypasses runtime activeCarryBlock once reference gate is clear

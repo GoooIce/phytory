@@ -86,10 +86,9 @@ test('stepEmptyCanvasTip wraps around [0, 3] and selectEmptyCanvasTip safely cla
   assert.equal(selectEmptyCanvasTip(Number.NEGATIVE_INFINITY), 0);
 });
 
-test('openThoughtDraft with initialText creates inline root Thought Node preserving trailing space without workspaceInitPrompt or slash menu trigger', (t) => {
+test('openThoughtDraft with initialText creates inline root Thought Node preserving trailing space without slash menu trigger', (t) => {
   t.after(() => {
     useWorkbench.setState({
-      workspaceInitPrompt: null,
       nodes: [],
       edges: [],
       selectedId: null,
@@ -108,7 +107,6 @@ test('openThoughtDraft with initialText creates inline root Thought Node preserv
       switchingProject: false,
       phytoryWorkspaceId: null,
       phytorySnapshot: null,
-      workspaceInitPrompt: null,
       nodes: [],
       edges: [],
       selectedId: null,
@@ -129,19 +127,17 @@ test('openThoughtDraft with initialText creates inline root Thought Node preserv
     assert.equal(state.selectedId, nodeId);
     assert.equal(state.focusRequest?.id, nodeId);
     assert.equal(state.focusRequest?.draftInput, true);
-    assert.equal(state.workspaceInitPrompt, null);
     assert.equal(detectSlashQuery(tip.draftText, tip.draftText.length), null);
   }
 });
 
-test('launchInlineThoughtOnCanvas skips workspaceInitPrompt on auto-created canvas when initialText is supplied', async (t) => {
+test('launchInlineThoughtOnCanvas forwards skipWorkspaceInitPrompt on auto-created canvas when initialText is supplied', async (t) => {
   const originalCreateCanvas = useWorkbench.getState().createCanvas;
   const createCanvasCalls: Array<{ name?: string; options?: { skipWorkspaceInitPrompt?: boolean } }> = [];
 
   t.after(() => {
     useWorkbench.setState({
       createCanvas: originalCreateCanvas,
-      workspaceInitPrompt: null,
       nodes: [],
       edges: [],
       selectedId: null,
@@ -160,7 +156,6 @@ test('launchInlineThoughtOnCanvas skips workspaceInitPrompt on auto-created canv
     switchingProject: false,
     phytoryWorkspaceId: null,
     phytorySnapshot: null,
-    workspaceInitPrompt: null,
     nodes: [],
     edges: [],
     selectedId: null,
@@ -169,15 +164,6 @@ test('launchInlineThoughtOnCanvas skips workspaceInitPrompt on auto-created canv
     history: emptyHistory(),
     createCanvas: async (name, options) => {
       createCanvasCalls.push({ name, options });
-      if (!options?.skipWorkspaceInitPrompt) {
-        useWorkbench.setState({
-          workspaceInitPrompt: {
-            mode: 'bind',
-            command: 'init-workspace',
-            reason: '未绑定工作区',
-          },
-        });
-      }
       useWorkbench.setState({ projectId: 'proj-created', source: 'project' });
       return 'proj-created';
     },
@@ -189,17 +175,15 @@ test('launchInlineThoughtOnCanvas skips workspaceInitPrompt on auto-created canv
     name: undefined,
     options: { skipWorkspaceInitPrompt: true },
   });
-  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   const createdNode = useWorkbench.getState().nodes.find((item) => item.id === draftId);
   assert.equal(createdNode?.data.questionDraft?.branchDraftText, '/ask-phytory ');
 
-  // Without initialText (top CTA), createCanvas keeps default prompt behavior
-  useWorkbench.setState({ projectId: null, nodes: [], workspaceInitPrompt: null });
+  // Without initialText (top CTA), createCanvas keeps default options
+  useWorkbench.setState({ projectId: null, nodes: [] });
   const blankDraftId = await launchInlineThoughtOnCanvas();
   assert.ok(blankDraftId);
   assert.deepEqual(createCanvasCalls[1], {
     name: undefined,
     options: undefined,
   });
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'init-workspace');
 });

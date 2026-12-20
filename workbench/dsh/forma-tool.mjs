@@ -13,8 +13,9 @@
  *   `inspectedPath`, `manifoldOk`, `timedOut`, `provenance`) feeding deterministic Tool-Read Receipts and Output Citations
  */
 import { execFile } from 'node:child_process'
-import { accessSync, constants as fsConstants, existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { accessSync, constants as fsConstants, createReadStream, existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
+import { lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, posix as posixPath, resolve, sep, win32 as win32Path } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -60,6 +61,137 @@ const MAX_RENDER_SIZE = 2048
 
 const EXTRA_SECRET_ENV_RE = /(?:_KEY|_SECRET|_TOKEN|_PASSWORD|_PASSWD|_COOKIE|_CREDENTIAL|AUTHORIZATION)$/i
 const BUILD_HINT = 'node scripts/build_forma_runtime.mjs'
+const FORMA_DISTRIBUTION_BOUNDARY = 'aggregate-standalone-binary'
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+
+async function sha256FileAsync(filePath) {
+  return new Promise((resolveHash, rejectHash) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.on('error', rejectHash)
+    stream.on('end', () => resolveHash(hash.digest('hex')))
+  })
+}
+
+async function scanFormaDirNoSymlinkOrMcp(currentAbs, prefix = '') {
+  const entries = await readdir(currentAbs, { withFileTypes: true })
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isSymbolicLink()) {
+      return `Unexpected symbolic link in Forma runtime: ${rel}`
+    }
+    if (FORBIDDEN_FORMA_MCP_RE.test(entry.name)) {
+      return `Forbidden forma-mcp artifact found in Forma runtime: ${rel}`
+    }
+    if (entry.isDirectory()) {
+      const nestedError = await scanFormaDirNoSymlinkOrMcp(join(currentAbs, entry.name), rel)
+      if (nestedError) return nestedError
+    }
+  }
+  return null
+}
+
+function resolveSafeManifestRelPath(rootAbs, relPath, label) {
+  if (typeof relPath !== 'string' || !relPath.trim()) {
+    throw new Error(`Forma runtime.json missing ${label} relative path`)
+  }
+  if (
+    relPath.includes('\0')
+    || relPath.includes('\\')
+    || relPath.startsWith('/')
+    || /^[A-Za-z]:/.test(relPath)
+  ) {
+    throw new Error(`Forma runtime.json ${label} is invalid: ${relPath}`)
+  }
+  const segments = relPath.split('/')
+  if (segments.some(seg => !seg || seg === '.' || seg === '..')) {
+    throw new Error(`Forma runtime.json ${label} escapes runtime root: ${relPath}`)
+  }
+  const abs = resolve(rootAbs, relPath)
+  if (!abs.startsWith(rootAbs + sep)) {
+    throw new Error(`Forma runtime.json ${label} escapes runtime root: ${relPath}`)
+  }
+  return abs
+}
+
+async function verifyBundledFormaAsync(executable) {
+  const runtimeRoot = dirname(resolve(executable))
+  const manifestPath = join(runtimeRoot, 'runtime.json')
+  let manifestStat
+  try {
+    manifestStat = await lstat(manifestPath)
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: true }
+    return { ok: false, reason: `Unable to inspect Forma runtime.json: ${err?.message ?? String(err)}` }
+  }
+  if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    return { ok: false, reason: 'Forma runtime.json must be a regular non-symlink file' }
+  }
+
+  try {
+    const realRoot = await realpath(runtimeRoot)
+    const treeError = await scanFormaDirNoSymlinkOrMcp(runtimeRoot)
+    if (treeError) return { ok: false, reason: treeError }
+
+    let manifest
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    } catch (err) {
+      return { ok: false, reason: `Invalid JSON in Forma runtime.json: ${err.message}` }
+    }
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      return { ok: false, reason: 'Forma runtime.json must be a JSON object' }
+    }
+    if (manifest.schemaVersion !== 1) {
+      return { ok: false, reason: `Unsupported Forma runtime.json schemaVersion: ${String(manifest.schemaVersion)}` }
+    }
+    if (manifest.distributionBoundary !== FORMA_DISTRIBUTION_BOUNDARY) {
+      return { ok: false, reason: `Unsupported Forma runtime.json distributionBoundary: ${String(manifest.distributionBoundary)}` }
+    }
+    if (Array.isArray(manifest.symlinks) && manifest.symlinks.length > 0) {
+      return { ok: false, reason: `Forma runtime.json declares forbidden symlinks: ${manifest.symlinks.join(', ')}` }
+    }
+    if (typeof manifest.executable !== 'string' || FORBIDDEN_FORMA_MCP_RE.test(manifest.executable)) {
+      return { ok: false, reason: `Invalid executable in Forma runtime.json: ${String(manifest.executable)}` }
+    }
+    const manifestExeAbs = resolveSafeManifestRelPath(runtimeRoot, manifest.executable, 'executable')
+    if (manifestExeAbs !== resolve(executable)) {
+      return { ok: false, reason: `Forma executable does not match runtime.json executable: ${manifest.executable}` }
+    }
+    if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
+      return { ok: false, reason: 'Forma runtime.json missing files integrity map' }
+    }
+    if (!manifest.files[manifest.executable] || !manifest.files.LICENSE) {
+      return { ok: false, reason: 'Forma runtime.json files map missing executable or LICENSE digest' }
+    }
+
+    for (const [relFile, expectedSha] of Object.entries(manifest.files)) {
+      if (FORBIDDEN_FORMA_MCP_RE.test(relFile)) {
+        return { ok: false, reason: `Forbidden forma-mcp entry in Forma runtime.json: ${relFile}` }
+      }
+      const absTarget = resolveSafeManifestRelPath(runtimeRoot, relFile, `files[${relFile}]`)
+      const st = await lstat(absTarget)
+      if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
+        return { ok: false, reason: `Forma runtime file (${relFile}) must be a non-empty regular file` }
+      }
+      const realTarget = await realpath(absTarget)
+      if (!realTarget.startsWith(realRoot + sep)) {
+        return { ok: false, reason: `Forma runtime file (${relFile}) escapes runtime root` }
+      }
+      if (typeof expectedSha !== 'string' || !SHA256_HEX_RE.test(expectedSha)) {
+        return { ok: false, reason: `Invalid SHA-256 digest in Forma runtime.json for ${relFile}` }
+      }
+      const actualSha = await sha256FileAsync(absTarget)
+      if (actualSha !== expectedSha) {
+        return { ok: false, reason: `Forma runtime integrity mismatch for ${relFile}` }
+      }
+    }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+}
 
 export class FormaToolError extends Error {
   constructor(code, message) {
@@ -689,6 +821,7 @@ export function buildFormaTool(options = {}) {
   const ctx = options.ctx ?? null
   const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFormaSubprocess
   const activeTasksRegistry = options.activeTasksRegistry ?? null
+  const bundledVerifyCache = new Map()
 
   return {
     name: FORMA_TOOL_NAME,
@@ -1055,6 +1188,25 @@ export function buildFormaTool(options = {}) {
           workspaceBound,
           noFs: effectiveNoFs,
         })
+      }
+
+      // Lazy non-blocking SHA-256 & invariant verification on first bundled run_forma call (ADR-0021 / ADR-0043)
+      if (resolvedBin.binaryMode === 'configured' || resolvedBin.binaryMode === 'dev-runtime') {
+        let verifyPromise = bundledVerifyCache.get(resolvedBin.executable)
+        if (!verifyPromise) {
+          verifyPromise = verifyBundledFormaAsync(resolvedBin.executable)
+          bundledVerifyCache.set(resolvedBin.executable, verifyPromise)
+        }
+        const verifyRes = await verifyPromise
+        if (!verifyRes.ok) {
+          return buildUnavailablePayload({
+            subcommand,
+            command: commandSummary,
+            workspaceBound,
+            noFs: effectiveNoFs,
+            detail: verifyRes.reason,
+          })
+        }
       }
 
       // Ensure parent directories exist inside the validated workspace root

@@ -142,6 +142,12 @@ export interface MaterialsHost {
   subscribeWorkspaces(listener: () => void): () => void;
   canPickDirectory(): boolean;
   pickDirectory(): Promise<string | null>;
+  addWorkspace?(): Promise<{
+    workspaceId: string;
+    path?: string;
+    title?: string;
+    existed?: boolean;
+  } | null>;
   canCreateWorkspace(): boolean;
   createWorkspace(input: string | { path: string; title?: string }): Promise<{
     workspaceId: string;

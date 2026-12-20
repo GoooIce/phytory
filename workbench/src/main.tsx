@@ -85,7 +85,7 @@ export {
 } from './lib/desktop-menu-controller.ts';
 export { BRAND } from './lib/brand.ts';
 export type {
-  OpenWorkspaceInitDialogOptions,
+  AddLocalWorkspaceOptions,
   SidebarProject,
   SidebarProjectsSnapshot,
   WorkbenchModeSnapshot,

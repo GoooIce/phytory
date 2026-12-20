@@ -414,16 +414,27 @@ test('Slice 4: Command 1 (followup_node) supports ordinary Thought Node and Comp
   assert.equal(composedEntry?.sourceNodeId, 'n-origin');
 
   // Follow up targeting the Composed View Node traces back to `n-origin` via Session Carry
+  let capturedBody: Record<string, unknown> | null = null;
   const { fetchImpl } = makeMockRouteFetch({
     command: 'followup_node',
     targetNodeId: 'n-origin::view::cohort-kpi',
     highImpact: false,
     reasonCode: 'matched_composed_view',
   });
+  const recordingFetch: typeof fetch = async (input, init) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return fetchImpl(input, init);
+  };
   const routed = await routeCanvasVoiceUtterance(
     { utterance: '按年龄分层再看一次方差检验' },
-    { store: env.store, fetchImpl },
+    { store: env.store, fetchImpl: recordingFetch },
   );
+  assert.ok(capturedBody);
+  const body = capturedBody as Record<string, unknown>;
+  assert.equal('strategy' in body, false);
+  assert.equal('decisionModel' in body, false);
+  assert.equal('customEndpoint' in body, false);
+  assert.equal('fallbackModelOverride' in body, false);
   assert.equal(routed.decision.command, 'followup_node');
   assert.equal(routed.pendingAction.targetLabel, '看板：队列指标对比');
 

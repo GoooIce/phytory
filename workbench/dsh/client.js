@@ -724,9 +724,7 @@
       actionDeleteEllipsis: "删除…",
       archivedCanvasesCount: "已归档画布 ({count})",
       workspaceOpenFailed: "打开工作区失败：{error}",
-      workspaceCreateNotReady: "当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。",
-      workspaceCreateReadOnly: "当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。",
-      workspaceCreateFailed: "无法打开本地工作区创建窗口：{error}。请确认工作台已加载后重试。",
+      workspacePickerUnavailable: "当前环境不可用原生目录选择器，无法添加本地工作区。",
       workspaceRenamedOk: "工作区已重命名为「{title}」。",
       workspaceRenameFailed: "重命名工作区失败：{error}",
       workspaceRemovedOk: "已移除工作区「{title}」，本地文件与历史会话均已保留。",
@@ -773,6 +771,7 @@
       hbErrWorkspacesUnavailable: "工作区列表不可用",
       hbErrWorkspacePathRequired: "需要有效的工作区路径",
       hbErrWorkspaceCreateUnsupported: "当前宿主不支持创建工作区",
+      hbErrWorkspacePickerUnavailable: "当前宿主不可用原生目录选择器",
       hbErrWorkspaceCreateNoId: "工作区已创建，但宿主没有返回标识",
       mcTriggerConnect: "登录 / 接入模型",
       mcTriggerMagpie: "Magpie 已连接",
@@ -1019,9 +1018,7 @@
       actionDeleteEllipsis: "Delete…",
       archivedCanvasesCount: "Archived canvases ({count})",
       workspaceOpenFailed: "Failed to open workspace: {error}",
-      workspaceCreateNotReady: "Workbench is not ready yet; unable to open workspace creation dialog. Please retry shortly.",
-      workspaceCreateReadOnly: "Cannot open workspace creation dialog while read-only or switching.",
-      workspaceCreateFailed: "Unable to open workspace creation dialog: {error}. Verify the workbench is loaded and retry.",
+      workspacePickerUnavailable: "Native directory picker is unavailable in this environment; cannot add a local workspace.",
       workspaceRenamedOk: 'Workspace renamed to "{title}".',
       workspaceRenameFailed: "Failed to rename workspace: {error}",
       workspaceRemovedOk: 'Removed workspace "{title}". Local files and sessions are preserved.',
@@ -1068,6 +1065,7 @@
       hbErrWorkspacesUnavailable: "Workspace list is unavailable",
       hbErrWorkspacePathRequired: "A valid workspace path is required",
       hbErrWorkspaceCreateUnsupported: "Host does not support creating workspaces",
+      hbErrWorkspacePickerUnavailable: "Host native directory picker is unavailable",
       hbErrWorkspaceCreateNoId: "Workspace was created, but the host did not return an ID",
       mcTriggerConnect: "Sign in / Connect model",
       mcTriggerMagpie: "Magpie connected",
@@ -1666,6 +1664,13 @@
     const bindModelConnection = ({ openModal, getSummary } = {}) => {
       if (typeof openModal === "function") openModelConnectionImpl = openModal;
       if (typeof getSummary === "function") readModelConnectionSummaryImpl = getSummary;
+    };
+    let addWorkspaceFlowImpl = null;
+    const bindAddWorkspaceFlow = (handler) => {
+      addWorkspaceFlowImpl = typeof handler === "function" ? handler : null;
+      return () => {
+        if (addWorkspaceFlowImpl === handler) addWorkspaceFlowImpl = null;
+      };
     };
     const bindHostSettings = (openSettingsFn) => {
       openDshSettingsImpl = typeof openSettingsFn === "function" ? openSettingsFn : null;
@@ -2312,6 +2317,19 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         const picked = await Promise.resolve(picker.call(uiWorkspace));
         return typeof picked === "string" && picked.trim() ? picked.trim() : null;
       },
+      addWorkspace: async () => {
+        if (typeof addWorkspaceFlowImpl === "function") {
+          return addWorkspaceFlowImpl();
+        }
+        if (typeof uiWorkspace?.pickDirectory !== "function") {
+          const err = new Error(translate("hbErrWorkspacePickerUnavailable"));
+          err.code = "PICKER_UNAVAILABLE";
+          throw err;
+        }
+        const picked = await researchMaterials.pickDirectory();
+        if (!picked) return null;
+        return researchMaterials.createWorkspace({ path: picked });
+      },
       createWorkspace: async (input) => {
         const rawPath = typeof input === "string" ? input.trim() : typeof input?.path === "string" ? input.path.trim() : "";
         const rawTitle = typeof input === "object" && input && typeof input.title === "string" ? input.title.trim() : "";
@@ -2831,6 +2849,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       cua,
       hostApi,
       bindModelConnection,
+      bindAddWorkspaceFlow,
       bindHostSettings,
       syncSessionStatus,
       syncCuaAccess
@@ -6052,6 +6071,15 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
       const [wsNote, setWsNote] = React.useState(null);
       const [dirFlowOpen, setDirFlowOpen] = React.useState(false);
       const [dirFlowBusy, setDirFlowBusy] = React.useState(false);
+      const pendingDirFlowRef = React.useRef(null);
+      const handleAddWorkspaceRef = React.useRef(null);
+      const settlePendingDirFlow = (kind, value) => {
+        const pending = pendingDirFlowRef.current;
+        if (!pending) return;
+        pendingDirFlowRef.current = null;
+        if (kind === "reject") pending.reject(value);
+        else pending.resolve(value);
+      };
       const searchInputRef = React.useRef(null);
       const menuAnchorRefs = React.useRef(/* @__PURE__ */ new Map());
       const getMenuAnchorRef = (key) => {
@@ -6508,30 +6536,12 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         if (typeof fn !== "function") return Promise.reject(new Error(formatText("hostMissingMethod", { name })));
         return Promise.resolve(fn.apply(service, args));
       };
-      const openWorkspaceCreateDialogFallback = async () => {
-        setWsNote(null);
-        closeAllMenus();
-        selectWorkbenchPanel();
-        try {
-          const bridge = typeof bridgeApi?.openWorkspaceInitDialog === "function" ? bridgeApi : (await loadWorkbench())?.sidebarBridge ?? null;
-          if (typeof bridge?.openWorkspaceInitDialog !== "function") {
-            setWsNote({ kind: "error", text: tWorkbench2("workspaceCreateNotReady") });
-            return;
-          }
-          const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({
-            mode: "onboarding",
-            preserveActiveCanvasBinding: true
-          }));
-          if (opened === false) {
-            setWsNote({ kind: "error", text: tWorkbench2("workspaceCreateReadOnly") });
-          }
-        } catch (error) {
-          setWsNote({ kind: "error", text: formatText("workspaceCreateFailed", { error: describeError(error) }) });
-        }
-      };
       const adoptWorkspacePath = async (rawPath) => {
         const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
-        if (!trimmed) return null;
+        if (!trimmed) {
+          settlePendingDirFlow("resolve", null);
+          return null;
+        }
         setDirFlowBusy(true);
         setWsNote(null);
         try {
@@ -6550,10 +6560,12 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             defaultWorkspaceTitle
           );
           setWsNote({ kind: "ok", text: formatText("workspaceAddedOk", { title: displayTitle }) });
+          settlePendingDirFlow("resolve", adopted);
           return adopted;
         } catch (error) {
           setDirFlowOpen(false);
           setWsNote({ kind: "error", text: formatText("workspaceAddFailed", { error: describeError(error) }) });
+          settlePendingDirFlow("reject", error);
           return null;
         } finally {
           setDirFlowBusy(false);
@@ -6565,25 +6577,41 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         return Array.isArray(entries) && entries.length > 0;
       };
       const handleAddWorkspace = async () => {
-        if (dirFlowBusy) return;
+        if (dirFlowBusy) return null;
         setWsNote(null);
         closeAllMenus();
         if (hasDirectoryFlowSlot()) {
-          setDirFlowOpen(true);
-          return;
+          settlePendingDirFlow("resolve", null);
+          return new Promise((resolve, reject) => {
+            pendingDirFlowRef.current = { resolve, reject };
+            setDirFlowOpen(true);
+          });
         }
         if (typeof ctx.uiWorkspace?.pickDirectory === "function") {
           try {
             const picked = typeof hostBridge?.researchMaterials?.pickDirectory === "function" ? await hostBridge.researchMaterials.pickDirectory() : await ctx.uiWorkspace.pickDirectory();
             if (typeof picked === "string" && picked.trim() !== "") {
-              await adoptWorkspacePath(picked);
+              return await adoptWorkspacePath(picked);
             }
-            return;
-          } catch {
+            return null;
+          } catch (error) {
+            setWsNote({ kind: "error", text: formatText("workspaceAddFailed", { error: describeError(error) }) });
+            throw error;
           }
         }
-        await openWorkspaceCreateDialogFallback();
+        const err = new Error(tWorkbench2("workspacePickerUnavailable"));
+        err.code = "PICKER_UNAVAILABLE";
+        setWsNote({ kind: "error", text: err.message });
+        throw err;
       };
+      handleAddWorkspaceRef.current = handleAddWorkspace;
+      React.useEffect(() => {
+        const unbind = typeof hostBridge?.bindAddWorkspaceFlow === "function" ? hostBridge.bindAddWorkspaceFlow(() => handleAddWorkspaceRef.current?.() ?? Promise.resolve(null)) : null;
+        return () => {
+          if (typeof unbind === "function") unbind();
+          settlePendingDirFlow("resolve", null);
+        };
+      }, []);
       const commitWorkspaceRename = async () => {
         const draft = wsRenaming;
         setWsRenaming(null);
@@ -7508,10 +7536,15 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         onPicked: (path) => {
           void adoptWorkspacePath(path);
         },
-        onCancel: () => setDirFlowOpen(false),
+        onCancel: () => {
+          setDirFlowOpen(false);
+          settlePendingDirFlow("resolve", null);
+        },
         onError: (message) => {
           setDirFlowOpen(false);
-          setWsNote({ kind: "error", text: String(message || tWorkbench2("workspaceAddFailed").replace("{error}", "")) });
+          const text = String(message || formatText("workspaceAddFailed", { error: "" }));
+          setWsNote({ kind: "error", text });
+          settlePendingDirFlow("reject", new Error(text));
         }
       };
       const directoryFlowNode = hasDirectoryFlowSlot() ? typeof renderFactorySlot === "function" ? renderFactorySlot("directory.browser", directoryFlowProps, { fallback: null }) : renderSlot("sidebar.workspaces.directoryFlow", directoryFlowProps) : null;
@@ -7536,7 +7569,8 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
               title: tWorkbench2("addWorkspace"),
               disabled: dirFlowBusy,
               onClick: () => {
-                void handleAddWorkspace();
+                void handleAddWorkspace().catch(() => {
+                });
               }
             },
             h(SidebarIcon, { name: "plus", size: 13 }),

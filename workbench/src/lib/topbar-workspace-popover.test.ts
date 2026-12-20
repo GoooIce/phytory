@@ -521,34 +521,50 @@ test('workbench.css defines T3 list-popover and all-workspaces scope rules witho
   assert.match(css, /\.wb-report-stage-unbound\.is-all-scope\b/);
 });
 
-test('SessionHeaderIdentity onCreate preserves active canvas binding and bound chip drops redundant Workspace prefix', async () => {
+test('SessionHeaderIdentity onCreate delegates to native directory picker preserving active canvas binding, and bound chip drops redundant Workspace prefix (#326)', async () => {
   const { readFileSync } = await import('node:fs');
   const { dirname, resolve } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
   const { SessionHeaderIdentity, openSessionWorkspaceCreatePrompt } = await import('../session/SessionHeaderIdentity.tsx');
   const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
   const { clearDomainExtensions } = await import('./domain-extensions.ts');
+  const { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } = await import('./canvas-workspace-selection.ts');
+  const { createInMemoryHostEnvironmentPort, withHostEnvironmentPortAsync } = await import('./host-environment-port.ts');
 
-  // 1. Verify openSessionWorkspaceCreatePrompt always sets preserveActiveCanvasBinding: true
-  resetWorkbenchStore();
-  useWorkbench.setState({ source: 'project', projectId: 'proj-keep-binding', readOnly: false });
-  openSessionWorkspaceCreatePrompt('zh');
-  const zhPrompt = useWorkbench.getState().workspaceInitPrompt;
-  assert.equal(zhPrompt?.mode, 'onboarding');
-  assert.equal(zhPrompt?.command, 'workspace-onboarding');
-  assert.equal(zhPrompt?.preserveActiveCanvasBinding, true, 'Session Mode workspace create must preserve active canvas binding');
-
-  resetWorkbenchStore();
-  openSessionWorkspaceCreatePrompt('en');
-  const enPrompt = useWorkbench.getState().workspaceInitPrompt;
-  assert.equal(enPrompt?.preserveActiveCanvasBinding, true, 'en Session Mode workspace create must preserve active canvas binding');
-  assert.doesNotMatch(enPrompt?.reason ?? '', /[\u4e00-\u9fff]/);
-  resetWorkbenchStore();
+  // 1. Verify openSessionWorkspaceCreatePrompt uses native picker and preserves active canvas binding
+  await withHostEnvironmentPortAsync(createInMemoryHostEnvironmentPort(), async () => {
+    resetWorkbenchStore();
+    useWorkbench.setState({
+      ready: true,
+      source: 'project',
+      projectId: 'proj-keep-binding',
+      phytoryWorkspaceId: 'ws-bound-keep',
+      readOnly: false,
+    });
+    rememberCanvasWorkspace('proj-keep-binding', 'ws-bound-keep');
+    let addCalls = 0;
+    const addRes = await openSessionWorkspaceCreatePrompt({
+      canPickDirectory: () => false,
+      pickDirectory: async () => null,
+      canCreateWorkspace: () => true,
+      createWorkspace: async () => ({ workspaceId: 'unused' }),
+      addWorkspace: async () => {
+        addCalls += 1;
+        return { workspaceId: 'ws-session-new', path: '/tmp/session-new', title: 'Session Repo', existed: false };
+      },
+    });
+    assert.equal(addCalls, 1);
+    assert.equal(addRes.status, 'added');
+    assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-session-new');
+    assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-bound-keep');
+    assert.equal(resolveCanvasWorkspaceBinding('proj-keep-binding', [], []).workspaceId, 'ws-bound-keep');
+    resetWorkbenchStore();
+  });
 
   // Verify SessionHeaderIdentity delegates onCreate to openSessionWorkspaceCreatePrompt
   const srcDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const sessionHeaderSrc = readFileSync(resolve(srcDir, 'session/SessionHeaderIdentity.tsx'), 'utf8');
-  assert.match(sessionHeaderSrc, /onCreate=\{\(\)\s*=>\s*\{\s*openSessionWorkspaceCreatePrompt\(locale\);/);
+  assert.match(sessionHeaderSrc, /onCreate=\{\(\)\s*=>\s*\{\s*void openSessionWorkspaceCreatePrompt\(\);/);
   assert.match(sessionHeaderSrc, /preserveActiveCanvasBinding:\s*true/);
 
   // 2. Verify bound SessionHeaderIdentity displays workspace title directly without redundant prefix and localizes default-workspace

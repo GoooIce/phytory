@@ -4,6 +4,7 @@ import {
   buildDshRestartCommand,
   clearHostRouteDrift,
   dismissHostDrift,
+  formatHostDriftMessage,
   getHostDriftState,
   probeHostDriftOnce,
   reportHostRouteDrift,
@@ -45,15 +46,31 @@ test('host drift stays silent outside live dsh host and surfaces cleanly on 404 
     assert.equal(stillDrifted, false);
     assert.equal(getHostDriftState().drifted, false);
 
-    // Restart command matches loopback vs LAN hostname.
+    // Non-dev (production/default) mode never exposes repository Makefile commands or HMR wording.
     (globalThis as { window?: unknown }).window = {
       location: { hostname: '127.0.0.1', port: '3082' },
     };
-    assert.equal(buildDshRestartCommand(), 'make web PORT=3082');
+    assert.equal(buildDshRestartCommand(), null);
+    assert.equal(buildDshRestartCommand({ devMode: false }), null);
+    for (const msg of [
+      getHostDriftState().message,
+      formatHostDriftMessage('zh'),
+      formatHostDriftMessage('en'),
+      formatHostDriftMessage('zh', { devMode: false }),
+      formatHostDriftMessage('en', { devMode: false }),
+    ]) {
+      assert.doesNotMatch(msg, /make web|make workbench-restart|热重载|hot-reloaded|复制重启命令|copy the restart command/i);
+    }
+
+    // Dev mode keeps loopback vs LAN Makefile restart commands and developer notice.
+    assert.equal(buildDshRestartCommand({ devMode: true }), 'make web PORT=3082');
+    assert.match(formatHostDriftMessage('zh', { devMode: true }), /复制重启命令/);
+    assert.match(formatHostDriftMessage('en', { devMode: true }), /copy the restart command/i);
     (globalThis as { window?: unknown }).window = {
       location: { hostname: 'dev.local', port: '3082' },
     };
-    assert.equal(buildDshRestartCommand(), 'make workbench-restart PORT=3082');
+    assert.equal(buildDshRestartCommand(), null);
+    assert.equal(buildDshRestartCommand({ devMode: true }), 'make workbench-restart PORT=3082');
 
     clearHostRouteDrift('/thoughtdag/api/skills');
     assert.equal(getHostDriftState().drifted, false);

@@ -942,6 +942,15 @@ export function createSidebarShellComponents({
     const [wsNote, setWsNote] = React.useState(null)
     const [dirFlowOpen, setDirFlowOpen] = React.useState(false)
     const [dirFlowBusy, setDirFlowBusy] = React.useState(false)
+    const pendingDirFlowRef = React.useRef(null)
+    const handleAddWorkspaceRef = React.useRef(null)
+    const settlePendingDirFlow = (kind, value) => {
+      const pending = pendingDirFlowRef.current
+      if (!pending) return
+      pendingDirFlowRef.current = null
+      if (kind === 'reject') pending.reject(value)
+      else pending.resolve(value)
+    }
     const searchInputRef = React.useRef(null)
     const menuAnchorRefs = React.useRef(new Map())
     const getMenuAnchorRef = (key) => {
@@ -1411,32 +1420,12 @@ export function createSidebarShellComponents({
       if (typeof fn !== 'function') return Promise.reject(new Error(formatText('hostMissingMethod', { name })))
       return Promise.resolve(fn.apply(service, args))
     }
-    const openWorkspaceCreateDialogFallback = async () => {
-      setWsNote(null)
-      closeAllMenus()
-      selectWorkbenchPanel()
-      try {
-        const bridge = typeof bridgeApi?.openWorkspaceInitDialog === 'function'
-          ? bridgeApi
-          : (await loadWorkbench())?.sidebarBridge ?? null
-        if (typeof bridge?.openWorkspaceInitDialog !== 'function') {
-          setWsNote({ kind: 'error', text: tWorkbench('workspaceCreateNotReady') })
-          return
-        }
-        const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({
-          mode: 'onboarding',
-          preserveActiveCanvasBinding: true,
-        }))
-        if (opened === false) {
-          setWsNote({ kind: 'error', text: tWorkbench('workspaceCreateReadOnly') })
-        }
-      } catch (error) {
-        setWsNote({ kind: 'error', text: formatText('workspaceCreateFailed', { error: describeError(error) }) })
-      }
-    }
     const adoptWorkspacePath = async (rawPath) => {
       const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
-      if (!trimmed) return null
+      if (!trimmed) {
+        settlePendingDirFlow('resolve', null)
+        return null
+      }
       setDirFlowBusy(true)
       setWsNote(null)
       try {
@@ -1455,10 +1444,12 @@ export function createSidebarShellComponents({
           defaultWorkspaceTitle,
         )
         setWsNote({ kind: 'ok', text: formatText('workspaceAddedOk', { title: displayTitle }) })
+        settlePendingDirFlow('resolve', adopted)
         return adopted
       } catch (error) {
         setDirFlowOpen(false)
         setWsNote({ kind: 'error', text: formatText('workspaceAddFailed', { error: describeError(error) }) })
+        settlePendingDirFlow('reject', error)
         return null
       } finally {
         setDirFlowBusy(false)
@@ -1472,12 +1463,15 @@ export function createSidebarShellComponents({
       return Array.isArray(entries) && entries.length > 0
     }
     const handleAddWorkspace = async () => {
-      if (dirFlowBusy) return
+      if (dirFlowBusy) return null
       setWsNote(null)
       closeAllMenus()
       if (hasDirectoryFlowSlot()) {
-        setDirFlowOpen(true)
-        return
+        settlePendingDirFlow('resolve', null)
+        return new Promise((resolve, reject) => {
+          pendingDirFlowRef.current = { resolve, reject }
+          setDirFlowOpen(true)
+        })
       }
       if (typeof ctx.uiWorkspace?.pickDirectory === 'function') {
         try {
@@ -1485,15 +1479,29 @@ export function createSidebarShellComponents({
             ? await hostBridge.researchMaterials.pickDirectory()
             : await ctx.uiWorkspace.pickDirectory()
           if (typeof picked === 'string' && picked.trim() !== '') {
-            await adoptWorkspacePath(picked)
+            return await adoptWorkspacePath(picked)
           }
-          return
-        } catch {
-          // Host picker unavailable on this surface; fall back to WorkspaceInitDialog.
+          return null
+        } catch (error) {
+          setWsNote({ kind: 'error', text: formatText('workspaceAddFailed', { error: describeError(error) }) })
+          throw error
         }
       }
-      await openWorkspaceCreateDialogFallback()
+      const err = new Error(tWorkbench('workspacePickerUnavailable'))
+      err.code = 'PICKER_UNAVAILABLE'
+      setWsNote({ kind: 'error', text: err.message })
+      throw err
     }
+    handleAddWorkspaceRef.current = handleAddWorkspace
+    React.useEffect(() => {
+      const unbind = typeof hostBridge?.bindAddWorkspaceFlow === 'function'
+        ? hostBridge.bindAddWorkspaceFlow(() => handleAddWorkspaceRef.current?.() ?? Promise.resolve(null))
+        : null
+      return () => {
+        if (typeof unbind === 'function') unbind()
+        settlePendingDirFlow('resolve', null)
+      }
+    }, [])
     const commitWorkspaceRename = async () => {
       const draft = wsRenaming
       setWsRenaming(null)
@@ -2473,10 +2481,15 @@ export function createSidebarShellComponents({
       open: dirFlowOpen,
       busy: dirFlowBusy,
       onPicked: (path) => { void adoptWorkspacePath(path) },
-      onCancel: () => setDirFlowOpen(false),
+      onCancel: () => {
+        setDirFlowOpen(false)
+        settlePendingDirFlow('resolve', null)
+      },
       onError: (message) => {
         setDirFlowOpen(false)
-        setWsNote({ kind: 'error', text: String(message || tWorkbench('workspaceAddFailed').replace('{error}', '')) })
+        const text = String(message || formatText('workspaceAddFailed', { error: '' }))
+        setWsNote({ kind: 'error', text })
+        settlePendingDirFlow('reject', new Error(text))
       },
     }
     const directoryFlowNode = hasDirectoryFlowSlot()
@@ -2505,7 +2518,7 @@ export function createSidebarShellComponents({
             'aria-label': tWorkbench('addWorkspaceAria'),
             title: tWorkbench('addWorkspace'),
             disabled: dirFlowBusy,
-            onClick: () => { void handleAddWorkspace() },
+            onClick: () => { void handleAddWorkspace().catch(() => {}) },
           },
           h(SidebarIcon, { name: 'plus', size: 13 }),
           h('span', null, tWorkbench('addWorkspace')),

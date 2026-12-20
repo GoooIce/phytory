@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -993,4 +994,84 @@ test('workbench/dsh/index.mjs apply registers run_forma consuming config.formaBi
   await apply(fakeCtx, { formaBin: '/custom/forma-from-overlay' })
   const formaDef = registeredTools.find(t => t.name === 'run_forma')
   assert.ok(formaDef, 'expected apply() to register run_forma')
+})
+
+test('run_forma lazily verifies sibling runtime.json SHA-256 asynchronously on first call and degrades safely on tamper/corruption', async () => {
+  const root = makeTempDir('forma-lazy-verify-')
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  try {
+    const exeName = process.platform === 'win32' ? 'forma.exe' : 'forma'
+    const makeBundle = (sub, { binContent = '#!/bin/sh\necho ok\n', manifest = undefined, tamper = false } = {}) => {
+      const dir = join(root, sub)
+      mkdirSync(dir, { recursive: true })
+      const exePath = join(dir, exeName)
+      const licenseText = 'Forma fixture license\n'
+      writeExecutableStub(exePath, binContent)
+      writeFileSync(join(dir, 'LICENSE'), licenseText, 'utf8')
+      const resolvedManifest = manifest ?? {
+        schemaVersion: 1,
+        distributionBoundary: 'aggregate-standalone-binary',
+        executable: exeName,
+        symlinks: [],
+        files: {
+          [exeName]: sha(binContent),
+          LICENSE: sha(licenseText),
+        },
+      }
+      writeFileSync(
+        join(dir, 'runtime.json'),
+        typeof resolvedManifest === 'string' ? resolvedManifest : JSON.stringify(resolvedManifest),
+        'utf8',
+      )
+      if (tamper) {
+        writeExecutableStub(exePath, '#!/bin/sh\necho tampered\n')
+      }
+      return { dir, exePath }
+    }
+
+    // 1. Valid bundle passes async verification and runs execFileFn
+    const valid = makeBundle('valid')
+    const validExec = makeFakeExecFile()
+    const validTool = buildFormaTool({ formaBin: valid.exePath, execFileFn: validExec.fn })
+    const res1 = await validTool.execute({ subcommand: 'spec' })
+    assert.equal(res1.ok, true)
+    assert.equal(validExec.calls.length, 1)
+    // Cached on subsequent call
+    const res2 = await validTool.execute({ subcommand: 'spec' })
+    assert.equal(res2.ok, true)
+    assert.equal(validExec.calls.length, 2)
+
+    // 2. Tampered binary degrades safely without invoking execFileFn
+    const tampered = makeBundle('tampered', { tamper: true })
+    const tamperedExec = makeFakeExecFile()
+    const tamperedTool = buildFormaTool({ formaBin: tampered.exePath, execFileFn: tamperedExec.fn })
+    const badRes = await tamperedTool.execute({ subcommand: 'spec' })
+    assert.equal(badRes.ok, false)
+    assert.equal(badRes.code, 'FORMA_BINARY_UNAVAILABLE')
+    assert.match(badRes.error, /integrity mismatch/i)
+    assert.equal(tamperedExec.calls.length, 0)
+
+    // 3. Corrupt manifest degrades safely without invoking execFileFn
+    const corrupt = makeBundle('corrupt', { manifest: '{not-json' })
+    const corruptExec = makeFakeExecFile()
+    const corruptTool = buildFormaTool({ formaBin: corrupt.exePath, execFileFn: corruptExec.fn })
+    const corruptRes = await corruptTool.execute({ subcommand: 'spec' })
+    assert.equal(corruptRes.ok, false)
+    assert.equal(corruptRes.code, 'FORMA_BINARY_UNAVAILABLE')
+    assert.match(corruptRes.error, /Invalid JSON/i)
+    assert.equal(corruptExec.calls.length, 0)
+
+    // 4. Symlink inside bundled directory degrades safely without invoking execFileFn
+    const symBundle = makeBundle('symlinked')
+    symlinkSync(join(root, 'valid', 'LICENSE'), join(symBundle.dir, 'sneaky-link'))
+    const symExec = makeFakeExecFile()
+    const symTool = buildFormaTool({ formaBin: symBundle.exePath, execFileFn: symExec.fn })
+    const symRes = await symTool.execute({ subcommand: 'spec' })
+    assert.equal(symRes.ok, false)
+    assert.equal(symRes.code, 'FORMA_BINARY_UNAVAILABLE')
+    assert.match(symRes.error, /symlink|symbolic link/i)
+    assert.equal(symExec.calls.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

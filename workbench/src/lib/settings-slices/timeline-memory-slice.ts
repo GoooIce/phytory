@@ -21,6 +21,7 @@ import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
 } from '../host-environment-port.ts';
+import type { WorkbenchLocale } from '../settings.ts';
 
 export type { TimelineMemoryStatusSnapshot, TimelineSelectableApp };
 
@@ -110,9 +111,11 @@ export function createTimelineMemoryController(
     loadOnStart?: boolean;
     initialStatus?: TimelineMemoryStatusSnapshot;
     initialSelectableApps?: readonly TimelineSelectableApp[];
+    locale?: WorkbenchLocale;
   } = {},
 ): TimelineMemoryController {
   const loadOnStart = options.loadOnStart !== false;
+  const isEn = options.locale === 'en';
   const listeners = new Set<() => void>();
   let mounted = true;
 
@@ -200,7 +203,9 @@ export function createTimelineMemoryController(
       if (!mounted) return;
       patchSnapshot({
         loading: false,
-        error: err instanceof Error ? err.message : '无法读取桌面时间轴记忆状态',
+        error: err instanceof Error
+          ? err.message
+          : (isEn ? 'Unable to load desktop timeline memory status' : '无法读取桌面时间轴记忆状态'),
       });
     }
   };
@@ -238,7 +243,9 @@ export function createTimelineMemoryController(
       if (!mounted) return;
       patchSnapshot({
         saving: false,
-        error: err instanceof Error ? err.message : '保存时间轴记忆配置失败',
+        error: err instanceof Error
+          ? err.message
+          : (isEn ? 'Failed to save timeline memory configuration' : '保存时间轴记忆配置失败'),
       });
     }
   };
@@ -296,13 +303,17 @@ export function createTimelineMemoryController(
       patchSnapshot({
         clearing: false,
         status: res?.stats ? { ...snapshot.status, stats: res.stats } : snapshot.status,
-        notice: `已清除 ${deletedEntries} 条索引与 ${deletedKeyframes} 张关键帧。`,
+        notice: isEn
+          ? `Cleared ${deletedEntries} entries and ${deletedKeyframes} keyframes.`
+          : `已清除 ${deletedEntries} 条索引与 ${deletedKeyframes} 张关键帧。`,
       });
     } catch (err) {
       if (!mounted) return;
       patchSnapshot({
         clearing: false,
-        error: err instanceof Error ? err.message : '清除时间轴记忆失败',
+        error: err instanceof Error
+          ? err.message
+          : (isEn ? 'Failed to clear timeline memory' : '清除时间轴记忆失败'),
       });
     }
   };
@@ -383,6 +394,7 @@ export function useTimelineMemoryController(
     loadOnStart?: boolean;
     initialStatus?: TimelineMemoryStatusSnapshot;
     initialSelectableApps?: readonly TimelineSelectableApp[];
+    locale?: WorkbenchLocale;
   } = {},
 ): {
   snapshot: TimelineMemorySliceSnapshot;
@@ -391,9 +403,10 @@ export function useTimelineMemoryController(
   const loadOnStart = options.loadOnStart !== false;
   const initialStatus = options.initialStatus;
   const initialSelectableApps = options.initialSelectableApps;
+  const locale = options.locale ?? 'zh';
   const controller = useMemo(
-    () => createTimelineMemoryController(env, { loadOnStart, initialStatus, initialSelectableApps }),
-    [env, loadOnStart, initialStatus, initialSelectableApps],
+    () => createTimelineMemoryController(env, { loadOnStart, initialStatus, initialSelectableApps, locale }),
+    [env, loadOnStart, initialStatus, initialSelectableApps, locale],
   );
   const snapshot = useSyncExternalStore(
     controller.subscribe,

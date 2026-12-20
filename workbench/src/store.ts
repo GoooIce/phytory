@@ -100,24 +100,15 @@ import {
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
-  normalizeCardViewCustomEndpoint,
-  normalizeCardViewDecisionModel,
-  normalizeCardViewDecisionStrategy,
-  normalizeCardViewFallbackModel,
   normalizeWorkbenchTheme,
   readStoredLocale,
   saveAgentModel,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
-  saveCardViewCustomEndpoint,
-  saveCardViewDecisionModel,
-  saveCardViewDecisionStrategy,
-  saveCardViewFallbackModel,
   saveLocale,
   savePaper,
   saveTheme,
-  type FastDecisionStrategy,
   type WorkbenchLocale,
   type WorkbenchTheme,
 } from './lib/settings.ts';
@@ -344,10 +335,6 @@ export interface WorkbenchState {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
-  cardViewDecisionStrategy: FastDecisionStrategy;
-  cardViewDecisionModel: string;
-  cardViewFallbackModel: string;
-  cardViewCustomEndpoint: string;
   /** Auxiliary handoffs retain their originating canvas/session destination. */
   chatPrompts: Record<string, string>;
   /** Unsent text scoped to canvas/session, kept only for this page lifetime. */
@@ -412,14 +399,6 @@ export interface WorkbenchState {
   workItemConflicts: Record<string, WorkItemConflictState>;
   promotionPrompt: { sourceNodeId: string } | null;
   triageCreatePromptOpen: boolean;
-  workspaceInitPrompt: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  } | null;
 
   /** Guarded canvas graph transaction seam (Q15, Q17, Q20). */
   transactGraph: <TResult = void>(
@@ -456,15 +435,6 @@ export interface WorkbenchState {
     targetEffortSlug?: string;
     targetEffortId?: string;
   }) => Promise<{ ok: boolean; targetNodeId?: string; error?: string }>;
-  openWorkspaceInitPrompt: (req: {
-    mode?: 'onboarding' | 'bind';
-    command: string;
-    reason: string;
-    pendingText?: string;
-    sourceNodeId?: string;
-    preserveActiveCanvasBinding?: boolean;
-  }) => void;
-  closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
   setSettingsCategory: (category: SettingsCategory) => void;
@@ -591,10 +561,6 @@ export interface WorkbenchState {
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
-  setCardViewDecisionStrategy: (strategy: FastDecisionStrategy) => void;
-  setCardViewDecisionModel: (model: string) => void;
-  setCardViewFallbackModel: (model: string) => void;
-  setCardViewCustomEndpoint: (endpoint: string) => void;
   queueChatPrompt: (text: string | null, draftKey?: string) => void;
   notify: (kind: ToastItem['kind'], text: string, options?: ToastOptions) => void;
   dismissToast: (id: string) => void;
@@ -1008,10 +974,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
-      cardViewDecisionStrategy: settings.cardViewDecisionStrategy,
-      cardViewDecisionModel: settings.cardViewDecisionModel,
-      cardViewFallbackModel: settings.cardViewFallbackModel,
-      cardViewCustomEndpoint: settings.cardViewCustomEndpoint,
       chatPrompts: {},
       chatDrafts: {},
       toasts: [],
@@ -1061,7 +1023,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   workItemConflicts: {},
   promotionPrompt: null,
   triageCreatePromptOpen: false,
-  workspaceInitPrompt: null,
 
   transactGraph: <TResult = void>(
     intent: Exclude<GraphWriteIntent, 'persist'>,
@@ -1104,16 +1065,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   addProvenanceEdge: (sourceNodeId, targetNodeId) => workItemWriteback.addProvenanceEdge(sourceNodeId, targetNodeId),
   promoteThoughtNode: (input) => workItemWriteback.promoteThoughtNode(input),
   pinArtifactToCanvas: (artifact, ownerNodeId) => workItemWriteback.pinArtifactToCanvas(artifact, ownerNodeId),
-  openWorkspaceInitPrompt: (workspaceInitPrompt) => set((state) => {
-    if (!canWriteGraph(state, 'graph-edit', {
-      allowUngrouped: true,
-      targetNodeIds: workspaceInitPrompt.sourceNodeId ? [workspaceInitPrompt.sourceNodeId] : undefined,
-    }).ok) {
-      return {};
-    }
-    return { workspaceInitPrompt };
-  }),
-  closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
   setRoute: (route) => {
     const normalized = (route as string) === 'sessions' ? 'session' : route;
@@ -1138,6 +1089,24 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   }),
   openSettingsSection: (section, category) => {
     const trimmed = section.trim();
+    const isRetiredSection = trimmed === 'fast-decision-engine';
+    if (isRetiredSection) {
+      const prevRoute = get().route;
+      set({
+        route: 'aux',
+        settingsCategory: category ?? 'all',
+        settingsActiveSection: null,
+        settingsFocusSection: null,
+      });
+      if (prevRoute !== 'aux') {
+        get().dismissTransientToasts();
+      }
+      defaultStageFullscreenStore.reconcileContext({
+        route: 'aux',
+        workspaceId: get().sessionModeWorkspaceId,
+      });
+      return;
+    }
     const isLegacyModelSection = trimmed === 'models' || trimmed === 'keys';
     if (isLegacyModelSection && getDefaultHostEnvironmentPort().catalog.openModelConnection({ tab: 'magpie' })) {
       return;
@@ -2454,26 +2423,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     const normalized = normalizeAutoTitleModel(model);
     saveAutoTitleModel(normalized);
     set({ autoTitleModel: normalized });
-  },
-  setCardViewDecisionStrategy: (strategy) => {
-    const normalized = normalizeCardViewDecisionStrategy(strategy);
-    saveCardViewDecisionStrategy(normalized);
-    set({ cardViewDecisionStrategy: normalized });
-  },
-  setCardViewDecisionModel: (model) => {
-    const normalized = normalizeCardViewDecisionModel(model);
-    saveCardViewDecisionModel(normalized);
-    set({ cardViewDecisionModel: normalized });
-  },
-  setCardViewFallbackModel: (model) => {
-    const normalized = normalizeCardViewFallbackModel(model);
-    saveCardViewFallbackModel(normalized);
-    set({ cardViewFallbackModel: normalized });
-  },
-  setCardViewCustomEndpoint: (endpoint) => {
-    const normalized = normalizeCardViewCustomEndpoint(endpoint);
-    saveCardViewCustomEndpoint(normalized);
-    set({ cardViewCustomEndpoint: normalized });
   },
   queueChatPrompt: (text, draftKey) => set(state => {
     const key = draftKey ?? chatDraftKey(state.projectId, state.sessionModeSessionId ?? state.reading.session?.id ?? state.reading.sessions?.id ?? null);
@@ -3883,6 +3832,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     removeNodes,
     nextFocusNonce,
     writeHiddenWorkItemIds,
+    bindCanvasWorkspace: (projectId, workspaceId) => coordinator.bindProjectWorkspace(projectId, workspaceId),
     client: options.workItemWriteback,
   });
 
