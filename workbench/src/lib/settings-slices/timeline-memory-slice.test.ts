@@ -281,6 +281,26 @@ test('createTimelineMemoryController manages whitelist, retention/quota, live st
   assert.equal(formatTimelineBytes(2 * 1024 * 1024 * 1024), '2.0 GB');
 });
 
+test('createTimelineMemoryController performs zero HTTP probes when desktop capabilities bridge is absent (Web mode)', async () => {
+  const requestedUrls: string[] = [];
+  const webEnv = createInMemoryHostEnvironmentPort({
+    fetch: (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch,
+  });
+
+  const controller = createTimelineMemoryController(webEnv);
+  const stop = controller.start();
+  try {
+    await controller.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(requestedUrls, [], 'Web mode must issue 0 timeline-memory HTTP probes on start/refresh');
+  } finally {
+    stop();
+  }
+});
+
 test('DesktopTimelineMemorySection renders whitelist, retention/quota, stats, and clear actions in zh/en and mounts in SettingsRoute', async () => {
   assert.equal(resolveSettingsSectionCategory('desktop-timeline-memory'), 'advanced');
   const harness = await uiHarnessPromise;

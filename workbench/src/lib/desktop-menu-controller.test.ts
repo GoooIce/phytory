@@ -17,6 +17,8 @@ import { applyCanvasCameraInit } from '../canvas/CanvasRoute.tsx';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory, recordHistory } from './history.ts';
 import { subscribeSidebarSearchFocus } from './sidebar-bridge.ts';
+import { subscribePerceptionEmergencyStop } from './perception-emergency-stop.ts';
+import { createCuaActivityStore } from './cua-activity-slice.ts';
 
 function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
   useWorkbench.setState({
@@ -733,7 +735,7 @@ test('controller gates import-reference-sources strictly to writable active Canv
   }
 });
 
-test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and gates sensitive paths behind workbench requestConfirm', async () => {
+test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and downloads directly without local-path danger confirm (ADR-0043 #324)', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const cleanNodes: WorkbenchNode[] = [
     {
@@ -838,43 +840,16 @@ test('controller handles export-canvas-json and export-canvas-html across routes
     edges: [],
   });
 
-  // 4a. JSON export -> cancel aborts download and notifies user
-  const cancelJsonPromise = controller.handleCommand('export-canvas-json');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  assert.equal(useWorkbench.getState().confirmRequest?.defaultFocus, 'cancel');
-  assert.match(useWorkbench.getState().confirmRequest?.title ?? '', /JSON/);
-  // While confirmRequest is open, another menu command is suppressed
-  assert.equal(await controller.handleCommand('open-settings'), false);
-  useWorkbench.getState().resolveConfirm(false);
-  assert.equal(await cancelJsonPromise, false);
-  assert.equal(env.downloads.length, 2, 'canceling boundary confirmation must abort JSON download');
-  assert.equal(useWorkbench.getState().toasts[0]?.kind, 'info');
-
-  // 4b. JSON export -> confirm downloads unrewritten JSON and shows success toast
-  const confirmJsonPromise = controller.handleCommand('export-canvas-json');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  useWorkbench.getState().resolveConfirm(true);
-  assert.equal(await confirmJsonPromise, true);
+  // 4a. JSON export downloads unrewritten JSON directly with zero confirmRequest and success toast (ADR-0043 #324)
+  assert.equal(await controller.handleCommand('export-canvas-json'), true);
+  assert.equal(useWorkbench.getState().confirmRequest, null);
   assert.equal(env.downloads.length, 3);
   assert.match(env.downloads[2].text, /\/Users\/operator\/lab\/raw\.csv/);
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
 
-  // 4c. HTML export -> cancel blocks download, confirm completes HTML download
-  const cancelHtmlPromise = controller.handleCommand('export-canvas-html');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  assert.match(useWorkbench.getState().confirmRequest?.title ?? '', /HTML/);
-  useWorkbench.getState().resolveConfirm(false);
-  assert.equal(await cancelHtmlPromise, false);
-  assert.equal(env.downloads.length, 3);
-
-  const confirmHtmlPromise = controller.handleCommand('export-canvas-html');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  useWorkbench.getState().resolveConfirm(true);
-  assert.equal(await confirmHtmlPromise, true);
+  // 4b. HTML export downloads unrewritten HTML directly with zero confirmRequest and success toast (ADR-0043 #324)
+  assert.equal(await controller.handleCommand('export-canvas-html'), true);
+  assert.equal(useWorkbench.getState().confirmRequest, null);
   assert.equal(env.downloads.length, 4);
   assert.equal(env.downloads[3].mimeType, 'text/html');
   assert.match(env.downloads[3].text, /\/Users\/operator\/lab\/raw\.csv/);
@@ -1101,4 +1076,83 @@ test('#311: desktop menu controller wires pause-all-perception to clear overlays
   assert.equal(voiceOn, false);
   assert.equal(overlayInkCalls.some((c) => c.action === 'clear'), true);
   assert.equal(overlaySubtitleCalls.some((c) => c.visible === false), true);
+});
+
+test('#317: native menu/tray pause-all-perception event performs local-only emergency sync without duplicate pauseAll/revoke/overlay calls', async () => {
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  let pauseCalls = 0;
+  let inkCalls = 0;
+  let subtitleCalls = 0;
+  let revokeCalls = 0;
+  let refreshCalls = 0;
+  const emergencyEvents: string[] = [];
+
+  const fakeFetch: typeof fetch = async (url: string | URL | Request) => {
+    const s = String(url);
+    if (s.includes('/cua/revoke')) {
+      revokeCalls += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (s.includes('/cua/status')) {
+      refreshCalls += 1;
+      return new Response(JSON.stringify({ available: true, activeApps: [], applications: { allowedApps: [], blockedApps: [], persistentAvailable: true } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const testCuaStore = createCuaActivityStore({
+    getHostCuaBridge: () => null,
+    fetchImpl: fakeFetch,
+  });
+
+  const env = createInMemoryHostEnvironmentPort({
+    desktop: {
+      menu: fakeMenu.bridge,
+      capabilities: {
+        get: async () => { throw new Error('unused'); },
+        update: async () => { throw new Error('unused'); },
+        pauseAll: async () => {
+          pauseCalls += 1;
+          throw new Error('must not call pauseAll again when main already executed pause-all-perception');
+        },
+        onChange: () => () => {},
+      },
+      overlays: {
+        syncSubtitleBar: async () => {
+          subtitleCalls += 1;
+          return true;
+        },
+        dispatchScreenInk: async () => {
+          inkCalls += 1;
+          return true;
+        },
+      },
+    },
+  });
+
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    cuaStore: testCuaStore,
+    hasOpenModal: () => true,
+  });
+  const offEmergency = subscribePerceptionEmergencyStop((detail) => {
+    emergencyEvents.push(detail.reason);
+  });
+  const stop = controller.start();
+  try {
+    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, locale: 'zh', toasts: [] });
+    fakeMenu.emit('pause-all-perception');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(pauseCalls, 0, 'native menu/tray pause-all must not re-invoke capabilities.pauseAll');
+    assert.equal(inkCalls, 0, 'native menu/tray pause-all must not re-invoke dispatchScreenInk');
+    assert.equal(subtitleCalls, 0, 'native menu/tray pause-all must not re-invoke syncSubtitleBar');
+    assert.equal(revokeCalls, 0, 'native menu/tray pause-all must not re-invoke /cua/revoke');
+    assert.deepEqual(emergencyEvents, ['desktop-menu']);
+    assert.equal(refreshCalls, 1, 'should refresh cuaStore once after host emergency stop');
+    assert.equal(useWorkbench.getState().toasts.length, 1);
+  } finally {
+    stop();
+    offEmergency();
+  }
 });

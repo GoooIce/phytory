@@ -1015,6 +1015,7 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.canvasExecution?.observe, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.researchMaterials?.listWorkspaces, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.openModelConnection, 'function')
+  assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.openDshSettings, 'function')
   assert.equal(typeof sandboxWindow.__dshThoughtDagHost?.getModelConnectionSummary, 'function')
 
   for (const cleanup of cleanups.reverse()) cleanup?.()
@@ -1644,4 +1645,57 @@ test('host-bridge recognizes cua-app-access question-form (waterfall & rpc) and 
   assert.equal(cuaBridge.hostApi.cua.getSnapshot().allowedApps.length, 0)
   stopWatch()
   assert.ok(f.bridge.hostApi.cua)
+})
+
+test('#317: entry.mjs shadows experimental-inspector floating shell.overlay badge unless ?inspector=1 is explicitly enabled', async () => {
+  const { createDshThoughtDagPlugin } = await import('./client-src/entry.mjs')
+
+  async function collectOverlayEntries(search) {
+    const entries = []
+    const plugin = createDshThoughtDagPlugin(
+      (name) => {
+        if (name === 'react') return { createElement() {} }
+        if (name === 'react-dom') return { createPortal(node) { return node } }
+        throw new Error(`unexpected require: ${name}`)
+      },
+      {
+        win: { setTimeout() { return 1 }, clearTimeout() {}, addEventListener() {}, removeEventListener() {} },
+        doc: { title: 'DeepSeek Harness', head: { querySelector: () => null, querySelectorAll: () => [], append() {} }, createElement: () => ({ setAttribute() {}, getAttribute: () => null }) },
+        storage: { getItem: () => null, setItem() {} },
+        loc: { search, protocol: 'http:', origin: 'http://127.0.0.1:4321' },
+        importWorkbench: async () => ({}),
+      },
+    )
+    plugin.apply({
+      sessions: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} },
+      uiSession: {},
+      uiWorkspace: {},
+      workspaces: { getSnapshot: () => ({ list: [] }), subscribe: () => () => {} },
+      slots: {
+        inject(name, fn) { if (name === 'shell.overlay') return fn() },
+        register(opts, component) {
+          if (opts.name === 'shell.overlay') entries.push({ opts, component })
+          return () => {}
+        },
+      },
+      layout: { selectPanel() {}, toggleSidebar() {} },
+      locale: { register: () => () => {}, bind: () => (k) => k, getSnapshot: () => ({ active: 'zh-CN' }) },
+      remote: { session: {} },
+      effect: (fn) => fn(),
+    })
+    return entries
+  }
+
+  const normalEntries = await collectOverlayEntries('?tdPanel=off')
+  const shadow = normalEntries.find((e) => e.opts.id === 'experimental-inspector.launcher')
+  assert.ok(shadow, 'expected shell.overlay shadow entry for experimental-inspector.launcher')
+  assert.equal(shadow.opts.priority, -100)
+  assert.equal(shadow.component(), null)
+
+  const debugEntries = await collectOverlayEntries('?tdPanel=off&inspector=1')
+  assert.equal(
+    debugEntries.some((e) => e.opts.id === 'experimental-inspector.launcher'),
+    false,
+    'explicit ?inspector=1 must opt back in to the floating inspector badge',
+  )
 })

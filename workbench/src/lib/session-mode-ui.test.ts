@@ -1297,7 +1297,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-pane=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-new=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-fork=""/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-more=""/);
+  assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-chat-more=/);
+  assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-chat-menu=/);
+  assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-chat-send-canvas=/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-reload=""[^>]*>[\s\S]*?刷新会话记录/);
   assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-title-locked=/, 'Q10=A removes unconsumed session title lock icon UI');
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-turn-receipt="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /实读回执/);
@@ -2930,6 +2933,15 @@ test('ADR-0039 (#305): SessionChatPane decouples composing/sending from inactive
   try {
     useSessionStageStore.getState().reset();
     sessionTurnRegistry.reset();
+    sessionTurnRegistry.seedSessionSnapshot(sessId, {
+      workspaceId: wsId,
+      logText: [
+        JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+        JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: '查看分布' } }),
+        JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: '分布已就绪。' }] } } }),
+        JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } }),
+      ].join('\n'),
+    });
     setSessionComposerDraft(wsId, sessId, '探索当前工作区数据分布');
 
     const chatEl = React.createElement(SessionChatPane, {
@@ -2958,7 +2970,37 @@ test('ADR-0039 (#305): SessionChatPane decouples composing/sending from inactive
     assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-slash=""[^>]*disabled/);
     assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-trigger-mention=""[^>]*disabled/);
     assert.doesNotMatch(ungroupedHtml, /<button[^>]*data-session-chat-new=""[^>]*disabled/);
-    assert.match(ungroupedHtml, /<button[^>]*data-session-chat-send-canvas=""[^>]*disabled/);
+    assert.doesNotMatch(ungroupedHtml, /data-session-chat-send-canvas=/);
+    assert.match(ungroupedHtml, /<button[^>]*data-chat-send-canvas="0"[^>]*disabled/);
+    assert.match(ungroupedHtml, /<button[^>]*data-session-chat-reload=""(?![^>]*\bdisabled\b)/);
+
+    // EN label & disabled states for direct header reload button
+    const enHtml = renderLive(React.createElement(SessionChatPane, {
+      workspaceId: wsId,
+      sessionId: sessId,
+      locale: 'en',
+      onSelectSession: () => {},
+      onSendTurnToCanvas: () => {},
+    }));
+    assert.match(enHtml, /data-session-chat-reload=""[^>]*>[\s\S]*?Reload session log/);
+    assert.doesNotMatch(enHtml, /data-session-chat-more=/);
+
+    const noSessionHtml = renderLive(React.createElement(SessionChatPane, {
+      workspaceId: wsId,
+      sessionId: null,
+      locale: 'en',
+      onSelectSession: () => {},
+      onSendTurnToCanvas: () => {},
+    }));
+    assert.match(noSessionHtml, /<button[^>]*data-session-chat-reload=""[^>]*disabled/);
+
+    sessionTurnRegistry.seedSessionSnapshot(sessId, {
+      workspaceId: wsId,
+      loadingLog: true,
+      logText: '',
+    });
+    const loadingHtml = renderLive(chatEl);
+    assert.match(loadingHtml, /<button[^>]*data-session-chat-reload=""[^>]*disabled/);
 
     // 2. True global readOnly still blocks Session composer and Send button
     useWorkbench.setState({ readOnly: true, ungroupedReadOnly: false });

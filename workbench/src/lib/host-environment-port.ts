@@ -60,6 +60,7 @@ import {
   hostVersion,
   listModels,
   listSessions,
+  openHostDshSettings,
   openHostModelConnection,
   type DshPresetOption,
   type DshSkillOption,
@@ -306,6 +307,8 @@ export interface HostCatalogPort {
   openModelConnection(options?: { tab?: 'magpie' | 'deepseek' }): boolean;
   getModelConnectionSummary(): HostModelConnectionSummary | null;
   canOpenModelConnection(): boolean;
+  openDshSettings?(sectionId?: string): boolean;
+  canOpenDshSettings?(): boolean;
 }
 
 // ── Runtime Primitives & Diagnostics Seam ────────────────────────────────────
@@ -497,6 +500,8 @@ interface PortCoreDeps {
   readConnectionSummary: () => HostModelConnectionSummary | null;
   canOpenModelConnection: () => boolean;
   openModelConnection: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
+  canOpenDshSettings?: () => boolean;
+  openDshSettings?: (sectionId?: string) => boolean;
   initialModelCatalog?: HostModelCatalog | null;
   initialHttpModels?: HttpModelsPayload | null;
   initialPresets?: readonly DshPresetOption[] | null;
@@ -796,6 +801,8 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
       openModelConnection: deps.openModelConnection,
       getModelConnectionSummary: deps.readConnectionSummary,
       canOpenModelConnection: deps.canOpenModelConnection,
+      openDshSettings: deps.openDshSettings ?? (() => false),
+      canOpenDshSettings: deps.canOpenDshSettings ?? (() => false),
     },
     runtime: deps.runtime,
   };
@@ -1116,6 +1123,20 @@ export function createBrowserHostEnvironmentPort(
     return openHostModelConnection(opts);
   };
 
+  const canOpenDshSettings = (): boolean => {
+    const host = getWindow()?.__dshThoughtDagHost;
+    if (typeof host?.canOpenDshSettings === 'function') return Boolean(host.canOpenDshSettings());
+    return typeof host?.openDshSettings === 'function';
+  };
+
+  const openDshSettings = (sectionId?: string): boolean => {
+    if (hasExplicitWindow) {
+      const open = getWindow()?.__dshThoughtDagHost?.openDshSettings;
+      return typeof open === 'function' ? Boolean(open(sectionId)) : false;
+    }
+    return openHostDshSettings(sectionId);
+  };
+
   const readHostDiagnostics = options.readHostDiagnostics ?? (async (): Promise<HostDiagnosticsSnapshot> => {
     const [verRes, sessRes] = await Promise.allSettled([hostVersion(), listSessions()]);
     const errors: string[] = [];
@@ -1334,6 +1355,8 @@ export function createBrowserHostEnvironmentPort(
     readConnectionSummary,
     canOpenModelConnection,
     openModelConnection,
+    canOpenDshSettings,
+    openDshSettings,
   });
 }
 
@@ -1372,6 +1395,8 @@ export interface InMemoryHostEnvironmentOptions {
   readConnectionSummary?: () => HostModelConnectionSummary | null;
   canOpenModelConnection?: () => boolean;
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
+  canOpenDshSettings?: () => boolean;
+  openDshSettings?: (sectionId?: string) => boolean;
   fastDecisionClient?: FastDecisionModelsReader;
   initialFastDecisionModels?: FastDecisionFetchResult<FastDecisionModelsSnapshot> | null;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
@@ -1385,6 +1410,7 @@ export interface InMemoryHostEnvironmentPort extends HostEnvironmentPort {
   readonly clipboardWrites: string[];
   readonly openedExternalUrls: string[];
   readonly openModelConnectionCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined>;
+  readonly openDshSettingsCalls: Array<string | undefined>;
 }
 
 export interface InMemoryDesktopCapabilitiesBridgeHandle {
@@ -1563,6 +1589,7 @@ export function createInMemoryHostEnvironmentPort(
   const clipboardWrites: string[] = [];
   const openedExternalUrls: string[] = [];
   const openModelConnectionCalls: Array<{ tab?: 'magpie' | 'deepseek' } | undefined> = [];
+  const openDshSettingsCalls: Array<string | undefined> = [];
   const snapshots = new Map<string, unknown>(Object.entries(options.canvasSnapshots ?? {}));
 
   const storageInit = options.storage === null
@@ -1719,6 +1746,11 @@ export function createInMemoryHostEnvironmentPort(
       openModelConnectionCalls.push(opts);
       return options.openModelConnection ? options.openModelConnection(opts) : false;
     },
+    canOpenDshSettings: options.canOpenDshSettings ?? (() => typeof options.openDshSettings === 'function'),
+    openDshSettings: (sectionId) => {
+      openDshSettingsCalls.push(sectionId);
+      return options.openDshSettings ? options.openDshSettings(sectionId) : false;
+    },
     initialModelCatalog: options.initialModelCatalog,
     initialHttpModels: options.initialHttpModels,
     initialPresets: options.initialPresets,
@@ -1734,6 +1766,7 @@ export function createInMemoryHostEnvironmentPort(
     clipboardWrites,
     openedExternalUrls,
     openModelConnectionCalls,
+    openDshSettingsCalls,
   };
 }
 

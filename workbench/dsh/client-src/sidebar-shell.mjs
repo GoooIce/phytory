@@ -8,7 +8,7 @@
  *
  * Internal regions inside `createSidebarShellComponents(...)`:
  * 1. Brand & NativeWorkbenchPage  2. Bridge/Session navigation helpers  3. CanvasSidebar
- * 4. WorkbenchWorkspaces (switcher, search, canvases, sessions, dialogs)  5. PhytoryWelcomeNotice
+ * 4. WorkbenchWorkspaces (switcher, search, canvases, sessions, dialogs)
  */
 
 import { createFloatingPopover } from './floating-popover.mjs'
@@ -28,10 +28,8 @@ import {
   TREE_WATERMARK_BASE,
   UNGROUPED_WORKSPACE_KEY,
   WB_NS,
-  WELCOME_NOTICE_ACK_FIELD,
-  WELCOME_NOTICE_SETTINGS_NS,
-  WELCOME_NOTICE_VERSION,
   WORKBENCH_LOCALE_DICTS,
+  WORKSPACE_UNDO_DISMISS_MS,
   cwdMatchesWorkspace,
   formatSidebarUntitledSessionMeta,
   formatWorkbenchText,
@@ -81,10 +79,8 @@ export {
   TREE_WATERMARK_BASE,
   UNGROUPED_WORKSPACE_KEY,
   WB_NS,
-  WELCOME_NOTICE_ACK_FIELD,
-  WELCOME_NOTICE_SETTINGS_NS,
-  WELCOME_NOTICE_VERSION,
   WORKBENCH_LOCALE_DICTS,
+  WORKSPACE_UNDO_DISMISS_MS,
   applyHostPhytoryTheme,
   computeResponsiveSidebarTransition,
   createSidebarPrimitives,
@@ -943,7 +939,6 @@ export function createSidebarShellComponents({
     const [archiveAsk, setArchiveAsk] = React.useState(null)
     const [content, setContent] = React.useState({ status: 'idle', items: [], hasMore: false, error: null })
     const [wsRenaming, setWsRenaming] = React.useState(null)
-    const [wsAskDelete, setWsAskDelete] = React.useState(null)
     const [wsNote, setWsNote] = React.useState(null)
     const [dirFlowOpen, setDirFlowOpen] = React.useState(false)
     const [dirFlowBusy, setDirFlowBusy] = React.useState(false)
@@ -977,7 +972,7 @@ export function createSidebarShellComponents({
 
     React.useEffect(() => {
       if (wsNote?.kind !== 'ok') return undefined
-      const timer = setTimer(() => setWsNote(null), SIDEBAR_NOTE_DISMISS_MS)
+      const timer = setTimer(() => setWsNote(null), wsNote.dismissMs ?? SIDEBAR_NOTE_DISMISS_MS)
       return () => clearTimer(timer)
     }, [wsNote])
 
@@ -1511,14 +1506,49 @@ export function createSidebarShellComponents({
         setWsNote({ kind: 'error', text: formatText('workspaceRenameFailed', { error: describeError(error) }) })
       }
     }
-    const deleteWorkspace = async () => {
-      const target = wsAskDelete
-      setWsAskDelete(null)
-      if (target === null) return
+    const undoRemoveWorkspace = async (target) => {
+      if (!target?.path) return
+      setWsNote(null)
+      try {
+        let restored = null
+        if (typeof hostBridge?.researchMaterials?.createWorkspace === 'function') {
+          restored = await hostBridge.researchMaterials.createWorkspace({
+            path: target.path,
+            ...(target.rawTitle ? { title: target.rawTitle } : {}),
+          })
+        } else {
+          restored = await callWorkspaces('create', { path: target.path })
+        }
+        const restoredId = restored?.workspaceId ?? restored?.workspace?.workspaceId
+        const restoredTitle = restored?.title ?? restored?.workspace?.title
+        if (target.rawTitle && restoredId && restoredTitle !== target.rawTitle && typeof ctx.workspaces?.rename === 'function') {
+          await callWorkspaces('rename', restoredId, target.rawTitle)
+        }
+        if (restoredId) setGroupExpanded(restoredId, true)
+        setWsNote({
+          kind: 'ok',
+          textKey: 'workspaceRestoredOk',
+          textParams: { title: target.displayTitle || target.rawTitle || target.path },
+        })
+      } catch (error) {
+        setWsNote({ kind: 'error', text: formatText('workspaceRestoreFailed', { error: describeError(error) }) })
+      }
+    }
+    const deleteWorkspace = async (target) => {
+      if (!target?.workspaceId) return
       try {
         await callWorkspaces('delete', target.workspaceId)
         setGroupExpanded(UNGROUPED_WORKSPACE_KEY, true)
-        setWsNote({ kind: 'ok', text: tWorkbench('workspaceRemovedOk') })
+        const title = target.displayTitle || target.rawTitle || target.workspaceId
+        setWsNote({
+          kind: 'ok',
+          textKey: 'workspaceRemovedOk',
+          textParams: { title },
+          dismissMs: WORKSPACE_UNDO_DISMISS_MS,
+          undoLabelKey: 'undoAction',
+          undoAttr: 'data-td-workspace-undo',
+          onUndo: target.path ? () => { void undoRemoveWorkspace(target) } : null,
+        })
       } catch (error) {
         setWsNote({ kind: 'error', text: formatText('workspaceRemoveFailed', { error: describeError(error) }) })
       }
@@ -1785,14 +1815,6 @@ export function createSidebarShellComponents({
               'data-td-project': isArchived ? undefined : canvas.id,
               'data-td-canvas-archived': isArchived ? canvas.id : undefined,
               onClick: open,
-              onDoubleClick: isArchived
-                ? undefined
-                : (event) => {
-                  event.stopPropagation()
-                  closeAllMenus()
-                  setCanvasNote(null)
-                  setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
-                },
             },
             h(SidebarIcon, { name: 'canvas', size: 15 }),
             h('span', { className: 'dsh-td-ws-label' }, canvas.name),
@@ -2268,8 +2290,13 @@ export function createSidebarShellComponents({
               h('hr', { key: 'ws-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
               menuItem('ws-delete', tWorkbench('workspaceRemoveMenu'), () => {
                 closeAllMenus()
-                setWsAskDelete({ workspaceId: wsId, title: group.title })
-              }, false, { danger: true }),
+                void deleteWorkspace({
+                  workspaceId: wsId,
+                  path: group.workspace?.path ?? '',
+                  rawTitle: group.workspace?.title ?? '',
+                  displayTitle: group.title,
+                })
+              }),
             )
             : null,
         ),
@@ -2532,7 +2559,19 @@ export function createSidebarShellComponents({
             role: wsNote.kind === 'error' ? 'alert' : 'status',
             'data-td-workspace-note': '',
           },
-          h('span', { className: 'dsh-td-ws-banner-text' }, wsNote.text),
+          h('span', { className: 'dsh-td-ws-banner-text' }, wsNote.textKey ? formatText(wsNote.textKey, wsNote.textParams ?? {}) : wsNote.text),
+          wsNote.onUndo
+            ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-td-ws-banner-undo',
+                [wsNote.undoAttr || 'data-td-workspace-undo']: '',
+                onClick: wsNote.onUndo,
+              },
+              wsNote.undoLabelKey ? tWorkbench(wsNote.undoLabelKey) : wsNote.undoLabel,
+            )
+            : null,
           h(
             'button',
             {
@@ -2662,25 +2701,6 @@ export function createSidebarShellComponents({
           onConfirm: () => { void stopAndArchive() },
           onCancel: () => setArchiveAsk(null),
         }),
-      wsAskDelete === null
-        ? null
-        : h(BoundaryConfirmDialog, {
-          open: true,
-          titleId: 'td-ws-delete-dialog-title',
-          bodyId: 'td-ws-delete-dialog-body',
-          title: tWorkbench('confirmRemoveWorkspaceTitle'),
-          body: formatText('confirmRemoveWorkspaceBody', { title: wsAskDelete.title }),
-          confirmLabel: tWorkbench('confirmRemoveWorkspaceConfirm'),
-          cancelLabel: tWorkbench('confirmCancel'),
-          confirmTone: 'danger',
-          confirmAttr: 'data-td-workspace-delete-confirm',
-          cancelAttr: 'data-td-workspace-delete-cancel',
-          dialogAttr: 'data-td-workspace-delete-dialog',
-          dialogAttrValue: wsAskDelete.workspaceId,
-          returnFocusRef: getMenuAnchorRef(`ws:${wsAskDelete.workspaceId}`),
-          onConfirm: () => { void deleteWorkspace() },
-          onCancel: () => setWsAskDelete(null),
-        }),
       canvasAskDelete === null
         ? null
         : h(BoundaryConfirmDialog, {
@@ -2703,144 +2723,6 @@ export function createSidebarShellComponents({
     )
   }
 
-  // --- 5. PhytoryWelcomeNotice -----------------------------------------------
-
-  const PhytoryWelcomeNotice = ({ complete, t }) => {
-    const dialogRef = React.useRef(null)
-    const titleRef = React.useRef(null)
-    const finishedRef = React.useRef(false)
-    const [state, setState] = React.useState({ status: 'loading', acknowledged: false, error: null })
-    const [saving, setSaving] = React.useState(false)
-
-    const finish = React.useCallback(() => {
-      if (finishedRef.current) return
-      finishedRef.current = true
-      if (typeof complete === 'function') complete()
-    }, [complete])
-
-    const getScope = React.useCallback(() => {
-      const forms = (typeof ctx.get === 'function' ? ctx.get('configForms') : null) ?? ctx.configForms
-      return typeof forms?.get === 'function' ? forms.get(WELCOME_NOTICE_SETTINGS_NS) : null
-    }, [])
-
-    React.useEffect(() => {
-      const scope = getScope()
-      if (!scope || typeof scope.getSnapshot !== 'function') {
-        finish()
-        return undefined
-      }
-      const derive = () => {
-        const snap = scope.getSnapshot()
-        if (snap?.status === 'loading') {
-          setState({ status: 'loading', acknowledged: false, error: null })
-        } else if (snap?.status === 'ready') {
-          const ack = snap.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION
-          setState({ status: 'ready', acknowledged: ack, error: null })
-        } else {
-          setState({ status: 'error', acknowledged: false, error: 'unavailable' })
-        }
-      }
-      const unsub = typeof scope.subscribe === 'function' ? scope.subscribe(derive) : undefined
-      derive()
-      return () => { if (typeof unsub === 'function') unsub() }
-    }, [getScope, finish])
-
-    React.useEffect(() => {
-      if (state.acknowledged) finish()
-    }, [state.acknowledged, finish])
-
-    const visible = state.status !== 'loading' && !state.acknowledged
-    React.useEffect(() => {
-      const dialog = dialogRef.current
-      if (!dialog) return undefined
-      if (visible) {
-        if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal()
-        titleRef.current?.focus?.()
-      } else if (dialog.open && typeof dialog.close === 'function') {
-        dialog.close()
-      }
-      return () => {
-        if (dialog.open && typeof dialog.close === 'function') dialog.close()
-      }
-    }, [visible])
-
-    if (!visible) return null
-
-    const acknowledge = async () => {
-      if (saving) return
-      const scope = getScope()
-      if (!scope || typeof scope.set !== 'function') {
-        finish()
-        return
-      }
-      setSaving(true)
-      setState(prev => ({ ...prev, error: null }))
-      try {
-        await scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION)
-        const snap = scope.getSnapshot?.()
-        if (snap?.status === 'ready' && snap.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION) {
-          setState({ status: 'ready', acknowledged: true, error: null })
-          finish()
-        } else {
-          setState(prev => ({ ...prev, status: 'error', error: 'persist-failed' }))
-        }
-      } catch {
-        setState(prev => ({ ...prev, status: 'error', error: 'persist-failed' }))
-      } finally {
-        setSaving(false)
-      }
-    }
-
-    const translate = typeof t === 'function' ? t : tWorkbench
-    const paragraphs = String(translate('welcomeBody')).split('\n\n')
-    return h(
-      'dialog',
-      {
-        ref: dialogRef,
-        className: 'dsh-td-welcome-dialog',
-        'data-phytory-welcome-notice': '',
-        'aria-labelledby': 'phytory-welcome-notice-title',
-        onCancel: (event) => { event.preventDefault() },
-      },
-      h(
-        'div',
-        { className: 'dsh-td-welcome-head' },
-        h(BrandMark, { size: 34 }),
-        h(
-          'h2',
-          {
-            id: 'phytory-welcome-notice-title',
-            ref: titleRef,
-            className: 'dsh-td-welcome-title',
-            tabIndex: -1,
-          },
-          translate('welcomeTitle'),
-        ),
-      ),
-      h(
-        'div',
-        { className: 'dsh-td-welcome-copy' },
-        paragraphs.map((paragraph, idx) => h('p', { key: idx }, paragraph)),
-      ),
-      state.error ? h('p', { className: 'dsh-td-welcome-error', role: 'alert' }, translate('welcomeError')) : null,
-      h(
-        'div',
-        { className: 'dsh-td-welcome-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-td-welcome-primary',
-            disabled: saving,
-            'data-phytory-welcome-continue': '',
-            onClick: () => { void acknowledge() },
-          },
-          translate('welcomeContinue'),
-        ),
-      ),
-    )
-  }
-
   return {
     SidebarIcon,
     WorkbenchIcon,
@@ -2849,7 +2731,6 @@ export function createSidebarShellComponents({
     NativeWorkbenchPage,
     CanvasSidebar,
     WorkbenchWorkspaces,
-    PhytoryWelcomeNotice,
     openCanvasWorkbench,
     openSessionWorkbench,
     createNewSessionInScope,

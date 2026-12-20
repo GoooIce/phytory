@@ -233,6 +233,24 @@ test('dedicated subtitle-bar-preload.cjs exposes ONLY minimal frozen subtitle AP
     assert.equal(rawSource.includes(forbidden), false, `subtitle preload must never reference ${forbidden}`);
   }
 
+  // Source must NOT duplicate a forked action allowlist; main-process contract is authoritative
+  assert.equal(rawSource.includes('ALLOWED_ACTION_KINDS'), false, 'subtitle preload must not duplicate action allowlist');
+  for (const actionKind of [
+    'cancel-countdown',
+    'send-now',
+    'toggle-submit-mode',
+    'mute-voice',
+    'switch-session',
+    'override-target-node',
+    'override-create-thought',
+    'override-create-note',
+    'start-screen-ink',
+    'focus-main-window',
+    'dismiss-notices',
+  ]) {
+    assert.equal(rawSource.includes(actionKind), false, `subtitle preload must not hardcode action kind ${actionKind}`);
+  }
+
   const received = [];
   const off = exposed.phytorySubtitleBar.onState((st) => received.push(st));
   for (const fn of listeners.get(FLOATING_SUBTITLE_OVERLAY_CHANNELS.STATE_PUSH) ?? []) {
@@ -245,15 +263,68 @@ test('dedicated subtitle-bar-preload.cjs exposes ONLY minimal frozen subtitle AP
   await exposed.phytorySubtitleBar.ready();
   await exposed.phytorySubtitleBar.dispatchAction({ kind: 'cancel-countdown' });
   await exposed.phytorySubtitleBar.dispatchAction({ kind: 'override-target-node', nodeId: 'n-2' });
-  // Non-allowlisted / verbal approval action rejected at preload boundary
-  const bad = await exposed.phytorySubtitleBar.dispatchAction({ kind: 'approve-cua' });
-  assert.equal(bad.ok, false);
-  assert.equal(bad.error, 'invalid_action');
+  await exposed.phytorySubtitleBar.dispatchAction({ kind: 'switch-session', sessionId: 'sess-alpha' });
+  // Non-object payloads are rejected locally before IPC invocation
+  for (const malformed of [null, 'switch-session', ['switch-session']]) {
+    const res = await exposed.phytorySubtitleBar.dispatchAction(malformed);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'invalid_action');
+  }
   assert.deepEqual(structuredClone(calls), [
     { channel: FLOATING_SUBTITLE_OVERLAY_CHANNELS.READY, args: [] },
     { channel: FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION, args: [{ kind: 'cancel-countdown' }] },
     { channel: FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION, args: [{ kind: 'override-target-node', nodeId: 'n-2' }] },
+    { channel: FLOATING_SUBTITLE_OVERLAY_CHANNELS.ACTION, args: [{ kind: 'switch-session', sessionId: 'sess-alpha' }] },
   ]);
+});
+
+test('subtitle-bar-preload forwards switch-session and controller contract rejects invalid/approval actions end-to-end (#317)', async () => {
+  const fake = createFakeSubtitleElectron();
+  const mainEvents = [];
+  const controller = createFloatingSubtitleController({
+    electron: fake.electron,
+    platform: 'darwin',
+    onMainEvent: (ev) => mainEvents.push(ev),
+  });
+  controller.registerIpcHandlers();
+  controller.attachMainWindow(fake.mainWindow);
+  controller.setSurface('app');
+  controller.syncCapabilities({
+    safeMode: false,
+    effective: { voiceListeningEnabled: true, timelineMemoryEnabled: false, cuaEnabled: false },
+  });
+  fake.mainWindow.simulateBlur();
+  await controller.syncState({
+    listening: true,
+    mode: 'session',
+    phase: 'listening_partial',
+    boundSessionId: 'sess-alpha',
+    availableSessions: [
+      { id: 'sess-alpha', title: 'Alpha' },
+      { id: 'sess-beta', title: 'Beta' },
+    ],
+  });
+  const subWin = fake.createdWindows[0];
+  assert.ok(subWin, 'expected floating subtitle window');
+  const trustedEvt = { sender: subWin.webContents, senderFrame: subWin.webContents.mainFrame };
+  const { exposed } = await loadSubtitleBarPreload({
+    invoke: (channel, ...args) => fake.ipcHandlers.get(channel)(trustedEvt, ...args),
+  });
+
+  const switched = await exposed.phytorySubtitleBar.dispatchAction({ kind: 'switch-session', sessionId: 'sess-beta' });
+  assert.deepEqual(switched, { ok: true, kind: 'switch-session' });
+  assert.deepEqual(mainEvents.at(-1), {
+    type: 'action',
+    action: { kind: 'switch-session', sessionId: 'sess-beta' },
+  });
+
+  const blankSession = await exposed.phytorySubtitleBar.dispatchAction({ kind: 'switch-session', sessionId: '   ' });
+  assert.deepEqual(blankSession, { ok: false, error: 'invalid_action' });
+
+  const approval = await exposed.phytorySubtitleBar.dispatchAction({ kind: 'approve-cua' });
+  assert.deepEqual(approval, { ok: false, error: 'invalid_action' });
+
+  controller.dispose();
 });
 
 test('isAllowedFloatingSubtitleSender strictly binds to subtitleWindow mainFrame at phytory-app://shell/subtitle-bar.html', () => {

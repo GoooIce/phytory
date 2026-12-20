@@ -708,4 +708,8 @@ test('TopBar popover deduplication: shared folder icon, single popover-menu help
   // CanvasTitlePill focuses first enabled menuitem consistently on open (not gated by event.detail === 0)
   assert.doesNotMatch(titlePillSrc, /focusMenuOnOpenRef/);
   assert.match(titlePillSrc, /focusPopoverItemOnOpen\(menuRef\.current\)/);
+
+  // Ticket #319: CanvasTitlePill keeps single-click inline rename as the sole header rename trigger (no duplicate menuitem or double-click handler)
+  assert.doesNotMatch(titlePillSrc, /data-canvas-title-action="rename"/);
+  assert.doesNotMatch(titlePillSrc, /onDoubleClick=\{startEdit\}/);
 });

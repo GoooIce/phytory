@@ -5,10 +5,7 @@
  * Blob download handoff, and clipboard sharing behind `HostEnvironmentPort`.
  */
 import { BRAND } from '../brand.ts';
-import {
-  scanSensitivePaths,
-  type SensitivePathFinding,
-} from '../evidence/audit.ts';
+import type { SensitivePathFinding } from '../evidence/audit.ts';
 import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
@@ -73,22 +70,6 @@ export interface GuardedCanvasExportResult {
   readonly findings: readonly SensitivePathFinding[];
   readonly statusMessage: string;
   readonly toast: { readonly kind: 'success' | 'info' | 'error'; readonly message: string };
-}
-
-function formatSensitivePathDetails(
-  findings: readonly SensitivePathFinding[],
-  locale: WorkbenchLocale,
-  limit = 5,
-): string[] {
-  const isEn = locale === 'en';
-  const shown = findings.slice(0, limit).map((item) => (
-    isEn ? `${item.path} (${item.pattern})` : `${item.path}（${item.pattern}）`
-  ));
-  if (findings.length > shown.length) {
-    const remaining = findings.length - shown.length;
-    shown.push(isEn ? `…and ${remaining} more` : `…另有 ${remaining} 处`);
-  }
-  return shown;
 }
 
 export async function buildCanvasSnapshotJsonExport(
@@ -196,10 +177,9 @@ export function exportCanvasHtml(
 }
 
 /**
- * Serialize the active canvas as JSON or HTML, scan the serialized export
- * payload for suspected local absolute paths (`scanSensitivePaths`), and gate
- * download behind standard workbench boundary confirmation (`requestConfirm`)
- * when any finding is present (ADR-0031).
+ * Serialize the active canvas as JSON or HTML and download it directly to the
+ * user's local machine without a local-path danger confirmation modal
+ * (ADR-0043). Formal SHA-256 evidence audit bundles remain separately guarded.
  */
 export async function exportCanvasWithSensitivePathGuard(
   options: GuardedCanvasExportOptions,
@@ -217,7 +197,6 @@ export async function exportCanvasWithSensitivePathGuard(
           text: built.jsonText,
           mimeType: 'application/json',
           counts: built.counts,
-          findings: scanSensitivePaths(built.payload),
         };
       })()
     : (() => {
@@ -227,61 +206,21 @@ export async function exportCanvasWithSensitivePathGuard(
           text: built.html,
           mimeType: 'text/html',
           counts: built.counts,
-          findings: scanSensitivePaths(built.html),
         };
       })();
 
-  const { filename, text, mimeType, counts, findings } = serialized;
-
-  if (findings.length > 0) {
-    const confirmFn = options.requestConfirm;
-    const confirmed = confirmFn
-      ? await confirmFn({
-          title: isEn
-            ? `Canvas ${formatLabel} Export Contains Suspected Local Paths`
-            : `画布 ${formatLabel} 导出包含疑似本机路径`,
-          message: isEn
-            ? `${findings.length} field(s) contain suspected local absolute paths (source text will not be rewritten). Continuing will include these paths in the exported ${formatLabel} file. Continue anyway?`
-            : `${findings.length} 处内容含疑似本机绝对路径（原文不会被改写）。继续导出会将这些路径写入 ${formatLabel} 文件，是否继续？`,
-          details: formatSensitivePathDetails(findings, locale),
-          confirmLabel: isEn ? 'Export Anyway' : '仍然导出',
-          cancelLabel: isEn ? 'Cancel' : '取消',
-          defaultFocus: 'cancel',
-          tone: 'danger',
-        })
-      : false;
-
-    if (!confirmed) {
-      const canceledMsg = isEn
-        ? `Export canceled: ${findings.length} suspected local absolute path(s) detected.`
-        : `已取消导出：检测到 ${findings.length} 处疑似本机绝对路径。`;
-      return {
-        ok: false,
-        canceled: true,
-        filename,
-        findings,
-        statusMessage: canceledMsg,
-        toast: { kind: 'info', message: canceledMsg },
-      };
-    }
-  }
-
+  const { filename, text, mimeType, counts } = serialized;
   env.runtime.downloadText(filename, text, mimeType);
 
-  const acknowledged = findings.length > 0;
   const successMsg = isEn
-    ? acknowledged
-      ? `Exported canvas ${formatLabel} (local paths acknowledged): ${counts.nodes} nodes / ${counts.edges} edges / ${counts.evidence} evidence records.`
-      : `Exported canvas ${formatLabel}: ${counts.nodes} nodes / ${counts.edges} edges / ${counts.evidence} evidence records.`
-    : acknowledged
-      ? `已导出画布 ${formatLabel}（已确认含本机路径）：${counts.nodes} 节点 / ${counts.edges} 边 / ${counts.evidence} 条证据。`
-      : `已导出画布 ${formatLabel}：${counts.nodes} 节点 / ${counts.edges} 边 / ${counts.evidence} 条证据。`;
+    ? `Exported canvas ${formatLabel}: ${counts.nodes} nodes / ${counts.edges} edges / ${counts.evidence} evidence records.`
+    : `已导出画布 ${formatLabel}：${counts.nodes} 节点 / ${counts.edges} 边 / ${counts.evidence} 条证据。`;
 
   return {
     ok: true,
     canceled: false,
     filename,
-    findings,
+    findings: [],
     statusMessage: successMsg,
     toast: { kind: 'success', message: successMsg },
   };

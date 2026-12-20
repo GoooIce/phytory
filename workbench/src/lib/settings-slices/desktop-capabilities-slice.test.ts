@@ -206,9 +206,10 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
     const tag = getInputTag(zhHtml, attr);
     assert.doesNotMatch(tag, /\bchecked\b/i, `Expected ${attr} to be unchecked by default`);
   }
-  // Permanent read-only blockSystemInput: true lock indicator
+  // Permanent read-only physical input lock indicator (natural language, no raw blockSystemInput identifier)
   assert.match(zhHtml, /data-desktop-cap-block-system-input-locked="true"/);
-  assert.match(zhHtml, /blockSystemInput:\s*true/);
+  assert.match(zhHtml, /禁止接管物理鼠标和键盘/);
+  assert.doesNotMatch(zhHtml, /blockSystemInput/);
   const lockedInputTag = getInputTag(zhHtml, 'data-desktop-cap-block-system-input-toggle=""');
   assert.match(lockedInputTag, /\bdisabled\b/i);
   assert.match(lockedInputTag, /aria-disabled="true"/i);
@@ -224,6 +225,8 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
   const enHtml = harness.renderSection({ locale: 'en' });
   assert.match(enHtml, /Desktop Perception &amp; Controlled CUA/);
   assert.match(enHtml, /data-desktop-cap-block-system-input-locked="true"/);
+  assert.match(enHtml, /Block physical mouse &amp; keyboard takeover/);
+  assert.doesNotMatch(enHtml, /blockSystemInput/);
   assert.match(enHtml, /plaintext/i);
   assert.match(enHtml, /Tool-Read Receipt/i);
 

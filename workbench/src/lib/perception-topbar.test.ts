@@ -278,7 +278,7 @@ test('ADR-0029 #311: top bar keeps 3-column anchors, 52px height, single compact
     assert.doesNotMatch(html, /data-perception-voice-pill|data-perception-timeline-pill|data-perception-cua-pill/);
   }
 
-  // Popover renders emergency stop, 3 independent switches, voice binding & submit mode, screen ink, settings, and locked blockSystemInput
+  // Popover renders emergency stop, 3 independent switches, voice binding & submit mode, screen ink, settings, and natural-language physical input lock (no raw blockSystemInput identifier)
   assert.match(out.popoverOpenAllActiveZh, /role="dialog"/);
   assert.doesNotMatch(out.popoverOpenAllActiveZh, /role="menu"/);
   assert.match(out.popoverOpenAllActiveZh, /data-perception-emergency-stop=""/);
@@ -289,6 +289,7 @@ test('ADR-0029 #311: top bar keeps 3-column anchors, 52px height, single compact
   assert.match(out.popoverOpenAllActiveZh, /data-perception-voice-submit-mode=""/);
   assert.match(out.popoverOpenAllActiveZh, /科研感知测试画布/);
   assert.match(out.popoverOpenAllActiveZh, /物理鼠键已锁定禁止/);
+  assert.doesNotMatch(out.popoverOpenAllActiveZh, /blockSystemInput/);
   assert.match(out.popoverOpenAllActiveZh, /data-perception-revoke-cua-apps=""/);
   assert.match(out.popoverOpenAllActiveZh, /data-perception-start-ink=""/);
   assert.match(out.popoverOpenAllActiveZh, /data-perception-open-settings=""/);
@@ -303,6 +304,7 @@ test('ADR-0029 #311: top bar keeps 3-column anchors, 52px height, single compact
   assert.match(out.popoverOpenEn, /Desktop Timeline Memory/);
   assert.match(out.popoverOpenEn, /Controlled Desktop CUA/);
   assert.match(out.popoverOpenEn, /Physical input locked/);
+  assert.doesNotMatch(out.popoverOpenEn, /blockSystemInput/);
 
   // CUA pending approval appears in unified activity pill with attention priority and opens dropdown with revoke-all action
   assert.match(out.headerCuaSingleApproval, /data-agent-activity-pill=""/);

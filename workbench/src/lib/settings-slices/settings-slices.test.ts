@@ -363,7 +363,7 @@ test('CanvasBackupSlice exports IDB JSON snapshot, XSS-escaped HTML, share summa
   assert.equal(linkErr.toast.kind, 'error');
 });
 
-test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local paths and gates download on boundary confirmation', async () => {
+test('Slice 6 local canvas JSON/HTML export downloads directly without local-path danger confirmation (ADR-0043 #324)', async () => {
   const cleanNodes: WorkbenchNode[] = [
     {
       id: 'n-clean',
@@ -397,13 +397,12 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
     env: cleanEnv,
     requestConfirm: async () => {
       confirmCalls += 1;
-      return true;
+      return false;
     },
   });
   assert.equal(confirmCalls, 0);
   assert.equal(cleanJson.ok, true);
   assert.equal(cleanJson.canceled, false);
-  assert.equal(cleanJson.findings.length, 0);
   assert.equal(cleanJson.toast.kind, 'success');
   assert.match(cleanJson.toast.message, /JSON/);
   assert.equal(cleanEnv.downloads.length, 1);
@@ -423,20 +422,19 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
     env: cleanEnv,
     requestConfirm: async () => {
       confirmCalls += 1;
-      return true;
+      return false;
     },
   });
   assert.equal(confirmCalls, 0);
   assert.equal(cleanHtml.ok, true);
   assert.equal(cleanHtml.canceled, false);
-  assert.equal(cleanHtml.findings.length, 0);
   assert.equal(cleanHtml.toast.kind, 'success');
   assert.match(cleanHtml.toast.message, /Exported canvas HTML/i);
   assert.equal(cleanEnv.downloads.length, 2);
   assert.equal(cleanEnv.downloads[1].filename, 'phytory-canvas-2026-12-12.html');
   assert.equal(cleanEnv.downloads[1].mimeType, 'text/html');
 
-  // 2. Sensitive path present in node content: cancel blocks download, confirm proceeds unrewritten
+  // 2. Local absolute paths in canvas JSON & HTML also download directly with zero confirmation prompt
   const leakyNodes: WorkbenchNode[] = [
     {
       id: 'n-leak',
@@ -457,9 +455,9 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
   const leakyEnv = createInMemoryHostEnvironmentPort({
     now: () => new Date('2026-12-12T10:00:00.000Z'),
   });
-  const confirmPrompts: Array<{ title: string; message: string; details?: string[]; defaultFocus?: string }> = [];
+  let leakyConfirmCalls = 0;
 
-  const canceledJson = await exportCanvasWithSensitivePathGuard({
+  const jsonRes = await exportCanvasWithSensitivePathGuard({
     format: 'json',
     context: {
       source: 'project',
@@ -470,22 +468,21 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
     },
     locale: 'zh',
     env: leakyEnv,
-    requestConfirm: async (opts) => {
-      confirmPrompts.push(opts);
+    requestConfirm: async () => {
+      leakyConfirmCalls += 1;
       return false;
     },
   });
-  assert.equal(canceledJson.ok, false);
-  assert.equal(canceledJson.canceled, true);
-  assert.ok(canceledJson.findings.length >= 2);
-  assert.equal(leakyEnv.downloads.length, 0, 'canceling boundary confirmation must block JSON download');
-  assert.equal(canceledJson.toast.kind, 'info');
-  assert.equal(confirmPrompts.length, 1);
-  assert.equal(confirmPrompts[0].defaultFocus, 'cancel');
-  assert.ok(confirmPrompts[0].details && confirmPrompts[0].details.length > 0);
+  assert.equal(leakyConfirmCalls, 0, 'local JSON export must not prompt danger confirmation');
+  assert.equal(jsonRes.ok, true);
+  assert.equal(jsonRes.canceled, false);
+  assert.equal(jsonRes.toast.kind, 'success');
+  assert.doesNotMatch(jsonRes.toast.message, /已确认含本机路径/);
+  assert.equal(leakyEnv.downloads.length, 1);
+  assert.match(leakyEnv.downloads[0].text, /\/Users\/operator\/private\/cohort\.csv/);
 
-  const confirmedJson = await exportCanvasWithSensitivePathGuard({
-    format: 'json',
+  const htmlRes = await exportCanvasWithSensitivePathGuard({
+    format: 'html',
     context: {
       source: 'project',
       projectId: 'proj-leak',
@@ -495,94 +492,19 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
     },
     locale: 'en',
     env: leakyEnv,
-    requestConfirm: async (opts) => {
-      confirmPrompts.push(opts);
-      return true;
-    },
-  });
-  assert.equal(confirmedJson.ok, true);
-  assert.equal(confirmedJson.canceled, false);
-  assert.ok(confirmedJson.findings.length >= 2);
-  assert.equal(confirmedJson.toast.kind, 'success');
-  assert.match(confirmedJson.toast.message, /local paths acknowledged/i);
-  assert.equal(leakyEnv.downloads.length, 1);
-  assert.match(leakyEnv.downloads[0].text, /\/Users\/operator\/private\/cohort\.csv/);
-
-  // 3. HTML export boundary confirmation: cancel blocks, confirm downloads
-  const canceledHtml = await exportCanvasWithSensitivePathGuard({
-    format: 'html',
-    context: {
-      source: 'project',
-      projectId: 'proj-leak',
-      projectName: 'Leaky Canvas',
-      nodes: leakyNodes,
-      edges,
-    },
-    locale: 'zh',
-    env: leakyEnv,
-    requestConfirm: async () => false,
-  });
-  assert.equal(canceledHtml.ok, false);
-  assert.equal(canceledHtml.canceled, true);
-  assert.ok(canceledHtml.findings.length >= 1);
-  assert.equal(leakyEnv.downloads.length, 1, 'canceling boundary confirmation must block HTML download');
-
-  const confirmedHtml = await exportCanvasWithSensitivePathGuard({
-    format: 'html',
-    context: {
-      source: 'project',
-      projectId: 'proj-leak',
-      projectName: 'Leaky Canvas',
-      nodes: leakyNodes,
-      edges,
-    },
-    locale: 'zh',
-    env: leakyEnv,
-    requestConfirm: async () => true,
-  });
-  assert.equal(confirmedHtml.ok, true);
-  assert.equal(confirmedHtml.canceled, false);
-  assert.equal(leakyEnv.downloads.length, 2);
-  assert.equal(leakyEnv.downloads[1].mimeType, 'text/html');
-  assert.match(leakyEnv.downloads[1].text, /\/Users\/operator\/private\/cohort\.csv/);
-
-  // 4. HTML export only scans actual HTML payload (does not false-positive on fields omitted from HTML)
-  const responseOnlyLeakNodes: WorkbenchNode[] = [
-    {
-      id: 'n-resp-only',
-      position: { x: 0, y: 0 },
-      data: {
-        kind: 'thought',
-        question: 'Clean question title',
-        response: 'Raw response mentions /Users/operator/private.txt',
-        summary: '',
-        record: null,
-      } as unknown as WorkbenchNode['data'],
-    },
-  ];
-  let htmlOnlyConfirmCalls = 0;
-  const htmlOnlyEnv = createInMemoryHostEnvironmentPort({
-    now: () => new Date('2026-12-12T10:00:00.000Z'),
-  });
-  const htmlNoLeak = await exportCanvasWithSensitivePathGuard({
-    format: 'html',
-    context: {
-      source: 'project',
-      projectId: 'proj-resp',
-      projectName: 'Clean Title',
-      nodes: responseOnlyLeakNodes,
-      edges,
-    },
-    locale: 'zh',
-    env: htmlOnlyEnv,
     requestConfirm: async () => {
-      htmlOnlyConfirmCalls += 1;
+      leakyConfirmCalls += 1;
       return false;
     },
   });
-  assert.equal(htmlOnlyConfirmCalls, 0);
-  assert.equal(htmlNoLeak.ok, true);
-  assert.equal(htmlOnlyEnv.downloads.length, 1);
+  assert.equal(leakyConfirmCalls, 0, 'local HTML export must not prompt danger confirmation');
+  assert.equal(htmlRes.ok, true);
+  assert.equal(htmlRes.canceled, false);
+  assert.equal(htmlRes.toast.kind, 'success');
+  assert.doesNotMatch(htmlRes.toast.message, /local paths acknowledged/i);
+  assert.equal(leakyEnv.downloads.length, 2);
+  assert.equal(leakyEnv.downloads[1].mimeType, 'text/html');
+  assert.match(leakyEnv.downloads[1].text, /\/Users\/operator\/private\/cohort\.csv/);
 });
 
 // ── 7. SettingsRoute Integration via Fake Environment Port (Zero Window Mocks) ──
@@ -666,12 +588,12 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
       return renderTsxToStaticMarkup(React.createElement(SettingsRoute, { env }));
     });
 
-    assert.match(html, /data-settings-section="models"/);
-    assert.match(html, /data-model-option="magpie::gpt-5"/);
-    assert.match(html, /data-reasoning-effort-select=""/);
+    assert.doesNotMatch(html, /data-settings-section="models"/);
+    assert.doesNotMatch(html, /data-settings-section="keys"/);
+    assert.doesNotMatch(html, /data-settings-refresh-models=""/);
+    assert.doesNotMatch(html, /data-credential-vault-status=""/);
+    assert.match(html, /data-settings-section="host-settings"/);
     assert.match(html, /data-settings-open-model-connection=""/);
-    assert.match(html, /http:\/\/127\.0\.0\.1:3425（1 个模型）/);
-    assert.match(html, /已登录 · researcher@example\.org/);
     assert.match(html, /Demo Lab Workspace/);
     assert.doesNotMatch(html, /data-settings-section="roles"/);
     assert.doesNotMatch(html, /data-settings-section="tutorial"/);

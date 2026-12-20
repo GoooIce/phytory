@@ -199,7 +199,12 @@ export function createDesktopMenuShellController({
           showAndFocusMainWindow();
         }
         if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
-          void Promise.resolve(onPauseAllPerception()).catch(() => {});
+          void Promise.resolve(onPauseAllPerception())
+            .catch(() => {})
+            .finally(() => {
+              dispatchMenuCommand(commandId);
+            });
+          return;
         }
         dispatchMenuCommand(commandId);
       },
@@ -237,7 +242,12 @@ export function createDesktopMenuShellController({
       capabilitiesState: currentCapabilitiesState,
       onCommand: (commandId) => {
         if (commandId === 'pause-all-perception' && typeof onPauseAllPerception === 'function') {
-          void Promise.resolve(onPauseAllPerception()).catch(() => {});
+          void Promise.resolve(onPauseAllPerception())
+            .catch(() => {})
+            .finally(() => {
+              dispatchMenuCommand(commandId);
+            });
+          return;
         }
         dispatchMenuCommand(commandId);
       },
