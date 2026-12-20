@@ -11,7 +11,7 @@ import {
   buildDesktopAboutDialogContent,
 } from '../src/about-dialog.mjs';
 
-test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, Regular Mode, license notices, and 3 action buttons', () => {
+test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, license notices, and 3 action buttons without run mode line', () => {
   const input = {
     appVersion: '0.2.0',
     hostContractVersion: DESKTOP_HOST_CONTRACT_VERSION,
@@ -23,7 +23,6 @@ test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, Regular
       version: '0.4.6',
       commit: '8d9642ae39773206580db5689ce049fe3597339b',
     },
-    safeMode: false,
     platform: 'darwin',
     arch: 'arm64',
     electronVersion: '44.0.0',
@@ -44,7 +43,7 @@ test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, Regular
   assert.equal(zh.messageBoxOptions.defaultId, 0);
   assert.equal(zh.messageBoxOptions.cancelId, 0);
   assert.match(zh.messageBoxOptions.detail, /hostContractVersion 2\.0\.0/);
-  assert.match(zh.messageBoxOptions.detail, /常规模式/);
+  assert.doesNotMatch(zh.messageBoxOptions.detail, /运行模式|常规模式|安全模式/);
   assert.match(zh.messageBoxOptions.detail, /Python.*3\.13\.1/);
   assert.match(zh.messageBoxOptions.detail, /Forma CLI.*0\.4\.6/);
   assert.match(zh.messageBoxOptions.detail, /MIT/);
@@ -56,7 +55,7 @@ test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, Regular
   assert.equal(en.messageBoxOptions.message, `${DESKTOP_APP_NAME} v0.2.0`);
   assert.deepEqual(en.messageBoxOptions.buttons, ['OK', 'Copy Diagnostic Info', 'Open GitHub Releases']);
   assert.match(en.messageBoxOptions.detail, /hostContractVersion 2\.0\.0/);
-  assert.match(en.messageBoxOptions.detail, /Regular Mode/);
+  assert.doesNotMatch(en.messageBoxOptions.detail, /Run Mode|Regular Mode|Safe Mode/i);
   assert.match(en.messageBoxOptions.detail, /Python.*3\.13\.1.*bundled/i);
   assert.match(en.messageBoxOptions.detail, /Forma CLI.*0\.4\.6.*bundled/i);
   assert.match(en.messageBoxOptions.detail, /MIT/);
@@ -65,27 +64,26 @@ test('buildDesktopAboutDialogContent renders bilingual bundled runtimes, Regular
   // Diagnostic text contains structured plain-text details
   assert.match(en.diagnosticText, /Phytory.*0\.2\.0/);
   assert.match(en.diagnosticText, /hostContractVersion 2\.0\.0/);
-  assert.match(en.diagnosticText, /Run Mode: regular/i);
+  assert.doesNotMatch(en.diagnosticText, /Run Mode/i);
   assert.match(en.diagnosticText, /Python.*3\.13\.1.*bundled/i);
   assert.match(en.diagnosticText, /Forma CLI.*available=true.*0\.4\.6.*bundled/i);
   assert.match(en.diagnosticText, /THIRD_PARTY_NOTICES\.md/);
 });
 
-test('buildDesktopAboutDialogContent handles Safe Mode, uninitialized shell states, unavailable Forma, and dev-env without null strings', () => {
+test('buildDesktopAboutDialogContent handles uninitialized shell states, unavailable Forma, and dev-env without null strings or run mode line', () => {
   const uninitializedZh = buildDesktopAboutDialogContent({
     locale: 'zh',
     appVersion: '0.2.0',
     pythonRuntime: null,
     formaRuntime: null,
-    safeMode: true,
     platform: 'win32',
     arch: 'x64',
   });
-  assert.match(uninitializedZh.messageBoxOptions.detail, /安全模式/);
+  assert.doesNotMatch(uninitializedZh.messageBoxOptions.detail, /安全模式|常规模式|运行模式/);
   assert.match(uninitializedZh.messageBoxOptions.detail, /Python 3\.13/);
   assert.match(uninitializedZh.messageBoxOptions.detail, /Forma CLI/);
   assert.doesNotMatch(uninitializedZh.messageBoxOptions.detail, /\bnull\b|\bundefined\b/);
-  assert.match(uninitializedZh.diagnosticText, /Run Mode: safe-mode/i);
+  assert.doesNotMatch(uninitializedZh.diagnosticText, /Run Mode/i);
   assert.doesNotMatch(uninitializedZh.diagnosticText, /\bnull\b|\bundefined\b/);
 
   const unavailableEn = buildDesktopAboutDialogContent({
@@ -93,7 +91,6 @@ test('buildDesktopAboutDialogContent handles Safe Mode, uninitialized shell stat
     appVersion: '0.2.0',
     pythonRuntime: { mode: 'dev-venv', pythonMinor: '3.13', pythonVersion: '3.13.2' },
     formaRuntime: { available: false, mode: 'unavailable', version: null, commit: null },
-    safeMode: false,
     platform: 'linux',
     arch: 'x64',
   });
@@ -106,7 +103,6 @@ test('buildDesktopAboutDialogContent handles Safe Mode, uninitialized shell stat
     appVersion: '0.2.0',
     pythonRuntime: { mode: 'dev-env', pythonMinor: '3.13', pythonVersion: '3.13.0' },
     formaRuntime: { available: true, mode: 'dev-env', version: null, commit: null },
-    safeMode: false,
   });
   assert.match(devEnvEn.messageBoxOptions.detail, /Available.*dev-env/i);
   assert.doesNotMatch(devEnvEn.messageBoxOptions.detail, /\bnull\b|\bundefined\b/);
@@ -133,7 +129,6 @@ test('buildDesktopAboutDialogContent strips secrets and private filesystem paths
       dataDir: '/Users/researcher/Library/Application Support/Phytory',
       logsDir: '/Users/researcher/Library/Logs/Phytory',
     },
-    safeMode: false,
     platform: 'darwin',
     arch: 'arm64',
   });
@@ -147,7 +142,6 @@ test('buildDesktopAboutDialogContent strips secrets and private filesystem paths
       version: 'dsh-auth-a1B2_c3-D4=forma-secret-cookie',
       commit: 'dsh-auth-a1B2_c3-D4=commit-secret-cookie',
     },
-    safeMode: false,
     platform: 'darwin',
     arch: 'arm64',
   });

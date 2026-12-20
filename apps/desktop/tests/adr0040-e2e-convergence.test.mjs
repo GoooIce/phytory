@@ -320,7 +320,7 @@ test('ADR-0040 convergence: Desktop Main global emergency stop (IPC + tray) halt
   assert.ok(trayHitPaths.includes('/thoughtdag/api/timeline-memory/config'));
 });
 
-test('ADR-0040/0041 convergence: safeMode=true disables all desktop perception/CUA extensions while keeping CredentialVault encrypted fail-closed', async (t) => {
+test('ADR-0040/0041 convergence: legacy --safe-mode and PHYTORY_SAFE_MODE=1 no longer suppress desktop capabilities while keeping CredentialVault encrypted', async (t) => {
   const h = await createDesktopConvergenceHarness(t, {
     safeMode: true,
     preseedPrefs: {
@@ -333,40 +333,27 @@ test('ADR-0040/0041 convergence: safeMode=true disables all desktop perception/C
     },
   });
 
-  // 1. Runtime overlay + desktop profile exclude voice bundle and hard-lock CUA off + blockSystemInput: true
+  // 1. Runtime overlay + desktop profile honor persisted prefs and keep blockSystemInput: true
   const profilePkg = JSON.parse(await readFile(join(h.dirs.dshHomeDir, 'desktop-profile', 'package.json'), 'utf8'));
-  assert.equal(profilePkg.dsh.profile.bundles.includes(VOICE_INPUT_PROFILE_BUNDLE), false);
+  assert.equal(profilePkg.dsh.profile.bundles.includes(VOICE_INPUT_PROFILE_BUNDLE), true);
   const overlay = JSON.parse(await readFile(join(h.dirs.dshHomeDir, 'runtime-overlay.json'), 'utf8'));
   const uiCua = overlay.find((p) => p.id === 'ui-cua');
   const cuaMac = overlay.find((p) => p.id === 'cua-macos');
   const cuaWin = overlay.find((p) => p.id === 'cua-windows');
-  assert.equal(uiCua.config.enabled, false);
+  assert.equal(uiCua.config.enabled, true);
   assert.equal(uiCua.config.blockSystemInput, true);
-  assert.equal(cuaMac.config.offerSkill, false);
+  assert.equal(cuaMac.config.offerSkill, true);
   assert.equal(cuaMac.config.blockSystemInput, true);
-  assert.equal(cuaWin.config.offerSkill, false);
+  assert.equal(cuaWin.config.offerSkill, true);
   assert.equal(cuaWin.config.blockSystemInput, true);
 
-  // 2. Effective capabilities all false, mic denied, overlays blocked
+  // 2. Effective capabilities no longer expose safeMode and reflect persisted opt-in prefs
   const snap = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET)(h.appSenderEvent());
-  assert.equal(snap.safeMode, true);
-  assert.equal(snap.effective.voiceListeningEnabled, false);
-  assert.equal(snap.effective.timelineMemoryEnabled, false);
-  assert.equal(snap.effective.cuaEnabled, false);
-  assert.equal(await h.checkMicPermission(['audio']), false);
-
-  const inkStarted = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.SCREEN_INK_DISPATCH)(h.appSenderEvent(), {
-    action: 'start-capture',
-  });
-  assert.equal(inkStarted, false);
-
-  h.getMainWin().blur();
-  const subShown = await h.handlers.get(DESKTOP_PRELOAD_CHANNELS.SUBTITLE_BAR_SYNC)(h.appSenderEvent(), {
-    listening: true,
-    partialText: 'should never appear in safeMode',
-  });
-  assert.equal(subShown, false);
-  assert.equal(h.createdWindows.length, 1, 'no overlay BrowserWindow may be spawned in safeMode');
+  assert.equal('safeMode' in snap, false);
+  assert.equal(snap.effective.voiceListeningEnabled, true);
+  assert.equal(snap.effective.timelineMemoryEnabled, true);
+  assert.equal(snap.effective.cuaEnabled, true);
+  assert.equal(await h.checkMicPermission(['audio']), true);
 
   // 3. CredentialVault zero regression: secret persists encrypted in secrets.enc (never plaintext)
   const secretValue = 'sk-adr0041-vault-regression-check-9999';

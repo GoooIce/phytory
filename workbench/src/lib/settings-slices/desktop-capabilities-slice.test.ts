@@ -19,7 +19,6 @@ interface CapabilitiesUiHarness {
   renderSection: (opts: {
     locale: 'zh' | 'en';
     withBridge?: boolean;
-    safeMode?: boolean;
     initialPrefs?: Record<string, unknown>;
     cuaSeed?: {
       available?: boolean;
@@ -61,7 +60,6 @@ const uiHarnessPromise = (async () => {
       export function renderSection(opts: {
         locale: 'zh' | 'en';
         withBridge?: boolean;
-        safeMode?: boolean;
         initialPrefs?: Record<string, unknown>;
         cuaSeed?: {
           available?: boolean;
@@ -75,7 +73,6 @@ const uiHarnessPromise = (async () => {
       }) {
         const capBridge = opts.withBridge !== false
           ? createInMemoryDesktopCapabilitiesBridge({
-              safeMode: opts.safeMode === true,
               initialPrefs: opts.initialPrefs,
             })
           : null;
@@ -229,9 +226,6 @@ test('DesktopCapabilitiesSection renders default-off experimental master switch,
   assert.match(enHtml, /data-desktop-cap-block-system-input-locked="true"/);
   assert.match(enHtml, /plaintext/i);
   assert.match(enHtml, /Tool-Read Receipt/i);
-
-  const safeHtml = harness.renderSection({ locale: 'zh', safeMode: true });
-  assert.match(safeHtml, /data-desktop-cap-safe-mode-notice=""/);
 
   // Appears inside SettingsRoute under the Advanced tab
   const advancedSettingsHtml = harness.renderSettingsAdvanced();

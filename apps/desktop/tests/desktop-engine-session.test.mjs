@@ -19,7 +19,7 @@ import {
   sanitizeRecoveryDetail,
 } from '../src/desktop-engine-session.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
-import { SchemaDowngradeBlockedError } from '../src/snapshots.mjs';
+import { SchemaDowngradeBlockedError } from '../src/schema-compatibility.mjs';
 import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 async function createTempEngineDirs(t, prefix = 'phytory-engine-session-') {
@@ -82,14 +82,14 @@ function makeStubSupervisor({
   };
 }
 
-test('resolveDesktopBootstrapOptions resolves safeMode, dev HMR, and paths purely from injected inputs', () => {
+test('resolveDesktopBootstrapOptions ignores --safe-mode / PHYTORY_SAFE_MODE and resolves dev HMR and paths', () => {
   const devOpts = resolveDesktopBootstrapOptions({
     argv: ['node', 'app', '--safe-mode'],
-    env: { PHYTORY_DATA_DIR: '/tmp/phytory-engine-pure', PHYTORY_DEV_HMR: '1' },
+    env: { PHYTORY_DATA_DIR: '/tmp/phytory-engine-pure', PHYTORY_DEV_HMR: '1', PHYTORY_SAFE_MODE: '1' },
     isPackaged: false,
     appPath: '/tmp/app',
   });
-  assert.equal(devOpts.safeModeFlag, true);
+  assert.equal('safeModeFlag' in devOpts, false);
   assert.equal(devOpts.devHmrEnabled, true);
   assert.equal(devOpts.workbenchDevOrigin, 'http://127.0.0.1:5173');
   assert.equal(devOpts.dirs.userCoreDir, '/tmp/phytory-engine-pure');
@@ -101,7 +101,7 @@ test('resolveDesktopBootstrapOptions resolves safeMode, dev HMR, and paths purel
     isPackaged: true,
     appPath: '/Applications/Phytory.app/Contents/Resources/app',
   });
-  assert.equal(pkgOpts.safeModeFlag, false);
+  assert.equal('safeModeFlag' in pkgOpts, false);
   assert.equal(pkgOpts.devHmrEnabled, false);
   assert.equal(pkgOpts.workbenchDevOrigin, null);
   assert.equal(pkgOpts.dirs.runtimeDir, '/Applications/Phytory.app/Contents/Resources/runtime');
@@ -144,11 +144,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
       order.push('compatibility');
       assert.equal(args.dirs, dirs);
     },
-    maybeCreatePreMigrationSnapshotFn: async (args) => {
-      order.push('snapshot');
-      assert.equal(args.appVersion, '1.2.3');
-      return { created: false };
-    },
     resolvePythonRuntimeFn: () => {
       order.push('python-runtime');
       return { mode: 'dev-venv', pythonMinor: DESKTOP_PYTHON_MINOR, pythonVersion: '3.13.2', executable: 'python3', flags: ['-s', '-B', '-E'] };
@@ -190,7 +185,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.deepEqual(stateTransitions, [DESKTOP_ENGINE_STATES.BOOTING, DESKTOP_ENGINE_STATES.READY]);
   assert.deepEqual(order, [
     'compatibility',
-    'snapshot',
     'credential-vault',
     'python-runtime',
     'forma-runtime',
@@ -200,7 +194,7 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
     'host-auth',
   ]);
   assert.equal(capturedOverlayOpts.dshHomeDir, dirs.dshHomeDir);
-  assert.equal(capturedOverlayOpts.safeMode, false);
+  assert.equal('safeMode' in capturedOverlayOpts, false);
   assert.equal(capturedOverlayOpts.formaRuntime?.executable, '/fake/forma');
   assert.equal(capturedSupervisorOpts.formaBin, '/fake/forma');
   assert.deepEqual(engine.getFormaRuntimeInfo(), {
@@ -221,7 +215,10 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.equal(appInfo.version, '1.2.3');
   assert.equal(appInfo.hostContractVersion, DESKTOP_HOST_CONTRACT_VERSION);
   assert.equal(appInfo.pythonMinor, DESKTOP_PYTHON_MINOR);
-  assert.equal(appInfo.safeMode, false);
+  assert.equal('safeMode' in appInfo, false);
+  assert.equal('safeMode' in engine, false);
+  assert.equal('quarantineAndRestore' in engine, false);
+  assert.equal('ensureBackupsDir' in engine, false);
   assert.deepEqual(engine.getPythonRuntimeInfo(), {
     mode: 'dev-venv',
     pythonMinor: DESKTOP_PYTHON_MINOR,
@@ -246,28 +243,28 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.equal(engine.getHostSession(), null);
 });
 
-test('schema downgrade blocks boot before domain packs and vault, enters recovery, and supports quarantineAndRestore', async (t) => {
+test('schema downgrade blocks boot before vault and host, enters recovery without pre-migration snapshots, and leaves user data untouched', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
+  const dshDir = await seedFakeDshDir(root);
   let vaultChecked = 0;
   let hostCreated = 0;
 
-  // Seed initial valid v0.1.0 data and snapshot via upgrade to v0.2.0
+  // Seed valid v0.1.0 data and boot with newer appVersion -> must NOT create pre-migration-* backups
   await mkdir(dirs.dataDir, { recursive: true });
   await writeFile(join(dirs.dataDir, 'canvases.json'), JSON.stringify({ schemaVersion: DESKTOP_DATA_SCHEMA_VERSION, ok: true }));
-  await writeFile(dirs.versionMarkerFile, JSON.stringify({ schemaVersion: DESKTOP_DATA_SCHEMA_VERSION, version: '0.1.0' }));
 
   const firstEngine = createDesktopEngineSession({
     dirs,
-    env,
+    env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
     cryptoAdapter: makeAesCryptoAdapter(),
-    locateDshNodeModulesFn: () => makeFakeDshDir(root),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => makeStubSupervisor({ port: 44101 }),
     authenticateHostSessionFn: async () => 'dsh_session=snap',
   });
   await firstEngine.boot();
   await firstEngine.stop();
+  assert.equal(existsSync(join(dirs.userCoreDir, 'backups')), false, 'must not create backups/ or pre-migration-* snapshots');
 
   // Now simulate downgrade: future schemaVersion in dataDir
   await writeFile(join(dirs.dataDir, 'future.json'), JSON.stringify({ schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1 }));
@@ -302,11 +299,7 @@ test('schema downgrade blocks boot before domain packs and vault, enters recover
   assert.equal(recovery.title, '检测到更高版本的数据结构');
   assert.equal(recovery.foundVersion, DESKTOP_DATA_SCHEMA_VERSION + 1);
   assert.equal(recovery.expectedVersion, DESKTOP_DATA_SCHEMA_VERSION);
-
-  // Quarantine incompatible data and restore the pre-migration snapshot
-  const restored = await engine.quarantineAndRestore();
-  assert.ok(restored.restoredSnapshotId.startsWith('pre-migration-'));
-  assert.equal(existsSync(join(dirs.dataDir, 'future.json')), false);
+  assert.doesNotMatch(recovery.summary, /安全模式|快照/);
   assert.equal(existsSync(join(dirs.dataDir, 'canvases.json')), true);
 });
 
@@ -383,10 +376,93 @@ test('mid-boot failure tears down partial host supervisor, redacts secrets in re
   await engine.stop();
 });
 
-test('safe-mode isolation propagates safeMode to runtime overlay and fails closed on Confined Workspace Asset Route across boot and restart', async (t) => {
+test('sanitizeProfileAndRestart uses @deepseek-ai/dsh-app-boot sanitizeProfile, backs up corrupted patch, restores default bundles, preserves user data, and restarts cleanly', async (t) => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, resolve } = await import('node:path');
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const realDshNodeModules = resolve(repoRoot, '.build', 'dsh-runtime', 'node_modules');
+  assert.equal(existsSync(join(realDshNodeModules, '@deepseek-ai', 'dsh-app-boot', 'lib', 'index.js')), true);
+
+  const { root, env, dirs } = await createTempEngineDirs(t, 'phytory-engine-sanitize-');
+  const profileDir = join(dirs.dshHomeDir, 'desktop-profile');
+  const workspaceDir = join(root, 'user-workspace');
+  await mkdir(profileDir, { recursive: true });
+  await mkdir(dirs.dataDir, { recursive: true });
+  await mkdir(workspaceDir, { recursive: true });
+
+  const canvasContent = '{"schemaVersion":1,"title":"preserved-canvas"}\n';
+  const workspaceNote = 'research-data-intact\n';
+  const topLevelPatch = '- id: user-top-level-plugin\n  disabled: true\n';
+  const brokenPatch = 'not: [valid: yaml::: {{{';
+  await writeFile(join(dirs.dataDir, 'canvases.json'), canvasContent, 'utf8');
+  await writeFile(join(workspaceDir, 'notes.md'), workspaceNote, 'utf8');
+  await writeFile(join(dirs.dshHomeDir, 'cordis.patch.yml'), topLevelPatch, 'utf8');
+  await writeFile(join(profileDir, 'cordis.patch.yml'), brokenPatch, 'utf8');
+  await writeFile(
+    join(profileDir, 'package.json'),
+    JSON.stringify({
+      name: 'phytory-desktop-profile',
+      private: true,
+      dependencies: { 'user-pkg': '1.0.0' },
+      dsh: {
+        profile: {
+          bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'broken-extra-bundle'],
+        },
+      },
+    }, null, 2),
+    'utf8',
+  );
+
+  let seenBundlesAfterSanitize = null;
+  let seenInstalledDepsAfterSanitize = null;
+  const supervisors = [];
+  const engine = createDesktopEngineSession({
+    dirs,
+    env: { ...env, PHYTORY_DSH_NODE_MODULES: realDshNodeModules },
+    appVersion: '0.2.0',
+    cryptoAdapter: makeAesCryptoAdapter(),
+    generateRuntimeConfigFn: async () => {
+      const pkgAfter = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'));
+      seenBundlesAfterSanitize = pkgAfter.dsh?.profile?.bundles ?? null;
+      seenInstalledDepsAfterSanitize = pkgAfter.dependencies ?? null;
+      return { profileDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
+    },
+    hostSupervisorFactory: () => {
+      const sup = makeStubSupervisor({ port: 44310 + supervisors.length });
+      supervisors.push(sup);
+      return sup;
+    },
+    authenticateHostSessionFn: async () => 'dsh_session=sanitized-ok',
+  });
+
+  // Boot once with running host supervisor, then sanitizeProfileAndRestart must stop host before sanitizing
+  await engine.boot();
+  assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.READY);
+  assert.equal(supervisors.length, 1);
+
+  const res = await engine.sanitizeProfileAndRestart();
+  assert.equal(supervisors[0].state.stopCalls, 1, 'host must stop before sanitizeProfile runs');
+  assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.READY);
+  assert.equal(typeof res.backupPath, 'string');
+  assert.match(res.backupPath, /cordis\.patch\.yml\.bak-\d+(?:-\d+)?$/);
+  assert.equal(await readFile(res.backupPath, 'utf8'), brokenPatch);
+  assert.equal(existsSync(join(profileDir, 'cordis.patch.yml')), false);
+  const profileEntries = await readdir(profileDir);
+  assert.ok(profileEntries.some((name) => /^cordis\.patch\.yml\.bak-\d+/.test(name)));
+  assert.deepEqual(seenBundlesAfterSanitize, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']);
+  assert.deepEqual(seenInstalledDepsAfterSanitize, { 'user-pkg': '1.0.0' });
+
+  // User canvas, workspace directory, and top-level $DSH_HOME/cordis.patch.yml remain untouched
+  assert.equal(await readFile(join(dirs.dataDir, 'canvases.json'), 'utf8'), canvasContent);
+  assert.equal(await readFile(join(workspaceDir, 'notes.md'), 'utf8'), workspaceNote);
+  assert.equal(await readFile(join(dirs.dshHomeDir, 'cordis.patch.yml'), 'utf8'), topLevelPatch);
+  await engine.stop();
+});
+
+test('argv --safe-mode and PHYTORY_SAFE_MODE=1 never degrade runtime overlay or block Confined Workspace Asset Route', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
-  const overlayCalls = [];
 
   const wsSafe = join(root, 'workspace-safe');
   await mkdir(join(wsSafe, '.phytory', 'scenes'), { recursive: true });
@@ -403,71 +479,36 @@ test('safe-mode isolation propagates safeMode to runtime overlay and fails close
     return new Response(null, { status: 404 });
   };
 
-  const engine = createDesktopEngineSession({
-    dirs,
-    env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
-    appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
-    generateRuntimeConfigFn: async (opts) => {
-      overlayCalls.push({ safeMode: opts.safeMode });
-      return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
-    },
-    hostSupervisorFactory: () => makeStubSupervisor({ port: 44300 + overlayCalls.length }),
-    fetchFn,
-  });
-
-  // 1. Normal boot serves workspace confined assets
-  await engine.boot({ safeMode: false });
-  assert.equal(engine.safeMode, false);
-  assert.equal(engine.getAppInfo().safeMode, false);
-  assert.deepEqual(overlayCalls[0], { safeMode: false });
-
-  const handleProtocol = engine.createProtocolHandler();
-  const normalAsset = await handleProtocol(
-    new Request('phytory-app://app/workspace-assets/ws-safe/.phytory/scenes/scene.json', {
-      headers: { origin: 'null' },
-    }),
-  );
-  assert.equal(normalAsset.status, 200);
-  assert.deepEqual(await normalAsset.json(), { safe: false });
-
-  // 2. Restart into safe mode propagates safeMode=true and fails closed with 403 on Confined Asset Route
-  await engine.restart({ safeMode: true });
-  assert.equal(engine.safeMode, true);
-  assert.equal(engine.getAppInfo().safeMode, true);
-  assert.deepEqual(overlayCalls[1], { safeMode: true });
-
-  const safeAsset = await handleProtocol(
-    new Request('phytory-app://app/workspace-assets/ws-safe/.phytory/scenes/scene.json', {
-      headers: { origin: 'null' },
-    }),
-  );
-  assert.equal(safeAsset.status, 403);
-  assert.deepEqual(await safeAsset.json(), { error: 'safe_mode_active' });
-  await engine.stop();
-
-  // 3. Safe mode triggered automatically from argv `--safe-mode` or env `PHYTORY_SAFE_MODE=1`
   for (const [label, opts] of [
     ['argv', { argv: ['node', 'app', '--safe-mode'], env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir } }],
     ['env', { argv: ['node', 'app'], env: { ...env, PHYTORY_SAFE_MODE: '1', PHYTORY_DSH_NODE_MODULES: dshDir } }],
   ]) {
-    let seenSafeMode = null;
-    const safeEngine = createDesktopEngineSession({
+    let overlayOpts = null;
+    const engine = createDesktopEngineSession({
       dirs,
       ...opts,
       appVersion: '0.2.0',
       cryptoAdapter: makeAesCryptoAdapter(),
       generateRuntimeConfigFn: async (o) => {
-        seenSafeMode = o.safeMode;
+        overlayOpts = o;
         return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
       },
       hostSupervisorFactory: () => makeStubSupervisor({ port: 44320 }),
-      authenticateHostSessionFn: async () => 'dsh_session=safe-boot',
+      fetchFn,
     });
-    await safeEngine.boot();
-    assert.equal(safeEngine.safeMode, true, `expected safeMode=true via ${label}`);
-    assert.equal(seenSafeMode, true);
-    await safeEngine.stop();
+    await engine.boot();
+    assert.equal('safeMode' in engine, false, `must not expose safeMode via ${label}`);
+    assert.equal('safeMode' in engine.getAppInfo(), false, `appInfo must not expose safeMode via ${label}`);
+    assert.equal('safeMode' in overlayOpts, false, `overlay opts must not include safeMode via ${label}`);
+    const handleProtocol = engine.createProtocolHandler();
+    const assetRes = await handleProtocol(
+      new Request('phytory-app://app/workspace-assets/ws-safe/.phytory/scenes/scene.json', {
+        headers: { origin: 'null' },
+      }),
+    );
+    assert.equal(assetRes.status, 200);
+    assert.deepEqual(await assetRes.json(), { safe: false });
+    await engine.stop();
   }
 });
 
@@ -666,7 +707,7 @@ test('inspectActiveTasks handles active, idle, and failed probes cleanly', async
   assert.equal((await engine.inspectActiveTasks()).activeTasks, false);
 });
 
-test('boot pipeline loads persisted desktop prefs before generating runtime overlay, preserves opt-in toggles across restarts, creates 0o700 timelineMemoryDir, and forces all off in safeMode', async (t) => {
+test('boot pipeline loads persisted desktop prefs before generating runtime overlay, preserves opt-in toggles across restarts, and creates 0o700 timelineMemoryDir', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t, 'phytory-engine-prefs-');
   const dshDir = await seedFakeDshDir(root);
   const { saveDesktopPrefs } = await import('../src/desktop-prefs.mjs');
@@ -731,21 +772,6 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
   assert.equal(captured.length, 2);
   assert.equal(captured[1].cuaEnabled, true);
   assert.equal(captured[1].voiceListeningEnabled, true);
-
-  // 3. Restarting into safeMode forces all three capabilities OFF regardless of persisted prefs
-  await engine.restart({ safeMode: true });
-  assert.equal(captured.length, 3);
-  assert.equal(captured[2].safeMode, true);
-  assert.equal(captured[2].cuaEnabled, false);
-  assert.equal(captured[2].voiceListeningEnabled, false);
-  assert.equal(captured[2].timelineMemoryEnabled, false);
-  assert.deepEqual(engine.getBootedCapabilities(), {
-    experimentalDesktopCapabilitiesEnabled: false,
-    voiceListeningEnabled: false,
-    timelineMemoryEnabled: false,
-    cuaEnabled: false,
-    blockSystemInput: true,
-  });
 
   await engine.stop();
 });

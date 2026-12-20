@@ -8078,10 +8078,6 @@
     @apply border-status-warn/45 bg-status-warn-tint text-status-warn;
   }
 
-  .wb-perception-trigger.is-safe-mode {
-    @apply border-line bg-paper text-ink-faint;
-  }
-
   .wb-perception-dot {
     @apply h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
   }
@@ -8092,10 +8088,6 @@
 
   .wb-perception-dot.is-attention {
     @apply bg-status-warn text-status-warn;
-  }
-
-  .wb-perception-dot.is-safe-mode {
-    @apply bg-ink-faint;
   }
 
   @media (prefers-reduced-motion: no-preference) {

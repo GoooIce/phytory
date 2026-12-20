@@ -1,7 +1,7 @@
 /**
  * Desktop shell UI orchestration for native menus, Windows tray, restricted text
  * context menus, native About dialog, navigation surface classification, and
- * unified backend/Safe-Mode restart confirmation gates (ADR-0031).
+ * unified backend restart confirmation gate (ADR-0031 / ADR-0042).
  */
 import {
   DEFAULT_DESKTOP_MENU_STATE,
@@ -62,7 +62,6 @@ export function createDesktopMenuShellController({
   nativeImage,
   shell,
   Tray,
-  argv = process.argv,
   platform = process.platform,
   packaged = false,
   appVersion = '0.0.0',
@@ -72,7 +71,6 @@ export function createDesktopMenuShellController({
   getMainWindow,
   loadMainWindowUrl,
   resolveDesktopIconPath,
-  onSkipQuitConfirmation,
   getCapabilitiesSnapshot,
   onPauseAllPerception,
 }) {
@@ -85,7 +83,6 @@ export function createDesktopMenuShellController({
     voiceListeningEnabled: false,
     timelineMemoryEnabled: false,
     cuaEnabled: false,
-    safeMode: Boolean(engine?.safeMode),
   });
   let lastAppliedMenuSignature = null;
   let prefsSaveChain = Promise.resolve();
@@ -98,8 +95,7 @@ export function createDesktopMenuShellController({
 
   function normalizeCapabilitiesSnapshot(snapshot) {
     const src = snapshot?.effective && typeof snapshot.effective === 'object' ? snapshot.effective : (snapshot ?? {});
-    const safeMode = Boolean(snapshot?.safeMode ?? engine?.safeMode);
-    const voiceCapabilityEnabled = !safeMode && src.voiceListeningEnabled === true;
+    const voiceCapabilityEnabled = src.voiceListeningEnabled === true;
     const hasExplicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
       || typeof src.voiceListeningActive === 'boolean';
     const explicitVoiceActive = typeof snapshot?.voiceListeningActive === 'boolean'
@@ -110,9 +106,8 @@ export function createDesktopMenuShellController({
         ? (voiceCapabilityEnabled && explicitVoiceActive === true)
         : voiceCapabilityEnabled,
       ...(hasExplicitVoiceActive ? { voiceListeningActive: explicitVoiceActive === true } : {}),
-      timelineMemoryEnabled: !safeMode && src.timelineMemoryEnabled === true,
-      cuaEnabled: !safeMode && src.cuaEnabled === true,
-      safeMode,
+      timelineMemoryEnabled: src.timelineMemoryEnabled === true,
+      cuaEnabled: src.cuaEnabled === true,
     });
   }
 
@@ -166,7 +161,6 @@ export function createDesktopMenuShellController({
       pythonMinor: appInfo?.pythonMinor ?? DESKTOP_PYTHON_MINOR,
       pythonRuntime: engine.getPythonRuntimeInfo(),
       formaRuntime: engine.getFormaRuntimeInfo(),
-      safeMode: Boolean(appInfo?.safeMode ?? engine.safeMode),
       platform,
       arch: process.arch,
       electronVersion: process.versions?.electron ?? null,
@@ -259,9 +253,6 @@ export function createDesktopMenuShellController({
       onOpenLogsDir: () => {
         void shell.openPath(dirs.logsDir);
       },
-      onOpenBackupsDir: () => {
-        void engine.ensureBackupsDir().then((backupsDir) => shell.openPath(backupsDir)).catch(() => {});
-      },
       onReload: () => {
         const mainWindow = getActiveMainWindow();
         if (mainWindow) {
@@ -270,9 +261,6 @@ export function createDesktopMenuShellController({
       },
       onRestartEngine: () => {
         triggerRestartBackendEngine();
-      },
-      onRestartSafeMode: () => {
-        void restartInSafeMode().catch(() => {});
       },
       onCloseWindow: () => {
         closeActiveOrMainWindow();
@@ -367,40 +355,6 @@ export function createDesktopMenuShellController({
     });
   }
 
-  async function restartInSafeMode() {
-    const mainWindow = getActiveMainWindow();
-    const currentUrl = mainWindow ? mainWindow.webContents.mainFrame?.url : null;
-    const onRecoveryShell = isRecoveryShellUrl(currentUrl);
-    if (!onRecoveryShell) {
-      const inspectRes = await engine.inspectActiveTasks();
-      const isEn = currentLocale === 'en';
-      const baseDetail = isEn
-        ? 'Safe Mode temporarily suspends custom extensions and patches, starting only the MIT base workbench for troubleshooting.'
-        : '安全模式将临时停用自定义扩展与补丁，仅以 MIT 基础工作台启动以便排查故障。';
-      const activeTaskDetail = isEn
-        ? '\n\nWarning: Research turns or statistical tasks are still running and will be interrupted by restarting.'
-        : '\n\n警告：当前仍有运行中的研究轮次或统计计算任务，立即重启将中断这些任务。';
-      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
-        type: 'warning',
-        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
-        message: isEn
-          ? 'Restart Phytory in Safe Mode?'
-          : '确定以安全模式重启禾络（Phytory）吗？',
-        detail: inspectRes.activeTasks ? `${baseDetail}${activeTaskDetail}` : baseDetail,
-        buttons: isEn ? ['Cancel', 'Restart in Safe Mode'] : ['取消', '以安全模式重启'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (response !== 1) return { ok: false, canceled: true };
-    }
-
-    await engine.stop();
-    app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
-    onSkipQuitConfirmation?.();
-    app.quit();
-    return { ok: true };
-  }
-
   function attachWebContentsListeners(win) {
     if (typeof win.webContents?.on !== 'function') return;
     // Electron 44 `did-start-navigation` passes `details: Event<WebContentsDidStartNavigationEventParams>`
@@ -482,7 +436,6 @@ export function createDesktopMenuShellController({
     syncCapabilitiesState,
     runFallbackEditAction,
     restartBackendEngine,
-    restartInSafeMode,
     showAndFocusMainWindow,
   };
 }

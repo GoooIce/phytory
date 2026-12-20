@@ -1401,15 +1401,13 @@ export interface InMemoryDesktopCapabilitiesBridgeHandle {
 
 export function createInMemoryDesktopCapabilitiesBridge(options: {
   initialPrefs?: Record<string, unknown>;
-  safeMode?: boolean;
   mediaStatus?: Partial<DesktopMediaPermissionSnapshot>;
 } = {}): InMemoryDesktopCapabilitiesBridgeHandle {
-  const safeMode = Boolean(options.safeMode);
   let prefs = normalizeDesktopCapabilitiesPrefs({
     ...DEFAULT_DESKTOP_CAPABILITIES_PREFS,
     ...(options.initialPrefs ?? {}),
   });
-  const booted = resolveEffectiveDesktopCapabilities(prefs, { safeMode });
+  const booted = resolveEffectiveDesktopCapabilities(prefs);
   const listeners = new Set<(snapshot: DesktopCapabilitiesSnapshot) => void>();
   const openedPermissionTargets: DesktopPermissionSettingsTarget[] = [];
   const subtitleBarPayloads: Record<string, unknown>[] = [];
@@ -1418,14 +1416,13 @@ export function createInMemoryDesktopCapabilitiesBridge(options: {
   const screenInkListeners = new Set<(event: Record<string, unknown>) => void>();
 
   const getSnapshotSync = (): DesktopCapabilitiesSnapshot => {
-    const effective = resolveEffectiveDesktopCapabilities(prefs, { safeMode });
+    const effective = resolveEffectiveDesktopCapabilities(prefs);
     const restartRequired =
       effective.cuaEnabled !== booted.cuaEnabled
       || effective.voiceListeningEnabled !== booted.voiceListeningEnabled;
     return Object.freeze({
       prefs,
       effective,
-      safeMode,
       blockSystemInput: DESKTOP_CUA_BLOCK_SYSTEM_INPUT,
       restartRequired,
     });

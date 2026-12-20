@@ -89,7 +89,7 @@ export function PerceptionControlPopover({
   const voiceSnap = useVoiceOrchestratorSnapshot(voiceOrchestrator);
 
   const { capabilities, hasCapabilitiesBridge, saving } = capSlice;
-  const { prefs, effective, safeMode, restartRequired } = capabilities;
+  const { prefs, effective, restartRequired } = capabilities;
 
   const activeRunningCuaApps = cuaSnap.activeApps.filter((app) => app.status === 'running');
   const pendingCuaApprovals = cuaSnap.pendingApprovals;
@@ -98,9 +98,9 @@ export function PerceptionControlPopover({
     || activeRunningCuaApps.length > 0
     || pendingCuaApprovals.length > 0;
 
-  const voiceCapturing = !safeMode && (liveVoiceSnap.capturing || voiceSnap.listening);
+  const voiceCapturing = liveVoiceSnap.capturing || voiceSnap.listening;
   const voiceOn = liveVoiceController.isMounted() ? voiceCapturing : effective.voiceListeningEnabled;
-  const voiceStandby = !safeMode && effective.voiceListeningEnabled && !voiceCapturing && liveVoiceController.isMounted();
+  const voiceStandby = effective.voiceListeningEnabled && !voiceCapturing && liveVoiceController.isMounted();
   const effectiveVoiceSubmitMode = liveVoiceController.isMounted() ? voiceSnap.submitMode : prefs.voiceSubmitMode;
   const timelineOn = effective.timelineMemoryEnabled;
   const cuaOn = effective.cuaEnabled || activeRunningCuaApps.length > 0;
@@ -108,17 +108,14 @@ export function PerceptionControlPopover({
   const anyActive = activeCount > 0 || voiceStandby || hasCuaGrantsOrActive;
   const timelineOnlyActive = timelineOn && !voiceOn;
 
-  const triggerState = safeMode
-    ? 'safe-mode'
-    : pendingCuaApprovals.length > 0
-      ? 'attention'
-      : activeCount > 0
-        ? 'active'
-        : 'idle';
+  const triggerState = pendingCuaApprovals.length > 0
+    ? 'attention'
+    : activeCount > 0
+      ? 'active'
+      : 'idle';
 
   const subSwitchesLocked =
     readOnly
-    || safeMode
     || saving
     || pausing
     || !hasCapabilitiesBridge
@@ -222,7 +219,7 @@ export function PerceptionControlPopover({
   };
 
   const handleStartScreenInk = async () => {
-    if (!prefs.experimentalDesktopCapabilitiesEnabled || safeMode || readOnly) return;
+    if (!prefs.experimentalDesktopCapabilitiesEnabled || readOnly) return;
     const overlays = env.getDesktopBridge()?.overlays;
     if (overlays && typeof overlays.dispatchScreenInk === 'function') {
       await overlays.dispatchScreenInk({ action: 'start-capture', source: 'topbar' });
@@ -246,9 +243,6 @@ export function PerceptionControlPopover({
   };
 
   const triggerSummary = (() => {
-    if (safeMode) {
-      return isEn ? 'Desktop perception disabled (Safe Mode)' : '桌面感知与操控（安全模式已禁用）';
-    }
     const parts: string[] = [];
     if (voiceOn) parts.push(isEn ? 'Voice listening' : '语音监听中');
     if (timelineOn) parts.push(isEn ? 'Timeline recording' : '时间轴录制中');
@@ -311,13 +305,7 @@ export function PerceptionControlPopover({
         </span>
       </button>
 
-      {safeMode ? (
-        <div className="wb-perception-notice is-warn" role="status" data-perception-safe-mode-notice="">
-          {isEn
-            ? 'Safe Mode is active: voice, timeline memory, and CUA are forcefully disabled.'
-            : '当前处于安全模式：实时语音监听、桌面时间轴记忆与受控桌面操控均已强制停用。'}
-        </div>
-      ) : !hasCapabilitiesBridge ? (
+      {!hasCapabilitiesBridge ? (
         <div className="wb-perception-notice" role="status" data-perception-non-desktop-notice="">
           {isEn
             ? 'Available inside Phytory Desktop app. All perception switches default to off.'

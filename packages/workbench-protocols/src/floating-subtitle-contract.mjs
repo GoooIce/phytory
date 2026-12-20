@@ -4,8 +4,8 @@
  * Pure isomorphic ESM module defining:
  * - Isolated overlay IPC channels strictly disjoint from main-window preload channels
  * - Authoritative visibility state machine (`evaluateFloatingSubtitleVisibility`):
- *   ONLY visible when Live Voice Listening is actively enabled & running (not `safeMode`,
- *   on `'app'` surface, not capturing Screen Ink) AND the main window is unfocused or hidden;
+ *   ONLY visible when Live Voice Listening is actively enabled & running (on `'app'`
+ *   surface, not capturing Screen Ink) AND the main window is unfocused or hidden;
  *   Timeline Memory alone (with or without CUA) NEVER spawns or displays a floating window.
  * - Strict allowlisted action codec (`FLOATING_SUBTITLE_ACTION_KINDS`) structurally
  *   incapable of verbal/remote Runtime Host Approval answering.
@@ -100,15 +100,13 @@ export function normalizeFloatingSubtitleLocale(raw) {
  * Authoritative ADR-0040 §5 visibility truth table for the focus-free floating subtitle bar.
  *
  * Returns `{ visible: true, reason }` ONLY when ALL conditions hold:
- *   1. `!safeMode`
- *   2. `surface === 'app'`
- *   3. `voiceCapabilityEnabled === true` (Timeline Memory / CUA alone NEVER enable it)
- *   4. `voiceListeningActive === true`
- *   5. `!screenInkCapturing` (temporarily yields while user draws on Screen Ink so bar isn't baked into screenshot)
- *   6. `!mainWindowFocused || !mainWindowVisible` (main window unfocused or hidden; focused main window uses InlineVoiceBar)
+ *   1. `surface === 'app'`
+ *   2. `voiceCapabilityEnabled === true` (Timeline Memory / CUA alone NEVER enable it)
+ *   3. `voiceListeningActive === true`
+ *   4. `!screenInkCapturing` (temporarily yields while user draws on Screen Ink so bar isn't baked into screenshot)
+ *   5. `!mainWindowFocused || !mainWindowVisible` (main window unfocused or hidden; focused main window uses InlineVoiceBar)
  */
 export function evaluateFloatingSubtitleVisibility({
-  safeMode = false,
   surface = 'app',
   voiceCapabilityEnabled = false,
   voiceListeningActive = false,
@@ -119,9 +117,6 @@ export function evaluateFloatingSubtitleVisibility({
   cuaEnabled = false,
 } = {}) {
   void cuaEnabled;
-  if (safeMode === true) {
-    return Object.freeze({ visible: false, reason: 'safe-mode' });
-  }
   if (surface !== 'app') {
     return Object.freeze({ visible: false, reason: 'non-app-surface' });
   }

@@ -209,14 +209,12 @@ export function createDesktopProtocolHandler({
   shellDir,
   webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
-  isSafeMode = null, // () => boolean
   resolveWorkspaceRootById = null, // async (workspaceId) => string | null
   workbenchDevOrigin = null,
   fetchFn = globalThis.fetch,
 }) {
   const validatedDevOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
   const confinedAssetResolver = createConfinedAssetResolver({
-    isSafeMode,
     lookupWorkspaceRoot: resolveWorkspaceRootById,
   });
   return async function handleProtocolRequest(request) {
