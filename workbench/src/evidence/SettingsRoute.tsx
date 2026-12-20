@@ -9,13 +9,18 @@ import {
 import { Icon } from '../canvas/icons.tsx';
 import { preferredScrollBehavior } from '../lib/a11y.ts';
 import { BRAND } from '../lib/brand.ts';
-import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../lib/dsh-host-drift.ts';
+import {
+  formatHostDriftMessage,
+  getHostDriftState,
+  probeHostDriftOnce,
+  subscribeHostDrift,
+} from '../lib/dsh-host-drift.ts';
 import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
   type NotificationPermissionState,
 } from '../lib/host-environment-port.ts';
-import { type WorkbenchTheme } from '../lib/settings.ts';
+import { type WorkbenchLocale, type WorkbenchTheme } from '../lib/settings.ts';
 import { useHostDiagnosticsController } from '../lib/settings-slices/diagnostics-and-probes-slice.ts';
 import { useModelChannelSettings } from '../lib/settings-slices/model-channel-slice.ts';
 import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui-slice.ts';
@@ -52,12 +57,39 @@ const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
 const THEME_CARD_OPTIONS: ReadonlyArray<{
   id: WorkbenchTheme;
   name: string;
+  nameEn: string;
   desc: string;
+  descEn: string;
   badge: string;
+  badgeEn: string;
 }> = [
-  { id: 'archival-light', name: '档案浅屏', desc: '暖白纸面 · 植物深绿', badge: '默认' },
-  { id: 'precision-dark', name: '精密暗屏', desc: '暗岩哑光 · 翡翠细线', badge: '低眩光' },
-  { id: 'command-dark', name: '指挥暗屏', desc: '深海蓝黑 · 高对比投影', badge: '演示推荐' },
+  {
+    id: 'archival-light',
+    name: '档案浅屏',
+    nameEn: 'Archival Light',
+    desc: '暖白纸面 · 植物深绿',
+    descEn: 'Warm paper · Botanical green',
+    badge: '默认',
+    badgeEn: 'Default',
+  },
+  {
+    id: 'precision-dark',
+    name: '精密暗屏',
+    nameEn: 'Precision Dark',
+    desc: '暗岩哑光 · 翡翠细线',
+    descEn: 'Matte slate · Emerald hairlines',
+    badge: '低眩光',
+    badgeEn: 'Low glare',
+  },
+  {
+    id: 'command-dark',
+    name: '指挥暗屏',
+    nameEn: 'Command Dark',
+    desc: '深海蓝黑 · 高对比投影',
+    descEn: 'Deep navy · High-contrast projection',
+    badge: '演示推荐',
+    badgeEn: 'Presenter',
+  },
 ];
 
 const DESKTOP_ONLY_SETTINGS_SECTIONS = new Set([
@@ -66,15 +98,18 @@ const DESKTOP_ONLY_SETTINGS_SECTIONS = new Set([
   'voice-model',
 ]);
 
-function SettingsHostDriftNotice() {
+function SettingsHostDriftNotice({ locale }: { locale: WorkbenchLocale }) {
   const drift = useSyncExternalStore(subscribeHostDrift, getHostDriftState, getHostDriftState);
   useEffect(() => {
     void probeHostDriftOnce();
   }, []);
   if (!drift.drifted) return null;
+  const message = formatHostDriftMessage(locale);
   return (
     <div className="wb-index-warning" role="status" data-settings-host-drift="">
-      {drift.message}（缺失路由：{drift.missingRoutes.join('、')}）
+      {locale === 'en'
+        ? `${message} (Missing routes: ${drift.missingRoutes.join(', ')})`
+        : `${message}（缺失路由：${drift.missingRoutes.join('、')}）`}
     </div>
   );
 }
@@ -86,6 +121,7 @@ function SettingsHostDriftNotice() {
  */
 export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const activeEnv = env ?? getDefaultHostEnvironmentPort();
+  const isDesktopRuntime = activeEnv.getDesktopBridge() !== null;
   const hasDesktopCapabilities = Boolean(activeEnv.getDesktopBridge()?.capabilities);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState>(() =>
     activeEnv.runtime.getNotificationPermission(),
@@ -169,9 +205,9 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
     settingsCategory === 'all' || resolveSettingsSectionCategory(sectionId) === settingsCategory
   );
 
+  const isEn = locale === 'en';
   const visibleCards: Array<{ id: string; node: ReactNode }> = [];
   if (showSection('host-settings')) {
-    const isEn = locale === 'en';
     visibleCards.push({
       id: 'host-settings',
       node: (
@@ -294,7 +330,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   if (showSection('workspace-conventions')) {
     visibleCards.push({
       id: 'workspace-conventions',
-      node: <WorkspaceConventionsSettingsCard key="workspace-conventions" env={activeEnv} />,
+      node: <WorkspaceConventionsSettingsCard key="workspace-conventions" locale={locale} env={activeEnv} />,
     });
   }
   if (showSection('appearance')) {
@@ -307,10 +343,15 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           data-settings-section="appearance"
           data-settings-focused={focusedSection === 'appearance' ? 'true' : undefined}
         >
-          <h2>外观</h2>
+          <h2>{isEn ? 'Appearance' : '外观'}</h2>
           <div className="wb-settings-field">
-            <span>工作台主题</span>
-            <div className="wb-settings-theme-grid" role="group" aria-label="快捷切换工作台主题" data-settings-theme-grid="">
+            <span>{isEn ? 'Workbench theme' : '工作台主题'}</span>
+            <div
+              className="wb-settings-theme-grid"
+              role="group"
+              aria-label={isEn ? 'Switch workbench theme' : '快捷切换工作台主题'}
+              data-settings-theme-grid=""
+            >
               {THEME_CARD_OPTIONS.map((item) => {
                 const active = theme === item.id;
                 return (
@@ -324,17 +365,17 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
                   >
                     <span className="wb-settings-theme-card-head">
                       <span className={`wb-theme-swatch wb-theme-swatch--${item.id}`} aria-hidden="true" />
-                      <span className="wb-settings-theme-card-name">{item.name}</span>
-                      <span className="wb-settings-theme-card-badge">{item.badge}</span>
+                      <span className="wb-settings-theme-card-name">{isEn ? item.nameEn : item.name}</span>
+                      <span className="wb-settings-theme-card-badge">{isEn ? item.badgeEn : item.badge}</span>
                     </span>
-                    <span className="wb-settings-theme-card-desc">{item.desc}</span>
+                    <span className="wb-settings-theme-card-desc">{isEn ? item.descEn : item.desc}</span>
                   </button>
                 );
               })}
             </div>
           </div>
           <label className="wb-settings-field">
-            <span>{locale === 'en' ? 'Interface language' : '界面语言'}</span>
+            <span>{isEn ? 'Interface language' : '界面语言'}</span>
             <select
               value={locale}
               onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'zh')}
@@ -346,19 +387,21 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             </select>
           </label>
           <p id="wb-locale-beta-note" className="wb-settings-note" data-locale-beta-note="">
-            {locale === 'en'
-              ? 'English (Beta): covers navigation and shell chrome; some settings and isolated panels remain in Chinese (英文界面当前为 Beta，部分设置项与隔离面板仍保留中文)。'
-              : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与隔离面板仍为中文（English UI is currently in Beta; some settings and isolated panels remain in Chinese）。'}
+            {isEn
+              ? 'English (Beta): covers navigation, workbench chrome, and retained settings; some isolated panels or legacy sections may remain in Chinese.'
+              : 'English (Beta) 目前覆盖导航、工作台壳层与保留设置项，部分隔离面板或历史区块仍为中文。'}
           </p>
           <label className="wb-settings-field">
-            <span>画布纸面</span>
+            <span>{isEn ? 'Canvas background' : '画布纸面'}</span>
             <select value={paper} onChange={(event) => setPaper(event.target.value === 'grid' ? 'grid' : 'plain')} data-paper-select="">
-              <option value="plain">纸面</option>
-              <option value="grid">网格</option>
+              <option value="plain">{isEn ? 'Paper' : '纸面'}</option>
+              <option value="grid">{isEn ? 'Grid' : '网格'}</option>
             </select>
           </label>
           <p className="wb-settings-note">
-            中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、探索舞台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。
+            {isEn
+              ? 'Language switching updates navigation and workbench chrome while keeping evidence content unchanged. Workbench theme applies across navigation, canvas, Exploration Stage, and dialogs, and syncs live to mounted isolated micro-apps (which follow the host by default and may override locally).'
+              : '中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、探索舞台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。'}
           </p>
         </section>
       ),
@@ -374,7 +417,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           data-settings-section="notifications"
           data-settings-focused={focusedSection === 'notifications' ? 'true' : undefined}
         >
-          <h2>分支回答通知</h2>
+          <h2>{isEn ? 'Branch Reply Notifications' : '分支回答通知'}</h2>
           {notificationPermission === 'default' ? (
             <button
               type="button"
@@ -383,15 +426,15 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
                 void activeEnv.runtime.requestNotificationPermission().then(setNotificationPermission);
               }}
             >
-              开启系统通知
+              {isEn ? 'Enable system notifications' : '开启系统通知'}
             </button>
           ) : (
             <p role="status">
               {notificationPermission === 'granted'
-                ? '屏幕外的分支答完时，系统会逐条通知。'
+                ? (isEn ? 'Notify for each off-screen branch reply when it finishes.' : '屏幕外的分支答完时，系统会逐条通知。')
                 : notificationPermission === 'denied'
-                  ? '可在浏览器的网站设置中允许通知。'
-                  : '当前浏览器环境无法发送系统通知。'}
+                  ? (isEn ? 'Allow notifications in your browser site settings.' : '可在浏览器的网站设置中允许通知。')
+                  : (isEn ? 'System notifications are unavailable in this browser environment.' : '当前浏览器环境无法发送系统通知。')}
             </p>
           )}
         </section>
@@ -427,19 +470,25 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           data-settings-section="diagnostics"
           data-settings-focused={focusedSection === 'diagnostics' ? 'true' : undefined}
         >
-          <h2>诊断</h2>
+          <h2>{isEn ? 'Diagnostics' : '诊断'}</h2>
           {diagnostics.error ? <div className="wb-index-warning" role="status" data-diagnostics-error="">{diagnostics.error}</div> : null}
-          <SettingsHostDriftNotice />
+          <SettingsHostDriftNotice locale={locale} />
           <dl className="wb-settings-kv">
-            <dt>版本</dt>
+            <dt>{isEn ? 'Version' : '版本'}</dt>
             <dd data-diagnostic-version="">
-              {diagnostics.version?.version ?? '未记录'}
+              {diagnostics.version?.version ?? (isEn ? 'Not recorded' : '未记录')}
               {diagnostics.version?.latest && diagnostics.version.latest !== diagnostics.version.version
                 ? ` → ${diagnostics.version.latest}`
                 : ''}
             </dd>
-            <dt>本地会话</dt><dd data-diagnostic-sessions="">{diagnostics.sessionCount ?? '未记录'}</dd>
-            <dt>运行模式</dt><dd>原生工作台（隔离样式域）</dd>
+            <dt>{isEn ? 'Local sessions' : '本地会话'}</dt>
+            <dd data-diagnostic-sessions="">{diagnostics.sessionCount ?? (isEn ? 'Not recorded' : '未记录')}</dd>
+            <dt>{isEn ? 'Runtime mode' : '运行模式'}</dt>
+            <dd>
+              {isDesktopRuntime
+                ? (isEn ? 'Desktop workbench' : '桌面应用工作台')
+                : (isEn ? 'Browser workbench' : '浏览器工作台')}
+            </dd>
           </dl>
         </section>
       ),
@@ -490,21 +539,21 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       className="wb-settings"
       data-settings-route=""
       data-settings-active-category={settingsCategory}
-      aria-label="设置与辅助"
+      aria-label={isEn ? 'Settings and utilities' : '设置与辅助'}
     >
       <header className="wb-index-head">
         <div>
-          <div className="wb-index-kicker">{locale === 'en' ? 'Settings' : '设置'}</div>
-          <h1>{locale === 'en' ? 'Appearance, Workspace & Diagnostics' : '外观、工作区与诊断'}</h1>
+          <div className="wb-index-kicker">{isEn ? 'Settings' : '设置'}</div>
+          <h1>{isEn ? 'Appearance, Workspace & Diagnostics' : '外观、工作区与诊断'}</h1>
           <p>
-            {locale === 'en'
+            {isEn
               ? 'Configure Phytory theme, naming, workspace conventions, backups, and diagnostics. Manage models, accounts, plugins, and MCP servers in Model Connection or dsh Settings.'
               : '配置 Phytory 外观、命名、工作区约定、备份与诊断；模型、账号、插件与 MCP 请在模型接入或 dsh 原生设置中管理。'}
           </p>
         </div>
         <div className="wb-index-actions">
           <button type="button" className="wb-toolbar-btn" onClick={loadDiagnostics} data-settings-refresh-diagnostics="">
-            <Icon name="refresh" />诊断
+            <Icon name="refresh" />{isEn ? 'Diagnostics' : '诊断'}
           </button>
         </div>
       </header>
@@ -559,8 +608,12 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             data-settings-section="brand"
             data-settings-focused={focusedSection === 'brand' ? 'true' : undefined}
           >
-            <summary>关于 {BRAND.displayName}</summary>
-            <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>
+            <summary>{isEn ? `About ${BRAND.name}` : `关于 ${BRAND.displayName}`}</summary>
+            <p>
+              {isEn
+                ? 'Connects scientific evidence, local workspaces, and reasoning canvases for auditable research exploration.'
+                : '连接科学证据、本地工作区与推理画布，展开可审计的研究探索。'}
+            </p>
           </details>
         ) : null}
       </div>

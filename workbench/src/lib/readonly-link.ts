@@ -22,10 +22,18 @@ function fromBase64Url(value: string): string {
 }
 
 /** Current-origin read-only link; the host must be reachable for the link to open. */
-export function buildReadOnlyLink(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): string {
+export function buildReadOnlyLink(
+  nodes: WorkbenchNode[],
+  edges: WorkbenchEdge[],
+  locale: 'zh' | 'en' = 'zh',
+): string {
   const link = `${location.origin}${location.pathname}${encodeReadOnlyHash(nodes, edges)}`;
   if (link.length > MAX_LINK_CHARS) {
-    throw new Error(`只读链接过长（${link.length} 字符）；请改用 JSON/HTML 备份。`);
+    throw new Error(
+      locale === 'en'
+        ? `Read-only link is too long (${link.length} chars); export JSON/HTML backup instead.`
+        : `只读链接过长（${link.length} 字符）；请改用 JSON/HTML 备份。`,
+    );
   }
   return link;
 }

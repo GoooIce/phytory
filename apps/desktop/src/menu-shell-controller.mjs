@@ -439,6 +439,7 @@ export function createDesktopMenuShellController({
   }
 
   return {
+    getLocale: () => currentLocale,
     initializeShellControls,
     attachWebContentsListeners,
     updateSurfaceFromUrl,

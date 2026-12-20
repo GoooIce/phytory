@@ -785,11 +785,14 @@ export function startDesktopApp({
 
     const inspectRes = await engine.inspectActiveTasks();
     if (inspectRes.activeTasks) {
+      const isEn = menuShell.getLocale() === 'en';
       const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
         type: 'warning',
-        title: DESKTOP_APP_DISPLAY_NAME_ZH,
-        message: '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
-        buttons: ['取消退出', '仍要退出'],
+        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
+        message: isEn
+          ? 'Research turns or statistical tasks are still running. Quit anyway?'
+          : '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
+        buttons: isEn ? ['Cancel', 'Quit Anyway'] : ['取消退出', '仍要退出'],
         defaultId: 0,
         cancelId: 0,
       });

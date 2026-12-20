@@ -51,6 +51,7 @@ export function VoiceModelSettingsSection({
   const { snapshot, controller, downloadSources } = useVoiceModelController(env, {
     loadOnStart: !initialState,
     initialState,
+    locale,
   });
   const isEn = locale === 'en';
 
