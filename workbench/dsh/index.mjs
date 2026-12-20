@@ -8,7 +8,6 @@ import {
   createGenerativeArtifactsService,
   registerGenerativeArtifacts,
 } from './generative-artifacts.mjs';
-import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs';
 import { registerPreTurnRouter } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
@@ -175,11 +174,6 @@ export async function apply(ctx, config) {
     resolveArtifactScopeRoot: (scopeId) => generativeArtifactsService.resolveScopeRoot(scopeId),
   };
 
-  registerMcpPreExecuteGuard(ctx, {
-    servers: config?.mcpServers,
-    getServers: config?.getMcpServers,
-    stateDir: config?.stateDir,
-  });
   registerConfinedAssetsRoutes(ctx, runtimeConfig);
   registerGenerativeArtifacts(ctx, runtimeConfig, generativeArtifactsService);
   registerPreTurnRouter(ctx, runtimeConfig);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,7 +8,6 @@ import {
 } from '../../packages/workbench-protocols/src/local-data-policy-seams.mjs'
 import { registerCanvasVoiceRouting } from './canvas-voice-routing.mjs'
 import { registerCuaStatusBridge } from './cua-status-bridge.mjs'
-import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs'
 import { registerScreenInkHost } from './screen-ink-host.mjs'
 import { registerTimelineMemory } from './timeline-memory-host.mjs'
 import { registerVoiceRuntime } from './voice-runtime.mjs'
@@ -129,7 +128,7 @@ function createFakeHostContext({ cuaAccess = null } = {}) {
   return ctx
 }
 
-test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desktop perception/CUA host subsystems while preserving mcp-pre-execute-guard', async (t) => {
+test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desktop perception/CUA host subsystems with zero mcp-guard interception or audit ledger', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-adr0040-safemode-'))
   t.after(async () => {
     await rm(root, { recursive: true, force: true })
@@ -177,20 +176,6 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
     },
   }
 
-  registerMcpPreExecuteGuard(ctx, {
-    stateDir: baseConfig.stateDir,
-    servers: [
-      {
-        serverName: 'local_db',
-        enabled: true,
-        active: true,
-        transport: 'stdio',
-        endpointScope: 'local_stdio',
-        readOnly: true,
-        declaredTools: [{ name: 'query_readonly', readOnly: true }],
-      },
-    ],
-  })
   registerVoiceRuntime(ctx, baseConfig)
   registerCanvasVoiceRouting(ctx, baseConfig)
   registerTimelineMemory(ctx, baseConfig)
@@ -267,11 +252,18 @@ test('ADR-0040/0041 convergence: safeMode=true fails closed across all four desk
   })
   assert.equal(inkAnnotate.ok, false)
 
-  // 6. MCP pre-execute guard zero regression: declared read-only auto-allows, undeclared write fails closed to 'ask'
-  const allowedMcp = await ctx.emitPreExecute({ name: 'mcp__local_db__query_readonly', args: {} })
-  assert.equal(allowedMcp.kind, 'allow')
+  // 6. ADR-0043: retired MCP pre-execute guard leaves mcp__* calls unintercepted with zero audit files while preserving downstream hooks
+  const roMcp = await ctx.emitPreExecute({ name: 'mcp__local_db__query_readonly', args: {} })
+  assert.equal(roMcp.kind, 'allow')
   const writeMcp = await ctx.emitPreExecute({ name: 'mcp__local_db__delete_table', args: {} })
-  assert.equal(writeMcp.kind, 'ask')
+  assert.equal(writeMcp.kind, 'allow')
+  ctx.on('tools/pre-execute', async (exec, next) => (
+    exec.name === 'mcp__local_db__delete_table' ? { kind: 'ask', reason: 'downstream ask' } : next()
+  ))
+  const askedMcp = await ctx.emitPreExecute({ name: 'mcp__local_db__delete_table', args: {} })
+  assert.equal(askedMcp.kind, 'ask')
+  await assert.rejects(() => access(join(baseConfig.stateDir, 'mcp-guard')))
+  await assert.rejects(() => access(join(baseConfig.stateDir, 'mcp-guard', 'audit.json')))
 })
 
 test('ADR-0040/0041 convergence: voice /stop-all emergency endpoint terminates active streams and ADR-0041 seams enforce custom policies across Timeline Memory and Screen Ink', async (t) => {

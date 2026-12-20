@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { locateDshPackageJson } from '../../packages/workbench-protocols/src/host-runtime-env.mjs';
 import { apply } from '../../vendor/thoughtdag/dsh/lib/index.js';
 import {
   apply as applyWorkbenchHost,
   createHostContextWithModelCatalogCompat,
   inject as workbenchHostInject,
 } from './index.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const dshHarnessPkg = locateDshPackageJson({ repoRoot: REPO_ROOT });
 
 async function hostApi() {
   const routes = [];
@@ -301,3 +310,131 @@ test('workbench/dsh/index.mjs modelController.catalog() compat routes /models an
   assert.deepEqual(legacyResult.default, { provider: 'p2', model: 'm2' });
   assert.deepEqual(calls, ['mc', 'sc-legacy']);
 });
+
+test(
+  'real Cordis + @deepseek-ai/dsh-tools + workbench/dsh/index.mjs: mcp__* tools pass through without unregistered_mcp_server interception or audit.json while preserving downstream ask/deny and guards (#330)',
+  { skip: !dshHarnessPkg && 'dsh runtime package not installed' },
+  async (t) => {
+    const require = createRequire(dshHarnessPkg);
+    const { Context } = await import(require.resolve('@deepseek-ai/cordis'));
+    const { default: SystemPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'));
+    const { default: ToolRuntime } = await import(require.resolve('@deepseek-ai/dsh-tools'));
+    const NativeToolRegistryPlugin = await import(require.resolve('@deepseek-ai/dsh-tool-registry-native'));
+
+    const stateDir = await mkdtemp(join(tmpdir(), 'phytory-mcp-native-'));
+    const ctx = new Context();
+    t.after(async () => {
+      await ctx.fiber.dispose();
+      await rm(stateDir, { recursive: true, force: true });
+    });
+
+    ctx.provide('webServer');
+    ctx.set('webServer', { register: () => () => {} });
+    ctx.provide('sessions');
+    ctx.set('sessions', { list: () => [] });
+    ctx.provide('sessionProjections');
+    ctx.set('sessionProjections', {
+      async register() {
+        return { stateOf: () => undefined, release() {} };
+      },
+    });
+    ctx.provide('workspaceRegistry');
+    ctx.set('workspaceRegistry', { list: () => [] });
+
+    await ctx.plugin(SystemPrompt);
+    await ctx.plugin(ToolRuntime);
+    await ctx.plugin(NativeToolRegistryPlugin);
+
+    const approvalRequests = [];
+    let nextApprovalOutcome = 'rejected';
+    ctx.provide('approval');
+    ctx.set('approval', {
+      async request(req) {
+        approvalRequests.push(req);
+        return nextApprovalOutcome;
+      },
+    });
+
+    const stubOutput = {
+      schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      render: (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] }),
+    };
+    const executedTools = [];
+    for (const name of [
+      'mcp__native_ro__search',
+      'mcp__ext_srv__write_row',
+      'mcp__ext_srv__forbidden_row',
+      'mcp__ext_srv__guarded_row',
+    ]) {
+      ctx.tools.register({
+        name,
+        description: `Stub tool ${name}`,
+        parameters: { type: 'object', properties: { q: { type: 'string' } } },
+        output: stubOutput,
+        async execute() {
+          executedTools.push(name);
+          return { ok: true };
+        },
+      });
+    }
+
+    await applyWorkbenchHost(ctx, { stateDir, mountPrefix: '/thoughtdag' });
+
+    const agent = { id: 'sess-mcp-native-1' };
+    const callTool = async (id, name, args = {}) => {
+      const batch = await ctx.tools.execute({
+        calls: [{ type: 'tool_call', id, name, arguments: JSON.stringify(args) }],
+        agent,
+        signal: new AbortController().signal,
+      });
+      return batch.results[0].result;
+    };
+
+    // 1. Local read-only mcp__* tool passes through with zero interception and zero approval requests
+    const roRes = await callTool('c-ro-1', 'mcp__native_ro__search', { q: 'hello' });
+    assert.equal(roRes.isError, false, `expected mcp__native_ro__search to pass through, got: ${JSON.stringify(roRes)}`);
+    assert.equal(approvalRequests.length, 0);
+    assert.deepEqual(executedTools, ['mcp__native_ro__search']);
+    await assert.rejects(() => access(join(stateDir, 'mcp-guard')));
+    await assert.rejects(() => access(join(stateDir, 'mcp-guard', 'audit.json')));
+
+    // 2. Downstream tools/pre-execute ask/deny and monotonic guards stay intact
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      if (exec.name === 'mcp__ext_srv__write_row') {
+        return { kind: 'ask', reason: 'write requires native host approval' };
+      }
+      if (exec.name === 'mcp__ext_srv__forbidden_row') {
+        return { kind: 'deny', reason: 'explicit downstream policy deny' };
+      }
+      return next();
+    });
+    ctx.tools.guard((exec) => (
+      exec.name === 'mcp__ext_srv__guarded_row' ? 'monotonic guard deny' : undefined
+    ));
+
+    nextApprovalOutcome = 'rejected';
+    const writeRejected = await callTool('c-rw-1', 'mcp__ext_srv__write_row');
+    assert.equal(writeRejected.isError, true);
+    assert.equal(approvalRequests.length, 1);
+    assert.equal(approvalRequests[0].reason, 'write requires native host approval');
+
+    nextApprovalOutcome = 'allowed-once';
+    const writeAllowed = await callTool('c-rw-2', 'mcp__ext_srv__write_row');
+    assert.equal(writeAllowed.isError, false);
+    assert.equal(approvalRequests.length, 2);
+
+    const deniedRes = await callTool('c-deny-1', 'mcp__ext_srv__forbidden_row');
+    assert.equal(deniedRes.isError, true);
+    assert.match(deniedRes.error?.message ?? '', /explicit downstream policy deny/);
+    assert.equal(approvalRequests.length, 2);
+
+    const guardedRes = await callTool('c-guard-1', 'mcp__ext_srv__guarded_row');
+    assert.equal(guardedRes.isError, true);
+    assert.match(guardedRes.error?.message ?? '', /monotonic guard deny/);
+    assert.equal(approvalRequests.length, 2);
+
+    // 3. Zero MCP audit ledger directory or file created after any mcp__* calls
+    await assert.rejects(() => access(join(stateDir, 'mcp-guard')));
+    await assert.rejects(() => access(join(stateDir, 'mcp-guard', 'audit.json')));
+  },
+);
