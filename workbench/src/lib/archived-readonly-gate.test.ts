@@ -3458,7 +3458,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     assert.doesNotMatch(out.convHtml.writable, /\breadonly\b/i);
     assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?![^>]*\bdisabled\b)/);
     assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-chat-send-canvas="0")(?![^>]*\bdisabled\b)/);
-    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-session-chat-send-canvas="")(?![^>]*\bdisabled\b)/);
+    assert.doesNotMatch(out.sessionsHtml.writable, /data-session-chat-send-canvas=/);
     assert.match(out.settingsHtml.writable, /<button\b(?=[^>]*data-settings-convention-create="")(?![^>]*\bdisabled\b)/);
     assert.match(out.edgeHtml.writable, /data-edge-editable="true"/);
     assert.match(out.portsHtml.writable, /aria-disabled="false"/);
@@ -3472,7 +3472,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       assert.match(out.convHtml[mode], /<textarea\b(?=[^>]*data-workspace-convention-textarea="")(?=[^>]*\breadonly\b)/i, `${mode}: WorkspaceConventionDialog textarea must be readonly`);
       assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-report-card-send-canvas must be disabled`);
       assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-chat-send-canvas="0")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-chat-send-canvas must be disabled`);
-      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-session-chat-send-canvas="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-session-chat-send-canvas must be disabled`);
+      assert.doesNotMatch(out.sessionsHtml[mode], /data-session-chat-send-canvas=/, `${mode}: SessionModeRoute must not render duplicate header send-canvas button`);
       assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-session-chat-new="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-session-chat-new must be disabled`);
       assert.match(out.settingsHtml[mode], /<button\b(?=[^>]*data-settings-convention-create="")(?=[^>]*\bdisabled\b)/, `${mode}: SettingsRoute convention-create must be disabled`);
       assert.doesNotMatch(out.edgeHtml[mode], /data-edge-editable="true"/, `${mode}: ThoughtEdgeView leaked editable state`);

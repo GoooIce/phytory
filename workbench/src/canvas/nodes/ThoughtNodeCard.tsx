@@ -612,20 +612,22 @@ export function ThoughtNodeCard({
               </span>
             ) : null}
             <div className="wb-node-head-actions nodrag nopan">
-              <button
-                type="button"
-                className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
-                data-card-open-drawer={id}
-                aria-pressed={isInspecting}
-                aria-label={copy.detailsAria}
-                onClick={event => {
-                  event.stopPropagation();
-                  useWorkbench.getState().select(id);
-                  emitOpenDrawer({ nodeId: id, tab: data.record ? 'evidence' : 'content' });
-                }}
-              >
-                {isInspecting ? copy.viewing : copy.details}
-              </button>
+              {!collapsed && generativePreviews.length > 0 && !data.record ? null : (
+                <button
+                  type="button"
+                  className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
+                  data-card-open-drawer={id}
+                  aria-pressed={isInspecting}
+                  aria-label={copy.detailsAria}
+                  onClick={event => {
+                    event.stopPropagation();
+                    useWorkbench.getState().select(id);
+                    emitOpenDrawer({ nodeId: id, tab: data.record ? 'evidence' : 'content' });
+                  }}
+                >
+                  {isInspecting ? copy.viewing : copy.details}
+                </button>
+              )}
               <button
                 ref={fullscreenTriggerRef}
                 type="button"
@@ -804,6 +806,7 @@ export function ThoughtNodeCard({
                   locale={locale}
                   nodeId={id}
                   extraCount={Math.max(0, generativePreviews.length - 1)}
+                  isInspecting={isInspecting}
                   onOpenDetail={() => openFullContentDrawer()}
                 />
               ) : null}

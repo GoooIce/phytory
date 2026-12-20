@@ -2761,6 +2761,35 @@ test('ADR-0037 T2 (#275): ThoughtNodeCard 408px renders compact generative summa
     assert.doesNotMatch(genCardHtml, /生成式探索块 · 在详情中交互查看/);
     assert.doesNotMatch(genCardHtml, /data-generative-surface=/);
     assert.doesNotMatch(genCardHtml, /root = Stack/);
+    assert.doesNotMatch(genCardHtml, /data-card-open-drawer="thought-gen-preview"/, 'expanded thought node with generative preview must not duplicate top-bar details trigger');
+
+    const { CanvasSemanticContextsProvider } = await import('../canvas/CanvasSemanticContexts.tsx');
+    const genCardInspectingHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(
+          CanvasSemanticContextsProvider,
+          {
+            semanticLineage: null,
+            premiseDriftMap: null,
+            activeDrawerNodeId: genNode.id,
+            children: React.createElement(ThoughtNodeCard, { id: genNode.id, data: genNode.data, selected: false }),
+          },
+        ),
+      ),
+    );
+    assert.match(genCardInspectingHtml, /data-gen-thought-preview=""[^>]*aria-pressed="true"/);
+    assert.match(genCardInspectingHtml, /data-gen-preview-cta=""[^>]*>查看中 →</);
+
+    const genCardCollapsedHtml = renderToStaticMarkup(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(ThoughtNodeCard, { id: genNode.id, data: { ...genNode.data, isCollapsed: true }, selected: false }),
+      ),
+    );
+    assert.match(genCardCollapsedHtml, /data-card-open-drawer="thought-gen-preview"/, 'collapsed thought node keeps top-bar details trigger since preview card is hidden');
 
     // 2. Long plain-text ThoughtNodeCard renders deterministic height-clamped preview without card-view toggle bar
     const plainCardHtml = renderToStaticMarkup(
