@@ -395,7 +395,6 @@
   }
 
   // ../packages/workbench-protocols/src/screen-ink-contract.mjs
-  var SCREEN_INK_API_BASE_PATH = "/thoughtdag/api/screen-ink";
   var SCREEN_INK_ATTACHMENT_KIND = "screen-ink-snapshot";
   var SCREEN_INK_PRIMITIVE_KINDS = Object.freeze([
     "highlight_box",
@@ -617,7 +616,6 @@
       newSessionAria: "新建会话",
       noCanvasMatch: "没有匹配的画布",
       saved: "已保存",
-      openInHostSession: "打开原始会话",
       canvases: "画布",
       corpus: "默认画布",
       sessions: "会话",
@@ -696,8 +694,6 @@
       canvasCreatedOk: "画布已创建。",
       canvasRenamedOk: "画布名称已更新。",
       canvasRenameSaveFailed: "名称未保存：{error}",
-      canvasTitleUnlockedOk: "已解锁自动命名，后续将随画布演进按需更新标题。",
-      canvasTitleUnlockFailed: "解锁自动命名失败：{error}",
       canvasTitleRegeneratedOk: "已重新生成画布标题。",
       canvasTitleRegenerateNoContent: "当前画布尚无实质节点内容，保持当前标题。",
       canvasTitleRegenerateFailed: "重新生成画布标题失败：{error}",
@@ -713,14 +709,11 @@
       saveName: "保存名称",
       cancelRename: "取消命名",
       canvasCreatedKeepDefaultHint: "画布已创建；取消命名会保留默认名称。",
-      canvasTitleLockedTooltip: "{name}（已锁定自动命名）",
       canvasMoreActionsAria: "{name} 的更多操作",
       canvasActionsAria: "{name} 的操作",
-      canvasTitleLockedStatus: "标题已锁定 · 手动命名",
       actionCanvasSessions: "关联会话",
       actionRenameCanvas: "重命名画布",
       actionRegenerateTitle: "重新生成标题",
-      actionUnlockTitle: "解锁自动命名",
       actionDeleteEllipsis: "删除…",
       archivedCanvasesCount: "已归档画布 ({count})",
       workspaceOpenFailed: "打开工作区失败：{error}",
@@ -911,7 +904,6 @@
       newSessionAria: "New session",
       noCanvasMatch: "No matching canvas",
       saved: "Saved",
-      openInHostSession: "Open raw session",
       canvases: "Canvases",
       corpus: "Default canvas",
       sessions: "Sessions",
@@ -990,8 +982,6 @@
       canvasCreatedOk: "Canvas created.",
       canvasRenamedOk: "Canvas renamed.",
       canvasRenameSaveFailed: "Failed to save name: {error}",
-      canvasTitleUnlockedOk: "Auto-naming unlocked; the title will update as the canvas evolves.",
-      canvasTitleUnlockFailed: "Failed to unlock auto-naming: {error}",
       canvasTitleRegeneratedOk: "Canvas title regenerated.",
       canvasTitleRegenerateNoContent: "Not enough node content yet; keeping the current title.",
       canvasTitleRegenerateFailed: "Failed to regenerate canvas title: {error}",
@@ -1007,14 +997,11 @@
       saveName: "Save name",
       cancelRename: "Cancel",
       canvasCreatedKeepDefaultHint: "Canvas created; cancelling keeps the default name.",
-      canvasTitleLockedTooltip: "{name} (auto-naming locked)",
       canvasMoreActionsAria: "More actions for {name}",
       canvasActionsAria: "Actions for {name}",
-      canvasTitleLockedStatus: "Title locked · Manual",
       actionCanvasSessions: "Linked sessions",
       actionRenameCanvas: "Rename canvas",
       actionRegenerateTitle: "Regenerate title",
-      actionUnlockTitle: "Unlock auto-naming",
       actionDeleteEllipsis: "Delete…",
       archivedCanvasesCount: "Archived canvases ({count})",
       workspaceOpenFailed: "Failed to open workspace: {error}",
@@ -1992,36 +1979,6 @@
                 const isScreenInk = att.kind === SCREEN_INK_ATTACHMENT_KIND;
                 const snapshotId = typeof att.snapshotId === "string" && att.snapshotId.trim() ? att.snapshotId.trim() : "";
                 const fileName = isScreenInk && snapshotId ? buildScreenInkAttachmentFilename(snapshotId, mediaType) : typeof att.name === "string" && att.name.trim() ? att.name.trim() : "attachment.png";
-                if (isScreenInk && snapshotId && typeof fetchImpl === "function" && options?.skipSnapshotPolicyCheck !== true) {
-                  const authRes = await fetchImpl(`${SCREEN_INK_API_BASE_PATH}/snapshot/authorize`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({
-                      snapshotId,
-                      sessionId,
-                      ...typeof att.source === "string" ? { source: att.source } : {},
-                      ...Array.isArray(att.apps) ? { apps: att.apps } : {},
-                      ...typeof att.displayId === "string" ? { displayId: att.displayId } : {},
-                      ...typeof att.capturedAt === "string" ? { capturedAt: att.capturedAt } : {},
-                      ...typeof att.strokeCount === "number" ? { strokeCount: att.strokeCount } : {}
-                    })
-                  });
-                  if (!authRes) {
-                    throw new Error("Screen Ink snapshot blocked by ReadPolicyHook (no_response)");
-                  }
-                  if (authRes.status !== 404) {
-                    let authJson = null;
-                    try {
-                      authJson = await authRes.json();
-                    } catch {
-                      authJson = null;
-                    }
-                    if (!authRes.ok || authJson?.allowed !== true) {
-                      const reason = authJson?.reason || (typeof authJson?.decision === "string" && authJson.decision !== "allow" ? authJson.decision : null) || `http_${authRes.status || 0}`;
-                      throw new Error(`Screen Ink snapshot blocked by ReadPolicyHook (${reason})`);
-                    }
-                  }
-                }
                 const bytes = att.bytes instanceof Uint8Array ? att.bytes : decodeBase64ToBytes(att.dataBase64 ?? att.data);
                 if (bytes.byteLength === 0) continue;
                 let staged = null;
@@ -6014,7 +5971,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
         renderSlot,
         renderFactorySlot,
         projects: projectBridge,
-        openSession: openHostSession,
         currentSession: readCurrentSession,
         isWorkbenchActive = true
       } = props;
@@ -6737,14 +6693,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
           },
           !canReference || associations.status !== "ready" || busyId === session.id
         ),
-        menuItem("open-in-host", tWorkbench2("openInHostSession"), () => {
-          closeAllMenus();
-          try {
-            openHostSession?.(session.id);
-          } catch (error) {
-            setSessionError(describeError(error));
-          }
-        }, busyId === session.id),
         isArchived ? null : h("hr", { key: "sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
         isArchived ? null : menuItem("archive", tWorkbench2("actionArchive"), () => {
           closeAllMenus();
@@ -6823,14 +6771,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
           setCanvasRenameBusy(false);
         }
       };
-      const unlockCanvasTitle = async (canvas) => {
-        try {
-          await callBridge("unlockProjectTitle", canvas.id);
-          setCanvasNote({ kind: "ok", text: tWorkbench2("canvasTitleUnlockedOk") });
-        } catch (error) {
-          setCanvasNote({ kind: "error", text: formatText("canvasTitleUnlockFailed", { error: describeError(error) }) });
-        }
-      };
       const regenerateCanvasTitle = async (canvas) => {
         try {
           const fn = bridgeApi?.regenerateProjectTitle;
@@ -6880,7 +6820,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             setCanvasNote({ kind: "error", text: formatText("canvasSwitchFailed", { error: describeError(error) }) });
           });
         };
-        const isTitleLocked = canvas.titleLocked === true;
         const isCanvasActive = isWorkbenchActive && workbenchMode.route === "canvas" && !isArchived && canvas.id === projectState.activeId;
         const isMoveView = moveCanvasMenuId === canvas.id;
         return h(
@@ -6889,7 +6828,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             key: menuKey,
             className: "dsh-td-ws-item",
             "data-td-canvas-item": canvas.id,
-            "data-td-canvas-locked": isTitleLocked ? "true" : "false",
             "data-td-canvas-title-source": canvas.titleSource ?? "",
             "data-td-canvas-workspace": canvas.workspaceId ?? ""
           },
@@ -6937,7 +6875,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
             {
               type: "button",
               className: "dsh-td-ws-row" + (isCanvasActive ? " is-active" : ""),
-              title: isTitleLocked ? formatText("canvasTitleLockedTooltip", { name: canvas.name }) : canvas.name,
+              title: canvas.name,
               "aria-current": isCanvasActive ? "true" : void 0,
               "data-td-project": isArchived ? void 0 : canvas.id,
               "data-td-canvas-archived": isArchived ? canvas.id : void 0,
@@ -7029,12 +6967,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
                 );
               })
             ] : [
-              !isArchived && isTitleLocked ? h(
-                "div",
-                { key: "lock-status", className: "dsh-td-ws-menu-status", "data-td-canvas-lock-status": canvas.id },
-                h(SidebarIcon, { name: "lock", size: 12 }),
-                tWorkbench2("canvasTitleLockedStatus")
-              ) : null,
               menuItem("canvas-sessions", tWorkbench2("actionCanvasSessions"), () => {
                 closeAllMenus();
                 setSessionFilter(canvas.id);
@@ -7054,10 +6986,6 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
                 closeAllMenus();
                 void regenerateCanvasTitle(canvas);
               }),
-              !isArchived && isTitleLocked ? menuItem("canvas-unlock-title", tWorkbench2("actionUnlockTitle"), () => {
-                closeAllMenus();
-                void unlockCanvasTitle(canvas);
-              }) : null,
               isArchived ? menuItem("canvas-unarchive", tWorkbench2("actionUnarchive"), () => {
                 closeAllMenus();
                 void archiveCanvas(canvas, false);
@@ -7681,21 +7609,7 @@ ${metadataMarkers.join("\n")}` : metadataMarkers.join("\n") : text;
               "data-td-association-unavailable": item.sessionId
             },
             renderAssociationSource(item),
-            formatText("sessionUnavailableInHost", { id: item.sessionId }),
-            h(
-              "button",
-              {
-                type: "button",
-                onClick: () => {
-                  try {
-                    openHostSession?.(item.sessionId);
-                  } catch (error) {
-                    setSessionError(describeError(error));
-                  }
-                }
-              },
-              tWorkbench2("openInHostSession")
-            )
+            formatText("sessionUnavailableInHost", { id: item.sessionId })
           )),
           canvasNote === null ? null : h(
             "div",

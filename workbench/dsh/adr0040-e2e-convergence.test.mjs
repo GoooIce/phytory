@@ -287,20 +287,26 @@ test('ADR-0040/0041 convergence: voice /stop-all emergency endpoint terminates a
   assert.equal(afterStop.json?.activeStreamsCount, 0)
   assert.equal(terminatedStreams, 0)
 
-  // Screen Ink snapshot authorization respects custom ReadPolicyHook
-  const allowSnap = await ctx.dispatchFetch('/thoughtdag/api/screen-ink/snapshot/authorize', {
+  // Retired /screen-ink/snapshot/authorize route returns 404 while ADR-0041 read policy seam stays intact
+  const removedSnap = await ctx.dispatchFetch('/thoughtdag/api/screen-ink/snapshot/authorize', {
     method: 'POST',
     body: { snapshotId: 'snap-allowed', apps: ['Zotero'] },
   })
-  assert.equal(allowSnap.status, 200)
-  assert.equal(allowSnap.json?.allowed, true)
+  assert.equal(removedSnap.status, 404)
+  assert.deepEqual(policyChecks, [])
 
-  const denySnap = await ctx.dispatchFetch('/thoughtdag/api/screen-ink/snapshot/authorize', {
-    method: 'POST',
-    body: { snapshotId: 'snap-denied', apps: ['Keychain Access'] },
+  const seamAllow = await customSeams.readPolicy({
+    sourceKind: 'timeline-memory',
+    tool: 'timeline_memory_search',
+    resourceId: 'frame-allowed',
   })
-  assert.equal(denySnap.status, 403)
-  assert.equal(denySnap.json?.allowed, false)
-  assert.equal(denySnap.json?.reason, 'policy_test_denied')
-  assert.deepEqual(policyChecks, ['screen-ink-snapshot', 'screen-ink-snapshot'])
+  assert.equal(seamAllow.decision, 'allow')
+  const seamDeny = await customSeams.readPolicy({
+    sourceKind: 'screen-ink-snapshot',
+    tool: 'screen_ink_snapshot',
+    resourceId: 'snap-denied',
+  })
+  assert.equal(seamDeny.decision, 'deny')
+  assert.equal(seamDeny.reason, 'policy_test_denied')
+  assert.deepEqual(policyChecks, ['timeline-memory', 'screen-ink-snapshot'])
 })

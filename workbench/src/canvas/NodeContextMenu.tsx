@@ -32,9 +32,8 @@ import {
   resetNodeExecutionChannelOverride,
   toggleNodeRejectedExplorationWithUndo,
 } from '../lib/canvas-node-actions.ts';
-import { openDshSession } from '../lib/host-bridge.ts';
 import { useHostModelCatalog } from '../lib/host-environment-port.ts';
-import { resolveNodeSessionId, useNodeCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
@@ -104,7 +103,6 @@ export function NodeContextMenu({
   const copy = getCanvasCopy(locale).contextMenu;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const setNodeDisplayTitle = useWorkbench((state) => state.setNodeDisplayTitle);
-  const setNodeTitleLocked = useWorkbench((state) => state.setNodeTitleLocked);
   const regenerateNodeTitle = useWorkbench((state) => state.regenerateNodeTitle);
   const suggestFrameTitle = useWorkbench((state) => state.suggestFrameTitle);
   const notify = useWorkbench((state) => state.notify);
@@ -348,8 +346,6 @@ export function NodeContextMenu({
     }
   };
 
-  const sessionId = resolveNodeSessionId(node.data);
-
   const isComposedView = node.data.canvasResearchView !== undefined;
   const isThoughtMenu = node.data.kind === 'thought' && !isComposedView && !node.data.workItemProjection && !node.data.workItemId;
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
@@ -555,23 +551,6 @@ export function NodeContextMenu({
         </button>,
       );
     }
-    if (capabilities.canUnlockNodeTitle) {
-      moreSubmenuItems.push(
-        <button
-          key="unlock-title"
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-unlock-title=""
-          onClick={run(() => {
-            setNodeTitleLocked(node.id, false);
-            notify('info', copy.toastTitleUnlocked);
-          })}
-        >
-          <Icon name="unlock" /><span>{copy.unlockTitle}</span>
-        </button>,
-      );
-    }
   }
   if (capabilities.canEditDisplayAlias) {
     moreSubmenuItems.push(
@@ -764,30 +743,12 @@ export function NodeContextMenu({
     </button>
   );
 
-  const openHostSessionButton = (isTopLevel: boolean) => (
-    capabilities.canOpenSession && typeof sessionId === 'string' ? (
-      <button
-        key="open-dsh"
-        type="button"
-        role="menuitem"
-        className="wb-menu-item wb-menu-item--secondary"
-        data-workbench-menu-open-dsh=""
-        {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
-        onClick={run(() => openDshSession(sessionId), false)}
-      >
-        <Icon name="link" /><span>{copy.openHostChat}</span>
-      </button>
-    ) : null
-  );
-
   // Fold secondary items into 「更多 ▸」 when the node is editable and has >= 2 secondary controls.
   // Archived & read-only menus stay flat so only strictly allowlisted inspection controls render.
-  const secondaryCount = moreSubmenuItems.length + 1 + (capabilities.canOpenSession && typeof sessionId === 'string' ? 1 : 0);
+  const secondaryCount = moreSubmenuItems.length + 1;
   const foldMoreIntoSubmenu = capabilities.canMutateNode && secondaryCount >= 2;
   if (foldMoreIntoSubmenu) {
     moreSubmenuItems.push(focusButton(false));
-    const hostBtn = openHostSessionButton(false);
-    if (hostBtn) moreSubmenuItems.push(hostBtn);
   }
 
   const copyContentButton = (isTopLevel: boolean) => (
@@ -1036,8 +997,6 @@ export function NodeContextMenu({
     );
   } else {
     organizeItems.push(focusButton(true));
-    const hostBtn = openHostSessionButton(true);
-    if (hostBtn) organizeItems.push(hostBtn);
   }
 
   // ── Section 3: 清理 (Cleanup) ──────────────────────────────────────────────

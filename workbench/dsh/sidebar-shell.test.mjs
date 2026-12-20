@@ -374,12 +374,11 @@ test('simultaneous collapsible Canvas/Session sections, host-chat escape hatch, 
   s.calls.length = 0
   findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-1').props.onClick()
   await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-action'] === 'open-in-host').props.onClick()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-action'] === 'open-in-host'), null, 'session menu must omit open-in-host escape hatch')
+  assert.equal(textOf(s.tree()).includes('打开原始会话'), false)
+  assert.equal(textOf(s.tree()).includes('Open raw session'), false)
+  findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-1').props.onClick()
   await s.flush()
-  assert.deepEqual(
-    s.calls.filter(c => c.kind === 'openHostSession' || c.kind === 'selectPanel'),
-    [{ kind: 'openHostSession', id: 'sess-1' }, { kind: 'selectPanel', panelId: null }],
-  )
 
   // Deferred hydration
   const deferred = await mountSidebarDirect(t, {
@@ -1061,17 +1060,21 @@ test('row density, 2-line untitled sessions, non-wrapping filter chip, and grace
     },
   })
 
-  // 1. Canvas row omits persistent lock icon while keeping lock metadata in tooltip and canvas ⋯ menu
+  // 1. Legacy canvas with titleLocked: true loads cleanly without padlock icons, lock attributes, locked tooltip, lock status row, or unlock action
   const lockedItem = findOne(s.tree(), n => n.props?.['data-td-canvas-item'] === 'cv-locked')
-  assert.ok(lockedItem && lockedItem.props['data-td-canvas-locked'] === 'true')
+  assert.ok(lockedItem)
+  assert.equal('data-td-canvas-locked' in lockedItem.props, false, 'canvas row must not expose legacy lock attribute')
   assert.equal(findOne(s.tree(), n => 'data-td-canvas-lock-indicator' in n.props), null, 'canvas row must not render persistent lock icon')
   const lockedBtn = findOne(lockedItem, n => n.props?.['data-td-project'] === 'cv-locked')
-  assert.match(lockedBtn.props.title, /已锁定自动命名/)
+  assert.equal(lockedBtn.props.title, '抗旱性状定位｜GWAS 与转录组联合分析主线很长很长标题')
+  assert.equal(/已锁定|locked/i.test(lockedBtn.props.title), false)
   findOne(lockedItem, n => n.props?.['data-td-canvas-more'] === 'cv-locked').props.onClick()
   await s.flush()
   const lockedMenu = findOne(s.tree(), n => n.props?.['data-td-canvas-menu'] === 'cv-locked')
-  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-canvas-lock-status'] === 'cv-locked'), 'canvas menu must retain lock status header')
-  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-action'] === 'canvas-unlock-title'))
+  assert.equal(findOne(lockedMenu, n => n.props?.['data-td-canvas-lock-status'] === 'cv-locked'), null, 'canvas menu must omit lock status header')
+  assert.equal(findOne(lockedMenu, n => n.props?.['data-td-action'] === 'canvas-unlock-title'), null, 'canvas menu must omit unlock auto-naming action')
+  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-action'] === 'canvas-rename'), 'canvas menu must keep rename action')
+  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-action'] === 'canvas-regenerate-title'), 'canvas menu must keep regenerate title action')
   // Close menu
   findOne(lockedItem, n => n.props?.['data-td-canvas-more'] === 'cv-locked').props.onClick()
   await s.flush()

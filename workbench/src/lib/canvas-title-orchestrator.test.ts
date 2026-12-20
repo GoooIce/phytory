@@ -1100,6 +1100,9 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
     assert.doesNotMatch(out.enabledHtml, /data-auto-title-disabled-notice=/);
     // ADR-0037: minimal Auto-Titling card has zero refresh-usage button or audit ledger
     assert.doesNotMatch(out.enabledHtml, /data-auto-title-audit|刷新用量|脱敏状态/);
+    // ADR-0043: Auto-Titling copy omits legacy title-locking wording
+    assert.doesNotMatch(out.enabledHtml, /已手改锁定|Locked titles/);
+    assert.match(out.enabledHtml, /手动修改过的标题/);
 
     assert.match(out.disabledHtml, /data-auto-title-disabled-notice=""/);
     assert.match(out.disabledHtml, /仅启用本地确定性占位标题/);

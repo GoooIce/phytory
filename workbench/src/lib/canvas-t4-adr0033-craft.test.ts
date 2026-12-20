@@ -416,10 +416,10 @@ test('F9/F12: sticky note body is left-aligned, overview frame title elevates ab
     const newEnHtml = wrap(createElement(CanvasDraftNodeCard, { id: newBareDraft.id, data: newBareDraft.data, selected: false } as never));
     assert.match(newEnHtml, /New conversation draft \(pending input\)/);
 
-    // F6 bilingual host-chat rename check & unused drawer.openHostChat cleanup
+    // ADR-0043: contextMenu.openHostChat removed alongside unused drawer.openHostChat
     const { getCanvasCopy } = await import('./canvas-i18n.ts');
-    assert.equal(getCanvasCopy('zh').contextMenu.openHostChat, '查看原始会话');
-    assert.equal(getCanvasCopy('en').contextMenu.openHostChat, 'View original session');
+    assert.equal('openHostChat' in getCanvasCopy('zh').contextMenu, false, 'retired contextMenu.openHostChat must be removed');
+    assert.equal('openHostChat' in getCanvasCopy('en').contextMenu, false, 'retired contextMenu.openHostChat must be removed');
     assert.equal('openHostChat' in getCanvasCopy('zh').drawer, false, 'unused drawer.openHostChat must be removed');
   } finally {
     resetWorkbenchStore();

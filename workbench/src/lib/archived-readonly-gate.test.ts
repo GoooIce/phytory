@@ -207,7 +207,6 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for archived nodes on a writable canvas (inspection + archive lifecycle only).
     const ARCHIVED_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '查看原始会话',
       '居中聚焦',
       '复制内容',
       '取消归档',
@@ -216,7 +215,6 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for any node on a read-only canvas (zero canvas mutations).
     const READONLY_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '查看原始会话',
       '居中聚焦',
       '复制内容',
     ]);
