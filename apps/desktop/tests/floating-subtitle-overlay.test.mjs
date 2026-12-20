@@ -220,11 +220,11 @@ test('dedicated subtitle-bar-preload.cjs exposes ONLY minimal frozen subtitle AP
   // Source must contain ZERO sensitive main preload channel strings
   const rawSource = await readFile(SUBTITLE_PRELOAD_PATH, 'utf8');
   for (const forbidden of [
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
-    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
-    DESKTOP_PRELOAD_CHANNELS.WIZARD_WRITE_SECRET,
-    DESKTOP_PRELOAD_CHANNELS.WIZARD_PROBE_KEYS,
+    'phytory:credentials:describe',
+    'phytory:credentials:set',
+    'phytory:credentials:unset',
+    'phytory:wizard:write-secret',
+    'phytory:wizard:probe-keys',
     DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_UPDATE,
     DESKTOP_PRELOAD_CHANNELS.CAPABILITIES_GET,
     DESKTOP_PRELOAD_CHANNELS.PERMISSIONS_OPEN_SYSTEM_SETTINGS,

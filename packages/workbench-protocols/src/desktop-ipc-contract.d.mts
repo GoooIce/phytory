@@ -9,16 +9,6 @@ export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
 export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool' | 'forma_tool';
-export type DesktopCredentialRpcOp =
-  | 'resolve'
-  | 'describe'
-  | 'set'
-  | 'unset'
-  | 'readRecord'
-  | 'describeRecord'
-  | 'listRecords'
-  | 'writeRecord'
-  | 'deleteRecord';
 
 export interface ActiveTaskSummary {
   readonly id: string;
@@ -167,24 +157,18 @@ export interface DesktopMenuBridge {
 }
 
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
-export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
 
 export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   APP_INFO: 'phytory:app:info';
   RELEASE_INFO: 'phytory:release:info';
   RELEASE_OPEN_PAGE: 'phytory:release:open-page';
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info';
-  CREDENTIALS_DESCRIBE: 'phytory:credentials:describe';
-  CREDENTIALS_SET: 'phytory:credentials:set';
-  CREDENTIALS_UNSET: 'phytory:credentials:unset';
   RECOVERY_STATUS: 'phytory:recovery:status';
   RECOVERY_RETRY_BOOT: 'phytory:recovery:retry-boot';
   RECOVERY_SANITIZE_AND_RETRY: 'phytory:recovery:sanitize-and-retry';
   RECOVERY_OPEN_LOGS_DIR: 'phytory:recovery:open-logs-dir';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path';
-  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';
-  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys';
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url';
   MENU_COMMAND: 'phytory:menu:command';
   MENU_SYNC_STATE: 'phytory:menu:sync-state';

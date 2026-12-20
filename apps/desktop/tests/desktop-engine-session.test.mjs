@@ -10,7 +10,6 @@ import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import {
   buildRecoveryContext,
   createDesktopEngineSession,
@@ -20,7 +19,6 @@ import {
 } from '../src/desktop-engine-session.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
 import { SchemaDowngradeBlockedError } from '../src/schema-compatibility.mjs';
-import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 async function createTempEngineDirs(t, prefix = 'phytory-engine-session-') {
   const root = await mkdtemp(join(tmpdir(), prefix));
@@ -107,9 +105,11 @@ test('resolveDesktopBootstrapOptions ignores --safe-mode / PHYTORY_SAFE_MODE and
   assert.equal(pkgOpts.dirs.runtimeDir, '/Applications/Phytory.app/Contents/Resources/runtime');
 });
 
-test('createDesktopEngineSession executes exact boot order, vault CRUD, and state transitions without Electron', async (t) => {
+test('createDesktopEngineSession executes exact boot order, ignores legacy secrets.enc, and omits CredentialVault APIs', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
+  const legacySecretsPath = join(dirs.userCoreDir, 'secrets.enc');
+  await writeFile(legacySecretsPath, 'legacy-ciphertext-do-not-migrate', 'utf8');
   const order = [];
   const stateTransitions = [];
   const supervisor = makeStubSupervisor({
@@ -118,16 +118,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
     onStop: () => order.push('host-stop'),
   });
 
-  const baseCrypto = makeAesCryptoAdapter({ passphrase: 'engine-order-test' });
-  const cryptoAdapter = {
-    isEncryptionAvailable() {
-      if (!order.includes('credential-vault')) order.push('credential-vault');
-      return baseCrypto.isEncryptionAvailable();
-    },
-    encryptString: baseCrypto.encryptString,
-    decryptString: baseCrypto.decryptString,
-  };
-
   let capturedOverlayOpts = null;
   let capturedSupervisorOpts = null;
   const engine = createDesktopEngineSession({
@@ -135,7 +125,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '1.2.3',
     isPackaged: false,
-    cryptoAdapter,
     inspectDataCompatibilityFn: async (args) => {
       assert.equal(existsSync(dirs.userCoreDir), true);
       assert.equal(existsSync(dirs.dataDir), true);
@@ -177,7 +166,11 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.equal(engine.getHostSession(), null);
   assert.equal(engine.getPythonRuntimeInfo(), null);
   assert.equal(engine.getRecoveryStatus().inRecovery, false);
-  await assert.rejects(() => engine.describeCredential('DEEPSEEK_API_KEY'), CredentialVaultUnavailableError);
+  assert.equal('secretsFile' in dirs, false);
+  assert.equal('getCredentialVault' in engine, false);
+  assert.equal('describeCredential' in engine, false);
+  assert.equal('setCredential' in engine, false);
+  assert.equal('unsetCredential' in engine, false);
 
   const ready = await engine.boot();
   assert.equal(ready.port, 44100);
@@ -185,7 +178,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.deepEqual(stateTransitions, [DESKTOP_ENGINE_STATES.BOOTING, DESKTOP_ENGINE_STATES.READY]);
   assert.deepEqual(order, [
     'compatibility',
-    'credential-vault',
     'python-runtime',
     'forma-runtime',
     'dsh-runtime',
@@ -195,6 +187,8 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   ]);
   assert.equal(capturedOverlayOpts.dshHomeDir, dirs.dshHomeDir);
   assert.equal('safeMode' in capturedOverlayOpts, false);
+  assert.equal('credentialsPluginPath' in capturedOverlayOpts, false);
+  assert.equal('credentialVault' in capturedSupervisorOpts, false);
   assert.equal(capturedOverlayOpts.formaRuntime?.executable, '/fake/forma');
   assert.equal(capturedSupervisorOpts.formaBin, '/fake/forma');
   assert.deepEqual(engine.getFormaRuntimeInfo(), {
@@ -210,7 +204,9 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   session.cookie = 'tampered';
   assert.equal(engine.getHostSession().cookie, 'dsh_session=authenticated-1');
 
-  // Metadata and redacted credential round-trip
+  // Metadata and legacy secrets.enc untouched (no auto-migration)
+  const { readFile } = await import('node:fs/promises');
+  assert.equal(await readFile(legacySecretsPath, 'utf8'), 'legacy-ciphertext-do-not-migrate');
   const appInfo = engine.getAppInfo();
   assert.equal(appInfo.version, '1.2.3');
   assert.equal(appInfo.hostContractVersion, DESKTOP_HOST_CONTRACT_VERSION);
@@ -225,16 +221,6 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
     pythonVersion: '3.13.2',
   });
 
-  const saved = await engine.setCredential('MAGPIE_API_KEY', 'sk-secret-roundtrip-9999');
-  assert.equal(saved.configured, true);
-  assert.equal(saved.source, 'vault');
-  assert.equal('value' in saved, false);
-  const described = await engine.describeCredential('MAGPIE_API_KEY');
-  assert.equal(described.configured, true);
-  assert.equal('value' in described, false);
-  const cleared = await engine.unsetCredential('MAGPIE_API_KEY');
-  assert.equal(cleared.configured, false);
-
   order.length = 0;
   await Promise.all([engine.stop(), engine.stop()]);
   assert.deepEqual(order, ['host-stop']);
@@ -243,10 +229,9 @@ test('createDesktopEngineSession executes exact boot order, vault CRUD, and stat
   assert.equal(engine.getHostSession(), null);
 });
 
-test('schema downgrade blocks boot before vault and host, enters recovery without pre-migration snapshots, and leaves user data untouched', async (t) => {
+test('schema downgrade blocks boot before host, enters recovery without pre-migration snapshots, and leaves user data untouched', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
-  let vaultChecked = 0;
   let hostCreated = 0;
 
   // Seed valid v0.1.0 data and boot with newer appVersion -> must NOT create pre-migration-* backups
@@ -257,7 +242,6 @@ test('schema downgrade blocks boot before vault and host, enters recovery withou
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => makeStubSupervisor({ port: 44101 }),
     authenticateHostSessionFn: async () => 'dsh_session=snap',
@@ -274,11 +258,6 @@ test('schema downgrade blocks boot before vault and host, enters recovery withou
     dirs,
     env,
     appVersion: '0.2.0',
-    cryptoAdapter: {
-      isEncryptionAvailable() { vaultChecked += 1; return true; },
-      encryptString: (s) => Buffer.from(s),
-      decryptString: (b) => b.toString('utf8'),
-    },
     hostSupervisorFactory: () => {
       hostCreated += 1;
       return makeStubSupervisor({ port: 44102 });
@@ -289,7 +268,6 @@ test('schema downgrade blocks boot before vault and host, enters recovery withou
   await assert.rejects(() => engine.boot(), SchemaDowngradeBlockedError);
   assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.RECOVERY);
   assert.deepEqual(states, [DESKTOP_ENGINE_STATES.BOOTING, DESKTOP_ENGINE_STATES.RECOVERY]);
-  assert.equal(vaultChecked, 0, 'CredentialVault must not be touched after schema downgrade block');
   assert.equal(hostCreated, 0, 'Host supervisor must not be created after schema downgrade block');
 
   const recovery = engine.getRecoveryStatus();
@@ -313,7 +291,6 @@ test('mid-boot failure tears down partial host supervisor, redacts secrets in re
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => {
       const sup = makeStubSupervisor({ port: 44200 + supervisors.length });
@@ -421,7 +398,6 @@ test('sanitizeProfileAndRestart uses @deepseek-ai/dsh-app-boot sanitizeProfile, 
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: realDshNodeModules },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => {
       const pkgAfter = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'));
       seenBundlesAfterSanitize = pkgAfter.dsh?.profile?.bundles ?? null;
@@ -488,8 +464,7 @@ test('argv --safe-mode and PHYTORY_SAFE_MODE=1 never degrade runtime overlay or 
       dirs,
       ...opts,
       appVersion: '0.2.0',
-      cryptoAdapter: makeAesCryptoAdapter(),
-      generateRuntimeConfigFn: async (o) => {
+        generateRuntimeConfigFn: async (o) => {
         overlayOpts = o;
         return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
       },
@@ -523,7 +498,6 @@ test('restart drains host supervisor before starting next boot and returns 503 w
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => {
       const idx = ++bootCount;
@@ -609,7 +583,6 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => {
       bootIdx += 1;
@@ -673,7 +646,6 @@ test('inspectActiveTasks handles active, idle, and failed probes cleanly', async
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => ({
       isRunning: true,
@@ -732,7 +704,6 @@ test('boot pipeline loads persisted desktop prefs before generating runtime over
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
-    cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async (opts) => {
       captured.push(opts);
       return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };

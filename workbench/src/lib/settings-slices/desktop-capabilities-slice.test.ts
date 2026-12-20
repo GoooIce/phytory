@@ -219,13 +219,16 @@ test('DesktopCapabilitiesSection renders 3 independent default-off switches, sta
   assert.match(zhHtml, /data-desktop-cap-block-system-input-locked="true"/);
   assert.match(zhHtml, /禁止接管物理鼠标和键盘/);
   assert.doesNotMatch(zhHtml, /blockSystemInput/);
-  // ADR-0041 disclosure: plaintext private dir + execution channel context flow + CredentialVault preserved
+  // ADR-0041 / ADR-0042 disclosure: plaintext private dir + execution channel context flow + isolated dsh-home 0o600 credentials file (no OS Keychain / DPAPI / safeStorage / CredentialVault)
   assert.match(zhHtml, /data-desktop-cap-adr0041-disclosure=""/);
   assert.match(zhHtml, /明文/);
   assert.match(zhHtml, /执行通道/);
   assert.match(zhHtml, /实读回执/);
   assert.match(zhHtml, /\.phytory\//);
-  assert.match(zhHtml, /CredentialVault/);
+  assert.match(zhHtml, /dsh-home/);
+  assert.match(zhHtml, /0o600/);
+  assert.match(zhHtml, /私有凭据文件/);
+  assert.doesNotMatch(zhHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS 加密/);
 
   const enHtml = harness.renderSection({ locale: 'en' });
   assert.match(enHtml, /Desktop Perception &amp; Controlled CUA/);
@@ -233,6 +236,9 @@ test('DesktopCapabilitiesSection renders 3 independent default-off switches, sta
   assert.match(enHtml, /Block physical mouse &amp; keyboard takeover/);
   assert.doesNotMatch(enHtml, /blockSystemInput/);
   assert.match(enHtml, /plaintext/i);
+  assert.match(enHtml, /dsh-home/);
+  assert.match(enHtml, /0o600/);
+  assert.doesNotMatch(enHtml, /CredentialVault|safeStorage|OS Keychain|DPAPI|OS-encrypted/i);
   assert.match(enHtml, /Tool-Read Receipt/i);
 
   // Appears inside SettingsRoute under the Advanced tab

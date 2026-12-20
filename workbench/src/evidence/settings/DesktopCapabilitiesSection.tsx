@@ -630,8 +630,8 @@ export function DesktopCapabilitiesSection({
         </strong>
         <p className="wb-settings-note">
           {isEn
-            ? 'Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/). Model API keys and OAuth tokens remain encrypted fail-closed inside CredentialVault.'
-            : '除模型密钥与账号令牌继续由 CredentialVault（系统 safeStorage）fail-closed 加密保存外，桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
+            ? 'Model API keys and OAuth tokens are stored write-only inside the isolated dsh-home private credentials file (0o600 owner-only, never read back in plaintext and never injected into Agent environment variables). Non-secret local business data (such as Desktop Timeline Memory text indexes and sparse keyframes) is stored in plaintext inside the OS-account-restricted private app directory (0o700/0o600, isolated from workspace .phytory/).'
+            : '模型密钥与账号令牌经宿主只写通道保存在桌面端隔离 dsh-home 下的本机私有凭据文件（0o600 仅属主可读，不回读明文、不注入 Agent 环境变量）；桌面时间轴记忆等非密钥本机业务数据以明文落盘于受本机账户隔离的私有应用目录（0o700 / 0o600，绝不写入任何工作区的 .phytory/ 目录）。'}
         </p>
         <p className="wb-settings-note">
           {isEn

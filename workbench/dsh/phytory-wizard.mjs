@@ -4,13 +4,13 @@
  *
  * Security Redlines (ADR-0005):
  * 1. Host-Only Secret Handling: plaintext secret values are accepted ONLY on host direct-write
- *    endpoints and written straight to `.env` (0o600), Desktop `CredentialVault`, or `gh secret`
+ *    endpoints and written straight to `.env` (0o600), host `ctx.credentials` (`@deepseek-ai/dsh-credentials-local`, `<dsh-home>/.credentials.yaml` `0o600`), or `gh secret`
  *    (stdin only). Plaintext NEVER enters LLM context, `dsh` session logs, HTTP responses, or
  *    `.phytory/runtime/wizards/` resume state files.
  * 2. Git `.env` `.gitignore` Hard Gate: before writing `.env` inside a Git repository, verifies
  *    `.gitignore` ignores the target file; blocks with `409 ENV_NOT_GITIGNORED` until patched.
  * 3. Zero-Secret Resume & Live Key Probing: resume state stores only completed step IDs,
- *    non-sensitive params, and key names; reopening probes `.env` & `CredentialVault` live to
+ *    non-sensitive params, and key names; reopening probes `.env` & `ctx.credentials` live to
  *    auto-skip already-configured steps.
  * 4. Dual-Mode Single-Source Export: generates `template.sh` from the exact same definition and
  *    validates it with `bash -n`. Default staging is ephemeral `.phytory/runtime/wizards/<slug>/`;
@@ -247,7 +247,7 @@ function resolveCredentialVault(ctx, config) {
 }
 
 /**
- * Probe key existence live across `.env` and `CredentialVault` without ever reading or returning plaintext.
+ * Probe key existence live across `.env` and `ctx.credentials` (`dsh-credentials-local`) without ever reading or returning plaintext.
  */
 export async function probeWizardKeys(workspaceRoot, definition, { credentialVault = null } = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);

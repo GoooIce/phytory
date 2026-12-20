@@ -21,14 +21,10 @@ afterEach(() => {
 });
 
 test('in-memory HostEnvironmentPort exposes typed desktop bridge and records external URL opens without window globals', async () => {
-  const secretCalls: Array<{ stepId: string; key: string; value: string }> = [];
   const openPathCalls: unknown[] = [];
 
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
-      credentials: {
-        describe: async (ref) => ({ configured: ref === 'KNOWN_REF', source: 'vault', writable: true }),
-      },
       releaseInfo: {
         get: async () => ({ currentVersion: '0.4.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
         openReleasesPage: async () => true,
@@ -46,17 +42,9 @@ test('in-memory HostEnvironmentPort exposes typed desktop bridge and records ext
         }),
       },
       wizard: {
-        writeSecret: async (payload) => {
-          secretCalls.push(payload);
-          return {
-            ok: true,
-            stepId: payload.stepId,
-            key: payload.key,
-            target: 'credential-vault',
-            configured: true,
-            redactedPreview: '••••••••',
-            configuredAt: '2026-12-09T00:00:00.000Z',
-          };
+        openExternalUrl: async (targetUrl) => {
+          assert.equal(typeof targetUrl, 'string');
+          return { ok: true };
         },
       },
     },
@@ -64,17 +52,15 @@ test('in-memory HostEnvironmentPort exposes typed desktop bridge and records ext
 
   const desktop = env.getDesktopBridge();
   assert.ok(desktop);
-  const credInfo = await desktop.credentials?.describe?.('KNOWN_REF');
-  assert.equal(credInfo?.configured, true);
+  assert.equal('credentials' in desktop, false);
   const rel = await desktop.releaseInfo?.get();
   assert.equal(rel?.currentVersion, '0.4.0');
   const opened = await desktop.workspace?.openPath?.({ workspaceId: 'ws-1', relativePath: 'notes/a.md' });
   assert.equal(opened?.path, '/ws/notes/a.md');
   assert.equal(openPathCalls.length, 1);
 
-  const receipt = await desktop.wizard?.writeSecret?.({ stepId: 's1', key: 'API_KEY', value: 'secret-val' });
-  assert.equal(receipt?.configured, true);
-  assert.equal(secretCalls.length, 1);
+  const extRes = await desktop.wizard?.openExternalUrl?.('https://example.org/wizard-docs');
+  assert.equal(extRes?.ok, true);
 
   await env.runtime.openExternalUrl('https://example.org/docs');
   assert.deepEqual(env.openedExternalUrls, ['https://example.org/docs']);

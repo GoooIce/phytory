@@ -1,7 +1,8 @@
 /**
  * Host process supervisor for Electron main (`ELECTRON_RUN_AS_NODE=1 --expose-internals`).
- * Owns single child lifecycle, correlated Node IPC RPC, credentials-rpc dispatch to
- * CredentialVault, active-task event notifications, and graceful teardown.
+ * Owns single child lifecycle, correlated Node IPC RPC, active-task event notifications,
+ * and graceful teardown. Credentials live natively in `@deepseek-ai/dsh-credentials-local`
+ * under isolated `$DSH_HOME/.credentials.yaml` (`0o600`, ADR-0042).
  */
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -12,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import {
   isValidHostToMainMessage,
-  toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
   locateDshNodeModules as locateSharedDshNodeModules,
@@ -41,7 +41,6 @@ export class DesktopHostSupervisor extends EventEmitter {
   #overlayFile;
   #dshHomeDir;
   #dataDir;
-  #credentialVault;
   #readyTimeoutMs;
   #spawnFn;
   #existsSyncFn;
@@ -62,7 +61,6 @@ export class DesktopHostSupervisor extends EventEmitter {
     overlayFile,
     dshHomeDir,
     dataDir,
-    credentialVault = null,
     readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
     spawnFn = spawn,
     existsSyncFn = existsSync,
@@ -77,7 +75,6 @@ export class DesktopHostSupervisor extends EventEmitter {
     this.#overlayFile = overlayFile;
     this.#dshHomeDir = dshHomeDir;
     this.#dataDir = dataDir;
-    this.#credentialVault = credentialVault;
     this.#readyTimeoutMs = readyTimeoutMs;
     this.#spawnFn = spawnFn;
     this.#existsSyncFn = existsSyncFn;
@@ -109,8 +106,8 @@ export class DesktopHostSupervisor extends EventEmitter {
       throw new Error(`Electron executable not found: ${this.#electronBin}`);
     }
 
-    // Prevent ambient model/provider secret leaks into spawned host env; host reads via credentials-rpc.
-    // Startup env fallback remains captured cleanly in CredentialVault inside main process.
+    // Prevent ambient model/provider secret leaks into spawned host env;
+    // host reads persisted secrets natively from isolated $DSH_HOME/.credentials.yaml (0o600).
     const childEnv = scrubSubprocessEnv({
       baseEnv: this.#env ?? process.env,
       extraEnv: {
@@ -206,10 +203,6 @@ export class DesktopHostSupervisor extends EventEmitter {
           this.emit('shutdown-complete');
           return;
         }
-        if (msg.type === 'credentials-rpc') {
-          void this.#handleCredentialsRpc(child, msg);
-          return;
-        }
         if (msg.type === 'screen-ink-command') {
           this.emit('screen-ink-command', msg.command);
           return;
@@ -253,64 +246,6 @@ export class DesktopHostSupervisor extends EventEmitter {
         this.emit('exit', { code, signal });
       });
     });
-  }
-
-  async #handleCredentialsRpc(child, msg) {
-    const reply = (payload) => {
-      if (!child.connected) return;
-      try {
-        child.send({ type: 'credentials-rpc-result', requestId: msg.requestId, ...payload });
-      } catch {
-        /* ignore disconnected child */
-      }
-    };
-    if (!this.#credentialVault) {
-      reply({ ok: false, error: 'CredentialVault unavailable' });
-      return;
-    }
-    try {
-      let result;
-      switch (msg.op) {
-        case 'resolve':
-          result = (await this.#credentialVault.resolve(msg.ref)) ?? null;
-          break;
-        case 'describe':
-          result = toSafeCredentialInfo(await this.#credentialVault.describe(msg.ref));
-          break;
-        case 'set':
-          await this.#credentialVault.set(msg.ref, msg.value);
-          result = toSafeCredentialInfo(await this.#credentialVault.describe(msg.ref));
-          break;
-        case 'unset':
-          await this.#credentialVault.unset(msg.ref);
-          result = toSafeCredentialInfo(await this.#credentialVault.describe(msg.ref));
-          break;
-        case 'readRecord':
-          result = (await this.#credentialVault.readRecord(msg.key)) ?? null;
-          break;
-        case 'describeRecord':
-          result = await this.#credentialVault.describeRecord(msg.key);
-          break;
-        case 'listRecords':
-          result = await this.#credentialVault.listRecords();
-          break;
-        case 'writeRecord':
-          result = await this.#credentialVault.writeRecord(msg.key, msg.record);
-          break;
-        case 'deleteRecord':
-          await this.#credentialVault.deleteRecord(msg.key);
-          result = true;
-          break;
-        default:
-          throw new Error(`Unsupported credentials RPC op: ${String(msg.op)}`);
-      }
-      reply({ ok: true, result });
-    } catch (error) {
-      reply({
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
   }
 
   #sendRequest(payload, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
