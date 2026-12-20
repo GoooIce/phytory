@@ -78,8 +78,8 @@ test('buildDshRuntimeOverlay enforces telemetry, HMR, ADR-0014 OAuth, and python
   assert.equal('domainPackBindings' in thoughtdag.config, false);
   assert.equal('disabledDomainPackIds' in thoughtdag.config, false);
   assert.equal(overlay.some((entry) => entry.id === 'extra-plugin'), false);
-  assert.ok(disabledIds.includes('credentials'));
-  assert.ok(findInserted(overlay, 'phytory-credentials'));
+  assert.equal(disabledIds.includes('credentials'), false, 'Desktop overlay must keep native credentials plugin enabled');
+  assert.equal(findInserted(overlay, 'phytory-credentials'), null, 'Desktop overlay must not inject phytory-credentials');
   assert.equal(thoughtdag.config.sharedCanvases, true);
   assert.equal(thoughtdag.config.desktopPersistence, true);
 });

@@ -44,8 +44,8 @@ export function AutoTitlingSettingsCard({
           <strong>{locale === 'en' ? 'Background semantic auto-titling' : '画布与思维节点后台自动命名'}</strong>
           <span className="wb-settings-note">
             {locale === 'en'
-              ? 'Synthesizes concise titles after a Thought Node completes or a canvas crosses its evolution threshold. Locked titles and historical canvases are never overwritten.'
-              : '新思维节点完成后与画布达到演化阈值时，通过宿主轻量对话模型自动生成语义标题；已手改锁定的标题与历史存量不受影响。'}
+              ? 'Synthesizes concise titles after a Thought Node completes or a canvas crosses its evolution threshold. Manually edited titles and historical canvases are never overwritten.'
+              : '新思维节点完成后与画布达到演化阈值时，通过宿主轻量对话模型自动生成语义标题；手动修改过的标题与历史存量不受影响。'}
           </span>
         </span>
         <span className="wb-settings-switch-wrap">

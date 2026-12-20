@@ -2,7 +2,7 @@
  * Browser-side HTTP + Desktop IPC client for `/wizard` Human Wizard (Spec #33, Ticket #47, ADR-0005).
  *
  * Security Redlines:
- * - Secret values are sent ONLY to the host direct-write route or desktop IPC `phytoryDesktop.wizard.writeSecret`.
+ * - Secret values are sent ONLY to the host direct-write HTTP route (`ctx.credentials` / `.env` / `gh secret`).
  * - NEVER persists secrets to `localStorage`, `IndexedDB`, or session logs.
  */
 import {
@@ -109,8 +109,9 @@ export async function savePhytoryWizard(
 }
 
 /**
- * Host-only direct secret write. Plaintext value goes ONLY to host HTTP route (or desktop IPC for
- * `credential-vault` when Electron preload bridge is present) and returns ONLY a redacted receipt.
+ * Host-only direct secret write. Plaintext value goes ONLY to the host HTTP route
+ * (backed natively by `ctx.credentials` / `@deepseek-ai/dsh-credentials-local` for
+ * `credential-vault`) and returns ONLY a redacted receipt.
  */
 export async function submitPhytoryWizardSecret(
   workspaceId: string,
@@ -118,23 +119,6 @@ export async function submitPhytoryWizardSecret(
   input: { stepId: string; key: string; target: 'env' | 'credential-vault' | 'gh-secret'; value: string },
   options?: HostTransportOption & { env?: HostEnvironmentPort },
 ): Promise<{ receipt: WizardSecretReceipt; state?: WizardResumeState; keyProbes?: WizardKeyProbeResult[] }> {
-  const env = options?.env ?? getDefaultHostEnvironmentPort();
-  const desktopWizard = env.getDesktopBridge()?.wizard;
-
-  if (input.target === 'credential-vault' && typeof desktopWizard?.writeSecret === 'function') {
-    const receipt = await desktopWizard.writeSecret({
-      stepId: input.stepId,
-      key: input.key,
-      value: input.value,
-    });
-    const refreshed = await fetchPhytoryWizard(workspaceId, slug, options);
-    return {
-      receipt,
-      state: refreshed.state,
-      keyProbes: refreshed.keyProbes,
-    };
-  }
-
   return hostRequestJson<{ receipt: WizardSecretReceipt; state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }>(
     `${WIZARD_API_BASE}/${encodeURIComponent(slug)}/secret`,
     {

@@ -1,6 +1,6 @@
 /**
- * Host `dsh` Visual Guidance Tools & Read-Policy / Clear Routes for Bidirectional
- * Screen Ink Overlay (ADR-0040 §4 / ADR-0041 / #313).
+ * Host `dsh` Visual Guidance Tools & Clear/State Routes for Bidirectional
+ * Screen Ink Overlay (ADR-0040 §4 / ADR-0043).
  *
  * Mounts:
  *   - Read-only Model -> User visual guidance tools (`screen_ink_annotate`, `screen_ink_clear`)
@@ -9,13 +9,9 @@
  *     TTL expiry, or global emergency stop.
  *   - Dual-transport routes at `/thoughtdag/api/screen-ink/*`:
  *       - `GET  /state`              current model annotation state
+ *       - `POST /config`             enable or disable Screen Ink visual guidance tools
  *       - `POST /clear`              clear active overlay immediately
- *       - `POST /snapshot/authorize` ADR-0041 `ReadPolicyHook` gate for composite snapshots
  */
-import {
-  DEFAULT_READ_POLICY_HOOK,
-  evaluateReadPolicy,
-} from '../../packages/workbench-protocols/src/local-data-policy-seams.mjs'
 import {
   SCREEN_INK_ANNOTATE_TOOL_NAME,
   SCREEN_INK_CLEAR_TOOL_NAME,
@@ -26,7 +22,6 @@ import {
 } from '../../packages/workbench-protocols/src/screen-ink-contract.mjs'
 import {
   failHostRoute,
-  hostJsonResponse,
   mountDualTransportRoutes,
   safeService,
 } from './host-utils.mjs'
@@ -162,9 +157,6 @@ export function registerScreenInkHost(ctx, config = {}) {
   const dispatchOverlay = typeof config?.dispatchOverlay === 'function'
     ? config.dispatchOverlay
     : defaultDispatchOverlay
-  const readPolicyHook = config?.readPolicyHook
-    ?? config?.policySeams?.readPolicy
-    ?? DEFAULT_READ_POLICY_HOOK
 
   const dc = config?.desktopCapabilities
   let enabled = Boolean(
@@ -318,7 +310,7 @@ export function registerScreenInkHost(ctx, config = {}) {
     if (typeof offDisposed === 'function') disposers.push(offDisposed)
   }
 
-  // Dual-transport HTTP routes for status, emergency clear, and ADR-0041 ReadPolicyHook check
+  // Dual-transport HTTP routes for status, config, and emergency clear
   const routes = [
     {
       path: '/state',
@@ -353,55 +345,6 @@ export function registerScreenInkHost(ctx, config = {}) {
           ? body.sessionId.trim()
           : null
         return clear({ reason, sessionId })
-      },
-    },
-    {
-      path: '/snapshot/authorize',
-      methods: ['POST'],
-      label: 'workbench screen-ink snapshot read policy',
-      handle: async ({ readBody }) => {
-        const body = await readBody({
-          allowedFields: ['snapshotId', 'sessionId', 'source', 'apps', 'displayId', 'capturedAt', 'strokeCount'],
-        })
-        const snapshotId = typeof body?.snapshotId === 'string' && body.snapshotId.trim()
-          ? body.snapshotId.trim()
-          : ''
-        if (!snapshotId) {
-          failHostRoute(400, 'snapshotId is required')
-        }
-        const apps = Array.isArray(body?.apps)
-          ? body.apps.filter((a) => typeof a === 'string' && a.trim()).map((a) => a.trim())
-          : []
-        const strokeCount = typeof body?.strokeCount === 'number' && Number.isFinite(body.strokeCount) && body.strokeCount >= 0
-          ? Math.trunc(body.strokeCount)
-          : undefined
-        const verdict = await evaluateReadPolicy(readPolicyHook, {
-          sourceKind: 'screen-ink-snapshot',
-          tool: 'screen_ink_snapshot',
-          resourceId: snapshotId,
-          ...(typeof body?.sessionId === 'string' && body.sessionId.trim() ? { sessionId: body.sessionId.trim() } : {}),
-          ...(typeof body?.displayId === 'string' && body.displayId.trim() ? { displayId: body.displayId.trim() } : {}),
-          ...(typeof body?.capturedAt === 'string' && body.capturedAt.trim() ? { capturedAt: body.capturedAt.trim() } : {}),
-          ...(strokeCount !== undefined ? { strokeCount } : {}),
-          apps,
-        })
-        if (verdict.decision !== 'allow') {
-          const reason = verdict.reason ?? 'read_policy_denied'
-          return hostJsonResponse({
-            ok: false,
-            allowed: false,
-            decision: verdict.decision,
-            reason,
-            ...(verdict.policyId ? { policyId: verdict.policyId } : {}),
-          }, 403)
-        }
-        return {
-          ok: true,
-          allowed: true,
-          decision: 'allow',
-          snapshotId,
-          ...(verdict.policyId ? { policyId: verdict.policyId } : {}),
-        }
       },
     },
   ]

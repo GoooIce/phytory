@@ -119,7 +119,7 @@ function SettingsHostDriftNotice({ locale }: { locale: WorkbenchLocale }) {
 /**
  * Native aux/settings route shell. Delegates stateful domain logic to the six
  * extracted Settings slices backed by `HostEnvironmentPort`; credentials live
- * strictly in the host OS keychain / credential vault.
+ * strictly in the host's isolated `dsh-home` native credentials store (`0o600`).
  */
 export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const activeEnv = env ?? getDefaultHostEnvironmentPort();
