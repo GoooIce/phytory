@@ -429,7 +429,6 @@ export function SessionChatPane({
   // Purely local transient UI state (never holds turn/session truth)
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [moreOpen, setMoreOpen] = useState(false);
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
   const [hostAvailableSessions, setHostAvailableSessions] = useState<readonly VoiceBoundSessionOption[]>([]);
   const liveVoiceSnap = useLiveVoiceControllerSnapshot(liveVoiceController);
@@ -449,8 +448,6 @@ export function SessionChatPane({
   const catalog = useHostModelCatalog().catalog;
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const moreWrapRef = useRef<HTMLDivElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const titleComposingRef = useRef(false);
   const draftScopeRef = useRef({ workspaceId, sessionId });
@@ -667,7 +664,6 @@ export function SessionChatPane({
 
   useEffect(() => {
     setEditingTitle(false);
-    setMoreOpen(false);
     setLocalValidationError(null);
     if (!sessionId) return;
     const current = sessionTurnRegistry.getSessionSnapshot(sessionId);
@@ -711,30 +707,6 @@ export function SessionChatPane({
       );
     }
   };
-
-  useEffect(() => {
-    if (!moreOpen) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      const wrap = moreWrapRef.current;
-      if (!wrap) return;
-      if (!event.composedPath().includes(wrap)) {
-        setMoreOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setMoreOpen(false);
-      moreTriggerRef.current?.focus();
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [moreOpen]);
 
   useEffect(() => {
     if (!confirmNewWhileStreaming) return undefined;
@@ -1046,10 +1018,6 @@ export function SessionChatPane({
       void permBridge.openSystemSettings('microphone');
     }
   }, []);
-  const latestTurn = parsedSession.turns.at(-1) ?? null;
-  const latestTurnSentNodeId = latestTurn
-    ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
-    : null;
   const normalizedModel = toCanvasModelId(agentModel);
 
   return (
@@ -1166,54 +1134,16 @@ export function SessionChatPane({
           </button>
           <button
             type="button"
-            className={`wb-report-foot-btn${latestTurnSentNodeId ? ' is-active' : ''}`}
-            data-session-chat-send-canvas=""
-            data-session-chat-sent-node={latestTurnSentNodeId ?? undefined}
-            disabled={canvasWriteBlocked || !latestTurn}
+            className="wb-report-foot-btn wb-session-chat-reload-btn"
+            data-session-chat-reload=""
+            disabled={!sessionId || loadingLog}
             onClick={() => {
-              if (!latestTurn) return;
-              if (latestTurnSentNodeId && onOpenCanvasNode) {
-                onOpenCanvasNode(latestTurnSentNodeId);
-                return;
-              }
-              onSendTurnToCanvas(latestTurn, effectiveSessionId);
+              if (sessionId) void refreshActiveSessionLog(sessionId);
             }}
           >
-            {latestTurnSentNodeId
-              ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
-              : (isEn ? 'To Canvas' : '发送到画布')}
+            <Icon name="refresh" size={12} />
+            <span>{isEn ? 'Reload session log' : '刷新会话记录'}</span>
           </button>
-          <div ref={moreWrapRef} className="wb-session-chat-more-wrap">
-            <button
-              ref={moreTriggerRef}
-              type="button"
-              className="wb-report-foot-btn"
-              data-session-chat-more=""
-              aria-expanded={moreOpen}
-              aria-haspopup="menu"
-              aria-label={isEn ? 'More session actions' : '更多会话操作'}
-              onClick={() => setMoreOpen((prev) => !prev)}
-            >
-              ⋯
-            </button>
-            {moreOpen ? (
-              <div className="wb-session-chat-menu" role="menu" data-session-chat-menu="">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-session-chat-menu-item"
-                  data-session-chat-reload=""
-                  disabled={!sessionId || loadingLog}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    if (sessionId) void refreshActiveSessionLog(sessionId);
-                  }}
-                >
-                  {isEn ? 'Reload session log' : '刷新会话记录'}
-                </button>
-              </div>
-            ) : null}
-          </div>
         </div>
         {sending && confirmNewWhileStreaming ? (
           <div

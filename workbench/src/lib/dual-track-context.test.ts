@@ -1443,3 +1443,79 @@ test('executeDraftSubmitWithGates never blocks ordinary sends with workspaceInit
   assert.equal(toSpecRes.status, 'blocked-workspace');
   assert.equal(createCalls, 2);
 });
+
+test('executeDraftSubmitWithGates /handoff toast reports generated Handoff Packet path without claiming automatic redaction (#321)', async t => {
+  installOfflineHostEnv(t, {});
+  const handoffPath = '.phytory/runtime/handoffs/h-321.md';
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/thoughtdag/api/phytory-handoff/create')) {
+      return new Response(
+        JSON.stringify({
+          packet: {
+            schema_version: 'phytory-handoff/1',
+            id: 'h-321',
+            title: '交接：准备切换会话',
+            summary: '准备切换会话',
+            currentState: ['已完成当前阶段讨论'],
+            nextSteps: ['在干净 Fresh 窗口依据上下文指针继续推进'],
+            pointers: [],
+            suggestedSkills: [],
+            relativePath: handoffPath,
+            exportPath: null,
+            redactionSummary: { totalRedacted: 0, categories: [] },
+          },
+          markdown: '# Handoff',
+          storageTier: 'runtime',
+          relativePath: handoffPath,
+          absolutePath: null,
+          exportPath: null,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return prevFetch(input, init);
+  }) as typeof fetch;
+
+  const projectId = await createWorkbenchProject('Handoff Toast Copy');
+  const graph = decodeGraph({ nodes: [], edges: [] })!;
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Handoff Toast Copy', ...graph }, graph);
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Handoff Toast Copy',
+    readOnly: false,
+    switchingProject: false,
+    projectRecovery: null,
+    phytoryWorkspaceId: 'ws-321',
+    phytorySnapshot: { initialized: true, workspaceId: 'ws-321' } as never,
+    workspaceInitPrompt: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: emptyHistory(),
+    revision: 0,
+    toasts: [],
+  });
+  t.after(() => {
+    for (const toast of useWorkbench.getState().toasts) {
+      useWorkbench.getState().dismissToast(toast.id);
+    }
+  });
+
+  const draftId = openThoughtDraft();
+  const res = await executeDraftSubmitWithGates({
+    nodeId: draftId,
+    text: '/handoff 准备切换会话',
+    preset: 'standard',
+    effectiveWorkspaceId: 'ws-321',
+  });
+  assert.equal(res.status, 'direct-handoff');
+  const toast = useWorkbench.getState().toasts.at(-1);
+  assert.ok(toast, 'expected success toast after /handoff');
+  assert.equal(toast.kind, 'success');
+  assert.doesNotMatch(toast.text, /脱敏/);
+  assert.match(toast.text, /便携交接包/);
+  assert.ok(toast.text.includes(handoffPath), `expected toast text to include ${handoffPath}: ${toast.text}`);
+});
