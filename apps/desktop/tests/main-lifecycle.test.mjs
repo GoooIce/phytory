@@ -509,6 +509,72 @@ test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie ori
   assert.equal(fixture.quitCount, 1);
 });
 
+test('before-quit active-task confirmation dialog localizes for zh and en (OS locale and synced menu locale), and idle quit skips dialog', async (t) => {
+  // 1. English OS locale with active tasks: cancel keeps running, confirm quits
+  let enReply = 0;
+  const enFixture = await electronShellFixture(t, {
+    osLocale: 'en-US',
+    activeTasks: true,
+    dialogResponse: () => enReply,
+  });
+  await enFixture.start();
+  await enFixture.quit();
+  assert.equal(enFixture.dialogCalls.length, 1);
+  const enDialog = enFixture.dialogCalls[0];
+  assert.equal(enDialog.title, 'Phytory');
+  assert.doesNotMatch(enDialog.title, /[\u4e00-\u9fff]/);
+  assert.match(enDialog.message, /running/i);
+  assert.doesNotMatch(enDialog.message, /[\u4e00-\u9fff]/);
+  assert.deepEqual(enDialog.buttons, ['Cancel', 'Quit Anyway']);
+  assert.equal(enDialog.defaultId, 0);
+  assert.equal(enDialog.cancelId, 0);
+  assert.equal(enFixture.quitCount, 0);
+
+  enReply = 1;
+  await enFixture.quit();
+  assert.equal(enFixture.quitCount, 1);
+
+  // 2. Chinese OS locale with active tasks, then switched dynamically to English via MENU_SYNC_STATE
+  const zhFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    activeTasks: true,
+    dialogResponse: () => 0,
+  });
+  await zhFixture.start();
+  await zhFixture.quit();
+  assert.equal(zhFixture.dialogCalls.length, 1);
+  const zhDialog = zhFixture.dialogCalls[0];
+  assert.equal(zhDialog.title, '禾络（Phytory）');
+  assert.match(zhDialog.message, /运行中/);
+  assert.deepEqual(zhDialog.buttons, ['取消退出', '仍要退出']);
+  assert.equal(zhDialog.defaultId, 0);
+  assert.equal(zhDialog.cancelId, 0);
+
+  assert.equal(
+    await zhFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+      ...DEFAULT_DESKTOP_MENU_STATE,
+      locale: 'en',
+    }),
+    true,
+  );
+  await zhFixture.quit();
+  assert.equal(zhFixture.dialogCalls.length, 2);
+  assert.equal(zhFixture.dialogCalls[1].title, 'Phytory');
+  assert.deepEqual(zhFixture.dialogCalls[1].buttons, ['Cancel', 'Quit Anyway']);
+  assert.doesNotMatch(zhFixture.dialogCalls[1].message, /[\u4e00-\u9fff]/);
+
+  // 3. No active tasks in English: exits directly without showing any confirmation dialog
+  const idleFixture = await electronShellFixture(t, {
+    osLocale: 'en-US',
+    activeTasks: false,
+  });
+  await idleFixture.start();
+  await idleFixture.quit();
+  assert.equal(idleFixture.dialogCalls.length, 0);
+  assert.equal(idleFixture.stopCalls, 1);
+  assert.equal(idleFixture.quitCount, 1);
+});
+
 test('desktop release IPC enforces exact URL allowlist and untrusted sender checks across privileged channels', async (t) => {
   const network = t.mock.method(globalThis, 'fetch', () => {
     throw new Error('Desktop release information must stay local');
