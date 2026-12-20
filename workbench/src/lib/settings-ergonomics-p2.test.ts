@@ -421,12 +421,13 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.doesNotMatch(out.allHtml, /data-settings-category-tab="packs"/);
   assert.match(out.allHtml, /data-settings-category-tab="all"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-settings-category-tab="all"/);
   for (const section of [
-    'host-settings', 'auto-titling', 'fast-decision-engine', 'workspace-conventions',
+    'host-settings', 'auto-titling', 'workspace-conventions',
     'notifications', 'appearance',
     'data', 'diagnostics', 'desktop-release', 'brand',
   ]) {
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
   }
+  assert.doesNotMatch(out.allHtml, /data-settings-section="fast-decision-engine"/);
   assert.doesNotMatch(out.allHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.allHtml, /data-settings-section="keys"/);
   assert.doesNotMatch(out.allHtml, /data-settings-refresh-models=""/);
@@ -479,17 +480,13 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="diagnostics"/);
 
-  assert.match(out.advancedHtml, /data-settings-section="fast-decision-engine"/);
+  assert.doesNotMatch(out.advancedHtml, /data-settings-section="fast-decision-engine"/);
   assert.match(out.advancedHtml, /data-settings-section="diagnostics"/);
   assert.match(out.advancedHtml, /data-settings-section="desktop-release"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="card-interactive-view"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.advancedHtml, /data-settings-section="appearance"/);
-  // FastDecisionEngineSettingsCard exposes strategy/model/fallback directly and folds optional standalone LAN endpoint in collapsed <details> by default
-  assert.match(out.advancedHtml, /data-fast-decision-strategy-group=""/);
-  assert.match(out.advancedHtml, /data-fast-decision-fallback-model-select=""/);
-  assert.match(out.advancedHtml, /<details[^>]*data-fast-decision-custom-endpoint-disclosure=""/);
-  assert.doesNotMatch(out.advancedHtml, /<details[^>]*open[^>]*data-fast-decision-custom-endpoint-disclosure=""/);
+  assert.doesNotMatch(out.advancedHtml, /data-fast-decision-strategy-group|data-fast-decision-fallback-model-select|data-fast-decision-custom-endpoint-disclosure/);
 
   // 3. openSettingsSection('desktop-release') deep-link state & focused section marker
   assert.deepEqual(out.deepLinkState, {
@@ -670,46 +667,3 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   assert.equal(getCanvasCopy('en').contextMenu.toastCopied, 'Copied to clipboard');
 });
 
-test('S2 (#272 / #275): Fast Decision Engine optional LAN endpoint <details> chevron rotates on [open] via direct > summary', async () => {
-  const harness = await harnessPromise;
-  const out = harness.runSettingsScenarios();
-
-  // Rendered Settings markup contains endpoint disclosure with its own direct <summary> chevron
-  assert.match(
-    out.advancedHtml,
-    /<details[^>]*class="wb-card-view-disclosure"[^>]*><summary class="wb-card-view-disclosure-summary">[\s\S]*?wb-card-view-disclosure-chevron[\s\S]*?<\/summary>/,
-  );
-
-  const rawCss = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
-  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
-  const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
-
-  let rotatesDisclosureDirect = false;
-  const leakyDescendantSelectors: string[] = [];
-
-  for (const match of css.matchAll(leafRuleRe)) {
-    const selectorGroup = match[1].trim();
-    const body = match[2];
-    if (!/transform\s*:\s*rotate\(\s*90deg\s*\)|rotate\s*:\s*90deg\b/i.test(body)) continue;
-
-    for (const rawSel of selectorGroup.split(',')) {
-      const sel = rawSel.trim().replace(/\s+/g, ' ');
-      if (/\.wb-card-view-disclosure\[open\]\s*>\s*summary\b[\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
-        rotatesDisclosureDirect = true;
-      } else if (/\.wb-card-view-disclosure\[open\][\s\S]*\.wb-card-view-disclosure-chevron\b/.test(sel)) {
-        leakyDescendantSelectors.push(sel);
-      }
-    }
-  }
-
-  assert.equal(
-    rotatesDisclosureDirect,
-    true,
-    'expected .wb-card-view-disclosure[open] > summary .wb-card-view-disclosure-chevron to rotate 90deg',
-  );
-  assert.deepEqual(
-    leakyDescendantSelectors,
-    [],
-    `.wb-card-view-disclosure[open] must scope chevron rotation through direct "> summary": ${leakyDescendantSelectors.join(', ')}`,
-  );
-});

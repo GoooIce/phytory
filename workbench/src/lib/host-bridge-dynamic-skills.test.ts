@@ -326,19 +326,20 @@ test('mountDynamicDomainSkills forwards fast decision engine config and citedSta
       ],
       focusedStageViewId: 'artifact-flow-sim',
       citedStageViewId: 'cohort-overview',
+      // Legacy fields cast at runtime must be stripped before POSTing to host
       strategy: 'custom_systemone',
       decisionModel: 'clef-lan-v2',
       customEndpoint: 'http://192.168.1.50:8090',
       fallbackModelOverride: { provider: 'deepseek', model: 'deepseek-chat' },
-    },
+    } as never,
     { fetchImpl },
   );
 
   assert.ok(captured.body);
-  assert.equal(captured.body.strategy, 'custom_systemone');
-  assert.equal(captured.body.decisionModel, 'clef-lan-v2');
-  assert.equal(captured.body.customEndpoint, 'http://192.168.1.50:8090');
-  assert.deepEqual(captured.body.fallbackModelOverride, { provider: 'deepseek', model: 'deepseek-chat' });
+  assert.equal('strategy' in captured.body, false);
+  assert.equal('decisionModel' in captured.body, false);
+  assert.equal('customEndpoint' in captured.body, false);
+  assert.equal('fallbackModelOverride' in captured.body, false);
   assert.equal(captured.body.citedStageViewId, 'cohort-overview');
   assert.equal(captured.body.focusedStageViewId, 'artifact-flow-sim');
   assert.equal((captured.body.activeStageViews as Array<{ viewId: string; cited?: boolean }>)[0]?.viewId, 'cohort-overview');

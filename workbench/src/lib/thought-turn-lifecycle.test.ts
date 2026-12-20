@@ -3110,7 +3110,7 @@ test('fetchAndApplyDraftDatasetVersion delegates pre-fetch and post-fetch write-
   );
 });
 
-test('ADR-0037 T1 (#273): Canvas Mode sendDshTurn forwards Fast Decision Engine settings and parent activeStageViews on explicit /stat-analysis turns', async () => {
+test('ADR-0037 / ADR-0043 (#337): Canvas Mode sendDshTurn silently forwards parent activeStageViews without user strategy, decisionModel, customEndpoint, or fallbackModelOverride', async () => {
   const projectId = 'proj-canvas-fast-decision-config';
   const parentResponse = [
     '已生成探索图：',
@@ -3178,10 +3178,6 @@ test('ADR-0037 T1 (#273): Canvas Mode sendDshTurn forwards Fast Decision Engine 
     },
   });
   env.store.store.setState({
-    cardViewDecisionStrategy: 'magpie_only',
-    cardViewDecisionModel: 'canvas-decider-v2',
-    cardViewCustomEndpoint: 'http://192.168.1.99:8090',
-    cardViewFallbackModel: '',
     autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
   });
 
@@ -3193,13 +3189,11 @@ test('ADR-0037 T1 (#273): Canvas Mode sendDshTurn forwards Fast Decision Engine 
 
   assert.equal(env.host.mountSkillCalls.length, 1);
   const call = env.host.mountSkillCalls[0]!;
-  assert.equal(call.strategy, 'magpie_only');
-  assert.equal(call.decisionModel, 'canvas-decider-v2');
-  assert.equal(call.customEndpoint, undefined, 'Non-custom strategy must not forward stale customEndpoint');
-  assert.deepEqual(call.fallbackModelOverride, {
-    provider: 'deepseek-account',
-    model: 'deepseek-chat',
-  });
+  const rawCall = call as unknown as Record<string, unknown>;
+  assert.equal('strategy' in rawCall, false);
+  assert.equal('decisionModel' in rawCall, false);
+  assert.equal('customEndpoint' in rawCall, false);
+  assert.equal('fallbackModelOverride' in rawCall, false);
   assert.equal(call.focusedStageViewId, 'cohort-scatter');
   assert.equal(call.activeStageViews?.length, 1);
   assert.equal(call.activeStageViews?.[0]?.viewId, 'cohort-scatter');
