@@ -735,7 +735,7 @@ test('controller gates import-reference-sources strictly to writable active Canv
   }
 });
 
-test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and gates sensitive paths behind workbench requestConfirm', async () => {
+test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and downloads directly without local-path danger confirm (ADR-0043 #324)', async () => {
   const fakeMenu = makeFakeDesktopMenuBridge();
   const cleanNodes: WorkbenchNode[] = [
     {
@@ -840,43 +840,16 @@ test('controller handles export-canvas-json and export-canvas-html across routes
     edges: [],
   });
 
-  // 4a. JSON export -> cancel aborts download and notifies user
-  const cancelJsonPromise = controller.handleCommand('export-canvas-json');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  assert.equal(useWorkbench.getState().confirmRequest?.defaultFocus, 'cancel');
-  assert.match(useWorkbench.getState().confirmRequest?.title ?? '', /JSON/);
-  // While confirmRequest is open, another menu command is suppressed
-  assert.equal(await controller.handleCommand('open-settings'), false);
-  useWorkbench.getState().resolveConfirm(false);
-  assert.equal(await cancelJsonPromise, false);
-  assert.equal(env.downloads.length, 2, 'canceling boundary confirmation must abort JSON download');
-  assert.equal(useWorkbench.getState().toasts[0]?.kind, 'info');
-
-  // 4b. JSON export -> confirm downloads unrewritten JSON and shows success toast
-  const confirmJsonPromise = controller.handleCommand('export-canvas-json');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  useWorkbench.getState().resolveConfirm(true);
-  assert.equal(await confirmJsonPromise, true);
+  // 4a. JSON export downloads unrewritten JSON directly with zero confirmRequest and success toast (ADR-0043 #324)
+  assert.equal(await controller.handleCommand('export-canvas-json'), true);
+  assert.equal(useWorkbench.getState().confirmRequest, null);
   assert.equal(env.downloads.length, 3);
   assert.match(env.downloads[2].text, /\/Users\/operator\/lab\/raw\.csv/);
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
 
-  // 4c. HTML export -> cancel blocks download, confirm completes HTML download
-  const cancelHtmlPromise = controller.handleCommand('export-canvas-html');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  assert.match(useWorkbench.getState().confirmRequest?.title ?? '', /HTML/);
-  useWorkbench.getState().resolveConfirm(false);
-  assert.equal(await cancelHtmlPromise, false);
-  assert.equal(env.downloads.length, 3);
-
-  const confirmHtmlPromise = controller.handleCommand('export-canvas-html');
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(useWorkbench.getState().confirmRequest, null);
-  useWorkbench.getState().resolveConfirm(true);
-  assert.equal(await confirmHtmlPromise, true);
+  // 4b. HTML export downloads unrewritten HTML directly with zero confirmRequest and success toast (ADR-0043 #324)
+  assert.equal(await controller.handleCommand('export-canvas-html'), true);
+  assert.equal(useWorkbench.getState().confirmRequest, null);
   assert.equal(env.downloads.length, 4);
   assert.equal(env.downloads[3].mimeType, 'text/html');
   assert.match(env.downloads[3].text, /\/Users\/operator\/lab\/raw\.csv/);
