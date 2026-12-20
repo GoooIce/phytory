@@ -42,55 +42,30 @@
                 <span class="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
                   PHYTORY DESKTOP
                 </span>
-                <span class="font-mono text-[11px] text-ink-faint">
-                  LOCAL WORKBENCH
+                <span id="loading-workbench-label" class="font-mono text-[11px] text-ink-faint">
+                  本地工作台
                 </span>
               </div>
             </div>
             <div class="inline-flex items-center gap-1.5 rounded-full border border-botanical-line bg-botanical-tint px-2.5 py-0.5 text-botanical">
               <span class="h-1.5 w-1.5 rounded-full bg-botanical animate-pulse" aria-hidden="true"></span>
-              <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em]">BOOTING</span>
+              <span id="loading-badge" class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em]">启动中</span>
             </div>
           </div>
 
           <!-- Primary Headline & Copy -->
           <div class="flex flex-col gap-1.5">
-            <h1 class="text-[19px] font-semibold leading-snug tracking-[-0.015em] text-ink">
+            <h1 id="loading-title" class="text-[19px] font-semibold leading-snug tracking-[-0.015em] text-ink">
               禾络（Phytory）正在启动
             </h1>
-            <p class="text-[13px] leading-relaxed text-ink-muted">
-              正在初始化本地隔离工作台、只读科学计算环境与本机凭证保险库，请稍候…
+            <p id="loading-detail" class="text-[13px] leading-relaxed text-ink-muted">
+              正在启动本地工作台宿主与运行环境，请稍候…
             </p>
           </div>
 
           <!-- Indeterminate Botanical Progress Rail -->
-          <div class="h-[3px] w-full overflow-hidden rounded-full bg-wash" role="progressbar" aria-label="正在初始化本地运行环境">
+          <div id="loading-progress" class="h-[3px] w-full overflow-hidden rounded-full bg-wash" role="progressbar" aria-label="正在启动本地工作台">
             <div class="phytory-progress-bar h-full w-2/5 rounded-full bg-botanical"></div>
-          </div>
-
-          <!-- Structured Initialization Subsystems -->
-          <div class="flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-line/80 bg-wash/75 p-2">
-            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
-              <div class="flex items-center gap-2.5">
-                <span class="h-1.5 w-1.5 rounded-full bg-botanical" aria-hidden="true"></span>
-                <span class="text-[12.5px] font-medium text-ink">本地隔离工作台宿主</span>
-              </div>
-              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Isolated Host</span>
-            </div>
-            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
-              <div class="flex items-center gap-2.5">
-                <span class="h-1.5 w-1.5 rounded-full bg-botanical/70" aria-hidden="true"></span>
-                <span class="text-[12.5px] font-medium text-ink">只读科学计算环境</span>
-              </div>
-              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Python Runtime</span>
-            </div>
-            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
-              <div class="flex items-center gap-2.5">
-                <span class="h-1.5 w-1.5 rounded-full bg-botanical/45" aria-hidden="true"></span>
-                <span class="text-[12.5px] font-medium text-ink">本机凭证保险库</span>
-              </div>
-              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Credential Vault</span>
-            </div>
           </div>
         </div>
 
@@ -101,11 +76,64 @@
               <rect x="3.25" y="7" width="9.5" height="6.5" rx="1.5" />
               <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
             </svg>
-            <span class="text-[11.5px] text-ink-muted">本地优先 · 数据与研究档案保留于当前设备</span>
+            <span id="loading-footer" class="text-[11.5px] text-ink-muted">本地优先 · 数据与研究档案保留于当前设备</span>
           </div>
-          <span class="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-faint">OFFLINE SHELL</span>
+          <span id="loading-shell-tag" class="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-faint">本地启动页</span>
         </div>
       </main>
     </div>
+
+    <script>
+      (function () {
+        const COPY = {
+          zh: {
+            lang: 'zh-CN',
+            title: '禾络（Phytory）正在启动',
+            workbenchLabel: '本地工作台',
+            badge: '启动中',
+            detail: '正在启动本地工作台宿主与运行环境，请稍候…',
+            progressLabel: '正在启动本地工作台',
+            footer: '本地优先 · 数据与研究档案保留于当前设备',
+            shellTag: '本地启动页',
+          },
+          en: {
+            lang: 'en',
+            title: 'Starting Phytory',
+            workbenchLabel: 'LOCAL WORKBENCH',
+            badge: 'STARTING',
+            detail: 'Starting the local workbench host and runtime environment…',
+            progressLabel: 'Starting local workbench',
+            footer: 'Local-first · Data and research files stay on this device',
+            shellTag: 'OFFLINE SHELL',
+          },
+        };
+        const THEMES = {
+          'archival-light': true,
+          'precision-dark': true,
+          'command-dark': true,
+        };
+        const params = new URLSearchParams(window.location.search || '');
+        const rawTheme = params.get('theme');
+        if (rawTheme && THEMES[rawTheme]) {
+          document.documentElement.setAttribute('data-theme', rawTheme);
+        }
+        const rawLang = (params.get('locale') || params.get('lang') || navigator.language || '').toLowerCase();
+        const copy = rawLang.indexOf('zh') === 0 ? COPY.zh : COPY.en;
+        document.documentElement.lang = copy.lang;
+        document.title = copy.title;
+        const setText = function (id, value) {
+          const el = document.getElementById(id);
+          if (el) el.textContent = value;
+        };
+        setText('loading-workbench-label', copy.workbenchLabel);
+        setText('loading-badge', copy.badge);
+        setText('loading-title', copy.title);
+        setText('loading-detail', copy.detail);
+        setText('loading-footer', copy.footer);
+        setText('loading-shell-tag', copy.shellTag);
+        const progress = document.getElementById('loading-progress');
+        if (progress) progress.setAttribute('aria-label', copy.progressLabel);
+      })();
+    </script>
   </body>
 </html>

@@ -213,7 +213,7 @@ export async function executeDraftSubmitWithGates(
     } else {
       latestWb.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
     }
-    latestWb.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
+    latestWb.notify('success', `已生成便携交接包（${created.relativePath ?? created.exportPath}）。`);
     return { status: 'direct-handoff' };
   }
 
